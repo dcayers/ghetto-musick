@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-09-05T00:00:00.000Z",
+  "generatedAt": "2026-09-15T07:26:53.000Z",
   "title": "Design System: FlowGraph",
   "extensions": {
     "colorMeta": {
@@ -8,398 +8,541 @@
         "role": "primary",
         "displayName": "Signal Violet",
         "canonical": "#7c5cff",
-        "tonalRamp": [
-          "oklch(0.18 0.08 285)",
-          "oklch(0.27 0.12 285)",
-          "oklch(0.36 0.16 285)",
-          "oklch(0.45 0.20 285)",
-          "oklch(0.55 0.22 285)",
-          "oklch(0.67 0.18 285)",
-          "oklch(0.80 0.11 285)",
-          "oklch(0.93 0.04 285)"
-        ]
+        "tonalRamp": ["#0c002d", "#27006a", "#4400ad", "#6036da", "#7e60ff", "#9e94ff", "#c4c2ff", "#edecff"],
+        "description": "Selection and set membership and nothing else — the node you picked, the path you committed to, and the brand mark."
       },
-      "canvas": {
-        "role": "neutral",
-        "displayName": "Chart Black",
-        "canonical": "#08080c",
-        "tonalRamp": [
-          "oklch(0.13 0.008 285)",
-          "oklch(0.18 0.008 285)",
-          "oklch(0.24 0.008 285)",
-          "oklch(0.32 0.008 285)",
-          "oklch(0.44 0.008 285)",
-          "oklch(0.60 0.008 285)",
-          "oklch(0.78 0.006 285)",
-          "oklch(0.95 0.003 285)"
-        ]
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "Violet Lift",
+        "canonical": "#8f73ff",
+        "tonalRamp": ["#0d002c", "#290067", "#4713a2", "#6340c8", "#8365f0", "#a392ff", "#c7c0ff", "#edecff"],
+        "description": "A lighter violet retained for accent washes; explicitly not a filled-button hover, where white on it falls to 3.46:1."
       },
-      "surface": {
-        "role": "neutral",
-        "displayName": "Panel Black",
-        "canonical": "#0e0e14",
-        "tonalRamp": [
-          "oklch(0.15 0.010 285)",
-          "oklch(0.20 0.010 285)",
-          "oklch(0.27 0.010 285)",
-          "oklch(0.35 0.010 285)",
-          "oklch(0.46 0.010 285)",
-          "oklch(0.62 0.009 285)",
-          "oklch(0.79 0.006 285)",
-          "oklch(0.95 0.003 285)"
-        ]
+      "accent-muted": {
+        "role": "primary",
+        "displayName": "Violet Shadow",
+        "canonical": "#2a2145",
+        "tonalRamp": ["#0e0423", "#271e41", "#433b61", "#635a83", "#847ba6", "#a69ecb", "#cac2f0", "#efecff"],
+        "description": "The near-black violet fill behind an active icon button or view toggle, always shipped with a ring-accent/70 because at ~1.3:1 it cannot carry state alone."
       },
-      "surface-card": {
-        "role": "neutral",
-        "displayName": "Card Black",
-        "canonical": "#191922",
-        "tonalRamp": [
-          "oklch(0.16 0.012 285)",
-          "oklch(0.22 0.012 285)",
-          "oklch(0.29 0.012 285)",
-          "oklch(0.37 0.012 285)",
-          "oklch(0.48 0.012 285)",
-          "oklch(0.63 0.010 285)",
-          "oklch(0.80 0.007 285)",
-          "oklch(0.95 0.003 285)"
-        ]
+      "accent-soft": {
+        "role": "primary",
+        "displayName": "Violet Ash",
+        "canonical": "#16122a",
+        "tonalRamp": ["#0b071d", "#24213a", "#413e5a", "#605d7b", "#817e9d", "#a4a1c1", "#c8c5e7", "#edecff"],
+        "description": "The quietest violet tint, for the faintest accent washes."
       },
-      "surface-selected": {
-        "role": "neutral",
-        "displayName": "Selected Violet-Black",
-        "canonical": "#1e1830",
-        "tonalRamp": [
-          "oklch(0.17 0.035 292)",
-          "oklch(0.23 0.045 292)",
-          "oklch(0.31 0.055 292)",
-          "oklch(0.40 0.065 292)",
-          "oklch(0.51 0.070 292)",
-          "oklch(0.65 0.055 292)",
-          "oklch(0.81 0.032 292)",
-          "oklch(0.95 0.012 292)"
-        ]
+      "accent-text": {
+        "role": "primary",
+        "displayName": "Violet Text",
+        "canonical": "#9b86ff",
+        "tonalRamp": ["#0d002c", "#290067", "#452395", "#6248bb", "#826be1", "#a392ff", "#c7c0ff", "#edecff"],
+        "description": "The accent as text, because #7c5cff is 3.45:1 on accent-muted and under 4.5:1 on every panel surface."
       },
-      "ink": {
-        "role": "neutral",
-        "displayName": "Ink",
-        "canonical": "#f2f2f7",
-        "tonalRamp": [
-          "oklch(0.20 0.006 285)",
-          "oklch(0.31 0.006 285)",
-          "oklch(0.42 0.006 285)",
-          "oklch(0.53 0.006 285)",
-          "oklch(0.64 0.006 285)",
-          "oklch(0.76 0.005 285)",
-          "oklch(0.87 0.005 285)",
-          "oklch(0.96 0.004 285)"
-        ]
+      "accent-strong": {
+        "role": "primary",
+        "displayName": "Violet Fill",
+        "canonical": "#6a49f2",
+        "tonalRamp": ["#0b002e", "#25006b", "#4100b0", "#5d35df", "#7963ff", "#9b96ff", "#c2c2ff", "#ecedff"],
+        "description": "The accent as a fill under white text, which #7c5cff cannot carry at 4.35:1."
       },
       "bpm": {
         "role": "secondary",
         "displayName": "Beacon Blue",
         "canonical": "#6ea8fe",
-        "tonalRamp": [
-          "oklch(0.22 0.06 258)",
-          "oklch(0.32 0.09 258)",
-          "oklch(0.42 0.12 258)",
-          "oklch(0.52 0.14 258)",
-          "oklch(0.62 0.15 258)",
-          "oklch(0.72 0.13 258)",
-          "oklch(0.84 0.08 258)",
-          "oklch(0.94 0.03 258)"
-        ]
+        "tonalRamp": ["#000923", "#002254", "#013d8a", "#285faf", "#4a82d5", "#6ca6fb", "#a8cbff", "#e5efff"],
+        "description": "BPM everywhere it appears, monospaced and tab-aligned."
       },
       "key": {
         "role": "secondary",
         "displayName": "Key Rose",
         "canonical": "#f472b6",
-        "tonalRamp": [
-          "oklch(0.24 0.08 355)",
-          "oklch(0.34 0.12 355)",
-          "oklch(0.44 0.16 355)",
-          "oklch(0.54 0.19 355)",
-          "oklch(0.64 0.20 355)",
-          "oklch(0.74 0.16 355)",
-          "oklch(0.85 0.10 355)",
-          "oklch(0.95 0.04 355)"
-        ]
+        "tonalRamp": ["#1d000f", "#48002d", "#78004e", "#a4266f", "#cb4c91", "#f371b5", "#ffacd3", "#ffe7f1"],
+        "description": "Camelot key everywhere it appears."
       },
       "energy-1": {
-        "role": "tertiary",
+        "role": "secondary",
         "displayName": "Energy 1 — Cool Sky",
         "canonical": "#22b8f0",
-        "tonalRamp": [
-          "oklch(0.24 0.07 232)",
-          "oklch(0.34 0.10 232)",
-          "oklch(0.44 0.13 232)",
-          "oklch(0.54 0.15 232)",
-          "oklch(0.65 0.15 232)",
-          "oklch(0.76 0.12 232)",
-          "oklch(0.86 0.08 232)",
-          "oklch(0.95 0.03 232)"
-        ]
+        "tonalRamp": ["#000d16", "#00293a", "#004962", "#006b8e", "#008ebd", "#18b4ec", "#7fd6ff", "#dbf3ff"],
+        "description": "The bottom of the five-step energy ramp — the coolest step, energy 1 of 5."
+      },
+      "energy-2": {
+        "role": "secondary",
+        "displayName": "Energy 2 — Low Green",
+        "canonical": "#4ade80",
+        "tonalRamp": ["#001004", "#002e12", "#005025", "#007539", "#009c4e", "#23c468", "#58ea8b", "#c6ffd4"],
+        "description": "The second step of the energy ramp, energy 2 of 5."
       },
       "energy-3": {
-        "role": "tertiary",
+        "role": "secondary",
         "displayName": "Energy 3 — Mid Lime",
         "canonical": "#a3e635",
-        "tonalRamp": [
-          "oklch(0.26 0.09 125)",
-          "oklch(0.36 0.13 125)",
-          "oklch(0.46 0.16 125)",
-          "oklch(0.57 0.19 125)",
-          "oklch(0.68 0.20 125)",
-          "oklch(0.79 0.17 125)",
-          "oklch(0.88 0.11 125)",
-          "oklch(0.96 0.04 125)"
-        ]
+        "tonalRamp": ["#060e00", "#1a2b00", "#314b00", "#4a6e00", "#649300", "#7fba00", "#9fe12e", "#d5ffa6"],
+        "description": "The middle step of the energy ramp, and the reason Filter Green had to move off #a3e635."
+      },
+      "energy-4": {
+        "role": "secondary",
+        "displayName": "Energy 4 — High Amber",
+        "canonical": "#f5a524",
+        "tonalRamp": ["#140800", "#362000", "#5c3a00", "#855600", "#b17300", "#df9300", "#ffba5c", "#ffebd3"],
+        "description": "The fourth step of the energy ramp, and the reason Energy Orange and warn both had to move off #fbbf24."
       },
       "energy-5": {
-        "role": "tertiary",
+        "role": "secondary",
         "displayName": "Energy 5 — Hot Coral",
         "canonical": "#fb7185",
-        "tonalRamp": [
-          "oklch(0.24 0.09 18)",
-          "oklch(0.34 0.13 18)",
-          "oklch(0.44 0.17 18)",
-          "oklch(0.54 0.19 18)",
-          "oklch(0.65 0.19 18)",
-          "oklch(0.76 0.15 18)",
-          "oklch(0.86 0.09 18)",
-          "oklch(0.95 0.03 18)"
-        ]
+        "tonalRamp": ["#1f0004", "#4c0015", "#7f0029", "#ab2644", "#d34d64", "#fc7286", "#ffb1b8", "#ffe8e9"],
+        "description": "The top of the five-step energy ramp — the hottest step, energy 5 of 5, and the reason Cut Fuchsia moved off #fb7185."
+      },
+      "energy": {
+        "role": "secondary",
+        "displayName": "Energy Violet",
+        "canonical": "#a78bfa",
+        "tonalRamp": ["#0f002a", "#2d0063", "#4a258c", "#6849b1", "#896bd7", "#ab8ffe", "#cbbeff", "#efecff"],
+        "description": "Energy as a single plotted quantity — the set timeline's energy overlay curve, beside the BPM and key curves."
+      },
+      "waveform": {
+        "role": "secondary",
+        "displayName": "Waveform Violet",
+        "canonical": "#8b72e8",
+        "tonalRamp": ["#0e002c", "#2a0066", "#472294", "#6447b9", "#846be0", "#a591ff", "#c8c0ff", "#eeecff"],
+        "description": "The waveform at rest — energy's second rendering role."
+      },
+      "waveform-active": {
+        "role": "secondary",
+        "displayName": "Waveform Lit",
+        "canonical": "#b7a7ff",
+        "tonalRamp": ["#0e002b", "#290e5b", "#45317d", "#6351a1", "#8473c6", "#a696ed", "#c9bfff", "#eeecff"],
+        "description": "The waveform on a selected track."
+      },
+      "waveform-muted": {
+        "role": "secondary",
+        "displayName": "Waveform Dim",
+        "canonical": "#57506f",
+        "tonalRamp": ["#0d061e", "#27203b", "#443d5a", "#635c7b", "#847d9e", "#a79fc2", "#cbc3e8", "#efebff"],
+        "description": "The waveform where no local file exists, so the peaks would be invented."
       },
       "tx-blend": {
         "role": "tertiary",
         "displayName": "Blend Cyan",
         "canonical": "#22d3ee",
-        "tonalRamp": [
-          "oklch(0.25 0.06 205)",
-          "oklch(0.35 0.09 205)",
-          "oklch(0.45 0.11 205)",
-          "oklch(0.56 0.13 205)",
-          "oklch(0.67 0.13 205)",
-          "oklch(0.78 0.11 205)",
-          "oklch(0.87 0.07 205)",
-          "oklch(0.96 0.03 205)"
-        ]
+        "tonalRamp": ["#000e12", "#002b32", "#004b56", "#006e7d", "#0093a7", "#00b9d2", "#3ae0fb", "#cff7ff"],
+        "description": "Long blends and blends; solid stroke. The one exception is the contract's `custom` escape hatch, which is in this family but draws a 3 3 dash so it cannot impersonate an authored blend."
       },
       "tx-effect": {
         "role": "tertiary",
         "displayName": "Effect Orchid",
         "canonical": "#c084fc",
-        "tonalRamp": [
-          "oklch(0.24 0.09 305)",
-          "oklch(0.34 0.13 305)",
-          "oklch(0.44 0.17 305)",
-          "oklch(0.54 0.20 305)",
-          "oklch(0.65 0.19 305)",
-          "oklch(0.76 0.15 305)",
-          "oklch(0.86 0.09 305)",
-          "oklch(0.95 0.03 305)"
-        ]
+        "tonalRamp": ["#140025", "#360058", "#59148a", "#7a3daf", "#9c60d5", "#c084fc", "#d9b8ff", "#f3eaff"],
+        "description": "Echo out, reverb tail and acapella over; dash 2 4."
+      },
+      "tx-filter": {
+        "role": "tertiary",
+        "displayName": "Filter Green",
+        "canonical": "#9ae86b",
+        "tonalRamp": ["#030f00", "#122d00", "#254e00", "#387200", "#4e9803", "#71bc3e", "#94e265", "#d0ffb8"],
+        "description": "Filter sweeps; dash 6 3. Moved off #a3e635, which was also energy-3."
+      },
+      "tx-energy": {
+        "role": "tertiary",
+        "displayName": "Energy Orange",
+        "canonical": "#fb923c",
+        "tonalRamp": ["#170600", "#3c1b00", "#663200", "#934b00", "#c36600", "#ee872e", "#ffb784", "#ffeadc"],
+        "description": "Loop builds and genre flips; dash 10 4. Moved off #fbbf24, which was also energy-4 and warn."
       },
       "tx-cut": {
         "role": "tertiary",
-        "displayName": "Cut Coral",
+        "displayName": "Cut Fuchsia",
         "canonical": "#e879f9",
-        "tonalRamp": [
-          "oklch(0.24 0.09 18)",
-          "oklch(0.34 0.13 18)",
-          "oklch(0.44 0.17 18)",
-          "oklch(0.54 0.19 18)",
-          "oklch(0.65 0.19 18)",
-          "oklch(0.76 0.15 18)",
-          "oklch(0.86 0.09 18)",
-          "oklch(0.95 0.03 18)"
-        ]
+        "tonalRamp": ["#18001d", "#3f0048", "#6a0078", "#9422a4", "#b94bca", "#df70f0", "#f4a9ff", "#fce6ff"],
+        "description": "Backspins and cuts; dash 1 5. Moved off #fb7185, which was also energy-5."
+      },
+      "tx-default": {
+        "role": "tertiary",
+        "displayName": "Unmapped Slate",
+        "canonical": "#94a3b8",
+        "tonalRamp": ["#030b1a", "#1a2636", "#364355", "#556275", "#758498", "#97a6bb", "#bbcbe0", "#e4f0ff"],
+        "description": "The fallback for a technique with no spec, lifted from #64748b (4.20:1) so an unlabelled technique's raw-id label stays readable. It draws a solid stroke, so hue and label — not the dash — are what hold it apart from Blend Cyan."
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Chart Black",
+        "canonical": "#08080c",
+        "tonalRamp": ["#0b0b0f", "#242429", "#414147", "#606166", "#818288", "#a4a4ab", "#c8c8cf", "#eeeef4"],
+        "description": "The graph canvas — the deepest ground, and the reason the interface can sit beside a mixer without blinding anyone."
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Panel Black",
+        "canonical": "#0e0e14",
+        "tonalRamp": ["#0a0a10", "#24242b", "#414149", "#606068", "#81818a", "#a4a4ad", "#c8c8d1", "#ededf7"],
+        "description": "Panel bodies and the top bar."
+      },
+      "surface-raised": {
+        "role": "neutral",
+        "displayName": "Raised Black",
+        "canonical": "#14141c",
+        "tonalRamp": ["#0a0a12", "#24242d", "#41414a", "#60606a", "#81818c", "#a4a4af", "#c8c8d3", "#ededf9"],
+        "description": "Inputs, control groups, the view-switcher well, and the waveform bed."
+      },
+      "surface-card": {
+        "role": "neutral",
+        "displayName": "Card Black",
+        "canonical": "#191922",
+        "tonalRamp": ["#0a0a12", "#24242d", "#41414b", "#60606b", "#81818d", "#a3a4b0", "#c7c8d4", "#ededfa"],
+        "description": "Track nodes and cards at rest."
+      },
+      "surface-hover": {
+        "role": "neutral",
+        "displayName": "Hover Black",
+        "canonical": "#20202b",
+        "tonalRamp": ["#0a0a14", "#24242f", "#40414d", "#60606d", "#81818f", "#a3a4b2", "#c7c8d7", "#ecedfc"],
+        "description": "The lift on hover — the binding case for every contrast measurement in the neutral ramp."
+      },
+      "surface-overlay": {
+        "role": "neutral",
+        "displayName": "Overlay Black",
+        "canonical": "#1c1c27",
+        "tonalRamp": ["#0a0a14", "#24242f", "#40414d", "#60606d", "#80818f", "#a3a3b2", "#c7c8d7", "#ecedfd"],
+        "description": "Popovers, menus, tooltips, and the status toast."
+      },
+      "surface-selected": {
+        "role": "neutral",
+        "displayName": "Selected Violet-Black",
+        "canonical": "#1e1830",
+        "tonalRamp": ["#0d061c", "#262039", "#433d58", "#625c79", "#837d9c", "#a6a0c0", "#cac4e5", "#efecff"],
+        "description": "A selected row or node — a violet tint on the surface, never a saturated fill, so a selected row still reads as a row."
+      },
+      "border-quiet": {
+        "role": "neutral",
+        "displayName": "Quiet Hairline",
+        "canonical": "#3a3a48",
+        "tonalRamp": ["#0a0a15", "#242431", "#40404f", "#5f606f", "#808191", "#a3a3b4", "#c7c7d9", "#ecedff"],
+        "description": "A rule or outline inside a region the layout has already separated — a panel header's underline, a section divider, a tab strip's edge, the neutral pill — at 1.44–1.79:1 across the surface ramp, identifying no control, so SC 1.4.11 does not reach it."
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#73738a",
+        "tonalRamp": ["#0a0919", "#232336", "#404054", "#5f5f75", "#808097", "#a2a2bb", "#c6c6e0", "#ecedff"],
+        "description": "The default border: every boundary that identifies an interactive control, and every boundary separating a floating or differently-grounded surface from what is behind it — 3.49:1 at its worst pairing (surface-hover) and 4.33:1 on the canvas."
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#88889a",
+        "tonalRamp": ["#0a0916", "#242332", "#404050", "#5f5f70", "#808092", "#a3a3b6", "#c7c7da", "#ecedff"],
+        "description": "The hover and emphasis step at 1.33:1 above Hairline, deliberately just under Ink Subtle so a hovered outline never outshouts the quietest text; also the resting scrollbar thumb."
+      },
+      "meter-track": {
+        "role": "neutral",
+        "displayName": "Meter Track",
+        "canonical": "#2e2e3c",
+        "tonalRamp": ["#0a0a15", "#242331", "#40404f", "#5f606f", "#808191", "#a3a3b5", "#c7c7d9", "#ecedff"],
+        "description": "The unfilled remainder of a measured bar — the suggestion score meter's trough and the stem slider's track — which must stay below whatever fill sits in it rather than clear 3:1 itself."
+      },
+      "energy-empty": {
+        "role": "neutral",
+        "displayName": "Energy Empty",
+        "canonical": "#73738a",
+        "tonalRamp": ["#0a0919", "#232336", "#404054", "#5f5f75", "#808097", "#a2a2bb", "#c6c6e0", "#ecedff"],
+        "description": "The unfilled step of a counted mark — the denominator in \"3 of 5\", for energy dots and rating stars alike; the same value as Hairline but its own legend entry, because the empty shape is half the count and must clear 3:1 in its own right."
+      },
+      "grid": {
+        "role": "neutral",
+        "displayName": "Grid",
+        "canonical": "#17171f",
+        "tonalRamp": ["#0a0a12", "#24242d", "#41414a", "#60606a", "#81818c", "#a4a4af", "#c8c8d3", "#ededf9"],
+        "description": "The canvas dot grid."
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#f2f2f7",
+        "tonalRamp": ["#0b0b0e", "#252528", "#414145", "#616165", "#828286", "#a4a4a9", "#c8c8cd", "#eeeef3"],
+        "description": "Primary text; the one ink step the booth density does not open, because #f2f2f7 is already at the glare ceiling for a dark room."
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Ink Muted",
+        "canonical": "#9d9dae",
+        "tonalRamp": ["#0a0a15", "#242331", "#40404f", "#605f6f", "#818191", "#a3a3b4", "#c7c7d9", "#ecedff"],
+        "description": "Secondary text, edge labels, and the scrollbar thumb on hover."
+      },
+      "ink-subtle": {
+        "role": "neutral",
+        "displayName": "Ink Subtle",
+        "canonical": "#8a8a9c",
+        "tonalRamp": ["#0a0916", "#242332", "#404050", "#5f5f70", "#808092", "#a3a3b6", "#c7c7da", "#ecedff"],
+        "description": "Labels, placeholders and disabled values; lifted from #6e6e80, which measured 3.23:1 on surface-hover — below AA at every size it is used."
       },
       "ok": {
-        "role": "neutral",
-        "displayName": "Ok Green",
+        "role": "status",
+        "displayName": "Ok",
         "canonical": "#34d399",
-        "tonalRamp": [
-          "oklch(0.25 0.06 165)",
-          "oklch(0.35 0.09 165)",
-          "oklch(0.45 0.11 165)",
-          "oklch(0.56 0.13 165)",
-          "oklch(0.67 0.13 165)",
-          "oklch(0.78 0.11 165)",
-          "oklch(0.87 0.07 165)",
-          "oklch(0.96 0.03 165)"
-        ]
+        "tonalRamp": ["#000f07", "#002d1d", "#004f35", "#007350", "#009a6c", "#0ec289", "#51e8ad", "#c1ffe0"],
+        "description": "Saved state and passed validation, always paired with a word or a glyph."
       },
       "warn": {
-        "role": "neutral",
-        "displayName": "Warn Amber",
+        "role": "status",
+        "displayName": "Warn",
         "canonical": "#fbbf24",
-        "tonalRamp": [
-          "oklch(0.28 0.06 85)",
-          "oklch(0.38 0.09 85)",
-          "oklch(0.48 0.12 85)",
-          "oklch(0.58 0.14 85)",
-          "oklch(0.69 0.15 85)",
-          "oklch(0.80 0.13 85)",
-          "oklch(0.89 0.08 85)",
-          "oklch(0.96 0.03 85)"
-        ]
+        "tonalRamp": ["#110a00", "#312200", "#553e00", "#7c5b00", "#a57b00", "#d09c00", "#fbbf23", "#ffecc8"],
+        "description": "Validation warnings and the booth card's route cautions under the route line, always paired with a word."
       },
       "danger": {
-        "role": "neutral",
-        "displayName": "Danger Red",
+        "role": "status",
+        "displayName": "Danger",
         "canonical": "#f87171",
-        "tonalRamp": [
-          "oklch(0.24 0.08 25)",
-          "oklch(0.34 0.12 25)",
-          "oklch(0.44 0.15 25)",
-          "oklch(0.54 0.17 25)",
-          "oklch(0.65 0.17 25)",
-          "oklch(0.76 0.14 25)",
-          "oklch(0.86 0.08 25)",
-          "oklch(0.95 0.03 25)"
-        ]
+        "tonalRamp": ["#1f0002", "#4d000a", "#800018", "#ac2933", "#d35053", "#fc7474", "#ffb2ae", "#ffe8e7"],
+        "description": "Failures and missing files; a failure toast is prefixed with a literal \"Failed\" and the hue only reinforces the word."
       },
-      "accent-text": {
-        "role": "primary",
-        "displayName": "Accent Text",
-        "canonical": "#9b86ff",
-        "tonalRamp": [
-          "oklch(0.20 0.07 285)",
-          "oklch(0.29 0.11 285)",
-          "oklch(0.38 0.15 285)",
-          "oklch(0.48 0.18 285)",
-          "oklch(0.58 0.19 285)",
-          "oklch(0.70 0.15 285)",
-          "oklch(0.82 0.09 285)",
-          "oklch(0.94 0.03 285)"
-        ]
-      },
-      "accent-strong": {
-        "role": "primary",
-        "displayName": "Accent Strong",
-        "canonical": "#6a49f2",
-        "tonalRamp": [
-          "oklch(0.16 0.09 285)",
-          "oklch(0.25 0.14 285)",
-          "oklch(0.34 0.18 285)",
-          "oklch(0.43 0.22 285)",
-          "oklch(0.52 0.24 285)",
-          "oklch(0.65 0.19 285)",
-          "oklch(0.79 0.12 285)",
-          "oklch(0.93 0.04 285)"
-        ]
+      "info": {
+        "role": "status",
+        "displayName": "Info",
+        "canonical": "#38bdf8",
+        "tonalRamp": ["#000d16", "#00293b", "#004864", "#006a91", "#008ec0", "#28b3ed", "#84d5ff", "#dcf2ff"],
+        "description": "AI provenance and informational status, always paired with a word or a glyph."
       }
     },
     "typographyMeta": {
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "The FlowGraph mark on the top bar (top-nav.tsx:124) and the sign-in heading (sign-in.tsx:52) — identity, not content, and the one role the density switch deliberately does not touch, because identity does not scale; it was split off from Headline precisely so that opening booth view stopped reflowing the mark behind the overlay to 48px under a toast that renders at z-60 above the booth's z-50."
+      },
       "headline": {
         "displayName": "Headline",
-        "purpose": "The FlowGraph wordmark and the sign-in heading only. The two places that are not the instrument."
+        "purpose": "The largest content role, absent from every desk working surface and used only in the booth, where it carries the technique — the instruction the DJ is about to execute (booth-view.tsx:347) — which is the one surface where the loudest thing on screen is literally the next action."
       },
       "title": {
         "displayName": "Title",
-        "purpose": "Panel headers and track-node titles. The largest type inside any working surface."
+        "purpose": "Panel headers, track titles, and the booth's up-next track — the largest type permitted inside a working surface."
       },
       "body": {
         "displayName": "Body",
-        "purpose": "Controls, menu items, library rows, form inputs. The default."
-      },
-      "label": {
-        "displayName": "Label",
-        "purpose": "Artist names, metadata fields, inspector values, secondary rows."
-      },
-      "label-section": {
-        "displayName": "Section Label",
-        "purpose": "Collapsible section headers and field labels. The only uppercase in the system."
-      },
-      "numeric": {
-        "displayName": "Numeric",
-        "purpose": "BPM, key, durations, positions, counts. Monospaced and tab-aligned because they are compared down a column."
+        "purpose": "Controls, menu items, library rows, and form inputs. The default role, and the most-used one in the product."
       },
       "num": {
         "displayName": "Numeric",
-        "purpose": "BPM, key, durations, positions. Monospaced and tab-aligned, including the em dash for an unknown value."
+        "purpose": "BPM, key, durations, positions, and counts — always monospaced and `tabular-nums`, including the em dash that stands in for an unknown value, because a proportional dash breaks the column it sits in."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Artist names, metadata fields, inspector values, and secondary rows — the quiet half of every two-line block."
+      },
+      "section": {
+        "displayName": "Section",
+        "purpose": "Collapsible section headers and field labels, set uppercase at 0.025em tracking — the only uppercase in the system."
       },
       "meta": {
         "displayName": "Meta",
-        "purpose": "Units, durations, footnotes, counter badges."
+        "purpose": "Units, durations, footnotes, and counter badges — the smallest role, carrying what is read last."
       }
     },
     "shadows": [
       {
         "name": "drag",
         "value": "0 25px 50px -12px rgb(0 0 0 / 0.6)",
-        "purpose": "A node under the cursor — the only moment an element is literally in the air."
+        "purpose": "A full track node under the cursor, paired with `opacity-90` (track-node.tsx:186). The strongest lift in the system, because it is the only moment an element is literally in the air."
       },
       {
         "name": "drag-simplified",
-        "value": "0 10px 15px -3px rgb(0 0 0 / 0.6)",
-        "purpose": "The same drag event at low zoom, where the chip is smaller."
-      },
-      {
-        "name": "selected",
-        "value": "0 10px 15px -3px rgb(0 0 0 / 0.4)",
-        "purpose": "A selected node sits slightly proud of its neighbours."
-      },
-      {
-        "name": "multi-selected",
-        "value": "0 4px 6px -1px rgb(0 0 0 / 0.3)",
-        "purpose": "A group member — lifted, but less than the primary selection."
+        "value": "0 10px 15px -3px rgb(0 0 0 / 0.6), 0 4px 6px -4px rgb(0 0 0 / 0.6)",
+        "purpose": "The same drag event at low zoom, where the node renders as the simplified chip and the smaller footprint wants a shorter throw (track-node.tsx:124)."
       },
       {
         "name": "popover",
         "value": "0 25px 50px -12px rgb(0 0 0 / 0.25)",
-        "purpose": "Menus and select popovers, which float over everything."
+        "purpose": "Menus, select popovers and the sign-out alert dialog, which float over everything (top-nav.tsx:138, 392, 431; library-panel.tsx:237)."
       },
       {
         "name": "tooltip",
-        "value": "0 10px 15px -3px rgb(0 0 0 / 0.1)",
-        "purpose": "The lightest floating surface."
+        "value": "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)",
+        "purpose": "The lightest floating surface — Hint tooltips (ui.tsx:449), and the two inline Select popovers that sit close to their trigger rather than over the whole shell."
+      },
+      {
+        "name": "toast",
+        "value": "0 10px 15px -3px rgb(0 0 0 / 0.4), 0 4px 6px -4px rgb(0 0 0 / 0.4)",
+        "purpose": "The status toast over the canvas (workspace-layout.tsx:798) — it genuinely floats above every panel, so it genuinely casts, at a heavier black than a tooltip because it sits over the darkest ground in the product."
       }
     ],
     "motion": [
       {
         "name": "state-transition",
         "value": "120ms ease",
-        "purpose": "Handle opacity, scale, and border-colour on graph nodes. The system's only named duration."
+        "purpose": "The system's one authored duration, on React Flow handles (theme.css:516) across `opacity`, `transform` and `border-color` only — the three properties DESIGN.md permits. Nothing eases in on load and nothing animates to attract attention."
       },
       {
         "name": "colors-default",
         "value": "150ms cubic-bezier(0.4, 0, 0.2, 1)",
-        "purpose": "Tailwind's transition-colors default, used on every hover and active state."
+        "purpose": "Tailwind v4's `--default-transition-duration` / `--default-transition-timing-function`, inherited by the 26 `transition-colors` sites that carry every hover and active state. The ~120ms DESIGN.md quotes is the intent; this 150ms default is what actually ships wherever the duration is not authored."
+      },
+      {
+        "name": "transform-default",
+        "value": "150ms cubic-bezier(0.4, 0, 0.2, 1)",
+        "purpose": "The single `transition-transform` site — the disclosure chevron rotating between collapsed and open (ui.tsx:248). The only transform animation outside the canvas."
       },
       {
         "name": "tooltip-delay",
         "value": "400ms open / 0ms close",
-        "purpose": "Hint tooltips wait before opening and dismiss instantly."
+        "purpose": "Hint tooltips wait before opening so a pointer crossing a toolbar does not strobe, and dismiss instantly so leaving is never delayed (ui.tsx:445)."
       },
       {
         "name": "reduced-motion",
         "value": "0.01ms",
-        "purpose": "Under prefers-reduced-motion every animation and transition is collapsed, including React Flow's pan and zoom."
+        "purpose": "Under `prefers-reduced-motion: reduce` every animation and transition collapses and `scroll-behavior` goes auto, applied with `!important` to `*` so it reaches React Flow's pan and zoom as well as our own (theme.css:456)."
       }
     ],
     "breakpoints": [
       {
         "name": "compact",
-        "value": "0px"
+        "value": "0rem",
+        "purpose": "Below 48rem / 768px. One surface at a time, as tabs — Library, Graph, Inspector, Set — with every panel force-mounted and hidden rather than unmounted, so switching tabs never discards the graph viewport or a scrolled library."
       },
       {
         "name": "medium",
-        "value": "768px"
+        "value": "48rem",
+        "purpose": "48-80rem / 768-1280px. Graph dominant with rails on both sides; library and inspector open as scrimmed overlay drawers whose state is deliberately local, so peeking at a panel on a tablet does not rewrite the desktop layout."
       },
       {
         "name": "wide",
-        "value": "1280px"
+        "value": "80rem",
+        "purpose": "80rem / 1280px and up. Three columns plus a timeline row on a CSS grid with `gap-px`, so the hairline gaps are the dividers, and each side panel gets a draggable resizer that collapses to a restore rail rather than to zero width."
       }
     ],
     "density": [
       {
         "name": "default",
-        "purpose": "The desk. The base role scale."
+        "displayName": "Desk",
+        "selector": ":root",
+        "purpose": "The desk — the base role scale, read seated at a normal working distance. Every size is the `--text-*` value carried in the frontmatter typography block; no literal font size exists anywhere in the product, which is what makes the booth switch five lines of CSS instead of a hundred component edits.",
+        "ceiling": "No desk working surface uses type above 13px. The 20px Wordmark is the one exemption, and it is identity rather than content."
       },
       {
         "name": "booth",
-        "purpose": "One step up the same scale with the ink ramp opened up, set via data-density on the root. For reading at arm's length in a dark booth."
+        "displayName": "Booth",
+        "selector": ":root[data-density=\"booth\"]",
+        "purpose": "A fluid ladder, not one fixed step up. A booth display is anything from a 13\" laptop lid propped beside the mixer to the venue's 1080p monitor, and a single fixed step either wastes the second or overruns the first. Every clamp is the line through (1024px, min) and (1920px, max). Set on the root element by Booth View for its lifetime and removed on exit, so the desk is never permanently affected. Size is only half of it: contrast and target area move with it, because size without contrast does not carry across a room and neither carries if the control cannot be hit.",
+        "type": [
+          {
+            "role": "headline",
+            "value": "clamp(2rem, 0.857rem + 1.786vw, 3rem)",
+            "range": "32 → 48px",
+            "at1440": "39.4px",
+            "lineHeight": "1.1",
+            "letterSpacing": "-0.01em"
+          },
+          {
+            "role": "title",
+            "value": "clamp(1.5rem, 0.643rem + 1.339vw, 2.25rem)",
+            "range": "24 → 36px",
+            "at1440": "29.6px",
+            "lineHeight": "1.2"
+          },
+          {
+            "role": "num",
+            "value": "clamp(1.375rem, 0.661rem + 1.116vw, 2rem)",
+            "range": "22 → 32px",
+            "at1440": "26.7px",
+            "lineHeight": "1.1"
+          },
+          {
+            "role": "body",
+            "value": "clamp(1.25rem, 0.679rem + 0.893vw, 1.75rem)",
+            "range": "20 → 28px",
+            "at1440": "23.7px",
+            "lineHeight": "1.35"
+          },
+          {
+            "role": "label",
+            "value": "clamp(1rem, 0.429rem + 0.893vw, 1.5rem)",
+            "range": "16 → 24px",
+            "at1440": "19.7px",
+            "lineHeight": "1.3"
+          },
+          {
+            "role": "section",
+            "value": "clamp(0.8125rem, 0.455rem + 0.558vw, 1.125rem)",
+            "range": "13 → 18px",
+            "at1440": "15.3px",
+            "lineHeight": "1.2"
+          },
+          {
+            "role": "meta",
+            "value": "clamp(0.8125rem, 0.455rem + 0.558vw, 1.125rem)",
+            "range": "13 → 18px",
+            "at1440": "15.3px",
+            "lineHeight": "1.3"
+          }
+        ],
+        "colorOverrides": [
+          {
+            "token": "--color-ink-muted",
+            "value": "#c2c2d0",
+            "note": "canvas 11.35 · card 9.91 · hover 9.15. The ramp keeps its steps — ink→muted 1.58, muted→subtle 1.25, preserving the desk's 1.27 bottom step."
+          },
+          {
+            "token": "--color-ink-subtle",
+            "value": "#a9afbd",
+            "note": "canvas 9.10 · card 7.94 · hover 7.33. It carries the section eyebrows: the smallest role, in the dark, at distance."
+          },
+          {
+            "token": "--color-border-quiet",
+            "value": "#4a4a5c",
+            "note": "surface 2.22"
+          },
+          {
+            "token": "--color-border",
+            "value": "#8c8c9e",
+            "note": "hover 4.88 · canvas 6.06. A 1px line at the desk's 3.49:1 subtends 0.92 arcmin at 800mm, below the comfortable threshold for a dark-adapted eye under divided attention — so contrast and stroke width both move."
+          },
+          {
+            "token": "--color-border-strong",
+            "value": "#a6a6b8",
+            "note": "hover 6.73 · canvas 8.35"
+          },
+          {
+            "token": "--color-energy-empty",
+            "value": "#8c8c9e",
+            "note": "card 5.28 — the empty step of a counted mark has to clear 3:1 as a shape in its own right, because it is half the count."
+          }
+        ],
+        "strokeOverrides": [
+          {
+            "token": "--border-width-control",
+            "value": "1px → 2px"
+          },
+          {
+            "token": "--focus-ring-width",
+            "value": "2px → 3px"
+          },
+          {
+            "token": "--focus-ring-offset",
+            "value": "2px → 3px"
+          }
+        ],
+        "targets": "Target and object sizes move with the type; their booth values are the second half of each desk/booth pair already carried in the frontmatter `spacing` block, so they are not restated here. The reasoning behind two of them is: 48px rather than WCAG's 44px because 44 is a fingertip at reading distance in good conditions and this is a dark room at arm's length with a hand travelling between the mixer and the laptop; and the energy dot more than doubles because at desk size five dots subtend 7.4′ with 2.8′ gaps at 800mm and smear into one bar, destroying the count — which is the signal.",
+        "excluded": [
+          {
+            "token": "--text-wordmark",
+            "why": "Identity does not scale. Without the split from Headline, opening booth view reflowed the mark behind the overlay to 48px, and the toast renders at z-60 above the booth's z-50, so the reflow was not even fully hidden."
+          },
+          {
+            "token": "--text-node-title",
+            "why": "Node type lives in a fixed 240x104 box the drop-under-cursor arithmetic depends on. The canvas's booth lever is its zoom floor, not its type. This role is deliberately absent from the frontmatter, which carries only the eight shared roles."
+          },
+          {
+            "token": "--text-node-label",
+            "why": "Same fixed-node reason as the node title, leaded tighter than Label at 1.2, and likewise absent from the frontmatter."
+          },
+          {
+            "token": "--color-ink",
+            "why": "#f2f2f7 is already at the glare ceiling for a dark room, so the ink ramp opens from below rather than from the top."
+          }
+        ],
+        "recordedDrift": "The exclusions do not buy an inert desk. `data-density` is set on the root and the desk stays mounted behind an opaque overlay, so every non-excluded role changes value underneath it — and the node's own BPM, key and pills ride on `--text-num` / `--text-meta` rather than the two node roles, so the node's *contents* do re-lay-out while covered. The 240x104 box holds either way, which is the part The Fixed-Node Rule protects; the cost is one invisible layout pass on open and one on close. Giving the node a private numeric scale would mean a second set of roles for three primitives shared with five other surfaces, and that trade has not been made.",
+        "scope": "A density switch on one interface, not a second interface. PRODUCT.md records whether the booth deserves a dedicated view as an open decision, and this must not pre-empt it."
       }
     ]
   },
@@ -408,73 +551,89 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "The one committed action on a screen. The only filled accent surface in the product. Three sites exist today (sign-in submit, empty-state actions, and the top-bar Play control); Play is recorded drift, not precedent.",
-      "html": "<button class=\"ds-btn-primary\">Create account</button>",
-      "css": ".ds-btn-primary { background: var(--color-accent, #7c5cff); color: #fff; font: 500 12px/1.35 ui-sans-serif, system-ui, sans-serif; padding: 8px 12px; border: none; border-radius: 6px; cursor: pointer; transition: background 150ms cubic-bezier(0.4,0,0.2,1); } .ds-btn-primary:hover { background: var(--color-accent-hover, #8f73ff); } .ds-btn-primary:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-btn-primary:disabled { opacity: 0.6; cursor: default; }"
+      "description": "The one committed action on an otherwise empty screen — the only filled accent surface in the product, and deliberately rare: the sign-in submit and the empty-state actions are its only two sites. Rest is Violet Fill and hover RISES to the brand hex, inverting the old pairing that went lighter to Violet Lift and put white at 3.46:1 on the state meant to reassure.",
+      "html": "<div class=\"ds-btn-primary-row\"><button class=\"ds-btn-primary\" type=\"submit\">Create a graph</button><button class=\"ds-btn-primary\" type=\"button\" disabled>Working…</button></div>",
+      "css": ".ds-btn-primary-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif;\n}\n\n/* sign-in.tsx:105 and main.tsx:138 — the only two sites.\n   Rest is accent-strong (#6a49f2) and hover RISES to the brand hex; the old\n   pairing went lighter to accent-hover and put white at 3.46:1 on the state\n   that is meant to reassure. */\n.ds-btn-primary {\n  appearance: none;\n  border: 0;\n  border-radius: var(--radius-control, 6px);\n  background: var(--color-accent-strong, #6a49f2);\n  color: #ffffff;\n  font-family: inherit;\n  font-size: var(--text-body, 0.75rem);\n  line-height: var(--text-body--line-height, 1.4);\n  font-weight: 500;\n  padding: 8px 12px;\n}\n\n.ds-btn-primary:hover { background: var(--color-accent, #7c5cff); }\n\n/* Keyboard-only in the app via React Aria's data-focus-visible; the widths come\n   off the tokens so the ring thickens to 3px/3px under booth density. */\n.ds-btn-primary:focus-visible {\n  outline: var(--focus-ring-width, 2px) solid var(--color-accent, #7c5cff);\n  outline-offset: var(--focus-ring-offset, 2px);\n}\n\n/* No transition at either canonical site: the primary button's hover is\n   instantaneous in the shipped product. */\n.ds-btn-primary:disabled { opacity: 0.6; }"
     },
     {
       "name": "Outline Button",
       "kind": "button",
       "refersTo": "button-outline",
-      "description": "The workhorse control. Outlined over near-black; the border firms up on hover.",
-      "html": "<button class=\"ds-btn-outline\">Import from Serato</button>",
-      "css": ".ds-btn-outline { background: var(--color-surface-raised, #14141c); color: var(--color-ink-muted, #9d9dae); font: 400 11px/1.35 ui-sans-serif, system-ui, sans-serif; padding: 4px 8px; border: 1px solid var(--color-border, #21212c); border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: color 150ms, border-color 150ms; } .ds-btn-outline:hover { border-color: var(--color-border-strong, #2e2e3c); color: var(--color-ink, #f2f2f7); } .ds-btn-outline:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-btn-outline:disabled { opacity: 0.4; cursor: default; }"
+      "description": "The workhorse control, and the only button treatment that is not the single committed action on a screen: Raised Black fill, a 1px Hairline that firms to Hairline Strong on hover, Ink text, 8px x 4px padding. Border weight and colour carry state here where other systems would change fill. Destructive actions live in this treatment too, with danger as a hover state and never a resting fill. The Play control was demoted into it in the design pass: it was the workspace's only filled accent surface while being neither a selection nor the primary action.",
+      "html": "<div class=\"ds-btn-outline-row\"><button class=\"ds-btn-outline\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 15V3\"/><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><path d=\"m7 10 5 5 5-5\"/></svg>Export</button><button class=\"ds-btn-outline\" type=\"button\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9 18V5l12-2v13\"/><path d=\"m9 9 12-2\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/><circle cx=\"18\" cy=\"16\" r=\"3\"/></svg>Import from Serato</button><button class=\"ds-btn-outline ds-btn-outline--danger\" type=\"button\">Sign out</button><button class=\"ds-btn-outline\" type=\"button\" disabled>Stay signed in</button></div>",
+      "css": ".ds-btn-outline-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n  font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif;\n}\n\n/* top-nav.tsx:302 — the workhorse, and the one the frontmatter declares:\n   Raised Black fill, Ink text, 1px Hairline, 8px x 4px padding.\n\n   The rest/hover pair is the half the retone corrected. At #21212c / #2e2e3c a\n   1px line was the only thing identifying this control and it sat at 1.21:1, so\n   rest is now --color-border and hover is --color-border-strong at every\n   outline site in the app. */\n.ds-btn-outline {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  background: var(--color-surface-raised, #14141c);\n  color: var(--color-ink, #f2f2f7);\n  border: 1px solid var(--color-border, #73738a);\n  border-radius: var(--radius-control, 6px);\n  padding: 4px 8px;\n  font-family: inherit;\n  font-size: var(--text-body, 0.75rem);\n  line-height: var(--text-body--line-height, 1.4);\n  transition:\n    color 150ms cubic-bezier(0.4, 0, 0.2, 1),\n    background-color 150ms cubic-bezier(0.4, 0, 0.2, 1),\n    border-color 150ms cubic-bezier(0.4, 0, 0.2, 1);\n}\n\n/* Border weight and colour carry state where other systems would change fill. */\n.ds-btn-outline:hover { border-color: var(--color-border-strong, #88889a); }\n\n.ds-btn-outline:focus-visible {\n  outline: var(--focus-ring-width, 2px) solid var(--color-accent, #7c5cff);\n  outline-offset: var(--focus-ring-offset, 2px);\n}\n\n/* opacity-40, never a colour change. */\n.ds-btn-outline:disabled { opacity: 0.4; }\n\n/* top-nav.tsx:454 — danger is a hover state, never a resting fill. Ink at rest,\n   because this is a confirmation, not the loudest thing on the screen. Written\n   as color-mix because that is what Tailwind v4 emits for `bg-danger/15`, which\n   keeps the tint bound to the token instead of freezing a hex. */\n.ds-btn-outline--danger:hover {\n  background: color-mix(in oklab, var(--color-danger, #f87171) 15%, transparent);\n  border-color: color-mix(in oklab, var(--color-danger, #f87171) 50%, transparent);\n  color: var(--color-danger, #f87171);\n}\n"
     },
     {
       "name": "Icon Button",
       "kind": "button",
       "refersTo": "icon-button",
-      "description": "28px square. Transparent at rest, fills on hover. The active state adds a ring because the violet fill alone is ~1.3:1 and cannot survive greyscale.",
-      "html": "<div style=\"display:flex;gap:6px;align-items:center\"><button class=\"ds-icon-btn\" aria-label=\"Undo\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9 14 4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11\"/></svg></button><button class=\"ds-icon-btn ds-icon-btn--active\" aria-label=\"Settings\" aria-pressed=\"true\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg></button></div>",
-      "css": ".ds-icon-btn { width: 28px; height: 28px; display: grid; place-items: center; background: transparent; color: var(--color-ink-muted, #9d9dae); border: none; border-radius: 6px; cursor: pointer; transition: background 150ms, color 150ms; } .ds-icon-btn:hover { background: var(--color-surface-hover, #20202b); color: var(--color-ink, #f2f2f7); } .ds-icon-btn:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-icon-btn--active, .ds-icon-btn--active:hover { background: var(--color-accent-muted, #2a2145); color: var(--color-accent, #7c5cff); box-shadow: 0 0 0 1px rgb(124 92 255 / 0.7); }"
+      "description": "A 28px square grid cell, transparent at rest with an Ink Muted glyph — the density unit of every panel header and toolbar; it always carries an aria-label and a tooltip, because the glyph is the only visible name it has. The pressed state of a toggling icon button (the frontmatter's `icon-button-active`) is shown here beside its unpressed twin, because the 1px accent ring, not the ~1.3:1 Violet Shadow fill, is what makes the pair tell apart — and the glyph takes Violet Text rather than the brand hex, which measures 3.45:1 on that fill.",
+      "html": "<div class=\"ds-icon-btn-row\"><button class=\"ds-icon-btn\" type=\"button\" aria-label=\"Undo\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9 14 4 9l5-5\"/><path d=\"M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11\"/></svg></button><button class=\"ds-icon-btn ds-icon-btn--active\" type=\"button\" aria-label=\"Search tracks\" aria-pressed=\"true\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/></svg></button><button class=\"ds-icon-btn\" type=\"button\" aria-label=\"Filter tracks\" aria-pressed=\"false\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M10 5H3\"/><path d=\"M12 19H3\"/><path d=\"M14 3v4\"/><path d=\"M16 17v4\"/><path d=\"M21 12h-9\"/><path d=\"M21 19h-5\"/><path d=\"M21 5h-7\"/><path d=\"M8 10v4\"/><path d=\"M8 12H3\"/></svg></button><button class=\"ds-icon-btn ds-icon-btn--danger\" type=\"button\" aria-label=\"Remove from set\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M10 11v6\"/><path d=\"M14 11v6\"/><path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/><path d=\"M3 6h18\"/><path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/></svg></button><button class=\"ds-icon-btn\" type=\"button\" aria-label=\"Redo — nothing to redo\" disabled><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m15 14 5-5-5-5\"/><path d=\"M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13\"/></svg></button></div>",
+      "css": "/* Panel headers cluster these at gap-1. */\n.ds-icon-btn-row {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif;\n}\n\n/* ui.tsx:484 — 28px square. Already clears WCAG 2.2 SC 2.5.8's 24px floor at\n   the desk; --spacing-target lifts the grid to 48px in the booth. */\n.ds-icon-btn {\n  width: 28px;\n  height: 28px;\n  flex-shrink: 0;\n  display: grid;\n  place-items: center;\n  background: transparent;\n  border: 0;\n  padding: 0;\n  border-radius: var(--radius-control, 6px);\n  color: var(--color-ink-muted, #9d9dae);\n  transition:\n    color 150ms cubic-bezier(0.4, 0, 0.2, 1),\n    background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);\n}\n\n/* The rest state paints nothing, so the hover has to supply both the fill and\n   the ink step — a colour change alone on a transparent square reads as noise. */\n.ds-icon-btn:hover {\n  background: var(--color-surface-hover, #20202b);\n  color: var(--color-ink, #f2f2f7);\n}\n\n.ds-icon-btn:focus-visible {\n  outline: var(--focus-ring-width, 2px) solid var(--color-accent, #7c5cff);\n  outline-offset: var(--focus-ring-offset, 2px);\n}\n\n.ds-icon-btn:disabled { opacity: 0.4; }\n\n/* ui.tsx:490 — the active toggle, and The Ring-Over-Fill Rule.\n\n   accent-muted is ~1.3:1 against the panel, so the fill cannot carry state on\n   its own. The ring is the second encoding: an outline is present or absent,\n   which survives greyscale and a dark booth where a 1.3:1 tint does not. It is\n   Tailwind's `ring-1`, an OUTSET box-shadow rather than a border, so the ring\n   costs no layout and the 28px grid cell stays 28px.\n\n   The glyph is accent-TEXT, not accent: brand violet on accent-muted measures\n   3.45:1, below AA. Same voice, the legible form (The Text-Fill Rule). */\n.ds-icon-btn--active,\n.ds-icon-btn--active:hover {\n  background: var(--color-accent-muted, #2a2145);\n  color: var(--color-accent-text, #9b86ff);\n  box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-accent, #7c5cff) 70%, transparent);\n}\n\n/* No hover delta, deliberately: the className ternary swaps the hover branch\n   out entirely when the button is active, so a pressed toggle holds still. The\n   2px focus ring sits at 2px offset, clear of the 1px active ring, so a focused\n   pressed toggle reads as two concentric marks rather than one thick one. */\n\n/* tone=\"danger\" — hover only, per the Buttons rule. Written as color-mix\n   because that is what Tailwind v4 emits for `bg-danger/15`, which keeps the\n   tint bound to the token instead of freezing a hex. */\n.ds-icon-btn--danger:hover {\n  background: color-mix(in oklab, var(--color-danger, #f87171) 15%, transparent);\n  color: var(--color-danger, #f87171);\n}"
     },
     {
       "name": "Text Input",
       "kind": "input",
       "refersTo": "input",
-      "description": "Raised black well with a hairline border. The border itself is the focus indicator — the global ring is suppressed here.",
-      "html": "<input class=\"ds-input\" type=\"search\" placeholder=\"Search title or artist…\" aria-label=\"Search tracks\">",
-      "css": ".ds-input { width: 220px; background: var(--color-surface-raised, #14141c); color: var(--color-ink, #f2f2f7); font: 400 12px/1.35 ui-sans-serif, system-ui, sans-serif; padding: 6px 8px; border: 1px solid var(--color-border, #21212c); border-radius: 6px; outline: none; transition: border-color 150ms; } .ds-input::placeholder { color: var(--color-ink-subtle, #6e6e80); } .ds-input:focus { border-color: var(--color-accent, #7c5cff); }"
+      "description": "A Raised Black well with a hairline border, used for every typed value in the product; on focus the border itself becomes the focus indicator and the global accent ring is suppressed — the one place in the system where `outline: none` is correct. A numeric field takes an em dash placeholder rather than a zero, because absence must not read as a value.",
+      "html": "<div class=\"ds-field-stack\"><div class=\"ds-field\"><label class=\"ds-field__sr\" for=\"ds-input-search\">Search tracks by title or artist</label><input id=\"ds-input-search\" class=\"ds-input\" type=\"text\" placeholder=\"Search title or artist…\" value=\"peak hour\" /><button class=\"ds-input__clear\" type=\"button\" aria-label=\"Clear search\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/></svg></button></div><div class=\"ds-field ds-field--stacked\"><label class=\"ds-field__label\" for=\"ds-input-bpm\">BPM min</label><input id=\"ds-input-bpm\" class=\"ds-input ds-input--numeric\" inputmode=\"numeric\" placeholder=\"—\" /></div></div>",
+      "css": ".ds-field-stack {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  width: 232px;\n  font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif;\n}\n\n.ds-field { position: relative; display: flex; flex-direction: column; }\n.ds-field--stacked { gap: 4px; }\n\n.ds-field__sr {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  margin: -1px;\n  padding: 0;\n  overflow: hidden;\n  clip-path: inset(50%);\n  white-space: nowrap;\n}\n\n.ds-field__label {\n  color: var(--color-ink-subtle, #8a8a9c);\n  font-size: var(--text-section, 0.625rem);\n  line-height: var(--text-section--line-height, 1.2);\n  letter-spacing: var(--text-section--letter-spacing, 0.025em);\n  font-weight: 500;\n  text-transform: uppercase;\n}\n\n/* library-panel.tsx:533. The right padding is the 24px clear button's lane —\n   the target grew to clear SC 2.5.8 while the glyph stayed at 13px. */\n.ds-input {\n  box-sizing: border-box;\n  width: 100%;\n  background: var(--color-surface-raised, #14141c);\n  color: var(--color-ink, #f2f2f7);\n  border: 1px solid var(--color-border, #73738a);\n  border-radius: var(--radius-control, 6px);\n  padding: 4px 28px 4px 8px;\n  font-family: inherit;\n  font-size: var(--text-body, 0.75rem);\n  line-height: var(--text-body--line-height, 1.4);\n  /* The global ring is suppressed HERE and only here. */\n  outline: none;\n  transition: border-color 150ms cubic-bezier(0.4, 0, 0.2, 1);\n}\n\n.ds-input::placeholder { color: var(--color-ink-subtle, #8a8a9c); }\n\n.ds-input:hover { border-color: var(--color-border-strong, #88889a); }\n\n/* The border IS the focus indicator. Spelled `:focus` rather than\n   `:focus-visible` because a text field that has focus is always being typed\n   into — there is no pointer-only case to exclude. */\n.ds-input:focus { border-color: var(--color-accent, #7c5cff); }\n\n/* An em dash placeholder, never a 0: absence must not read as a value. No\n   font-mono here — the digits ride the body role and take tabular figures from\n   the platform face, so the column still aligns. */\n.ds-input--numeric {\n  padding: 4px 8px;\n  font-variant-numeric: tabular-nums;\n}\n\n.ds-input__clear {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  width: 24px;\n  height: 24px;\n  display: grid;\n  place-items: center;\n  background: transparent;\n  border: 0;\n  padding: 0;\n  border-radius: 0.25rem;\n  color: var(--color-ink-subtle, #8a8a9c);\n  transition: color 150ms cubic-bezier(0.4, 0, 0.2, 1);\n}\n\n.ds-input__clear:hover { color: var(--color-ink, #f2f2f7); }\n\n.ds-input__clear:focus-visible {\n  outline: var(--focus-ring-width, 2px) solid var(--color-accent, #7c5cff);\n  outline-offset: var(--focus-ring-offset, 2px);\n}"
     },
     {
       "name": "Status Pill",
       "kind": "chip",
       "refersTo": "pill",
-      "description": "Fully round, 1px border, transparent fill. Tone sets border and text together. Always carries a word, never a bare colour.",
-      "html": "<div style=\"display:flex;gap:6px;align-items:center;flex-wrap:wrap\"><span class=\"ds-pill ds-pill--ok\">Saved</span><span class=\"ds-pill ds-pill--warn\">Unsaved</span><span class=\"ds-pill ds-pill--accent\">#3</span><span class=\"ds-pill ds-pill--info\">AI</span></div>",
-      "css": ".ds-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border: 1px solid; border-radius: 9999px; font: 500 10px/1.4 ui-sans-serif, system-ui, sans-serif; white-space: nowrap; } .ds-pill--ok { border-color: rgb(52 211 153 / 0.4); color: var(--color-ok, #34d399); } .ds-pill--warn { border-color: rgb(251 191 36 / 0.4); color: var(--color-warn, #fbbf24); } .ds-pill--accent { border-color: rgb(124 92 255 / 0.5); color: var(--color-accent, #7c5cff); } .ds-pill--info { border-color: rgb(56 189 248 / 0.4); color: var(--color-info, #38bdf8); }"
+      "description": "A fully round, transparent-filled status mark whose tone sets border and text together — read-only by construction, and always carrying a word or a number rather than a bare colour. Neutral is the one tone that takes a Quiet Hairline, because it identifies no control and sits inside a region the layout has already separated.",
+      "html": "<div class=\"ds-pill-row\"><span class=\"ds-pill ds-pill--neutral\">Placeholder</span><span class=\"ds-pill ds-pill--ok\">Saved</span><span class=\"ds-pill ds-pill--warn\">Unsaved</span><span class=\"ds-pill ds-pill--danger\">+7</span><span class=\"ds-pill ds-pill--accent\">#3</span><span class=\"ds-pill ds-pill--info\">AI</span></div>",
+      "css": ".ds-pill-row {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif;\n}\n\n/* ui.tsx:519. Transparent fill is the whole point: a pill is a label with a\n   boundary, not a badge. The round silhouette is one of only four semantic\n   full-radius shapes in the system.\n\n   No :hover and no :focus-visible, deliberately — this is a <span> with a\n   title, not a control, and giving it interaction states would promise a click\n   that goes nowhere. */\n.ds-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex-shrink: 0;\n  padding: 1px 6px;\n  background: transparent;\n  border: 1px solid;\n  border-radius: 9999px;\n  font-family: inherit;\n  font-size: var(--text-meta, 0.625rem);\n  line-height: var(--text-meta--line-height, 1.3);\n  font-weight: 500;\n  white-space: nowrap;\n}\n\n/* Neutral is the one tone that takes a Quiet Hairline: it identifies no control\n   and sits inside a region the layout has already separated. */\n.ds-pill--neutral {\n  border-color: var(--color-border-quiet, #3a3a48);\n  color: var(--color-ink-muted, #9d9dae);\n}\n\n/* Every tone at 40% alpha but accent, which runs at 50% and takes accent-TEXT\n   rather than the brand hex — #7c5cff as a label falls under AA. */\n.ds-pill--ok {\n  border-color: color-mix(in oklab, var(--color-ok, #34d399) 40%, transparent);\n  color: var(--color-ok, #34d399);\n}\n\n.ds-pill--warn {\n  border-color: color-mix(in oklab, var(--color-warn, #fbbf24) 40%, transparent);\n  color: var(--color-warn, #fbbf24);\n}\n\n.ds-pill--danger {\n  border-color: color-mix(in oklab, var(--color-danger, #f87171) 40%, transparent);\n  color: var(--color-danger, #f87171);\n}\n\n.ds-pill--accent {\n  border-color: color-mix(in oklab, var(--color-accent, #7c5cff) 50%, transparent);\n  color: var(--color-accent-text, #9b86ff);\n}\n\n.ds-pill--info {\n  border-color: color-mix(in oklab, var(--color-info, #38bdf8) 40%, transparent);\n  color: var(--color-info, #38bdf8);\n}"
     },
     {
       "name": "Panel",
       "kind": "card",
       "refersTo": "panel",
-      "description": "Panel black with a hairline border, 10px radius, and a fixed 40px header. Flat at rest — no shadow.",
-      "html": "<section class=\"ds-panel\"><header class=\"ds-panel__head\"><h2 class=\"ds-panel__title\">Library</h2><span class=\"ds-panel__count\">126 tracks</span></header><div class=\"ds-panel__body\">Panel content owns its own overflow.</div></section>",
-      "css": ".ds-panel { width: 260px; background: var(--color-surface, #0e0e14); border: 1px solid var(--color-border, #21212c); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; } .ds-panel__head { height: 40px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--color-border, #21212c); } .ds-panel__title { margin: 0; color: var(--color-ink, #f2f2f7); font: 500 13px/1.2 ui-sans-serif, system-ui, sans-serif; } .ds-panel__count { color: var(--color-ink-subtle, #6e6e80); font: 400 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; } .ds-panel__body { padding: 12px; color: var(--color-ink-muted, #9d9dae); font: 400 12px/1.5 ui-sans-serif, system-ui, sans-serif; }"
+      "description": "The container every working surface lives in: Panel Black fill, a 1px Hairline outline, 10px radius — the top of the three-step scale, and nothing rounds past it — and a fixed 40px header carrying a 13px medium title over a bottom rule. It is the clearest demonstration of The Border Bucket Rule, because the two lines on it come from different buckets: the outline is border-grade, since it separates a differently-grounded surface from the canvas behind it, while the header underline and the section divider are quiet, since they sit inside a region the layout has already separated and no control depends on them to be found. Flat at rest, always — a shadow on a static panel is a claim that it is floating, and it isn't. The `flush` variant drops both border and radius where a surface butts directly against the grid and the 1px grid gap is already the divider.",
+      "html": "<div class=\"ds-panels\"><section class=\"ds-panel\"><header class=\"ds-panel__head\"><h3 class=\"ds-panel__title\">Inspector</h3><span class=\"ds-panel__count\">3 of 41</span></header><div class=\"ds-panel__body\"><p class=\"ds-panel__eyebrow\">Transition</p><div class=\"ds-panel__row\"><span class=\"ds-panel__name\">Technique</span><span class=\"ds-panel__val\">Filter sweep</span></div><div class=\"ds-panel__row\"><span class=\"ds-panel__name\">Bars</span><span class=\"ds-panel__val ds-panel__val--num\">16</span></div><hr class=\"ds-panel__rule\" /><p class=\"ds-panel__eyebrow\">Outgoing</p><div class=\"ds-panel__row\"><span class=\"ds-panel__name\">BPM drift</span><span class=\"ds-panel__val ds-panel__val--num\">+4.0</span></div></div></section><section class=\"ds-panel ds-panel--flush\"><header class=\"ds-panel__head\"><h3 class=\"ds-panel__title\">Library</h3><span class=\"ds-panel__count\">flush</span></header><div class=\"ds-panel__body\"><p class=\"ds-panel__eyebrow\">Butts against the grid</p><div class=\"ds-panel__row\"><span class=\"ds-panel__name\">Border</span><span class=\"ds-panel__val\">dropped</span></div><div class=\"ds-panel__row\"><span class=\"ds-panel__name\">Radius</span><span class=\"ds-panel__val\">dropped</span></div></div></section></div>",
+      "css": ".ds-panels {\n  display: flex;\n  align-items: flex-start;\n  gap: 12px;\n  flex-wrap: wrap;\n  font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif;\n}\n\n/* workspace-layout.tsx — Panel Black fill, 1px Hairline, 10px radius.\n\n   The outline is border-grade: it separates a differently-grounded surface from\n   the canvas behind it, which is the second of The Border Bucket Rule's two\n   tests. box-shadow is none at rest and stays none — a panel is not being held\n   above the plane, and a shadow here would claim that it is. */\n.ds-panel {\n  box-sizing: border-box;\n  width: 216px;\n  display: flex;\n  flex-direction: column;\n  background: var(--color-surface, #0e0e14);\n  color: var(--color-ink, #f2f2f7);\n  border: 1px solid var(--color-border, #73738a);\n  border-radius: var(--radius-panel, 10px);\n  box-shadow: none;\n  overflow: hidden;\n}\n\n/* The `flush` variant drops both border and radius for a surface that butts\n   directly against the grid, where the 1px grid gap is already the divider.\n   Don't nest shells: a panel inside a panel inside a rounded rectangle is what\n   made the previous build read as boxed. */\n.ds-panel--flush {\n  border: 0;\n  border-radius: 0;\n}\n\n/* Fixed 40px. The underline is the OTHER bucket: it is a rule inside a region\n   the layout has already separated, identifies no control, and so takes\n   --color-border-quiet rather than the default Hairline. */\n.ds-panel__head {\n  flex: 0 0 auto;\n  height: 40px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 0 12px;\n  border-bottom: 1px solid var(--color-border-quiet, #3a3a48);\n}\n\n.ds-panel__title {\n  margin: 0;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--color-ink, #f2f2f7);\n  font-size: var(--text-title, 0.8125rem);\n  line-height: var(--text-title--line-height, 1.25);\n  font-weight: 500;\n}\n\n.ds-panel__count {\n  flex: 0 0 auto;\n  color: var(--color-ink-subtle, #8a8a9c);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: var(--text-meta, 0.625rem);\n  line-height: var(--text-meta--line-height, 1.3);\n  font-variant-numeric: tabular-nums;\n}\n\n/* 8px panel padding against the header's 12px — the tight end of the rhythm. */\n.ds-panel__body {\n  flex: 1 1 auto;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 8px;\n}\n\n/* The only uppercase in the system. */\n.ds-panel__eyebrow {\n  margin: 0;\n  color: var(--color-ink-subtle, #8a8a9c);\n  font-size: var(--text-section, 0.625rem);\n  line-height: var(--text-section--line-height, 1.2);\n  letter-spacing: var(--text-section--letter-spacing, 0.025em);\n  font-weight: 500;\n  text-transform: uppercase;\n}\n\n.ds-panel__row {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.ds-panel__name {\n  min-width: 0;\n  color: var(--color-ink-muted, #9d9dae);\n  font-size: var(--text-label, 0.6875rem);\n  line-height: var(--text-label--line-height, 1.3);\n}\n\n.ds-panel__val {\n  flex: 0 0 auto;\n  color: var(--color-ink, #f2f2f7);\n  font-size: var(--text-label, 0.6875rem);\n  line-height: var(--text-label--line-height, 1.3);\n}\n\n/* Any number read down a column is monospaced and tab-aligned. */\n.ds-panel__val--num {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: var(--text-num, 0.75rem);\n  line-height: var(--text-num--line-height, 1.2);\n  font-variant-numeric: tabular-nums;\n}\n\n/* A section divider: quiet, for the same reason the header underline is. */\n.ds-panel__rule {\n  height: 0;\n  margin: 4px 0;\n  border: 0;\n  border-top: 1px solid var(--color-border-quiet, #3a3a48);\n}\n"
     },
     {
       "name": "Track Node",
       "kind": "custom",
       "refersTo": "track-node",
-      "description": "The canvas object. Fixed 240x104 so edge anchors never drift. Selection is triple-encoded: accent border, tinted surface, and a ring.",
-      "html": "<div style=\"display:flex;gap:12px;flex-wrap:wrap\"><article class=\"ds-node\"><span class=\"ds-node__setbar\" aria-hidden=\"true\"></span><div class=\"ds-node__top\"><span class=\"ds-node__art\" aria-hidden=\"true\"></span><span class=\"ds-node__names\"><span class=\"ds-node__title\">Innerbloom</span><span class=\"ds-node__artist\">RÜFÜS DU SOL</span></span><span class=\"ds-node__meta\"><span class=\"ds-node__bpm\">122</span><span class=\"ds-node__key\">8A</span></span></div><div class=\"ds-node__foot\"><span class=\"ds-pill ds-pill--accent\">#1</span></div></article><article class=\"ds-node ds-node--selected\"><span class=\"ds-node__setbar\" aria-hidden=\"true\"></span><div class=\"ds-node__top\"><span class=\"ds-node__art\" aria-hidden=\"true\"></span><span class=\"ds-node__names\"><span class=\"ds-node__title\">Losing It</span><span class=\"ds-node__artist\">FISHER</span></span><span class=\"ds-node__meta\"><span class=\"ds-node__bpm\">126</span><span class=\"ds-node__key\">10A</span></span></div><div class=\"ds-node__foot\"><span class=\"ds-pill ds-pill--accent\">#2</span></div></article></div>",
-      "css": ".ds-node { position: relative; box-sizing: border-box; width: 240px; height: 104px; padding: 8px 10px; background: var(--color-surface-card, #191922); border: 1px solid var(--color-border, #21212c); border-radius: 8px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; transition: background 150ms, border-color 150ms; } .ds-node:hover { background: var(--color-surface-hover, #20202b); border-color: var(--color-border-strong, #2e2e3c); } .ds-node--selected, .ds-node--selected:hover { background: var(--color-surface-selected, #1e1830); border-color: var(--color-accent, #7c5cff); box-shadow: 0 0 0 1px rgb(124 92 255 / 0.6), 0 10px 15px -3px rgb(0 0 0 / 0.4); } .ds-node__setbar { position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 9999px 9999px 0; background: rgb(124 92 255 / 0.8); } .ds-node__top { display: flex; align-items: flex-start; gap: 8px; } .ds-node__art { width: 40px; height: 40px; flex-shrink: 0; border-radius: 6px; background: linear-gradient(135deg, oklch(0.52 0.15 280), oklch(0.72 0.16 320)); } .ds-node__names { min-width: 0; flex: 1; display: flex; flex-direction: column; } .ds-node__title { color: var(--color-ink, #f2f2f7); font: 500 13px/1.2 ui-sans-serif, system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-node__artist { color: var(--color-ink-muted, #9d9dae); font: 400 11px/1.2 ui-sans-serif, system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-node__meta { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font: 400 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; } .ds-node__bpm { color: var(--color-bpm, #6ea8fe); } .ds-node__key { color: var(--color-key, #f472b6); } .ds-node__foot { display: flex; align-items: center; gap: 6px; height: 14px; }"
+      "description": "The canvas object, and the geometry the whole graph depends on: 240×104px fixed on all three render branches (full, simplified chip, and \"track unavailable\"), so a dropped track lands under the cursor and edge anchors never drift as data changes. Card Black, 1px Hairline, 8px radius, 10×8 padding, with the metadata row it actually renders — artwork, title, artist, BPM, Camelot key, waveform, energy dots, and a foot row of pills and status marks. Selection is a TRIPLE signal — accent border, Selected Violet-Black fill, and a `ring-accent/60` — because set membership already paints a violet bar down the left edge and the two states must not be confusable. A group member takes the same `accent/85` border over Raised Black and deliberately lacks the ring and the tint; that difference is geometric, so it survives greyscale. Nothing here casts a shadow at rest: the resting-selected (`shadow-lg`) and multi-selected (`shadow-md`) entries were deleted from the shadow vocabulary in this pass, because a selected node is picked, not picked up. The only lift left on the canvas is a node under the cursor (`shadow-2xl shadow-black/60` with `opacity-90`). Every border alpha is set by measurement, not taste: a translucent border composites over the node's own background and the five surface steps are 1.04–1.24:1 against the canvas, so the 1px line is the only thing separating a node from what is behind it — `accent/85` is 3.68:1 against the canvas over Raised Black and 3.72 over Card Black; `danger/65` (a missing local file) is 3.86.",
+      "html": "<div class=\"ds-nodes\"><svg class=\"ds-defs\" aria-hidden=\"true\"><defs><g id=\"ds-wave28\"><rect x=\"0\" y=\"2.44\" width=\"1.2\" height=\"15.12\" rx=\".6\" opacity=\"0.91\"/><rect x=\"2\" y=\"5.86\" width=\"1.2\" height=\"8.28\" rx=\".6\" opacity=\"0.78\"/><rect x=\"4\" y=\"7.48\" width=\"1.2\" height=\"5.04\" rx=\".6\" opacity=\"0.72\"/><rect x=\"6\" y=\"6.94\" width=\"1.2\" height=\"6.12\" rx=\".6\" opacity=\"0.74\"/><rect x=\"8\" y=\"2.8\" width=\"1.2\" height=\"14.4\" rx=\".6\" opacity=\"0.89\"/><rect x=\"10\" y=\"6.49\" width=\"1.2\" height=\"7.02\" rx=\".6\" opacity=\"0.75\"/><rect x=\"12\" y=\"2.89\" width=\"1.2\" height=\"14.22\" rx=\".6\" opacity=\"0.89\"/><rect x=\"14\" y=\"2.44\" width=\"1.2\" height=\"15.12\" rx=\".6\" opacity=\"0.91\"/><rect x=\"16\" y=\"5.5\" width=\"1.2\" height=\"9\" rx=\".6\" opacity=\"0.79\"/><rect x=\"18\" y=\"5.14\" width=\"1.2\" height=\"9.72\" rx=\".6\" opacity=\"0.8\"/><rect x=\"20\" y=\"3.88\" width=\"1.2\" height=\"12.24\" rx=\".6\" opacity=\"0.85\"/><rect x=\"22\" y=\"7.39\" width=\"1.2\" height=\"5.22\" rx=\".6\" opacity=\"0.72\"/><rect x=\"24\" y=\"5.68\" width=\"1.2\" height=\"8.64\" rx=\".6\" opacity=\"0.78\"/><rect x=\"26\" y=\"2.53\" width=\"1.2\" height=\"14.94\" rx=\".6\" opacity=\"0.9\"/><rect x=\"28\" y=\"4.24\" width=\"1.2\" height=\"11.52\" rx=\".6\" opacity=\"0.84\"/><rect x=\"30\" y=\"6.4\" width=\"1.2\" height=\"7.2\" rx=\".6\" opacity=\"0.76\"/><rect x=\"32\" y=\"6.94\" width=\"1.2\" height=\"6.12\" rx=\".6\" opacity=\"0.74\"/><rect x=\"34\" y=\"6.94\" width=\"1.2\" height=\"6.12\" rx=\".6\" opacity=\"0.74\"/><rect x=\"36\" y=\"3.16\" width=\"1.2\" height=\"13.68\" rx=\".6\" opacity=\"0.88\"/><rect x=\"38\" y=\"2.98\" width=\"1.2\" height=\"14.04\" rx=\".6\" opacity=\"0.89\"/><rect x=\"40\" y=\"5.5\" width=\"1.2\" height=\"9\" rx=\".6\" opacity=\"0.79\"/><rect x=\"42\" y=\"7.03\" width=\"1.2\" height=\"5.94\" rx=\".6\" opacity=\"0.73\"/><rect x=\"44\" y=\"4.51\" width=\"1.2\" height=\"10.98\" rx=\".6\" opacity=\"0.83\"/><rect x=\"46\" y=\"2.26\" width=\"1.2\" height=\"15.48\" rx=\".6\" opacity=\"0.91\"/><rect x=\"48\" y=\"4.06\" width=\"1.2\" height=\"11.88\" rx=\".6\" opacity=\"0.84\"/><rect x=\"50\" y=\"5.68\" width=\"1.2\" height=\"8.64\" rx=\".6\" opacity=\"0.78\"/><rect x=\"52\" y=\"1.72\" width=\"1.2\" height=\"16.56\" rx=\".6\" opacity=\"0.93\"/><rect x=\"54\" y=\"6.58\" width=\"1.2\" height=\"6.84\" rx=\".6\" opacity=\"0.75\"/></g></defs></svg><article class=\"ds-node\" tabindex=\"0\" aria-label=\"Innerbloom, RÜFÜS DU SOL, 122 BPM, 8A, energy 3 of 5, position 1 in the set\"><span class=\"ds-node__setbar\" aria-hidden=\"true\"></span><div class=\"ds-node__top\"><span class=\"ds-node__art\" aria-hidden=\"true\"><svg viewBox=\"0 0 40 40\"><rect width=\"40\" height=\"40\" fill=\"oklch(0.26 0.08 268)\"/><rect width=\"40\" height=\"40\" fill=\"oklch(0.52 0.15 268)\" opacity=\".85\"/><rect x=\"6\" y=\"6\" width=\"4\" height=\"28\" fill=\"oklch(0.72 0.16 322)\" opacity=\".85\"/><rect x=\"14\" y=\"14\" width=\"4\" height=\"20\" fill=\"oklch(0.72 0.16 322)\" opacity=\".85\"/><rect x=\"22\" y=\"6\" width=\"4\" height=\"28\" fill=\"oklch(0.72 0.16 322)\" opacity=\".85\"/><rect x=\"30\" y=\"14\" width=\"4\" height=\"20\" fill=\"oklch(0.72 0.16 322)\" opacity=\".85\"/></svg></span><span class=\"ds-node__names\"><span class=\"ds-node__title\">Innerbloom</span><span class=\"ds-node__artist\">RÜFÜS DU SOL</span></span><span class=\"ds-node__metrics\"><span class=\"ds-node__bpm\">122</span><span class=\"ds-node__key\">8A</span></span></div><div class=\"ds-node__mid\"><svg class=\"ds-node__wave\" viewBox=\"0 0 56 20\" preserveAspectRatio=\"none\" aria-hidden=\"true\" fill=\"var(--color-energy-3, #a3e635)\"><use href=\"#ds-wave28\"/></svg><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 3 of 5\"><i class=\"ds-energy__dot ds-energy__dot--3\"></i><i class=\"ds-energy__dot ds-energy__dot--3\"></i><i class=\"ds-energy__dot ds-energy__dot--3\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span></div><div class=\"ds-node__foot\"><span class=\"ds-nodepill ds-nodepill--accent\">#1</span><span class=\"ds-srcdot ds-srcdot--streaming\" role=\"img\" aria-label=\"Streaming only — no local file\"></span></div></article><article class=\"ds-node ds-node--selected\" tabindex=\"0\" aria-label=\"Losing It, FISHER, 126 BPM, 10A, energy 5 of 5, position 2 in the set, selected\"><span class=\"ds-node__setbar\" aria-hidden=\"true\"></span><div class=\"ds-node__top\"><span class=\"ds-node__art\" aria-hidden=\"true\"><svg viewBox=\"0 0 40 40\"><rect width=\"40\" height=\"40\" fill=\"oklch(0.26 0.08 34)\"/><path d=\"M0 0 L40 0 L0 40 Z\" fill=\"oklch(0.52 0.15 34)\"/><path d=\"M40 40 L40 8 L8 40 Z\" fill=\"oklch(0.72 0.16 82)\" opacity=\".75\"/></svg></span><span class=\"ds-node__names\"><span class=\"ds-node__title\">Losing It</span><span class=\"ds-node__artist\">FISHER</span></span><span class=\"ds-node__metrics\"><span class=\"ds-node__bpm\">126</span><span class=\"ds-node__key\">10A</span></span></div><div class=\"ds-node__mid\"><svg class=\"ds-node__wave\" viewBox=\"0 0 56 20\" preserveAspectRatio=\"none\" aria-hidden=\"true\" fill=\"var(--color-waveform-active, #b7a7ff)\"><use href=\"#ds-wave28\"/></svg><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 5 of 5\"><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i></span></div><div class=\"ds-node__foot\"><span class=\"ds-nodepill ds-nodepill--accent\">#2</span></div></article><article class=\"ds-node ds-node--group\" tabindex=\"0\" aria-label=\"Opus, Eric Prydz, 128 BPM, 11A, energy 2 of 5\"><div class=\"ds-node__top\"><span class=\"ds-node__art\" aria-hidden=\"true\"><svg viewBox=\"0 0 40 40\"><rect width=\"40\" height=\"40\" fill=\"oklch(0.26 0.08 196)\"/><rect width=\"40\" height=\"20\" fill=\"oklch(0.52 0.15 196)\"/><rect y=\"20\" width=\"40\" height=\"20\" fill=\"oklch(0.72 0.16 250)\" opacity=\".7\"/><circle cx=\"20\" cy=\"20\" r=\"6\" fill=\"oklch(0.26 0.08 196)\"/></svg></span><span class=\"ds-node__names\"><span class=\"ds-node__title\">Opus</span><span class=\"ds-node__artist\">Eric Prydz</span></span><span class=\"ds-node__metrics\"><span class=\"ds-node__bpm\">128</span><span class=\"ds-node__key\">11A</span></span></div><div class=\"ds-node__mid\"><svg class=\"ds-node__wave\" viewBox=\"0 0 56 20\" preserveAspectRatio=\"none\" aria-hidden=\"true\" fill=\"var(--color-energy-2, #4ade80)\"><use href=\"#ds-wave28\"/></svg><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 2 of 5\"><i class=\"ds-energy__dot ds-energy__dot--2\"></i><i class=\"ds-energy__dot ds-energy__dot--2\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span></div><div class=\"ds-node__foot\"><span class=\"ds-srcdot ds-srcdot--local\" role=\"img\" aria-label=\"Local file\"></span></div></article><article class=\"ds-node ds-node--ai\" tabindex=\"0\" aria-label=\"Gravity, Ross from Friends, 124 BPM, 9A, energy unknown, suggested by AI\"><div class=\"ds-node__top\"><span class=\"ds-node__art\" aria-hidden=\"true\"><svg viewBox=\"0 0 40 40\"><rect width=\"40\" height=\"40\" fill=\"oklch(0.26 0.08 128)\"/><rect width=\"40\" height=\"40\" fill=\"oklch(0.52 0.15 128)\" opacity=\".8\"/><path d=\"M0 30 Q10 14 20 24 T40 16 L40 40 L0 40 Z\" fill=\"oklch(0.72 0.16 178)\" opacity=\".8\"/></svg></span><span class=\"ds-node__names\"><span class=\"ds-node__title\">Gravity</span><span class=\"ds-node__artist\">Ross from Friends</span></span><span class=\"ds-node__metrics\"><span class=\"ds-node__bpm\">124</span><span class=\"ds-node__key\">9A</span></span></div><div class=\"ds-node__mid\"><svg class=\"ds-node__wave\" viewBox=\"0 0 56 20\" preserveAspectRatio=\"none\" aria-hidden=\"true\" fill=\"var(--color-waveform, #8b72e8)\"><use href=\"#ds-wave28\"/></svg><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy unknown\"><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span></div><div class=\"ds-node__foot\"><span class=\"ds-nodepill ds-nodepill--info\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z\"/><path d=\"M20 3v4\"/><path d=\"M22 5h-4\"/></svg>AI</span></div></article><article class=\"ds-node ds-node--missing\" tabindex=\"0\" aria-label=\"Nothing But You, Ferry Corsten, BPM unknown, key unknown, energy unknown, track unavailable — no local file\"><div class=\"ds-node__top\"><span class=\"ds-node__art\" aria-hidden=\"true\"><svg viewBox=\"0 0 40 40\"><rect width=\"40\" height=\"40\" fill=\"oklch(0.26 0.08 302)\"/><circle cx=\"20\" cy=\"20\" r=\"14\" fill=\"none\" stroke=\"oklch(0.52 0.15 302)\" stroke-width=\"4\"/><circle cx=\"20\" cy=\"20\" r=\"5\" fill=\"oklch(0.72 0.16 346)\" opacity=\".8\"/></svg></span><span class=\"ds-node__names\"><span class=\"ds-node__title\">Nothing But You</span><span class=\"ds-node__artist\">Ferry Corsten</span></span><span class=\"ds-node__metrics\"><span class=\"ds-node__bpm\">—</span><span class=\"ds-node__key\">—</span></span></div><div class=\"ds-node__mid\"><svg class=\"ds-node__wave\" viewBox=\"0 0 56 20\" preserveAspectRatio=\"none\" aria-hidden=\"true\" fill=\"var(--color-waveform-muted, #57506f)\"><use href=\"#ds-wave28\"/></svg><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy unknown\"><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span></div><div class=\"ds-node__foot\"><span class=\"ds-nodepill ds-nodepill--danger\">Unavailable</span><span class=\"ds-srcdot ds-srcdot--missing\" role=\"img\" aria-label=\"Missing — no file at the recorded path\"></span></div></article></div>",
+      "css": ".ds-nodes { display: flex; flex-wrap: wrap; gap: 12px; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif; } .ds-defs { position: absolute; width: 0; height: 0; overflow: hidden; } .ds-node { position: relative; box-sizing: border-box; width: 240px; height: 104px; padding: 8px 10px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; background: var(--color-surface-card, #191922); border: 1px solid var(--color-border, #73738a); border-radius: var(--radius-card, 8px); box-shadow: none; transition: background-color 120ms, border-color 120ms; } .ds-node:hover { background: var(--color-surface-hover, #20202b); border-color: var(--color-border-strong, #88889a); } .ds-node:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-node--selected, .ds-node--selected:hover { background: var(--color-surface-selected, #1e1830); border-color: var(--color-accent, #7c5cff); box-shadow: 0 0 0 1px rgb(124 92 255 / 0.6); } .ds-node--group, .ds-node--group:hover { background: var(--color-surface-raised, #14141c); border-color: rgb(124 92 255 / 0.85); box-shadow: none; } .ds-node--ai, .ds-node--ai:hover { background: var(--color-surface-card, #191922); border-style: dashed; border-color: rgb(124 92 255 / 0.85); } .ds-node--missing, .ds-node--missing:hover { border-color: rgb(248 113 113 / 0.65); } .ds-node--dragging { opacity: 0.9; box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.6); } .ds-node__setbar { position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 9999px 9999px 0; background: rgb(124 92 255 / 0.8); } .ds-node__top { display: flex; align-items: flex-start; gap: 8px; } .ds-node__art { width: 40px; height: 40px; flex: 0 0 auto; border-radius: 6px; overflow: hidden; } .ds-node__art svg { display: block; width: 100%; height: 100%; } .ds-node__names { min-width: 0; flex: 1 1 auto; } .ds-node__title, .ds-node__artist { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-node__title { color: var(--color-ink, #f2f2f7); font-size: 13px; line-height: 1.25; font-weight: 500; } .ds-node__artist { color: var(--color-ink-muted, #9d9dae); font-size: 11px; line-height: 1.2; } .ds-node__metrics { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.2; font-variant-numeric: tabular-nums; } .ds-node__bpm { color: var(--color-bpm, #6ea8fe); } .ds-node__key { color: var(--color-key, #f472b6); } .ds-node__mid { display: flex; align-items: center; gap: 8px; } .ds-node__wave { flex: 1 1 auto; min-width: 0; height: 16px; } .ds-node .ds-energy { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--spacing-dot-gap, 3px); } .ds-node .ds-energy__dot { width: 5px; height: 5px; border-radius: 9999px; background: var(--color-energy-empty, #73738a); } .ds-node .ds-energy__dot--1 { background: var(--color-energy-1, #22b8f0); } .ds-node .ds-energy__dot--2 { background: var(--color-energy-2, #4ade80); } .ds-node .ds-energy__dot--3 { background: var(--color-energy-3, #a3e635); } .ds-node .ds-energy__dot--4 { background: var(--color-energy-4, #f5a524); } .ds-node .ds-energy__dot--5 { background: var(--color-energy-5, #fb7185); } .ds-node__foot { display: flex; align-items: center; gap: 6px; height: 14px; } .ds-nodepill { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 1px 6px; border: 1px solid; border-radius: 9999px; background: transparent; font-size: 10px; line-height: 1.3; font-weight: 500; white-space: nowrap; } .ds-nodepill--accent { border-color: rgb(124 92 255 / 0.5); color: var(--color-accent-text, #9b86ff); } .ds-nodepill--danger { border-color: rgb(248 113 113 / 0.4); color: var(--color-danger, #f87171); } .ds-nodepill--info { border-color: rgb(56 189 248 / 0.4); color: var(--color-info, #38bdf8); } .ds-srcdot { display: inline-block; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 9999px; border: 1px solid;position: relative; } .ds-srcdot--local { border-color: var(--color-ok, #34d399); background: var(--color-ok, #34d399); } .ds-srcdot--streaming { border-color: var(--color-ink-subtle, #8a8a9c); background: transparent; } .ds-srcdot--missing { border-color: var(--color-danger, #f87171); background: transparent; } .ds-srcdot--missing::after { content: \"\"; position: absolute; left: 50%; top: -1px; width: 1px; height: 11px; margin-left: -0.5px; background: var(--color-danger, #f87171); transform: rotate(45deg); }"
+    },
+    {
+      "name": "Transition Edge",
+      "kind": "custom",
+      "refersTo": "transition-edge",
+      "description": "The system's most distinctive object and the clearest expression of the North Star. A bezier drawn at one of three weights — selected 4px at opacity 1 with an 11px arrowhead, in-set 3px at opacity 1 with a 10px arrowhead, alternative 1.5px at opacity 0.45 with an 8px arrowhead — thinned and quietened but NEVER hidden, because the alternatives are the point of the graph and a route you cannot see is a route you cannot take. Technique is triple-encoded: the hue names the family, a dash pattern separates families that sit near each other on the colour wheel, and a written label spells it out; any one alone is a guess. Selection is carried by a halo (`accent`, stroke-width + 6, 30% opacity) rather than a colour change, so the technique hue stays readable while selected. The label chip is opaque Chart Black over a Hairline, not a wash — where a label lands over a node a translucent chip muddied the word against Card Black — and it is the one tab stop per transition, so a keyboard user crosses a nine-edge graph in nine stops rather than eighteen. The word is never dimmed and never covered: fading the label on an alternative route pushed three of the six technique hues under AA (cut and effect to ~4.3, the unmapped fallback to 2.68), and the label is the greyscale-survivable half of the encoding. A label the solver moves far enough to look detached grows a hairline leader back to its stroke, and that leader takes the route's opacity while the word stays at full strength. The arrowheads are defined once per family × weight in a single document-level `<defs>`; emitting them per edge put ~1000 definition blocks and ~985 duplicate ids on a full canvas.",
+      "html": "<div class=\"ds-edges\"><div class=\"ds-edges__stage\"><svg class=\"ds-edges__canvas\" viewBox=\"0 0 420 210\" role=\"img\" aria-label=\"Three routes leaving one track: a long blend in the active set, a selected filter sweep with a warning, and a backspin on an alternative route.\"><defs><marker id=\"ds-arrow-blend-set\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"10\" markerHeight=\"10\" markerUnits=\"userSpaceOnUse\" orient=\"auto-start-reverse\"><path d=\"M0.5 1 L9 5 L0.5 9 Z\" fill=\"var(--color-tx-blend, #22d3ee)\"/></marker><marker id=\"ds-arrow-filter-selected\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"11\" markerHeight=\"11\" markerUnits=\"userSpaceOnUse\" orient=\"auto-start-reverse\"><path d=\"M0.5 1 L9 5 L0.5 9 Z\" fill=\"var(--color-tx-filter, #9ae86b)\"/></marker><marker id=\"ds-arrow-cut-alt\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" markerUnits=\"userSpaceOnUse\" orient=\"auto-start-reverse\"><path d=\"M0.5 1 L9 5 L0.5 9 Z\" fill=\"var(--color-tx-cut, #e879f9)\" opacity=\"0.45\"/></marker></defs><path class=\"ds-edge__halo\" d=\"M18 105 C 150 105, 270 105, 402 105\"/><line class=\"ds-edge__leader\" x1=\"210\" y1=\"140.5\" x2=\"140\" y2=\"172\" stroke=\"var(--color-tx-cut, #e879f9)\"/><path class=\"ds-edge ds-edge--alt\" d=\"M18 105 C 150 105, 270 176, 402 176\" stroke=\"var(--color-tx-cut, #e879f9)\" stroke-dasharray=\"1 5\" marker-end=\"url(#ds-arrow-cut-alt)\"/><path class=\"ds-edge ds-edge--set\" d=\"M18 105 C 150 105, 270 40, 402 40\" stroke=\"var(--color-tx-blend, #22d3ee)\" marker-end=\"url(#ds-arrow-blend-set)\"/><path class=\"ds-edge ds-edge--selected\" d=\"M18 105 C 150 105, 270 105, 402 105\" stroke=\"var(--color-tx-filter, #9ae86b)\" stroke-dasharray=\"6 3\" marker-end=\"url(#ds-arrow-filter-selected)\"/><circle cx=\"18\" cy=\"105\" r=\"3\" fill=\"var(--color-border-strong, #88889a)\"/></svg><div class=\"ds-edge__anchor\" style=\"left:50%;top:34.5%\"><button type=\"button\" class=\"ds-edge__label\" style=\"color:var(--color-tx-blend, #22d3ee)\" aria-label=\"Long blend from Innerbloom to Losing It, 32 bars\">Long blend</button></div><div class=\"ds-edge__anchor\" style=\"left:50%;top:50%\"><button type=\"button\" class=\"ds-edge__label ds-edge__label--selected\" style=\"color:var(--color-tx-filter, #9ae86b)\" aria-label=\"Filter sweep from Innerbloom to Opus, 16 bars, AI suggested, selected\"><svg class=\"ds-edge__spark\" width=\"9\" height=\"9\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z\"/><path d=\"M20 3v4\"/><path d=\"M22 5h-4\"/></svg>Filter sweep</button><span class=\"ds-edge__warn\" role=\"img\" aria-label=\"Warning: Key clash — 8A into 11A\"><svg width=\"11\" height=\"11\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg></span></div><div class=\"ds-edge__anchor\" style=\"left:33.3%;top:81.9%\"><button type=\"button\" class=\"ds-edge__label\" style=\"color:var(--color-tx-cut, #e879f9)\" aria-label=\"Backspin from Innerbloom to Gravity, 4 bars, alternative route\">Backspin</button></div></div><ul class=\"ds-legend\"><li class=\"ds-legend__item\"><svg width=\"18\" height=\"6\" viewBox=\"0 0 18 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"17\" y2=\"3\" stroke=\"var(--color-tx-blend, #22d3ee)\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>Blend Cyan · solid</li><li class=\"ds-legend__item\"><svg width=\"18\" height=\"6\" viewBox=\"0 0 18 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"17\" y2=\"3\" stroke=\"var(--color-tx-effect, #c084fc)\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-dasharray=\"2 4\"/></svg>Effect Orchid · 2 4</li><li class=\"ds-legend__item\"><svg width=\"18\" height=\"6\" viewBox=\"0 0 18 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"17\" y2=\"3\" stroke=\"var(--color-tx-filter, #9ae86b)\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-dasharray=\"6 3\"/></svg>Filter Green · 6 3</li><li class=\"ds-legend__item\"><svg width=\"18\" height=\"6\" viewBox=\"0 0 18 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"17\" y2=\"3\" stroke=\"var(--color-tx-energy, #fb923c)\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-dasharray=\"10 4\"/></svg>Energy Orange · 10 4</li><li class=\"ds-legend__item\"><svg width=\"18\" height=\"6\" viewBox=\"0 0 18 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"17\" y2=\"3\" stroke=\"var(--color-tx-cut, #e879f9)\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-dasharray=\"1 5\"/></svg>Cut Fuchsia · 1 5</li><li class=\"ds-legend__item\"><svg width=\"18\" height=\"6\" viewBox=\"0 0 18 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"17\" y2=\"3\" stroke=\"var(--color-tx-default, #94a3b8)\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>Unmapped Slate · solid</li></ul></div>",
+      "css": ".ds-edges { width: 100%; max-width: 420px; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif; } .ds-edges__stage { position: relative; width: 100%; } .ds-edges__canvas { display: block; width: 100%; aspect-ratio: 420 / 210; background-color: var(--color-canvas, #08080c); background-image: radial-gradient(var(--color-grid, #17171f) 1px, transparent 1px); background-size: 16px 16px; border-radius: var(--radius-card, 8px); } .ds-edge { fill: none; stroke-linecap: round; } .ds-edge--selected { stroke-width: 4; opacity: 1; } .ds-edge--set { stroke-width: 3; opacity: 1; } .ds-edge--alt { stroke-width: 1.5; opacity: 0.45; } .ds-edge__halo { fill: none; stroke: var(--color-accent, #7c5cff); stroke-width: 10; stroke-opacity: 0.3; stroke-linecap: round; pointer-events: none; } .ds-edge__leader { stroke-width: 1; stroke-opacity: 0.45; pointer-events: none; } .ds-edge__anchor { position: absolute; display: flex; align-items: center; gap: 4px; transform: translate(-50%, -50%); white-space: nowrap; } .ds-edge__label { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 1px 4px; background: var(--color-canvas, #08080c); border: 1px solid var(--color-border, #73738a); border-radius: var(--radius-control, 6px); font-family: inherit; font-size: 11px; line-height: 1.3; font-weight: 500; white-space: nowrap; cursor: pointer; box-shadow: none; opacity: 1; } .ds-edge__label:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-edge__label--selected { box-shadow: 0 0 0 1px var(--color-accent, #7c5cff); } .ds-edge__spark { flex: 0 0 auto; color: var(--color-accent-text, #9b86ff); } .ds-edge__warn { display: grid; place-items: center; flex: 0 0 auto; color: var(--color-warn, #fbbf24); } .ds-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 0; padding: 0; list-style: none; } .ds-legend__item { display: inline-flex; align-items: center; gap: 6px; color: var(--color-ink-muted, #9d9dae); font-size: 10px; line-height: 1.3; }"
     },
     {
       "name": "Energy Dots",
       "kind": "custom",
       "refersTo": "energy-dots",
-      "description": "The clearest expression of the no-colour-alone law: the dot count is the signal and the hue on the ramp reinforces it. Announced as \"Energy 4 of 5\".",
-      "html": "<div style=\"display:flex;flex-direction:column;gap:8px\"><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 2 of 5\"><i class=\"ds-energy__dot ds-energy__dot--2\"></i><i class=\"ds-energy__dot ds-energy__dot--2\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 5 of 5\"><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i></span></div>",
-      "css": ".ds-energy { display: inline-flex; align-items: center; gap: 3px; } .ds-energy__dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--color-border-strong, #2e2e3c); } .ds-energy__dot--2 { background: var(--color-energy-2, #4ade80); } .ds-energy__dot--5 { background: var(--color-energy-5, #fb7185); }"
+      "description": "The clearest statement of the no-colour-alone law: the dot COUNT is the signal and the hue on the five-step ramp reinforces it. Five dots, filled to the track's energy, cool at the bottom and hot at the top; the unfilled steps take `--color-energy-empty` (#73738a) rather than a border token, because the denominator in \"3 of 5\" is half the count and must clear 3:1 in its own right — where a measured trough (`--color-meter-track`) has the opposite requirement and must stay below its fill. Announced once as `role=\"img\"` with \"Energy 3 of 5\"; unknown energy renders five empty dots and announces \"Energy unknown\", never a zero and never energy-1 standing in for absence. The dot size is `--spacing-dot`, so the booth density step carries it 6px → 14px without a prop at any call site: at 6px across a dark room five dots smear into one bar and the count — the whole signal — is lost. `--color-energy-empty` moves with it, to #8c8c9e at 5.28:1 on Card Black.",
+      "html": "<div class=\"ds-energy-demo\"><div class=\"ds-energy-row\"><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 1 of 5\"><i class=\"ds-energy__dot ds-energy__dot--1\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span><span class=\"ds-energy-cap\">Energy 1 of 5</span></div><div class=\"ds-energy-row\"><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 2 of 5\"><i class=\"ds-energy__dot ds-energy__dot--2\"></i><i class=\"ds-energy__dot ds-energy__dot--2\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span><span class=\"ds-energy-cap\">Energy 2 of 5</span></div><div class=\"ds-energy-row\"><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 3 of 5\"><i class=\"ds-energy__dot ds-energy__dot--3\"></i><i class=\"ds-energy__dot ds-energy__dot--3\"></i><i class=\"ds-energy__dot ds-energy__dot--3\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span><span class=\"ds-energy-cap\">Energy 3 of 5</span></div><div class=\"ds-energy-row\"><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 4 of 5\"><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot\"></i></span><span class=\"ds-energy-cap\">Energy 4 of 5</span></div><div class=\"ds-energy-row\"><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy 5 of 5\"><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i><i class=\"ds-energy__dot ds-energy__dot--5\"></i></span><span class=\"ds-energy-cap\">Energy 5 of 5</span></div><div class=\"ds-energy-row\"><span class=\"ds-energy\" role=\"img\" aria-label=\"Energy unknown\"><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i><i class=\"ds-energy__dot\"></i></span><span class=\"ds-energy-cap\">Energy unknown — absence renders as five empty steps, never as a zero</span></div><div class=\"ds-energy-row\"><span class=\"ds-energy ds-energy--booth\" role=\"img\" aria-label=\"Energy 4 of 5\"><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot ds-energy__dot--4\"></i><i class=\"ds-energy__dot\"></i></span><span class=\"ds-energy-cap\">Booth density — 14px dot, 6px gap, empty step lifts to #8c8c9e</span></div></div>",
+      "css": ".ds-energy-demo { display: flex; flex-direction: column; gap: 10px; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif; } .ds-energy-row { display: flex; align-items: center; gap: 12px; } .ds-energy { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--spacing-dot-gap, 3px); } .ds-energy__dot { width: var(--spacing-dot, 6px); height: var(--spacing-dot, 6px); border-radius: 9999px; background: var(--color-energy-empty, #73738a); } .ds-energy__dot--1 { background: var(--color-energy-1, #22b8f0); } .ds-energy__dot--2 { background: var(--color-energy-2, #4ade80); } .ds-energy__dot--3 { background: var(--color-energy-3, #a3e635); } .ds-energy__dot--4 { background: var(--color-energy-4, #f5a524); } .ds-energy__dot--5 { background: var(--color-energy-5, #fb7185); } .ds-energy--booth { gap: 6px; } .ds-energy--booth .ds-energy__dot { width: 14px; height: 14px; } .ds-energy--booth .ds-energy__dot:not([class*=\"--\"]) { background: #8c8c9e; } .ds-energy-cap { min-width: 0; color: var(--color-ink-muted, #9d9dae); font-size: 11px; line-height: 1.3; }"
     },
     {
-      "name": "View Switcher",
-      "kind": "nav",
-      "refersTo": "view-switcher",
-      "description": "Segmented control in a raised well. Every option shows its label, so the active one is marked by fill plus ring plus weight — never by the label alone.",
-      "html": "<div class=\"ds-seg\" role=\"radiogroup\" aria-label=\"Workspace view\"><button class=\"ds-seg__btn ds-seg__btn--on\" role=\"radio\" aria-checked=\"true\">Graph</button><button class=\"ds-seg__btn\" role=\"radio\" aria-checked=\"false\">Timeline</button><button class=\"ds-seg__btn\" role=\"radio\" aria-checked=\"false\">List</button></div>",
-      "css": ".ds-seg { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--color-surface-raised, #14141c); border: 1px solid var(--color-border, #21212c); border-radius: 8px; } .ds-seg__btn { background: transparent; border: none; cursor: pointer; padding: 4px 10px; border-radius: 6px; color: var(--color-ink-muted, #9d9dae); font: 400 12px/1.35 ui-sans-serif, system-ui, sans-serif; transition: color 150ms, background 150ms; } .ds-seg__btn:hover { color: var(--color-ink, #f2f2f7); } .ds-seg__btn:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-seg__btn--on, .ds-seg__btn--on:hover { background: var(--color-accent-muted, #2a2145); color: var(--color-accent, #7c5cff); font-weight: 600; box-shadow: 0 0 0 1px rgb(124 92 255 / 0.7); }"
+      "name": "Set Timeline Transition Block",
+      "kind": "custom",
+      "refersTo": "timeline-transition-block",
+      "description": "The link between two adjacent tracks in the set lane, and the one place the product answers “what actually happens, in order”. It used to be a 20×20px disc holding only the family hue and the dash pattern, with the technique word existing solely in the accessible name — so the one surface that answers \"what actually happens, in order\" never said what happens, and neither hue nor dash survives a glance at arm's length. It is now a card in its own right: a 68px lane slot holding an 88px-tall button, 6px radius, 1px Hairline, 4px side padding, 2px stack gap, the whole of it the target. Inside it carries all three encodings — the same 2px `TechniqueMark` line the inspector and the canvas edge use (56px wide inside the 68px block once the hairline is counted, with the family hue and the real dash array), then the written technique at Label 11px medium, then the bar count monospaced and tab-aligned at Meta 10px, then a warning row that carries a glyph AND a count because two warnings used to look exactly like one. Selection is the same triple signal the track node carries — accent border, Selected Violet-Black fill, accent ring — so a selected transition and a selected track read as one state, not two. Long names wrap on their own spaces and are never truncated: a clipped \"Filter swe…\" is not a technique, and the word is the encoding that survives greyscale and distance; `line-clamp: 3` bounds the height and an unmapped technique (whose label is the raw API id) gets `overflow-wrap: anywhere`, the one setting that stops an unbreakable token painting over the neighbouring card. The empty slot is dashed with a visible \"Add\" and hovers to Hairline Strong, not to the accent — an empty slot is not a selection. Lane geometry: 150px card + 68px block + 2px gap = a 222px step at the desk; on narrow screens the card yields to 124px (196px step) and drops its duration, because the transition is the unit of value and the technique word is the whole reason the block is 68px wide.",
+      "html": "<div class=\"ds-lane\"><span class=\"ds-lane__slot\"><button type=\"button\" class=\"ds-txblock\" aria-label=\"Filter sweep from Innerbloom to Losing It, 16 bars\"><svg class=\"ds-txblock__mark\" width=\"56\" height=\"6\" viewBox=\"0 0 56 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"55\" y2=\"3\" stroke=\"var(--color-tx-filter, #9ae86b)\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-dasharray=\"6 3\"/></svg><span class=\"ds-txblock__name\">Filter sweep</span><span class=\"ds-txblock__bars\">16 bars</span></button></span><span class=\"ds-lane__slot\"><button type=\"button\" class=\"ds-txblock ds-txblock--selected\" aria-current=\"true\" aria-label=\"Echo out from Losing It to Opus, 8 bars, 2 warnings\"><svg class=\"ds-txblock__mark\" width=\"56\" height=\"6\" viewBox=\"0 0 56 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"55\" y2=\"3\" stroke=\"var(--color-tx-effect, #c084fc)\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-dasharray=\"2 4\"/></svg><span class=\"ds-txblock__name\">Echo out</span><span class=\"ds-txblock__bars\">8 bars</span><span class=\"ds-txblock__warn\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg>2</span></button></span><span class=\"ds-lane__slot\"><button type=\"button\" class=\"ds-txblock ds-txblock--unmapped\" aria-label=\"long_blend_with_filter from Opus to Gravity\"><svg class=\"ds-txblock__mark\" width=\"56\" height=\"6\" viewBox=\"0 0 56 6\" aria-hidden=\"true\"><line x1=\"1\" y1=\"3\" x2=\"55\" y2=\"3\" stroke=\"var(--color-tx-default, #94a3b8)\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span class=\"ds-txblock__name\">long_blend_with_filter</span><span class=\"ds-txblock__bars\">— bars</span></button></span><span class=\"ds-lane__slot\"><button type=\"button\" class=\"ds-txblock ds-txblock--add\" aria-label=\"Add a transition from Gravity to Nothing But You\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"/><path d=\"M12 5v14\"/></svg><span class=\"ds-txblock__name ds-txblock__name--add\">Add</span></button></span></div>",
+      "css": ".ds-lane { display: flex; align-items: center; gap: 2px; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif; } .ds-lane__slot { display: inline-flex; flex: 0 0 auto; width: 68px; } .ds-txblock { box-sizing: border-box; width: 100%; height: 88px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0 4px; margin: 0; background: transparent; border: 1px solid var(--color-border, #73738a); border-radius: var(--radius-control, 6px); outline: none; cursor: pointer; transition: background-color 120ms, border-color 120ms, color 120ms; } .ds-txblock:hover { background: var(--color-surface-overlay, #1c1c27); border-color: var(--color-border-strong, #88889a); } .ds-txblock:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-txblock--selected, .ds-txblock--selected:hover { background: var(--color-surface-selected, #1e1830); border-color: var(--color-accent, #7c5cff); box-shadow: 0 0 0 1px var(--color-accent, #7c5cff); } .ds-txblock--add { border-style: dashed; gap: 4px; color: var(--color-ink-subtle, #8a8a9c); } .ds-txblock--add:hover { background: transparent; border-color: var(--color-border-strong, #88889a); color: var(--color-ink, #f2f2f7); } .ds-txblock__mark { flex: 0 0 auto; display: block; } .ds-txblock__name { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; width: 100%; text-align: center; color: var(--color-ink, #f2f2f7); font-size: 11px; line-height: 1.3; font-weight: 500; overflow-wrap: normal; hyphens: none; } .ds-txblock--unmapped .ds-txblock__name { overflow-wrap: anywhere; } .ds-txblock__name--add { color: inherit; font-weight: 400; } .ds-txblock__bars { color: var(--color-ink-subtle, #8a8a9c); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; line-height: 1.3; font-variant-numeric: tabular-nums; } .ds-txblock__warn { display: flex; align-items: center; gap: 2px; color: var(--color-warn, #fbbf24); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; line-height: 1.3; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Status Toast",
+      "kind": "custom",
+      "refersTo": "status-toast",
+      "description": "The one visible channel for things that happened — bottom-right of the shell, over the canvas so it reads from any panel without moving layout, and above the booth overlay because the booth announces with no other visible feedback and an occluded toast is no toast. Overlay Black, 1px Hairline, 8px radius, and a real `shadow-lg shadow-black/40`: it genuinely floats, so it genuinely casts — the one exception to The Grounded Rule on this list. Severity carries a WORD. A failure is prefixed with a literal \"Failed\" in Danger and takes a `border-danger/50`; the hue only reinforces the word and never replaces it. Dismissal encodes intent: an informational message clears itself after 6s, a failure never does (a failure that fades is one the DJ can miss), and neither does a message offering an undo, because an offer needs time to be taken. Messages stack up to three, oldest first, in a column that owns its own overflow; the undo offer is anchored outside that scroller, because a recovery control that can scroll out of reach is not a recovery. The card is capped at `min(--spacing-toast-max, 100vw − gutters)` — the token is 380px at the desk and 544px under booth density, and 544px inside a `fixed right-3` container on a 390px viewport overflows the left edge of a document that cannot scroll. It never speaks twice and never stays silent: the visible text is `aria-hidden` and an always-mounted `sr-only` `role=\"status\"` region beside it announces every message it has not yet spoken, not just the newest. The card is not `aria-hidden` as a whole — a focusable subtree hidden from the tree is an Undo a reader lands on and is never told about. The Dismiss target is `--spacing-target` (32px desk / 48px booth), not the 20px the 12px glyph would suggest: the glyph stays small, the target is what grows.",
+      "html": "<div class=\"ds-toasts\"><div class=\"ds-toast\"><p class=\"ds-toast__msg\" aria-hidden=\"true\">Graph saved.</p><button type=\"button\" class=\"ds-toast__x\" aria-label=\"Dismiss message\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/></svg></button></div><div class=\"ds-toast ds-toast--failure\"><span class=\"ds-toast__sev\" aria-hidden=\"true\">Failed</span><p class=\"ds-toast__msg\" aria-hidden=\"true\">Could not save the set — the server rejected the write.</p><button type=\"button\" class=\"ds-toast__x\" aria-label=\"Dismiss message\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/></svg></button></div><div class=\"ds-toast\"><p class=\"ds-toast__msg\" aria-hidden=\"true\">Removed Opus from the set.</p><button type=\"button\" class=\"ds-toast__undo\" aria-label=\"Undo remove: Removed Opus from the set\">Undo remove</button><button type=\"button\" class=\"ds-toast__x\" aria-label=\"Dismiss message\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/></svg></button></div><div class=\"ds-sronly\" role=\"status\" aria-live=\"polite\"><span>Failed: Could not save the set — the server rejected the write. Removed Opus from the set. Undo remove is available.</span></div></div>",
+      "css": ".ds-toasts { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font-family: -apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif; } .ds-toast { box-sizing: border-box; display: flex; align-items: flex-start; gap: 8px; max-width: min(var(--spacing-toast-max, 380px), calc(100% - 24px)); padding: 8px 8px 8px 12px; background: var(--color-surface-overlay, #1c1c27); border: 1px solid var(--color-border, #73738a); border-radius: var(--radius-card, 8px); box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.4), 0 4px 6px -4px rgb(0 0 0 / 0.4); } .ds-toast--failure { border-color: rgb(248 113 113 / 0.5); } .ds-toast__sev { flex: 0 0 auto; margin-top: 1px; color: var(--color-danger, #f87171); font-size: 11px; line-height: 1.3; font-weight: 500; } .ds-toast__msg { margin: 0; min-width: 0; flex: 1 1 auto; color: var(--color-ink, #f2f2f7); font-size: 11px; line-height: 1.625; } .ds-toast__undo { flex: 0 0 auto; margin: 0; padding: 2px 6px; background: transparent; border: 0; border-radius: var(--radius-control, 6px); color: var(--color-accent-text, #9b86ff); font-family: inherit; font-size: 11px; line-height: 1.3; font-weight: 500; cursor: pointer; } .ds-toast__undo:hover { background: var(--color-accent-muted, #2a2145); } .ds-toast__x { flex: 0 0 auto; display: grid; place-items: center; width: var(--spacing-target, 32px); height: var(--spacing-target, 32px); padding: 0; margin: 0; background: transparent; border: 0; border-radius: var(--radius-control, 6px); color: var(--color-ink-subtle, #8a8a9c); cursor: pointer; } .ds-toast__x:hover { background: var(--color-surface-hover, #20202b); color: var(--color-ink, #f2f2f7); } .ds-toast__undo:focus-visible, .ds-toast__x:focus-visible { outline: 2px solid var(--color-accent, #7c5cff); outline-offset: 2px; } .ds-sronly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }"
     }
   ],
   "narrative": {
@@ -491,58 +650,63 @@
     "rules": [
       {
         "name": "The One Voice Rule",
-        "body": "Violet means selection. It does not mean important, primary, recommended, new, or on-brand. If a surface needs emphasis and is not selected, it gets a border weight or an ink step — not the accent.",
-        "section": "colors"
+        "section": "colors",
+        "body": "Violet means selection. It does not mean important, primary, recommended, new, or on-brand. If a surface needs emphasis and is not selected, it gets a border weight or an ink step — not the accent.\n\nScarcity is the mechanism, so where selection and set membership appear together the fill is spent on selection alone. On the minimap a selected node is the single filled violet block, a set member is a violet ring over Card Black, and a track merely on the canvas is the same hollow block over a hairline: filled-versus-outlined survives a 6px block and a greyscale print, where a 2px stroke hue does not. Filling both would put forty violet blocks on the map of a forty-track set with the selection lost among them."
       },
       {
         "name": "The Legend Rule",
-        "body": "Every functional hue is an entry in a legend with exactly one referent. BPM is blue; key is rose; energy is the five-step ramp; each transition family owns its hue. Reusing a legend hue for decoration corrupts the legend for every screen at once.",
-        "section": "colors"
-      },
-      {
-        "name": "The Ring-Over-Fill Rule",
-        "body": "accent-muted is ~1.3:1 against the panel — too weak to carry state. Any active or selected control that fills with it must also carry a ring-accent/70 outline, because an outline is either present or absent and survives greyscale where the fill does not.",
-        "section": "colors"
-      },
-      {
-        "name": "The Tabular Rule",
-        "body": "Any number a user compares against another number is monospaced and tabular-nums. BPM, key, duration, and set position are all read down a column; proportional digits make that column lie.",
-        "section": "typography"
-      },
-      {
-        "name": "The Ceiling Rule",
-        "body": "No working surface uses type above 13px. The 18–20px headline exists only for the wordmark and the sign-in screen — the two places that are not the instrument.",
-        "section": "typography"
-      },
-      {
-        "name": "The Viewport Rule",
-        "body": "The document never scrolls. If content overflows, the owning panel scrolls — never the page, never the body.",
-        "section": "layout"
-      },
-      {
-        "name": "The Fixed-Node Rule",
-        "body": "Graph nodes have fixed dimensions. A node whose height depends on how many badges it happens to carry makes edge anchors drift as data changes.",
-        "section": "layout"
-      },
-      {
-        "name": "The Grounded Rule",
-        "body": "Anything at rest casts nothing. A shadow on a static panel is a claim that it is floating, and it isn't.",
-        "section": "elevation"
-      },
-      {
-        "name": "The Ten-Pixel Ceiling",
-        "body": "Nothing rounds past 10px. Oversized panel rounding is what makes an instrument look like a consumer app.",
-        "section": "shapes"
-      },
-      {
-        "name": "The Token Rule",
-        "body": "No literal font size. Every size is a --text-* role. A literal is invisible to the density mode and drifts from the role it was meant to match.",
-        "section": "typography"
+        "section": "colors",
+        "body": "Every functional hue is an entry in a legend with exactly one referent. BPM is blue; key is rose; energy is the five-step ramp; each transition family owns its hue. Reusing a legend hue for decoration corrupts the legend for every screen at once.\n\nNo two legend entries share a value. Four once did — #fbbf24 meant energy-4, tx-energy and warn — so a node showing four amber energy dots beside an amber dashed edge had one colour standing for two things at once. Hue windows still overlap between legends, and that is not a defect: an energy ramp running cool to hot must cross every categorical hue there is. What holds the legends apart is that they never share a rendering role — energy is dots and a waveform tint, technique is a stroke with a dash and a word, status is a pill carrying a word."
       },
       {
         "name": "The Text-Fill Rule",
-        "body": "accent is a fill, a border and a ring; accent-text is the accent as text; accent-strong is the accent under white text. One hex cannot clear 4.5:1 in all three jobs.",
-        "section": "colors"
+        "section": "colors",
+        "body": "accent is a fill, a border and a ring; accent-text is the accent as text; accent-strong is the accent under white text. Three tokens because one hex cannot clear 4.5:1 in all three jobs — the brand violet is 3.45:1 as a label on its own muted fill, and white on it is 4.35:1. Same voice, three legible forms."
+      },
+      {
+        "name": "The Ring-Over-Fill Rule",
+        "section": "colors",
+        "body": "accent-muted is ~1.3:1 against the panel — too weak to carry state. Any active or selected control that fills with it must also carry a ring-accent/70 outline, because an outline is either present or absent and survives greyscale where the fill does not."
+      },
+      {
+        "name": "The Tabular Rule",
+        "section": "typography",
+        "body": "Any number a user compares against another number is monospaced and tabular-nums. BPM, key, duration, and set position are all read down a column; proportional digits make that column lie."
+      },
+      {
+        "name": "The Ceiling Rule",
+        "section": "typography",
+        "body": "No desk surface uses type above 13px. The 20px Wordmark exists only for the mark itself and the sign-in screen. The booth is exempt by scene, not by component: it is read in a dark room at arm's length under divided attention, where size and contrast are accessibility requirements rather than preferences, and its whole ladder is given below. A 39px technique line in booth view is the rule working, not a breach of it."
+      },
+      {
+        "name": "The Token Rule",
+        "section": "typography",
+        "body": "No literal font size. Every size is a --text-* role. A literal is invisible to the density mode and drifts from the role it was meant to match, which is how one track title came to render seven different ways."
+      },
+      {
+        "name": "The Viewport Rule",
+        "section": "layout",
+        "body": "The document never scrolls. If content overflows, the owning panel scrolls — never the page, never the body."
+      },
+      {
+        "name": "The Fixed-Node Rule",
+        "section": "layout",
+        "body": "Graph nodes have fixed dimensions. A node whose height depends on how many badges it happens to carry makes edge anchors drift as data changes."
+      },
+      {
+        "name": "The Grounded Rule",
+        "section": "elevation",
+        "body": "Anything at rest casts nothing. A shadow on a static panel is a claim that it is floating, and it isn't."
+      },
+      {
+        "name": "The Ten-Pixel Ceiling",
+        "section": "shapes",
+        "body": "Nothing rounds past 10px. Oversized panel rounding is what makes an instrument look like a consumer app."
+      },
+      {
+        "name": "The Border Bucket Rule",
+        "section": "shapes",
+        "body": "A boundary is quiet when it is a rule or outline inside a region the layout has already separated — a header underline, a section divider, a tab strip's edge, the neutral pill. Everything that floats, and everything that identifies a control, is border-grade and takes the default Hairline: every popover, menu, tooltip, the toast, the floating canvas clusters, the restore rail, the sign-in card, every input, every outline button, every track node. Two tests, in order: does a control depend on this line to be found? does this line separate two near-identical near-blacks that nothing else separates? Either yes means border-grade. A border token is an outline value and never a fill — a trough takes Meter Track, an unfilled count step takes Energy Empty."
       }
     ],
     "dos": [
@@ -558,10 +722,11 @@
     "donts": [
       "Don't nest shells. A panel inside a panel inside a rounded rectangle is what made the previous build read as boxed; use the flush variant where surfaces meet the grid.",
       "Don't round past 10px. No 16px cards, no pill-shaped containers.",
-      "Don't encode any meaning by colour alone — not transition type, not energy, not save state, not file availability.",
-      "Don't add decorative motion. Transitions are ~120ms and touch colour, opacity, and transform only. Nothing eases in on load, and nothing animates to attract attention.",
+      "Don't encode any meaning by color alone — not transition type, not energy, not save state, not file availability.",
+      "Don't add decorative motion. Transitions are ~120ms and touch color, opacity, and transform only. Nothing eases in on load, and nothing animates to attract attention.",
       "Don't put a shadow on anything at rest. Shadow is reserved for elements genuinely lifted off the plane.",
-      "Don't introduce type above 13px inside a working surface.",
+      "Don't introduce type above 13px inside a working surface at the desk. The booth is an exempt scene with its own ladder, not a per-component exception.",
+      "Don't paint a border token as a fill. A trough takes Meter Track, an unfilled count step takes Energy Empty; a border value is an outline and is tuned against the surface behind it, not against whatever sits inside it.",
       "Don't reuse a legend hue (BPM blue, key rose, an energy step, a technique family) for decoration — it corrupts the legend everywhere at once.",
       "Don't invent a saturated fill for a selected row. Selection is a violet tint; a selected row must still read as a row."
     ]
