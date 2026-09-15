@@ -86,6 +86,9 @@ export function generateGraph(nodeCount = 1000, edgeCount = 3000): SyntheticGrap
       tags: [],
       source: random() > 0.25 ? "local" : "streaming",
       hasStems: random() > 0.8,
+      // A generated fixture, like the demo snapshot — the harness measures the
+      // inspector with its cue and stem rows populated.
+      isDemo: true,
       provenance: {},
     });
 
@@ -149,6 +152,7 @@ export function generateGraph(nodeCount = 1000, edgeCount = 3000): SyntheticGrap
       items: Array.from({ length: Math.min(40, nodeCount) }, (_, index) => ({
         id: `perf-item-${index}`,
         trackId: `perf-track-${index}`,
+        notes: null,
       })),
       targetBpm: 124,
       targetKey: "8A",

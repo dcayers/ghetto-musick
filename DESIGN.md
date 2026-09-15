@@ -9,8 +9,10 @@ colors:
   surface-hover: "#20202b"
   surface-overlay: "#1c1c27"
   surface-selected: "#1e1830"
-  border: "#21212c"
-  border-strong: "#2e2e3c"
+  border-quiet: "#3a3a48"
+  border: "#73738a"
+  border-strong: "#88889a"
+  meter-track: "#2e2e3c"
   grid: "#17171f"
   ink: "#f2f2f7"
   ink-muted: "#9d9dae"
@@ -28,6 +30,7 @@ colors:
   energy-3: "#a3e635"
   energy-4: "#f5a524"
   energy-5: "#fb7185"
+  energy-empty: "#73738a"
   energy: "#a78bfa"
   waveform: "#8b72e8"
   waveform-active: "#b7a7ff"
@@ -43,6 +46,12 @@ colors:
   danger: "#f87171"
   info: "#38bdf8"
 typography:
+  wordmark:
+    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
+    fontSize: "1.25rem"
+    fontWeight: 600
+    lineHeight: "1.4"
+    letterSpacing: "normal"
   headline:
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
     fontSize: "1.25rem"
@@ -97,6 +106,17 @@ spacing:
   md: "6px"
   lg: "8px"
   xl: "12px"
+  # Target and object sizes. Desk value first, booth value second — these are
+  # the tokens the density switch moves, so a literal at a call site is
+  # invisible to the booth scene.
+  target: "32px / 48px"
+  target-lg: "40px / 72px"
+  cluster: "8px / 16px"
+  dot: "6px / 14px"
+  dot-gap: "3px / 6px"
+  artwork: "40px / 64px"
+  artwork-lg: "72px / 112px"
+  toast-max: "380px / 544px"
 components:
   button-primary:
     backgroundColor: "{colors.accent-strong}"
@@ -216,7 +236,13 @@ The transition legend. Five families, five hues, each paired with a dash pattern
 - **Hover Black** (`#20202b`): The lift on hover.
 - **Overlay Black** (`#1c1c27`): Popovers, menus, and tooltips.
 - **Selected Violet-Black** (`#1e1830`): A selected row or node. A violet *tint* on the surface, never a saturated fill — a selected row must still read as a row.
-- **Hairline** (`#21212c`) and **Hairline Strong** (`#2e2e3c`): The 1px borders that do most of the structural work, and their hover/emphasis step.
+- **Quiet Hairline** (`#3a3a48`): A rule or outline *inside* a region the layout has already separated — a panel header's underline, a section divider, a tab strip's edge, the neutral pill. Conveys nothing; no control depends on it to be identified, so SC 1.4.11 does not reach it. 1.44–1.79:1 across the surface ramp.
+- **Hairline** (`#73738a`) and **Hairline Strong** (`#88889a`): The default border and its hover/emphasis step. Hairline is every boundary that identifies an interactive control, and every boundary separating a floating or differently-grounded surface from what is behind it — 3.49:1 at its worst pairing (`surface-hover`) and 4.33:1 on the canvas. Hairline Strong is 1.33:1 above it, perceptible on a 1px line, and deliberately just under Ink Subtle so a hovered outline never outshouts the quietest text.
+
+  > **Why these moved.** They were `#21212c` (1.21:1) and `#2e2e3c` (1.44:1). "Outlined over filled" is the whole surface strategy and the five surface steps are 1.04–1.24:1 against the canvas, so the 1px border was the *only* thing identifying every outline button, input, pill, well and track node — and it failed non-text contrast everywhere at once. Lifting one token to 3:1 would have turned the instrument into a wireframe, so the token split by job instead. Chroma drops as luminance rises (9% saturation at hue 240) so a brighter line does not read as tinted and cannot be mistaken for the accent or a legend hue.
+
+- **Meter Track** (`#2e2e3c`): The unfilled remainder of a *measured* bar — the suggestion score meter's trough, the stem slider's track. Its own name because a trough has the opposite requirement to a border: it must stay *below* whatever fill sits in it. Painting `Hairline Strong` here after the retone put an #88889a trough under a #9d9dae fill at 1.30:1 and the bar length stopped being readable at all.
+- **Energy Empty** (`#73738a`): The unfilled step of a *counted* mark — the denominator in "3 of 5", for energy dots and rating stars alike. Same value as Hairline, a separate name because it is a legend entry: a future border change must not silently rewrite a count. Where Meter Track must sit below its fill, this must clear 3:1 in its own right, because the empty shape is half the count.
 - **Grid** (`#17171f`): The canvas dot grid.
 - **Ink** (`#f2f2f7`), **Ink Muted** (`#9d9dae`), **Ink Subtle** (`#8a8a9c`): Primary text, secondary text, and labels or disabled values. Ink Subtle was `#6e6e80` and measured 3.23:1 on `surface-hover` — below AA at every size it is used.
 
@@ -227,6 +253,8 @@ The transition legend. Five families, five hues, each paired with a dash pattern
 ### Named Rules
 
 **The One Voice Rule.** Violet means selection. It does not mean important, primary, recommended, new, or on-brand. If a surface needs emphasis and is not selected, it gets a border weight or an ink step — not the accent.
+
+Scarcity is the mechanism, so where selection and set membership appear together the *fill* is spent on selection alone. On the minimap a selected node is the single filled violet block, a set member is a violet ring over Card Black, and a track merely on the canvas is the same hollow block over a hairline: filled-versus-outlined survives a 6px block and a greyscale print, where a 2px stroke hue does not. Filling both would put forty violet blocks on the map of a forty-track set with the selection lost among them.
 
 **The Legend Rule.** Every functional hue is an entry in a legend with exactly one referent. BPM is blue; key is rose; energy is the five-step ramp; each transition family owns its hue. Reusing a legend hue for decoration corrupts the legend for every screen at once.
 
@@ -250,8 +278,9 @@ No two legend entries share a value. Four once did — `#fbbf24` meant energy-4,
 
 Every role is a token (`--text-*`), not a literal. That is what makes the density mode possible and what keeps a role identical across the four surfaces that must agree on it.
 
-- **Headline** (600, 20px/1.4): The FlowGraph wordmark, the sign-in heading, and the up-next track in booth view. The only type above 13px.
-- **Title** (500, 13px/1.25): Panel headers, track titles, the booth's route label. The largest type inside a working surface.
+- **Wordmark** (600, 20px/1.4): The FlowGraph mark on the top bar and the sign-in heading. Identity, not content — **it is the one role the density switch does not touch**, because identity does not scale. Held apart from Headline for exactly that reason: without the split, opening booth view reflowed the wordmark behind the overlay to 48px, and the toast renders at `z-60` above the booth's `z-50`, so the reflow was not even fully hidden.
+- **Headline** (600, 20px/1.4 at the desk; 32→48px fluid in the booth): The largest content role. At the desk it appears nowhere on the working surfaces. In the booth it carries **the technique** — the instruction the DJ is about to execute — which is Principle 2 made literal on the one surface where it can be.
+- **Title** (500, 13px/1.25 at the desk; 24→36px fluid in the booth): Panel headers, track titles, the booth's up-next track. The largest type inside a working surface.
 - **Body** (400, 12px/1.4): Controls, menu items, library rows, form inputs. The default.
 - **Numeric** (400, 12px mono, `tabular-nums`): BPM, key, durations, positions, counts. Always monospaced, always tab-aligned — including the em dash that stands in for an unknown value, because a proportional dash breaks the column it sits in.
 - **Label** (400, 11px/1.3): Artist names, metadata fields, inspector values, secondary rows.
@@ -263,18 +292,33 @@ Every role is a token (`--text-*`), not a literal. That is what makes the densit
 
 **The Tabular Rule.** Any number a user compares against another number is monospaced and `tabular-nums`. BPM, key, duration, and set position are all read down a column; proportional digits make that column lie.
 
-**The Ceiling Rule.** No working surface uses type above 13px. The 18–20px headline exists only for the wordmark, the sign-in screen, and booth view — the places that are not the desk instrument.
+**The Ceiling Rule.** No **desk** surface uses type above 13px. The 20px Wordmark exists only for the mark itself and the sign-in screen. The booth is exempt **by scene, not by component**: it is read in a dark room at arm's length under divided attention, where size and contrast are accessibility requirements rather than preferences, and its whole ladder is given below. A 39px technique line in booth view is the rule working, not a breach of it.
 
 **The Token Rule.** No literal font size. Every size is a `--text-*` role. A literal is invisible to the density mode and drifts from the role it was meant to match, which is how one track title came to render seven different ways.
 
 ### Density
 
-The type scale has two settings, selected by `data-density` on the root element.
+The scale has two settings, selected by `data-density` on the root element.
 
 - **Default** — the desk. The scale above.
-- **`booth`** — one step up the same scale (13→15, 12→14, 11→13, 10→11/12) with the ink ramp opened up (`ink-muted` → `#b6b6c6`, `ink-subtle` → `#9096a3`). No new roles and no new ratios: contrast is the other half of distance legibility, so size alone would not carry.
+- **`booth`** — a *fluid* ladder, not one step up. A booth display is anything from a 13" laptop lid propped beside the mixer to the venue's 1080p monitor, and a single fixed step either wastes the second or overruns the first. Every clamp is the line through (1024px, min) and (1920px, max):
 
-Booth density is a switch on one interface, not a second interface. PRODUCT.md records whether the booth deserves a dedicated view as an open decision, and this must not pre-empt it. `--text-node-*` and `--text-headline` are deliberately excluded.
+| Role | Booth | At 1440px |
+|---|---|---|
+| Headline | `clamp(2rem, 0.857rem + 1.786vw, 3rem)` — 32 → 48px | 39.4px |
+| Title | `clamp(1.5rem, 0.643rem + 1.339vw, 2.25rem)` — 24 → 36px | 29.6px |
+| Numeric | `clamp(1.375rem, 0.661rem + 1.116vw, 2rem)` — 22 → 32px | 26.7px |
+| Body | `clamp(1.25rem, 0.679rem + 0.893vw, 1.75rem)` — 20 → 28px | 23.7px |
+| Label | `clamp(1rem, 0.429rem + 0.893vw, 1.5rem)` — 16 → 24px | 19.7px |
+| Section / Meta | `clamp(0.8125rem, 0.455rem + 0.558vw, 1.125rem)` — 13 → 18px | 15.3px |
+
+  Size is only half of it. The ink ramp opens (`ink-muted` → `#c2c2d0`, `ink-subtle` → `#a9afbd`, keeping its steps), the three border tokens step up together (`#4a4a5c` / `#8c8c9e` / `#a6a6b8`) because a 1px line at 3.49:1 subtends 0.92 arcmin at 800mm, and both contrast *and* stroke width move — `--border-width-control` goes 1px → 2px and the focus ring 2px → 3px. Targets go with them: 48px minimum, 72px for the one primary action, 16px between targets, and the energy dot grows 6 → 14px because at 6px the five dots smear into one bar and the *count* is the signal.
+
+Booth density is a switch on one interface, not a second interface. PRODUCT.md records whether the booth deserves a dedicated view as an open decision, and this must not pre-empt it.
+
+**Excluded from the switch, on purpose:** `--text-wordmark`, because identity does not scale; and `--text-node-title` / `--text-node-label`, because node type lives in a fixed 240×104 box the drop-under-cursor arithmetic depends on — the canvas's booth lever is its zoom floor, not its type.
+
+> **Recorded drift.** The node's *metrics* are not excluded. `Bpm`, `CamelotKey` and the node's pills ride on Numeric and Meta, which are shared with five other surfaces, so the inert desk behind the booth overlay does re-lay-out at booth sizes while it is covered. The box stays 240×104 either way, which is the part The Fixed-Node Rule protects; the cost is one invisible layout pass on open and one on close. Giving the node a private numeric scale would mean a second set of roles for three shared primitives, and that trade has not been made.
 
 ## Layout
 
@@ -302,8 +346,6 @@ Three layout regimes, selected by `matchMedia` rather than CSS alone, because th
 
 - **Dragging** (`shadow-2xl shadow-black/60`, with `opacity-90`): A node under the cursor. The strongest lift in the system, because it is the only moment an element is literally in the air.
 - **Simplified dragging** (`shadow-lg shadow-black/60`): The same event at low zoom, where the chip is smaller.
-- **Selected node** (`shadow-lg shadow-black/40`): A selected node sits slightly proud of its neighbours.
-- **Multi-selected node** (`shadow-md shadow-black/30`): A group member — lifted, but less than the primary.
 - **Popover / menu** (`shadow-2xl`): Menus and select popovers, which float over everything.
 - **Tooltip** (`shadow-lg`): The lightest floating surface.
 
@@ -311,11 +353,13 @@ Three layout regimes, selected by `matchMedia` rather than CSS alone, because th
 
 **The Grounded Rule.** Anything at rest casts nothing. A shadow on a static panel is a claim that it is floating, and it isn't.
 
+> **A selected node no longer casts.** This vocabulary used to carve out `shadow-lg shadow-black/40` for a selected node and `shadow-md shadow-black/30` for a group member. Both are gone: a selected node is picked, not picked *up*, and the only thing on the canvas genuinely held above the plane is the one under the cursor. Selection is carried by the border, the violet tint and the ring — three signals, none of them a shadow. A group member is the same violet border over Raised Black, with the ring and the tint being what the primary has that it does not.
+
 ## Shapes
 
 A tight three-step radius scale and hairline borders. Corners are gently rounded, never soft: 6px on controls (`--radius-control`), 8px on cards and track nodes (`--radius-card`), 10px on panels (`--radius-panel`). The only fully round shapes are semantic — energy dots, source dots, slider thumbs, and pills, where the pill silhouette itself says "this is a small labelled status."
 
-Borders do the structural work. Almost every element is a 1px `Hairline` over a near-black fill rather than a filled block, so the canvas stays dark and the ink stays legible. Border *weight* and *color* carry state where other systems would change fill: `Hairline` at rest, `Hairline Strong` on hover, `Signal Violet` on selection.
+Borders do the structural work. Almost every element is a 1px `Hairline` over a near-black fill rather than a filled block, so the canvas stays dark and the ink stays legible. Border *weight* and *color* carry state where other systems would change fill: `Hairline` at rest, `Hairline Strong` on hover, `Signal Violet` on selection — on **controls**. Structure inside an already-separated region takes `Quiet Hairline` instead.
 
 Dashed borders mean provisional. An AI-suggested node is `border-dashed border-accent/50` — dashed reads as unconfirmed at any zoom and in any palette, and the Sparkles pill is its second cue.
 
@@ -325,6 +369,8 @@ Scrollbars are chrome, not content: 10px, thumb in `Hairline Strong` with a 3px 
 
 **The Ten-Pixel Ceiling.** Nothing rounds past 10px. Oversized panel rounding is what makes an instrument look like a consumer app.
 
+**The Border Bucket Rule.** A boundary is *quiet* when it is a rule or outline inside a region the layout has already separated — a header underline, a section divider, a tab strip's edge, the neutral pill. Everything that **floats**, and everything that **identifies a control**, is border-grade and takes the default `Hairline`: every popover, menu, tooltip, the toast, the floating canvas clusters, the restore rail, the sign-in card, every input, every outline button, every track node. Two tests, in order: does a control depend on this line to be found? does this line separate two near-identical near-blacks that nothing else separates? Either yes means border-grade. A border token is an *outline* value and never a fill — a trough takes `Meter Track`, an unfilled count step takes `Energy Empty`.
+
 ## Components
 
 ### Buttons
@@ -332,9 +378,9 @@ Scrollbars are chrome, not content: 10px, thumb in `Hairline Strong` with a 3px 
 - **Shape:** 6px radius (`--radius-control`). Icon buttons are a 28px square grid cell.
 - **Primary:** Signal Violet fill with white text, 6px radius, 12px × 8px padding, 12px medium. Hovers to Violet Lift. Rare by design — it is the only filled accent surface in the product, so it should mark a single committed action per screen.
 
-  > **Recorded drift.** Three button sites currently use it: the sign-in submit (`sign-in.tsx:101`), the empty-state actions "Create a graph" / "Try again" (`main.tsx:78`), and the top-bar **Play** control (`top-nav.tsx:241`). The first two are defensible — each is the one committed action on an otherwise empty screen. Play is not: it is the loudest element in the workspace, it is not a selection, and it violates The One Voice Rule. Treat the first two as the pattern and Play as a fault to correct, not as precedent.
+  > **Drift resolved.** Two button sites use it, and both are the pattern: the sign-in submit (`sign-in.tsx:105`) and the empty-state actions "Create a graph" / "Try again" (`main.tsx:138`) — each the one committed action on an otherwise empty screen. The top-bar **Play** control was a third, and was the fault: the single filled accent surface in the workspace, the loudest thing on screen, neither a selection nor the primary action, driving no audio. It has been demoted to the same outline treatment Export uses (`top-nav.tsx:300`), and the control itself stays because the roadmap is meant to remain visible. The emphasis was the false claim, not the button.
 
-  Non-button accent fills are a separate, legitimate case: the slider's filled track, a selected mini-toggle, and the resizer's active state (`ui.tsx:276`, `ui.tsx:314`, `set-timeline.tsx:612`, `workspace-layout.tsx:550`). These are all selection or direct manipulation, so they are consistent with The One Voice Rule.
+  Non-button accent fills are a separate, legitimate case: the slider's filled track (`ui.tsx:385`), a selected mini-toggle (`ui.tsx:423`), the selected set-position badge (`set-timeline.tsx:728`), and the resizer's active state (`workspace-layout.tsx:583`). These are all selection or direct manipulation, so they are consistent with The One Voice Rule.
 - **Outline (default):** Raised Black fill, 1px Hairline border, Ink text, 8px × 4px padding, 12px. Hovers to Hairline Strong. This is the workhorse.
 - **Icon button:** 28px square, transparent at rest with Ink Muted glyph. Hover fills Hover Black and lifts the glyph to Ink. **Active** fills Violet Shadow with an Accent glyph *and* a `ring-accent/70` outline — the fill alone is too weak to survive greyscale.
 - **Danger:** hover only — `bg-danger/15` with Danger text. Never a resting state.
@@ -349,7 +395,7 @@ Scrollbars are chrome, not content: 10px, thumb in `Hairline Strong` with a 3px 
 ### Cards / Containers
 
 - **Panel:** Panel Black fill, 1px Hairline border, 10px radius, with a fixed 40px header (13px medium title, bottom hairline). A `flush` variant drops both border and radius for surfaces that butt directly against the grid.
-- **Track node:** Card Black, 1px Hairline, 8px radius, fixed 240×104px, 10px × 8px padding. Hover raises to Hover Black with a Hairline Strong border. Selection is a *triple* signal — Accent border, Selected Violet-Black fill, and a `ring-accent/60` — because set membership already paints a violet bar, and the two states must not be confusable.
+- **Track node:** Card Black, 1px Hairline, 8px radius, fixed 240×104px on *all three* render branches (full, simplified chip, and "track unavailable"), 10px × 8px padding. Hover raises to Hover Black with a Hairline Strong border. Selection is a *triple* signal — Accent border, Selected Violet-Black fill, and a `ring-accent/60` — because set membership already paints a violet bar, and the two states must not be confusable. A translucent border composites over the node's *own* background, and the surface ramp is 1.04–1.24:1 against the canvas, so every alpha here is set by measurement: `accent/85` for a group member and for an AI-suggested node's dashed border, `danger/65` for a missing file, each clearing 3:1 against both the canvas and its own fill.
 - **Shadow strategy:** flat at rest; see Elevation & Depth.
 
 ### Inputs / Fields
@@ -374,12 +420,17 @@ The system's most distinctive object, and the clearest expression of the North S
 
 Technique is triple-encoded — hue names the family, the dash pattern separates families that sit near each other on the color wheel, and the label spells it out. Any one alone is a guess. The accessible name carries the same information plus endpoints, bar count, AI provenance, and — critically — the words "alternative route", because the quieter stroke is otherwise the only thing on screen that says so.
 
+- **The word is never dimmed and never covered.** An alternative is signalled by its stroke; fading the label too pushes three of the six technique hues under AA, and the label is the greyscale-survivable half of the encoding. The natural bezier midpoint is frequently *inside* an opaque node, so a solver walks candidate anchors along the curve and staggers siblings, with node clearance as a hard constraint and label-on-label as the soft one. A label that travels far enough to look detached grows a hairline leader back to its stroke. Raising the label's `z-index` is refused: it would swap edge-label occlusion for node-title occlusion, and the node title is the other thing the DJ reads at a glance.
+- **One tab stop per transition.** The label chip is the control; React Flow's edge `<g>` keeps its accessible name but not its tab index, so a keyboard user hears each transition once and crosses a nine-edge graph in nine stops rather than eighteen.
+- **An unmapped technique is its own legend entry.** A technique with no spec renders in Unmapped Slate with the raw id as its label, not as an anonymous Blend Cyan — two different things sharing one legend entry is the Legend Rule's exact failure mode.
+
 ### Booth View (signature component)
 
 The set at reading distance. Entered from the timeline's header, left with `Escape` — deliberately not a fourth item in the planning view switcher, so it cannot be reached by accident mid-planning.
 
 - **One card, one question.** Now playing, the transition into the next track, and the next track. The library, graph, inspector and filters are all gone.
-- **The transition is the centrepiece**, not a detail behind a click: technique and bar count at title size, warnings in `warn` beneath. This is the one surface where Principle 2 — the transition is the unit of value — is literally true, because the technique *is* the instruction.
+- **The transition is the centrepiece**, not a detail behind a click. The hierarchy here is the inverse of the desk's: the technique takes **Headline** — the largest role the booth has, 39px at 1440 — the bar count takes Numeric beside it, the up-next track takes Title beneath, the now-playing track takes Body, and the eyebrows take Section. Warnings sit in `warn` under the route line. This is the one surface where Principle 2 is literally true, because the technique *is* the instruction the DJ is about to execute, so it is the largest thing on the screen.
+- **Alternates are counted, never hidden.** Three routes show; past that the row folds behind a control that says how many more there are, because Principle 1 means a route you cannot see is a route you cannot take.
 - **Sets `data-density="booth"`** on the root for its lifetime and removes it on exit, so the desk is never affected.
 - **Two actions.** "Played it" advances. Alternates appear only when the current track has more than one authored route out, and taking one re-labels the card "Up next — branch" with the violet selection treatment — because a branch *is* a chosen path, which is exactly what violet means.
 - **Position is session-local.** There is no `played` column in the schema, and the view does not pretend otherwise.
@@ -391,7 +442,8 @@ The one visible channel for things that happened. Bottom-right of the shell, ove
 - **Style:** Overlay Black, 1px hairline, 8px radius, `shadow-lg` — it genuinely floats, so it genuinely casts.
 - **Severity carries a word.** A failure is prefixed with a literal "Failed" in Danger and takes a `border-danger/50`; the hue only reinforces the word, never replaces it.
 - **Dismissal encodes intent.** An informational message clears itself after 6s. A failure never does — a failure that fades is one the DJ can miss. Neither does a message offering an undo, because an offer needs time to be taken.
-- **It never speaks twice.** The visible node is `aria-hidden`; the always-mounted `sr-only` live region beside it is what announces. Two nodes carrying the same sentence would say it twice.
+- **Messages stack; the recovery does not.** Up to three messages, oldest first, in a column that owns its own overflow — three standing failures plus an offer is reachable and must not walk off the top of a short display taking its Dismiss buttons with it. The undo offer is anchored *outside* that scroller, because a recovery control that can scroll out of reach is not a recovery. The card is capped by `min(--spacing-toast-max, 100vw − gutters)`: the token is 544px under booth density and the toast renders above the booth overlay, which on a phone would otherwise overflow the left edge of a document that cannot scroll.
+- **It never speaks twice, and it never stays silent.** The visible message text is `aria-hidden`; the always-mounted `sr-only` live region beside it is what announces — two nodes carrying the same sentence would say it twice. The region speaks *every* message it has not yet spoken, not only the newest: once the channel became a stack, "announce the newest" stopped being the same sentence as "announce all of them", and an unspoken message existed nowhere in the accessibility tree at all. The cards' controls stay out of `aria-hidden`, because a focusable subtree hidden from the tree is an Undo a reader lands on and is never told about.
 
 ### Track Metadata Primitives (signature component)
 
@@ -399,7 +451,9 @@ Artwork, BPM, key, energy, waveform, and source are defined once and reused in t
 
 - **EnergyDots:** the dot *count* is the signal, the hue reinforces it. Announced as "Energy 3 of 5".
 - **SourceDot:** shape carries meaning — a filled disc is local, a ring is streaming, a slashed ring is missing. A null source renders **no mark**, because "no file record" is not one of the three states and the honest mark for it is nothing.
-- **Waveform:** SVG bars, muted where no local file exists so the peaks are visibly not real.
+- **Waveform:** SVG bars filled from the track's energy — energy's second rendering role, and the one the legend was missing. Muted where no local file exists, on one shared predicate so the library row, the node, the timeline card and the inspector cannot answer it four ways. The peaks themselves are a PRNG seeded from the track id on *every* track, local files included, so the inspector's large waveform carries a visible "Placeholder shape" caption and every accessible name leads with the word **placeholder**. Never "preview", "approximate" or "sample" — each claims a relationship to real audio that does not exist.
+
+  > **Recorded drift.** A track with unknown energy falls back to Waveform Violet, and `adaptTrack` sets `energy: null` for every live track because there is no energy column yet — so on a real library every waveform at rest is violet. The value is a committed legend entry and the fallback is honest (the lowest energy step standing in for unknown is exactly what "render absence honestly" forbids), but the effect is that violet-at-rest is common on live data while the One Voice Rule reserves violet for selection. Resolving it means choosing a non-violet resting hue, which is a palette decision this pass did not take.
 - **Artwork:** five deterministic geometric treatments keyed off the track id, so a track's tile is stable across every surface and reload.
 
 ## Do's and Don'ts
@@ -422,6 +476,7 @@ Artwork, BPM, key, energy, waveform, and source are defined once and reused in t
 - **Don't** encode any meaning by color alone — not transition type, not energy, not save state, not file availability.
 - **Don't** add decorative motion. Transitions are ~120ms and touch color, opacity, and transform only. Nothing eases in on load, and nothing animates to attract attention.
 - **Don't** put a shadow on anything at rest. Shadow is reserved for elements genuinely lifted off the plane.
-- **Don't** introduce type above 13px inside a working surface.
+- **Don't** introduce type above 13px inside a working surface **at the desk**. The booth is an exempt *scene* with its own ladder, not a per-component exception.
+- **Don't** paint a border token as a fill. A trough takes `Meter Track`, an unfilled count step takes `Energy Empty`; a border value is an outline and is tuned against the surface behind it, not against whatever sits inside it.
 - **Don't** reuse a legend hue (BPM blue, key rose, an energy step, a technique family) for decoration — it corrupts the legend everywhere at once.
 - **Don't** invent a saturated fill for a selected row. Selection is a violet *tint*; a selected row must still read as a row.

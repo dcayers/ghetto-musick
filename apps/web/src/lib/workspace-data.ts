@@ -16,6 +16,23 @@
  * Everything the snapshot generates is deterministic — derived from a track id
  * — so a demo track looks the same across the library, the canvas, the
  * timeline, and the inspector, and across reloads.
+ *
+ * Three generators break the "null what does not exist" rule because the
+ * surfaces that consume them need *a* shape to draw: `waveformPeaks`,
+ * `hotCuesFor`, and `stemsFor`. None of them reads audio or a Serato marker,
+ * so every value they produce is a placeholder and says so — `PEAKS_ARE_SYNTHETIC`
+ * and `waveformLabel` for the waveform, `status: "placeholder"` for a cue.
+ * Principle 4 makes that disclosure the point: an invented peak or marker
+ * rendered as though it were imported is a lie about the user's own library.
+ *
+ * Two of the three are gated on `track.isDemo` as well as disclosed, because
+ * disclosure only settles what a drawn thing *is*, not whether it should be
+ * drawn. A cue and a stem level are assertions about specific moments in a
+ * DJ's own track, so on a real library record the honest count is zero and
+ * the inspector says what it is waiting for. `waveformPeaks` is not gated:
+ * the waveform is the surface those markers sit on rather than a claim about
+ * a moment, and an inspector with a hole where it belongs reads as broken
+ * rather than as honest. It carries the caption instead.
  */
 
 import type { ScorableTrack, TransitionInput } from "@flowgraph/domain";
@@ -28,7 +45,16 @@ export type Provenance = "manual" | "serato" | "analysis" | "spotify" | "ai";
 /** Whether the audio is actually reachable. Streaming entries have no file. */
 export type TrackSource = "local" | "streaming" | "missing";
 
-export type CueStatus = "imported" | "suggested" | "approved";
+/**
+ * Where a hot cue came from.
+ *
+ * `placeholder` is the only one this build can actually produce — `hotCuesFor`
+ * generates markers from the track id, and nothing reads GEOB tags yet. The
+ * other three describe markers a real Serato read would carry, and the
+ * suggested/approved pair is the approval step §9 asks for once one exists;
+ * they stay in the union so that work has a vocabulary to land in.
+ */
+export type CueStatus = "imported" | "suggested" | "approved" | "placeholder";
 
 export interface HotCue {
   readonly id: string;
@@ -77,6 +103,22 @@ export interface WorkspaceTrack extends ScorableTrack {
   /** Null when the workspace has no file record for the track at all. */
   readonly source: TrackSource | null;
   readonly hasStems: boolean;
+  /**
+   * Whether this record is a demo fixture rather than a row from the user's
+   * own library.
+   *
+   * `hotCuesFor` and `stemsFor` are gated on it. They exist so the design
+   * surfaces have a shape to lay out against, and a generated shape drawn
+   * over a real Serato track is a claim about that DJ's own music — which is
+   * precisely what Principle 4 exists to prevent. Disclosure was not enough
+   * on its own: a marker labelled "Placeholder" is still four markers the DJ
+   * did not set, sitting where their real ones belong.
+   *
+   * Required rather than optional, so a future adapter cannot acquire the
+   * generators by forgetting a field. Only the snapshot at the bottom of this
+   * file and the perf harness set it true.
+   */
+  readonly isDemo: boolean;
   /** Per-field origin, so the inspector can show why a value is what it is. */
   readonly provenance: Readonly<Record<string, Provenance>>;
 }
@@ -87,7 +129,13 @@ export interface WorkspaceTrack extends ScorableTrack {
  * `family` drives colour; the label and dash pattern are the non-colour cues
  * §7 requires alongside it.
  */
-export type TechniqueFamily = "blend" | "effect" | "filter" | "energy" | "cut";
+export type TechniqueFamily =
+  | "blend"
+  | "effect"
+  | "filter"
+  | "energy"
+  | "cut"
+  | "unmapped";
 
 export interface TechniqueSpec {
   readonly id: string;
@@ -123,10 +171,14 @@ export const TECHNIQUE_COLOR: Readonly<Record<TechniqueFamily, string>> = {
   filter: "var(--color-tx-filter)",
   energy: "var(--color-tx-energy)",
   cut: "var(--color-tx-cut)",
+  // Unmapped Slate. The fallback below used to borrow `blend`, so a technique
+  // with no spec rendered as Blend Cyan and two different things shared one
+  // legend entry — the Legend Rule's exact failure mode.
+  unmapped: "var(--color-tx-default)",
 };
 
 export function techniqueSpec(id: string): TechniqueSpec {
-  return TECHNIQUES[id] ?? { id, label: id, family: "blend", dash: null };
+  return TECHNIQUES[id] ?? { id, label: id, family: "unmapped", dash: null };
 }
 
 export interface WorkspaceTransition extends TransitionInput {
@@ -168,6 +220,12 @@ export interface WorkspaceGraphNode {
 export interface WorkspaceSetItem {
   readonly id: string;
   readonly trackId: string;
+  /**
+   * The item's own note, as the API stores it. Carried rather than dropped
+   * because item ids do not survive a remove and restore, so undoing a removal
+   * has to put the note back from a snapshot or silently destroy it.
+   */
+  readonly notes: string | null;
 }
 
 export interface WorkspaceSet {
@@ -215,11 +273,53 @@ function rng(seed: number): () => number {
 }
 
 /**
+ * True for every peak this build can produce.
+ *
+ * `waveformPeaks` is a PRNG seeded from the track id; there is no analysis
+ * pass anywhere in the product, so a local file's waveform is exactly as
+ * invented as a streaming entry's. A constant rather than a literal so the day
+ * real peaks arrive there is one place to change and one place to search for.
+ */
+export const PEAKS_ARE_SYNTHETIC = true;
+
+/**
+ * Whether a waveform should be drawn dimmed.
+ *
+ * One predicate, because three surfaces had three answers: the graph node and
+ * the timeline card asked `source !== "local"`, the library row asked
+ * `source === "missing"`, and the inspector's detail waveform hardcoded false.
+ * That was survivable while every waveform was one flat violet; once the fill
+ * started carrying the energy ramp it became a visible contradiction — the same
+ * streaming track painting a bright energy hue in the library and a dim one on
+ * the canvas, side by side on a wide layout, against DESIGN.md's commitment
+ * that a track reads identically on all four surfaces.
+ *
+ * "No local file" is the reading, not "no analysis": `PEAKS_ARE_SYNTHETIC` is
+ * unconditionally true, so if dimming meant "not analysed" every waveform in
+ * the product would be dim and the state would carry nothing. A null source is
+ * "no file record", which is not a file either.
+ */
+export function peaksAreInvented(source: TrackSource | null): boolean {
+  return source !== "local";
+}
+
+/**
+ * Accessible name for a waveform, stating what it is.
+ *
+ * The word is "placeholder" — not "preview", "approximate" or "sample", each
+ * of which claims a relationship to real audio that does not exist.
+ */
+export function waveformLabel(cueCount: number): string {
+  if (cueCount === 0) return "Placeholder waveform. No cue markers.";
+  return `Placeholder waveform, ${cueCount} cue marker${cueCount === 1 ? "" : "s"}.`;
+}
+
+/**
  * Waveform peaks, 0–1.
  *
  * Shaped like a DJ track rather than noise — quiet intro, build, sustained
- * body, outro — so the preview reads as music instead of static. Real peaks
- * need a local file, which most streaming entries do not have.
+ * body, outro — so the shape reads as music instead of static. It is still a
+ * shape and not a measurement: see `PEAKS_ARE_SYNTHETIC`.
  */
 export function waveformPeaks(trackId: string, samples = 64): number[] {
   const random = rng(hash(trackId));
@@ -247,10 +347,40 @@ export function formatDuration(seconds: number | null): string {
     : `${minutes}:${String(secs).padStart(2, "0")}`;
 }
 
-const CUE_COLORS = ["#34d399", "#fbbf24", "#fb7185", "#22d3ee", "#a78bfa"] as const;
+/**
+ * One neutral ink for every marker, not a palette.
+ *
+ * The five colours this used to carry were `ok`, `warn`, `energy-5`,
+ * `tx-blend` and `energy` written as raw hex — five legend entries spent on
+ * decoration, and the only hex literals left in the interface. Every hue in
+ * the theme is already an entry in some legend, so there is no free colour to
+ * spend here; the marker's *number* is what distinguishes it, and the number
+ * is already the accessible name.
+ */
+const CUE_MARK_COLOR = "var(--color-ink-muted)";
+
+/** Structural positions, generated — not names read from a marker. */
 const CUE_LABELS = ["Intro", "Breakdown", "Drop", "Outro"] as const;
 
+/**
+ * Placeholder hot cues, for the demo snapshot only.
+ *
+ * Nothing here has been read from a `_Serato_` GEOB tag — the bridge that
+ * would do it is not built — so every marker is `status: "placeholder"` and
+ * the surfaces that render one say so. Labelling these "Imported" is the
+ * failure Principle 4 exists to prevent: it asserts a Serato origin for
+ * `hash(trackId)`.
+ *
+ * The disclosure is necessary and it is not sufficient. On the demo snapshot
+ * these four markers are the point — there is no other way to show what the
+ * cue list will look like. On a track imported from the user's library they
+ * are four cue points the DJ never set, occupying the place their real ones
+ * will occupy, and no label makes that the right thing to draw.
+ */
 export function hotCuesFor(track: WorkspaceTrack): HotCue[] {
+  // The generator only speaks for the demo. A real library record gets an
+  // empty list and the inspector says why.
+  if (!track.isDemo) return [];
   // Cue positions are fractions of the running time. Without a duration
   // there is nothing to take a fraction of, so the honest answer is none
   // rather than four cues at second zero.
@@ -262,20 +392,77 @@ export function hotCuesFor(track: WorkspaceTrack): HotCue[] {
     index: index + 1,
     seconds: Math.round(duration * (0.06 + index * 0.27 + random() * 0.03)),
     label,
-    color: CUE_COLORS[index % CUE_COLORS.length]!,
-    // A mixture, so the inspector's imported/suggested/approved distinction
-    // has something to actually distinguish.
-    status: index === 2 ? "suggested" : index === 0 ? "approved" : "imported",
+    color: CUE_MARK_COLOR,
+    status: "placeholder",
   }));
 }
 
+/**
+ * Placeholder stem levels, for the demo snapshot only.
+ *
+ * Stem separation is out of MVP scope, and nothing has analysed this audio.
+ * `available` carries the one real fact — whether the track claims stems at
+ * all — and the levels are a shape for the controls to sit on.
+ *
+ * Gated for the same reason as `hotCuesFor`: twenty disabled controls over
+ * invented levels tell a DJ something about their own track that is not true.
+ * `track.hasStems` survives the gate and is rendered on its own, so the
+ * section still states the fact the library actually holds.
+ */
 export function stemsFor(track: WorkspaceTrack): Stem[] {
+  if (!track.isDemo) return [];
   const random = rng(hash(`${track.id}-stems`));
   return ["Vocal", "Drums", "Bass", "Melody"].map((name) => ({
     name,
     level: Math.round((0.55 + random() * 0.4) * 100) / 100,
     available: track.hasStems,
   }));
+}
+
+/**
+ * A cue id resolved against the track that should hold it.
+ *
+ * Four states, not two. The caller previously collapsed "never bound" and
+ * "bound to a marker that is gone" into `null` and rendered both as an amber
+ * warning — so every freshly drawn transition, which starts with both cue ids
+ * null, opened with two warnings against work the DJ had just done. A track
+ * with no cue list at all is a third case again: nothing is broken, there is
+ * simply nothing to bind to.
+ */
+export type CueBinding =
+  | { readonly state: "unbound" }
+  | { readonly state: "bound"; readonly cue: HotCue }
+  | { readonly state: "dangling"; readonly cueId: string }
+  | { readonly state: "unavailable"; readonly cueId: string };
+
+export function resolveCue(track: WorkspaceTrack, cueId: string | null): CueBinding {
+  if (cueId === null) return { state: "unbound" };
+  const cues = hotCuesFor(track);
+  if (cues.length === 0) return { state: "unavailable", cueId };
+  const cue = cues.find((entry) => entry.id === cueId);
+  return cue === undefined ? { state: "dangling", cueId } : { state: "bound", cue };
+}
+
+/**
+ * Bar counts — one predicate, two formatters.
+ *
+ * Unset arrives three ways: `null` from the API, `undefined`, and `NaN` from
+ * the demo snapshot's explicit unset marker. The guard was hand-copied in four
+ * places in two different shapes, and one of them interpolated the null
+ * straight into an accessible name.
+ */
+export function isUnsetBars(bars: number | null | undefined): boolean {
+  return bars === null || bars === undefined || Number.isNaN(bars);
+}
+
+/** Accessible-name shape: omit the clause rather than voice the absence. */
+export function barsClause(bars: number | null | undefined): string {
+  return isUnsetBars(bars) ? "" : `, ${bars} bars`;
+}
+
+/** Visible shape: absence is an em dash, never a zero. */
+export function barsText(bars: number | null | undefined): string {
+  return isUnsetBars(bars) ? "— bars" : `${bars} bars`;
 }
 
 /* ------------------------------------------------------------ the dataset -- */
@@ -493,6 +680,7 @@ function buildTrack(seed: Seed): WorkspaceTrack {
     tags: seed.tags,
     source: seed.source,
     hasStems: seed.hasStems,
+    isDemo: true,
     provenance: {
       // A believable mixture: the DJ typed the comment, Serato holds the
       // library metadata, the analyser derived tempo and key.
@@ -533,6 +721,7 @@ function buildFiller(index: number): WorkspaceTrack {
     tags: [],
     source: local ? "local" : "streaming",
     hasStems: random() > 0.7,
+    isDemo: true,
     provenance: {
       bpm: "analysis",
       keySignature: "analysis",
@@ -743,7 +932,7 @@ export const ACTIVE_SET: WorkspaceSet = {
     "trk-night-drive",
     "trk-glue",
     "trk-losing-it",
-  ].map((trackId) => ({ id: `item-${trackId}`, trackId })),
+  ].map((trackId) => ({ id: `item-${trackId}`, trackId, notes: null })),
   targetBpm: 124,
   targetKey: "8A",
 };

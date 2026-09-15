@@ -34,8 +34,23 @@
    */
   --text-headline: 1.25rem;
   --text-headline--line-height: 1.4;
+  /* Declared `normal` rather than omitted. Tailwind emits a `letter-spacing`
+     declaration for a role only when its companion exists at build time, so
+     without this pair the booth's tracking override below is silently dead and
+     nothing in the density block explains why. Same for title. */
+  --text-headline--letter-spacing: normal;
+
+  /* The wordmark is identity, not content, so it is held apart from the
+     headline role it used to share. Headline scales with density; identity
+     never does. Without the split, opening booth view reflows the wordmark
+     behind the overlay to 48px — and the toast sits at z-60, above the booth's
+     z-50, so that reflow is not even fully hidden. */
+  --text-wordmark: 1.25rem;
+  --text-wordmark--line-height: 1.4;
+
   --text-title: 0.8125rem;
   --text-title--line-height: 1.25;
+  --text-title--letter-spacing: normal;
   --text-body: 0.75rem;
   --text-body--line-height: 1.4;
   /* Numerics, including the em dash that stands in for an unknown value: a
@@ -70,8 +85,64 @@
      selected row must still read as a row. */
   --color-surface-selected: #1e1830;
 
-  --color-border: #21212c;
-  --color-border-strong: #2e2e3c;
+  /*
+   * Borders, re-bucketed by what SC 1.4.11 actually governs.
+   *
+   * #21212c was 1.21:1 against the surfaces it sits on and #2e2e3c was 1.44:1,
+   * so every control whose boundary is the only thing identifying it — every
+   * outline button, input, pill, well and node — failed non-text contrast.
+   * Lifting one token to 3:1 everywhere would have turned the instrument into
+   * a wireframe, because "outlined over filled" is the whole surface strategy.
+   * So the token splits by job rather than by weight, and the *default* name
+   * carries the accessible value: a site that should have been quiet and was
+   * missed reads merely louder than intended, which anyone can see, rather
+   * than failing silently.
+   */
+
+  /* Decorative only: a rule or outline INSIDE a region layout has already
+     separated. Conveys no information; no control depends on it to be
+     identified, so SC 1.4.11 does not reach it.
+     canvas 1.79 · surface 1.72 · raised 1.64 · card 1.56
+     selected 1.53 · overlay 1.51 · hover 1.44 */
+  --color-border-quiet: #3a3a48;
+
+  /* THE DEFAULT. Every boundary that identifies an interactive control, and
+     every boundary separating a floating or differently-grounded surface from
+     what is behind it. Chroma drops as luminance rises (9% saturation at hue
+     240) so a brighter line does not read as tinted and cannot be mistaken for
+     the accent or a legend hue.
+     canvas 4.33 · surface 4.17 · raised 3.97 · card 3.78
+     selected 3.70 · overlay 3.65 · hover 3.49 ← the binding case, 16% of
+     headroom over the 3:1 floor */
+  --color-border: #73738a;
+
+  /* Hover / emphasis step. 1.33:1 above rest — perceptible on a 1px line — and
+     deliberately just under --color-ink-subtle #8a8a9c so a hovered outline
+     never outshouts the quietest text.
+     canvas 5.75 · surface 5.53 · raised 5.26 · card 5.01
+     selected 4.91 · overlay 4.85 · hover 4.63 */
+  --color-border-strong: #88889a;
+
+  /*
+   * The unfilled remainder of a MEASURED bar — the score meter's trough and
+   * the stem slider's track.
+   *
+   * A border token is an outline value, not a surface value, and these two
+   * sites were painting `--color-border-strong` as a fill. After the retone
+   * that put an #88889a trough underneath a #9d9dae fill (1.30:1), so the bar
+   * *length* — the thing the comment beside it calls "the scannable
+   * comparison" — stopped being readable at all. Its own name, for the same
+   * reason `--color-energy-empty` has one: the trough has to stay below every
+   * fill that can sit in it, which is the opposite constraint a border has.
+   *   surface 1.44 · raised 1.37 — quiet, as a trough should be
+   *   fills over it: ink-muted 5.00 · warn 8.00 · ok 6.95 · accent 3.07
+   *
+   * Counted marks (energy dots, rating stars) are the other case and take
+   * `--color-energy-empty`: there the denominator is read as a shape and has
+   * to clear 3:1 itself.
+   */
+  --color-meter-track: #2e2e3c;
+
   --color-border-selected: #7c5cff;
   --color-grid: #17171f;
 
@@ -105,12 +176,11 @@
 
   /* Energy as a scale, not a single hue. §15 calls for semantic energy
      colour — rendering every waveform violet throws away the one signal a DJ
-     scans for. Cool at the bottom, hot at the top. */
-  --color-energy-1: #22b8f0;
-  --color-energy-2: #4ade80;
-  --color-energy-3: #a3e635;
-  --color-energy-4: #f5a524;
-  --color-energy-5: #fb7185;
+     scans for. Cool at the bottom, hot at the top.
+
+     The five steps of the ramp are declared in the plain `:root` block below,
+     NOT here — see the note there. This single hue stays, because it is read
+     as a literal `var()` string in source and so survives the scan. */
   --color-energy: #a78bfa;
   --color-waveform: #8b72e8;
   --color-waveform-active: #b7a7ff;
@@ -153,6 +223,67 @@
   --radius-control: 0.375rem;
   --radius-card: 0.5rem;
   --radius-panel: 0.625rem;
+
+  /*
+   * Target and object sizes.
+   *
+   * Named for the same reason the type roles are: a literal is invisible to
+   * the density mode, and the booth's requirement is size as well as contrast.
+   * WCAG 2.2 SC 2.5.8 puts the floor at 24×24 and SC 2.5.5 (AAA) at 44; the
+   * desk's 28px icon-button grid already clears AA, so these set the desk's
+   * *minimum* rather than rewriting its rhythm.
+   */
+  --spacing-target: 2rem; /* 32px — desk minimum interactive height */
+  --spacing-target-lg: 2.5rem; /* 40px — desk primary action */
+  --spacing-cluster: 0.5rem; /* 8px — minimum gap BETWEEN targets */
+  --spacing-dot: 0.375rem; /* 6px — energy dot / technique dot */
+  --spacing-dot-gap: 0.1875rem; /* 3px */
+  --spacing-artwork: 2.5rem; /* 40px */
+  --spacing-artwork-lg: 4.5rem; /* 72px */
+  --spacing-toast-max: 23.75rem; /* 380px */
+}
+
+/* Tokens read from JavaScript, and raw lengths ----------------------------- */
+
+/*
+ * Everything here is deliberately OUTSIDE `@theme`.
+ *
+ * Tailwind 4 tree-shakes any `@theme` key that no source candidate references,
+ * and a property name assembled at runtime produces no candidate. `energyColor`
+ * builds `var(--color-energy-${n})` from a template literal, so declared inside
+ * `@theme` four of the five ramp steps vanished from the built stylesheet —
+ * energy-5 survived only because one component happens to contain the literal
+ * string. A filled energy dot therefore painted an undefined property and
+ * rendered with no fill while the *unfilled* dots kept theirs, inverting the
+ * count that DESIGN.md says IS the signal. Verified against a real build.
+ *
+ * Outside `@theme` these are ordinary custom properties and always ship. They
+ * generate no utility, which is correct: nothing here is used as one.
+ */
+:root {
+  --color-energy-1: #22b8f0; /* card 7.63 · hover 7.05 */
+  --color-energy-2: #4ade80; /* card 10.01 · hover 9.25 */
+  --color-energy-3: #a3e635; /* card 11.57 · hover 10.69 */
+  --color-energy-4: #f5a524; /* card 8.55 · hover 7.90 */
+  --color-energy-5: #fb7185; /* card 6.48 · hover 5.99 */
+
+  /* The UNFILLED step of any COUNTED mark — the denominator in "3 of 5".
+     Energy dots first, and the rating stars on the same reasoning: both are a
+     count read as a row of shapes, so the empty step has to be a visible shape
+     itself. It borrowed --color-border-strong at 1.31:1 on surface-card and so
+     was invisible. Same value as --color-border, a separate name because it is
+     a legend entry rather than a border: a future border change must not
+     silently rewrite the count. Same precedent as accent-text.
+     (A measured *bar* is the other case and takes --color-meter-track, which
+     has to stay below its fill rather than clear 3:1 on its own.)
+     card 3.78 · hover 3.49 */
+  --color-energy-empty: #73738a;
+
+  /* Stroke and focus widths. Consumed as `border-(length:--border-width-control)`,
+     which emits `border-width: var(--border-width-control)`. */
+  --border-width-control: 1px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
 }
 
 /* Density ---------------------------------------------------------------- */
@@ -162,31 +293,102 @@
  *
  * PRODUCT.md confirms four usage scenes, and one of them is a dark booth read
  * at arm's length with a mix running, where contrast and size are accessibility
- * requirements rather than preferences. This is one step up the same scale —
- * no new roles, no new ratios — plus an ink ramp that opens up, because size
- * without contrast does not carry across a room.
+ * requirements rather than preferences. So all three of size, contrast and
+ * target area move together here: size without contrast does not carry across
+ * a room, and neither carries if the control cannot be hit.
  *
  * Deliberately a density switch on one interface, not a second interface:
  * PRODUCT.md records whether the booth gets a dedicated view as an *open*
  * decision, and this must not pre-empt it.
  *
- * `--text-node-*` and `--text-headline` are absent on purpose. Node type lives
+ * The type ladder is fluid rather than one fixed step up. A booth display is
+ * anything from a 13" laptop lid to the venue's 1080p monitor, and a single
+ * step that suits one wastes or overruns the other. Every clamp below is the
+ * line through (1024px, min) and (1920px, max).
+ *
+ * `--text-node-*` and `--text-wordmark` are absent on purpose. Node type lives
  * in a fixed 240×104 box whose arithmetic the canvas depends on, so the
- * canvas's booth lever is its zoom floor, not its type. `--text-headline` is
- * already the booth's largest role — the up-next track — and is fixed at a size
- * chosen to be read across a room, so scaling it again would only crowd the
- * card.
+ * canvas's booth lever is its zoom floor, not its type. The wordmark is
+ * identity, not content, and identity does not scale.
+ *
+ * What those two exclusions do NOT buy — an earlier note here claimed
+ * otherwise — is an inert desk that does not re-measure. `data-density` is set
+ * on the root element and the desk stays mounted behind an opaque overlay, so
+ * every other role does change value underneath it, and the node's own BPM,
+ * key and pills ride on `--text-num` / `--text-meta` rather than on the two
+ * node roles. The *box* stays 240×104 either way — that is the part The
+ * Fixed-Node Rule protects and the part the drop-under-cursor arithmetic
+ * reads — and the reflow costs one layout pass on open and one on close,
+ * under a surface nobody can see through. Giving the node a private numeric
+ * scale would mean a second set of roles for `Bpm`, `CamelotKey` and `Pill`,
+ * which are shared with five other surfaces; that trade is not worth one
+ * invisible layout pass, so it is recorded here rather than paid for.
  */
 :root[data-density="booth"] {
-  --text-title: 0.9375rem;
-  --text-body: 0.875rem;
-  --text-num: 0.875rem;
-  --text-label: 0.8125rem;
-  --text-section: 0.6875rem;
-  --text-meta: 0.75rem;
+  /* 32 → 48px */
+  --text-headline: clamp(2rem, 0.857rem + 1.786vw, 3rem);
+  --text-headline--line-height: 1.1;
+  --text-headline--letter-spacing: -0.01em;
 
-  --color-ink-muted: #b6b6c6;
-  --color-ink-subtle: #9096a3;
+  /* 24 → 36px */
+  --text-title: clamp(1.5rem, 0.643rem + 1.339vw, 2.25rem);
+  --text-title--line-height: 1.2;
+
+  /* 22 → 32px */
+  --text-num: clamp(1.375rem, 0.661rem + 1.116vw, 2rem);
+  --text-num--line-height: 1.1;
+
+  /* 20 → 28px */
+  --text-body: clamp(1.25rem, 0.679rem + 0.893vw, 1.75rem);
+  --text-body--line-height: 1.35;
+
+  /* 16 → 24px */
+  --text-label: clamp(1rem, 0.429rem + 0.893vw, 1.5rem);
+  --text-label--line-height: 1.3;
+
+  /* 13 → 18px */
+  --text-section: clamp(0.8125rem, 0.455rem + 0.558vw, 1.125rem);
+  --text-section--line-height: 1.2;
+  --text-meta: clamp(0.8125rem, 0.455rem + 0.558vw, 1.125rem);
+  --text-meta--line-height: 1.3;
+
+  /* Ink opens further. #9096a3 was 5.43:1 on surface-hover and carries the
+     section eyebrows — the smallest role, in the dark, at distance. Both
+     values move so the ramp keeps its steps (ink→muted 1.58, muted→subtle
+     1.25; the desk's bottom step is 1.27, preserved). --color-ink does not
+     move: #f2f2f7 is already at the glare ceiling for a dark room. */
+  --color-ink-muted: #c2c2d0; /* canvas 11.35 · card 9.91 · hover 9.15 */
+  --color-ink-subtle: #a9afbd; /* canvas 9.10 · card 7.94 · hover 7.33 */
+
+  /* Borders step up too: a 1px line at 3.49:1 subtends 0.92 arcmin at 800mm,
+     below the comfortable threshold for a dark-adapted eye under divided
+     attention. Contrast AND width both move. */
+  --color-border-quiet: #4a4a5c; /* surface 2.22 */
+  --color-border: #8c8c9e; /* hover 4.88 · canvas 6.06 */
+  --color-border-strong: #a6a6b8; /* hover 6.73 · canvas 8.35 */
+  --color-energy-empty: #8c8c9e; /* card 5.28 */
+
+  /* 48 not 44: 44 is a fingertip at reading distance in good conditions. This
+     is a dark room, arm's length, and a hand travelling between the mixer and
+     the laptop. */
+  --spacing-target: 3rem; /* 48px */
+  --spacing-target-lg: 4.5rem; /* 72px — "Played it", the one action */
+  --spacing-cluster: 1rem; /* 16px — a mis-hit must not take a different
+                              route than the one intended */
+  /* At 8px/3px the five dots subtend 7.4′ with 2.8′ gaps at 800mm and smear
+     into one bar, destroying the count — which is the signal. At 14px/6px the
+     dot is 12.9′ and the gap 5.5′: countable. */
+  --spacing-dot: 0.875rem; /* 14px */
+  --spacing-dot-gap: 0.375rem; /* 6px */
+  --spacing-artwork: 4rem; /* 64px */
+  --spacing-artwork-lg: 7rem; /* 112px */
+  --spacing-toast-max: 34rem; /* 544px — the toast renders above the booth, so
+                                 it inherits booth density, and 380px at 24px
+                                 type is about fifteen characters a line */
+
+  --border-width-control: 2px;
+  --focus-ring-width: 3px;
+  --focus-ring-offset: 3px;
 }
 
 /* Base ------------------------------------------------------------------- */
@@ -242,8 +444,11 @@ body {
   background-clip: content-box;
 }
 
+/* Ink Subtle was the hover step while the thumb rested at #2e2e3c. Now that
+   the thumb rests at Hairline Strong the two are 1.03:1 apart and the hover
+   state disappears, so it moves up to Ink Muted. */
 *::-webkit-scrollbar-thumb:hover {
-  background: var(--color-ink-subtle);
+  background: var(--color-ink-muted);
   background-clip: content-box;
 }
 
@@ -265,8 +470,8 @@ body {
    graph pane). */
 [data-focus-visible],
 :focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: var(--focus-ring-offset);
 }
 
 /* Dragging must not paint a text selection across half the library — §5. */
@@ -293,8 +498,21 @@ body[data-dragging="true"] {
   width: 8px;
   height: 8px;
   background: var(--color-surface-overlay);
-  border: 1.5px solid var(--color-border-strong);
-  opacity: 0.35;
+  /* The handle IS the drag-to-connect control — nothing else identifies it —
+     so SC 1.4.11 reaches its ring. The colour alone is not the measurement
+     that matters: `opacity` below composites the whole element, so the rest
+     state is 0.35·#88889a over the node fill, which resolves to #40404c and
+     1.70:1. (An earlier note here claimed 4.63:1, which is #88889a at full
+     opacity on surface-hover — a state this element is never painted in at
+     rest.) The width comes off the token so it thickens in the booth. */
+  border: var(--border-width-control) solid var(--color-border-strong);
+  /* 0.75, not 0.35. That is the point where the composited ring clears the
+     3:1 floor: 3.40:1 against --color-surface-card and 3.65:1 against the
+     canvas it overhangs (booth, #a6a6b8, reaches 4.66:1). Still visibly
+     quieter than the hover/focus/selected state below, which goes to full
+     opacity and swaps the ring to the accent — "quiet at rest" survives; a
+     handle nobody can see does not. */
+  opacity: 0.75;
   transition:
     opacity 120ms ease,
     transform 120ms ease,

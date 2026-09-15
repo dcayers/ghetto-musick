@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import { waveformPeaks, type TrackSource } from "../lib/workspace-data.js";
+import {
+  TECHNIQUE_COLOR,
+  waveformPeaks,
+  type TechniqueSpec,
+  type TrackSource,
+} from "../lib/workspace-data.js";
 
 /**
  * Shared display primitives.
@@ -54,8 +59,13 @@ export function Bpm({
     return <span className="text-ink-subtle font-mono text-num tabular-nums">—</span>;
   }
   return (
+    // `text-num`, not `text-body`. The value and the em dash that stands in for
+    // it have to be the same role by construction: both are 12px at the desk so
+    // the split never showed, but the booth ladder sizes num at 22–32px and
+    // body at 20–28px, which made an unknown BPM render ~14% *larger* than the
+    // digits it replaces and broke the column it sits in.
     <span
-      className={cx("text-bpm font-mono text-body tabular-nums", className)}
+      className={cx("text-bpm font-mono text-num tabular-nums", className)}
       title={`${value.toFixed(1)} BPM`}
     >
       {value.toFixed(decimals)}
@@ -66,8 +76,9 @@ export function Bpm({
 export function CamelotKey({ value, className }: { value: string | null; className?: string }) {
   if (!value) return <span className="text-ink-subtle font-mono text-num tabular-nums">—</span>;
   return (
+    // Same role as the em dash above, for the reason given in `Bpm`.
     <span
-      className={cx("text-key font-mono text-body tabular-nums", className)}
+      className={cx("text-key font-mono text-num tabular-nums", className)}
       title={`Camelot ${value}`}
     >
       {value}
@@ -90,18 +101,20 @@ export function energyColor(level: number): string {
 export function EnergyDots({
   value,
   max = 5,
-  size = 6,
+  size = "var(--spacing-dot)",
 }: {
   value: number | null;
   max?: number;
-  size?: number;
+  // A CSS length rather than a number so the booth density step reaches the
+  // dots through the token, without a prop at every call site.
+  size?: string;
 }) {
   const filled = value === null ? 0 : Math.max(0, Math.min(max, Math.round(value)));
   const color = filled > 0 ? energyColor(filled) : undefined;
 
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-[3px]"
+      className="inline-flex shrink-0 items-center gap-dot-gap"
       role="img"
       aria-label={value === null ? "Energy unknown" : `Energy ${filled} of ${max}`}
     >
@@ -113,7 +126,9 @@ export function EnergyDots({
           style={{
             width: size,
             height: size,
-            background: index < filled ? color : "var(--color-border-strong)",
+            // The unfilled step is the denominator in "3 of 5", so it is a
+            // legend entry with its own name rather than a borrowed border.
+            background: index < filled ? color : "var(--color-energy-empty)",
           }}
         />
       ))}
@@ -136,12 +151,13 @@ const ARTWORK_PATTERNS = 5;
  */
 export function Artwork({
   seed,
-  size = 40,
+  size = "var(--spacing-artwork)",
   className,
   rounded = "card",
 }: {
   seed: string;
-  size?: number;
+  // A CSS length, for the same reason EnergyDots takes one.
+  size?: string;
   className?: string;
   rounded?: "card" | "control";
 }) {
@@ -167,7 +183,9 @@ export function Artwork({
       )}
       style={{ width: size, height: size, background: deep }}
     >
-      <svg viewBox="0 0 40 40" width={size} height={size} className="block">
+      {/* The viewBox stays 40×40 and the element fills the wrapper: a CSS
+          length cannot be handed to the SVG width attribute. */}
+      <svg viewBox="0 0 40 40" className="block h-full w-full">
         <rect width="40" height="40" fill={deep} />
         {pattern === 0 && (
           <>
@@ -218,17 +236,39 @@ export function Artwork({
 /* ------------------------------------------------------------- waveform -- */
 
 /**
+ * The fill for a waveform, from the track's energy.
+ *
+ * Precedence is the whole point. `muted` wins over energy, because peaks with
+ * no local file behind them must read as invented rather than measured. An
+ * explicit `color` at the call site wins over both, and that is the only way
+ * a waveform turns violet — selection stays the one thing violet means.
+ *
+ * `energy` is 1–5, matching WorkspaceTrack.energy and the five-dot control.
+ * Null is not an energy: it renders the neutral resting hue, never energy-1,
+ * because a lowest step standing in for unknown is what §17 forbids.
+ */
+export function waveformTint(energy: number | null, muted: boolean): string {
+  if (muted) return "var(--color-waveform-muted)";
+  if (energy === null) return "var(--color-waveform)";
+  return energyColor(energy);
+}
+
+/**
  * Compact waveform preview.
  *
  * SVG rather than canvas: a library row is ~32 bars, and at that size the DOM
- * cost is below a canvas context per row. Coloured by the track's energy so
- * the library is scannable. Energy remains visible in the adjacent dots while
- * the shared violet treatment keeps the waveform legible on near-black cards.
+ * cost is below a canvas context per row.
+ *
+ * The peaks themselves are a PRNG seeded from the track id — there is no
+ * analysis pass in the product yet — so this is aria-hidden and carries no
+ * caption of its own. The row already states BPM, key and energy, and a
+ * per-row disclaimer would be noise; the honest statement belongs on the
+ * inspector's detail waveform, which is large enough to be mistaken for real.
  */
 export function Waveform({
   trackId,
   bars = 32,
-  energy: _energy = null,
+  energy = null,
   className,
   color,
   muted = false,
@@ -241,8 +281,7 @@ export function Waveform({
   muted?: boolean;
 }) {
   const peaks = waveformPeaks(trackId, bars);
-  const fill =
-    color ?? (muted ? "var(--color-waveform-muted)" : "var(--color-waveform)");
+  const fill = color ?? waveformTint(energy, muted);
 
   return (
     <svg
@@ -263,6 +302,48 @@ export function Waveform({
           opacity={muted ? 0.62 : 0.62 + peak * 0.34}
         />
       ))}
+    </svg>
+  );
+}
+
+/* ------------------------------------------------------------ technique -- */
+
+/**
+ * The technique's edge styling, in miniature.
+ *
+ * Colour *and* dash, matching what the canvas draws, so a technique is
+ * recognisable from the edge alone and survives greyscale. It lives here
+ * rather than beside its first caller because the inspector's Select, the
+ * timeline's transition block, and the canvas must not drift into three
+ * different swatches for the same route.
+ */
+export function TechniqueMark({
+  spec,
+  width = 18,
+  height = 6,
+}: {
+  spec: TechniqueSpec;
+  width?: number;
+  height?: number;
+}) {
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <line
+        x1={1}
+        y1={height / 2}
+        x2={width - 1}
+        y2={height / 2}
+        strokeWidth={2}
+        strokeLinecap="round"
+        stroke={TECHNIQUE_COLOR[spec.family]}
+        strokeDasharray={spec.dash ?? undefined}
+      />
     </svg>
   );
 }
@@ -329,12 +410,12 @@ export function Panel({
     <section
       className={cx(
         "bg-surface flex min-h-0 min-w-0 flex-col",
-        !flush && "border-border rounded-panel border",
+        !flush && "border-border-quiet rounded-panel border",
         className,
       )}
     >
       {(title || actions) && (
-        <header className="border-border flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3">
+        <header className="border-border-quiet flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3">
           <h2 id={headerId} className="text-ink min-w-0 text-title font-medium">
             {title}
           </h2>
@@ -366,20 +447,5 @@ export function EmptyState({
       {hint && <p className="text-ink-subtle max-w-[52ch] text-body leading-relaxed">{hint}</p>}
       {actions && <div className="mt-2 flex flex-wrap justify-center gap-2">{actions}</div>}
     </div>
-  );
-}
-
-/**
- * Loading placeholder.
- *
- * §11 requires skeletons that match final dimensions so panels do not collapse
- * and reflow when data arrives.
- */
-export function Skeleton({ className }: { className?: string }) {
-  return (
-    <div
-      aria-hidden="true"
-      className={cx("bg-surface-card animate-pulse rounded", className)}
-    />
   );
 }

@@ -45,7 +45,11 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
         onSubmit={submit}
         className="border-border bg-surface w-full max-w-sm rounded-panel border p-6"
       >
-        <h1 className="text-ink text-headline font-semibold">FlowGraph</h1>
+        {/* The wordmark role, not `text-headline`. `--text-headline` is a
+            density-switchable content role that reaches 48px under the booth
+            ladder; the product name is identity and does not scale with the
+            scene. Same move as the top bar's wordmark. */}
+        <h1 className="text-ink text-wordmark font-semibold">FlowGraph</h1>
         <p className="text-ink-muted mt-1 mb-5 text-body">
           {mode === "sign-in"
             ? "Sign in to your library."

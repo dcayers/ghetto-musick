@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type HTMLAttributes, type ReactNode } from "react";
 import {
   Button,
   Slider,
@@ -8,10 +8,17 @@ import {
   Tooltip,
   TooltipTrigger,
 } from "react-aria-components";
-import { ChevronDown, Star, Plus } from "lucide-react";
-import { cx, Waveform } from "./primitives.js";
+import { ChevronDown, Star } from "lucide-react";
+import { cx, Waveform, waveformTint } from "./primitives.js";
 import { useWorkspace } from "../state/workspace.js";
-import { waveformPeaks } from "../lib/workspace-data.js";
+import {
+  formatDuration,
+  peaksAreInvented,
+  waveformLabel,
+  waveformPeaks,
+  type CueStatus,
+  type TrackSource,
+} from "../lib/workspace-data.js";
 
 /**
  * Shared controls.
@@ -30,16 +37,26 @@ export interface WaveformCue {
 }
 
 /**
+ * Seek steps. Five seconds is a couple of bars at club tempo — enough to walk
+ * onto a cue marker without hunting; thirty carries from one section of a
+ * track to the next.
+ */
+const SEEK_STEP_SECONDS = 5;
+const SEEK_PAGE_SECONDS = 30;
+
+/**
  * Large waveform with cue markers — the inspector's centrepiece.
  *
  * Cue positions are a fraction of duration, so markers stay aligned at any
- * width without a layout pass. Clicking seeks; there is no transport yet, so
- * the callback is optional and the cursor only changes when one is supplied.
+ * width without a layout pass. Where a duration and a callback exist the bed
+ * is a scrub track, reachable by pointer and by key alike; without a duration
+ * a position maps to no timestamp, so it is a picture instead.
  */
 export function DetailWaveform({
   trackId,
   durationSeconds,
-  energy: _energy = null,
+  energy = null,
+  source = null,
   cues = [],
   positionSeconds,
   onSeek,
@@ -48,33 +65,104 @@ export function DetailWaveform({
   /** Null when the running time is unknown — the scrub track is inert. */
   durationSeconds: number | null;
   energy?: number | null;
+  /** Drives the dimming, exactly as it does on the node and the timeline card. */
+  source?: TrackSource | null;
   cues?: WaveformCue[];
   positionSeconds?: number;
   onSeek?: (seconds: number) => void;
 }) {
   const bars = 128;
   const peaks = waveformPeaks(trackId, bars);
-  const color = "var(--color-waveform-active)";
+  // Not the selection violet. The inspector's waveform is not a selection, so
+  // it carries the track's own energy — energy renders as dots *and* a
+  // waveform tint, and this surface was rendering only half the legend.
+  //
+  // `muted` was hardcoded false here, which meant the largest waveform in the
+  // product painted a streaming track's invented peaks in a full-strength
+  // energy hue — the one call site where that reads most like a measurement.
+  const color = waveformTint(energy, peaksAreInvented(source));
+  // Says what the peaks are. They are a PRNG seeded from the track id on every
+  // track, local files included, so "waveform" on its own claims an analysis
+  // that has never run.
+  const name = waveformLabel(cues.length);
+
+  const duration = durationSeconds ?? 0;
+  const canSeek = onSeek !== undefined && durationSeconds !== null;
+  const position = Math.min(Math.max(positionSeconds ?? 0, 0), duration);
+
+  function seek(seconds: number) {
+    if (onSeek === undefined || durationSeconds === null) return;
+    onSeek(Math.max(0, Math.min(duration, seconds)));
+  }
+
+  /*
+   * The scrub track is the wrapper, not the svg.
+   *
+   * It was an `onClick` on an `<svg role="img">` with no `tabIndex` and no key
+   * handling — the one interactive element in the product a keyboard could not
+   * reach, against a product requirement for full keyboard workflows. What it
+   * is, is a slider, so it says so and carries the value pair a slider owes a
+   * reader. A div takes focus in every engine; a focusable SVG still does not.
+   */
+  const scrub: HTMLAttributes<HTMLDivElement> = canSeek
+    ? {
+        role: "slider",
+        tabIndex: 0,
+        "aria-label": `Cursor position. ${name}`,
+        "aria-valuemin": 0,
+        "aria-valuemax": Math.round(duration),
+        "aria-valuenow": Math.round(position),
+        // A bare second count is read as "83"; the text says what it is.
+        "aria-valuetext": `${formatDuration(position)} of ${formatDuration(duration)}`,
+        onKeyDown: (event) => {
+          let next: number;
+          switch (event.key) {
+            case "ArrowLeft":
+            case "ArrowDown":
+              next = position - SEEK_STEP_SECONDS;
+              break;
+            case "ArrowRight":
+            case "ArrowUp":
+              next = position + SEEK_STEP_SECONDS;
+              break;
+            case "PageDown":
+              next = position - SEEK_PAGE_SECONDS;
+              break;
+            case "PageUp":
+              next = position + SEEK_PAGE_SECONDS;
+              break;
+            case "Home":
+              next = 0;
+              break;
+            case "End":
+              next = duration;
+              break;
+            default:
+              return;
+          }
+          // Otherwise the same keys scroll the inspector out from under the
+          // waveform being scrubbed.
+          event.preventDefault();
+          seek(next);
+        },
+        onClick: (event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const ratio = (event.clientX - rect.left) / rect.width;
+          seek(Math.max(0, Math.min(1, ratio)) * duration);
+        },
+      }
+    : { role: "img", "aria-label": name };
 
   return (
-    <div className="relative">
+    // The name and the role live here rather than on the svg, so the cue
+    // markers layered over it sit inside the named object instead of beside
+    // it. Every cue is also a row in the Hot Cues section below.
+    <div {...scrub} className={cx("rounded-card relative", canSeek && "cursor-pointer")}>
       <svg
         viewBox={`0 0 ${bars * 2} 64`}
         preserveAspectRatio="none"
-        className={cx(
-          "bg-surface-raised rounded-card h-[72px] w-full",
-          onSeek && durationSeconds !== null && "cursor-pointer",
-        )}
-        role="img"
-        aria-label={`Waveform, ${cues.length} cue markers`}
-        onClick={(event) => {
-          // Without a duration a click maps to no timestamp, so the
-          // waveform is a picture rather than a scrub track.
-          if (!onSeek || durationSeconds === null) return;
-          const rect = event.currentTarget.getBoundingClientRect();
-          const ratio = (event.clientX - rect.left) / rect.width;
-          onSeek(Math.max(0, Math.min(1, ratio)) * durationSeconds);
-        }}
+        className="bg-surface-raised rounded-card h-[72px] w-full"
+        aria-hidden="true"
       >
         {peaks.map((peak, index) => (
           <rect
@@ -134,15 +222,11 @@ export function Section({
   id,
   title,
   children,
-  onAdd,
-  addLabel,
   aside,
 }: {
   id: string;
   title: string;
   children: ReactNode;
-  onAdd?: () => void;
-  addLabel?: string;
   aside?: ReactNode;
 }) {
   const open = useWorkspace((state) => state.openSections[id] ?? true);
@@ -150,7 +234,7 @@ export function Section({
   const contentId = `section-${id}`;
 
   return (
-    <section className="border-border border-b last:border-b-0">
+    <section className="border-border-quiet border-b last:border-b-0">
       <div className="flex items-center justify-between gap-2 px-3 py-2">
         <Button
           onPress={() => toggleSection(id)}
@@ -165,18 +249,12 @@ export function Section({
           />
           {title}
         </Button>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {aside}
-          {onAdd && (
-            <Button
-              onPress={onAdd}
-              aria-label={addLabel ?? `Add ${title}`}
-              className="text-ink-subtle hover:text-ink grid size-6 place-items-center rounded"
-            >
-              <Plus size={14} aria-hidden="true" />
-            </Button>
-          )}
-        </div>
+        {/* No add control. `onAdd` / `addLabel` were left behind when the hot
+            cues section stopped offering "Add hot cue" — FlowGraph has no
+            endpoint that writes a marker — and nothing passed them afterwards.
+            A prop no caller supplies is the same dead surface the inspector's
+            `isLoading` was, and eslint flags neither. */}
+        <div className="flex shrink-0 items-center gap-1.5">{aside}</div>
       </div>
       {open && (
         <div id={contentId} className="px-3 pb-3">
@@ -210,38 +288,64 @@ export function Field({
 
 /* --------------------------------------------------------------- Inputs -- */
 
+/**
+ * Rating as filled stars — a read-only mark, not a control.
+ *
+ * It was five `Button`s inside a `role="img"`, which is two faults at once:
+ * `img` collapses its own subtree, so the buttons were unreachable by anything
+ * but a pointer, and none of them wrote anywhere — FlowGraph has no endpoint
+ * that stores a rating. So there is no write path here and no `onChange` to
+ * pass: the mark states what it is and why it cannot be changed. Honest and
+ * inert beats a control that looks like it works.
+ */
 export function StarRating({
   value,
   max = 5,
-  onChange,
+  label = "Rating",
+  unavailableReason,
 }: {
   /** Null renders an unrated control rather than a zero-star rating. */
   value: number | null;
   max?: number;
-  onChange?: (value: number) => void;
+  /** Accessible name for the whole mark. */
+  label?: string;
+  /** Why this cannot be changed. Required, not optional — a control that
+   *  silently writes nowhere is worse than one that says so. */
+  unavailableReason: string;
 }) {
+  const filled = value ?? 0;
+
   return (
     <span
-      className="inline-flex items-center gap-px"
       role="img"
-      aria-label={`${value} of ${max} stars`}
+      // `value` is nullable, and the old name interpolated it unguarded: every
+      // unrated track announced "null of 5 stars" — a zero standing in for
+      // unknown, on the one control whose own docstring forbids it.
+      aria-label={`${label}: ${value === null ? "not rated" : `${value} of ${max}`}. ${unavailableReason}`}
+      title={unavailableReason}
+      // One target rather than five. Five 11px stars 12px apart cannot clear
+      // SC 2.5.8 at all — 24px circles around them intersect, so the spacing
+      // exception is unavailable — but a single mark carrying the reason can,
+      // which is why the row grows to the target height while the glyphs stay
+      // at 11px.
+      className="inline-flex min-h-target items-center gap-px"
     >
       {Array.from({ length: max }, (_, index) => (
-        <Button
+        <Star
           key={index}
-          isDisabled={!onChange}
-          onPress={() => onChange?.(index + 1)}
-          aria-label={`${index + 1} stars`}
-          className="disabled:cursor-default"
-        >
-          <Star
-            size={11}
-            aria-hidden="true"
-            className={
-              index < (value ?? 0) ? "fill-warn text-warn" : "text-border-strong"
-            }
-          />
-        </Button>
+          size={11}
+          aria-hidden="true"
+          className={index < filled ? "fill-warn text-warn" : undefined}
+          // The same token EnergyDots uses, and deliberately: both are counted
+          // marks whose empty step is the denominator in "3 of 5", so both need
+          // an unfilled shape that is visible in its own right rather than a
+          // borrowed border at 1.31:1. The token is documented for counted
+          // marks generally, not for energy alone — a *measured* bar has the
+          // opposite requirement and takes `--color-meter-track`.
+          // It is declared outside `@theme`, so it is a `var()` here exactly as
+          // it is in EnergyDots.
+          style={index < filled ? undefined : { color: "var(--color-energy-empty)" }}
+        />
       ))}
     </span>
   );
@@ -269,7 +373,12 @@ export function LevelSlider({
       aria-label={label}
       className="flex-1"
     >
-      <SliderTrack className="bg-border-strong relative h-1 w-full rounded-full data-[disabled]:opacity-40">
+      {/* `bg-meter-track`, not a border token. This was `bg-border-strong`,
+          which the retone lifted to #88889a — putting a trough *brighter* than
+          the `bg-accent` fill inside it (1.25:1), so the one control that
+          communicates a value by fill length stopped communicating the amount.
+          A trough is a surface, and it has to stay below whatever sits in it. */}
+      <SliderTrack className="bg-meter-track relative h-1 w-full rounded-full data-[disabled]:opacity-40">
         {({ state }) => (
           <>
             <div
@@ -390,6 +499,8 @@ export function IconButton({
   );
 }
 
+export type PillTone = "neutral" | "ok" | "warn" | "danger" | "accent" | "info";
+
 export function Pill({
   children,
   tone = "neutral",
@@ -397,7 +508,7 @@ export function Pill({
   title,
 }: {
   children: ReactNode;
-  tone?: "neutral" | "ok" | "warn" | "danger" | "accent" | "info";
+  tone?: PillTone;
   className?: string;
   title?: string;
 }) {
@@ -406,7 +517,7 @@ export function Pill({
       title={title}
       className={cx(
         "inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-px text-meta font-medium whitespace-nowrap",
-        tone === "neutral" && "border-border text-ink-muted",
+        tone === "neutral" && "border-border-quiet text-ink-muted",
         tone === "ok" && "border-ok/40 text-ok",
         tone === "warn" && "border-warn/40 text-warn",
         tone === "danger" && "border-danger/40 text-danger",
@@ -418,4 +529,28 @@ export function Pill({
       {children}
     </span>
   );
+}
+
+/**
+ * A hot cue's origin, as a pill.
+ *
+ * One definition rather than one per inspector. The track inspector held it
+ * privately, so the transition inspector's bound-cue row rendered a marker
+ * generated from `hash(trackId)` with no mark at all — the last surface in the
+ * product still asserting a Serato origin for a value nothing read.
+ *
+ * `placeholder` is the only status this build can produce; the other three
+ * describe markers a real GEOB read would carry and are the approval step §9
+ * asks for once one exists, so they stay rather than being collapsed away.
+ */
+const CUE_STATUS: Readonly<Record<CueStatus, { label: string; tone: PillTone }>> = {
+  imported: { label: "Imported", tone: "neutral" },
+  suggested: { label: "Suggested", tone: "info" },
+  approved: { label: "Approved", tone: "ok" },
+  placeholder: { label: "Placeholder", tone: "neutral" },
+};
+
+export function CueStatusPill({ status }: { status: CueStatus }) {
+  const spec = CUE_STATUS[status];
+  return <Pill tone={spec.tone}>{spec.label}</Pill>;
 }

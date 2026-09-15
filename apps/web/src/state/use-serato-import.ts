@@ -34,6 +34,7 @@ export function useSeratoImport(): SeratoImport {
   const source = useWorkspace((state) => state.source);
   const replaceTracks = useWorkspace((state) => state.replaceTracks);
   const announce = useWorkspace((state) => state.announce);
+  const announceFailure = useWorkspace((state) => state.announceFailure);
 
   const [isImporting, setIsImporting] = useState(false);
   const isAvailable = source === "live";
@@ -58,14 +59,18 @@ export function useSeratoImport(): SeratoImport {
         replaceTracks(page.items.map(adaptTrack));
         announce(describeRun(result));
       } catch (error) {
-        announce(
+        // A failed read of the DJ's own library is a failure, not news. On the
+        // informational channel it carried no "Failed", no danger border, and
+        // faded in six seconds — so the one import that did not happen looked
+        // exactly like the one that did.
+        announceFailure(
           error instanceof Error ? error.message : "Could not read your Serato library.",
         );
       } finally {
         setIsImporting(false);
       }
     })();
-  }, [isAvailable, isImporting, announce, replaceTracks]);
+  }, [isAvailable, isImporting, announce, announceFailure, replaceTracks]);
 
   const label = !isAvailable
     ? `Import from Serato. ${DEMO_IMPORT_HINT}`

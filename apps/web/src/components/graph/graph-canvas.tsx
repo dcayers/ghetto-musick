@@ -13,10 +13,10 @@ import {
   ReactFlowProvider,
   applyNodeChanges,
   useReactFlow,
+  useStore,
   type Edge as RFEdge,
   type Node as RFNode,
   type NodeChange,
-  type OnMove,
   type Connection,
   type OnSelectionChangeFunc,
 } from "@xyflow/react";
@@ -27,15 +27,29 @@ import { buildTrackGraph } from "@flowgraph/domain";
 import { NODE_HEIGHT, NODE_WIDTH, TrackNode, type TrackNodeData } from "./track-node.js";
 import { TransitionEdge, type TransitionEdgeData } from "./transition-edge.js";
 import {
+  EdgeLabelLayoutContext,
+  // The zoom at which nodes simplify and edge labels stop shrinking is one
+  // number, declared once. It used to live here and be hand-copied into
+  // transition-edge.tsx because importing it back would have been circular;
+  // the shared layout module is what breaks that cycle.
+  LABEL_ZOOM_FLOOR as SIMPLIFY_BELOW_ZOOM,
+  edgeCurvature,
+  solveEdgeLabels,
+  type EdgeGeometry,
+  type NodeRect,
+} from "./edge-label-layout.js";
+import { EdgeMarkerDefs } from "./edge-markers.js";
+import {
   CanvasToolbar,
   CanvasZoomControls,
+  FLOATING_CHROME,
   isTypingTarget,
   type CanvasTool,
 } from "../canvas-tools.js";
 import { suggestTechnique } from "../../lib/suggest-technique.js";
-import { EmptyState } from "../primitives.js";
+import { EmptyState, cx } from "../primitives.js";
 import { IconButton } from "../ui.js";
-import { setTrackIds, techniqueSpec } from "../../lib/workspace-data.js";
+import { barsClause, setTrackIds, techniqueSpec } from "../../lib/workspace-data.js";
 import type {
   WorkspaceGraphNode,
   WorkspaceSet,
@@ -66,9 +80,6 @@ import { useSeratoImport } from "../../state/use-serato-import.js";
 
 /* --------------------------------------------------------------- constants -- */
 
-/** Below this zoom nodes drop to their simplified form — §8. */
-const SIMPLIFY_BELOW_ZOOM = 0.45;
-
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 2;
 
@@ -98,6 +109,25 @@ const PAN_BUTTONS = [1, 2];
 const NODE_TYPES = { track: TrackNode };
 const EDGE_TYPES = { transition: TransitionEdge };
 
+/**
+ * The key both parallel-route maps are built and read with.
+ *
+ * A function rather than a template literal at each site. The two sites had
+ * drifted: one separated the ids with a raw U+0000 byte and the other with a
+ * space, so every `pairTotals.get(pair)` missed, `parallelOffset` was pinned at
+ * zero, and two routes between the same pair were drawn exactly on top of each
+ * other — invisible, unclickable, and indistinguishable from the second
+ * transition having silently failed to save, which is the failure the offset
+ * exists to prevent. The NUL also made the file `data` to `file(1)` and binary
+ * to `grep`, so every text-based audit of this codebase silently skipped it.
+ *
+ * The separator is still a control character, because a track id is opaque and
+ * a printable separator could in principle appear inside one.
+ */
+function pairKey(source: string, target: string): string {
+  return `${source}\u0000${target}`;
+}
+
 type CanvasNode = RFNode<TrackNodeData>;
 type CanvasEdge = RFEdge<TransitionEdgeData>;
 
@@ -124,8 +154,20 @@ interface ProjectionInput {
  * no self-loops, one edge per transition id) hold on screen too. Several
  * transitions may share an ordered pair when their techniques differ, which is
  * what the multi graph is for.
+ *
+ * It also emits the geometry the edge-label solver needs — the handle points,
+ * the curvature, and the node rectangles to route labels around. That rides
+ * along here rather than being derived somewhere else because the curvature and
+ * the parallel offset it is computed from are decided in this walk, and a
+ * second derivation that disagreed by a hair would put every label off its
+ * stroke.
  */
-function project(input: ProjectionInput): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
+function project(input: ProjectionInput): {
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  geometry: EdgeGeometry[];
+  nodeRects: NodeRect[];
+} {
   const {
     tracks,
     graphNodes,
@@ -152,8 +194,13 @@ function project(input: ProjectionInput): { nodes: CanvasNode[]; edges: CanvasEd
     transitions,
   );
 
-  const nodeIdByTrack = new Map(placed.map((entry) => [entry.track.id, entry.node.id]));
+  const nodeByTrack = new Map(placed.map((entry) => [entry.track.id, entry.node]));
   const transitionById = new Map(transitions.map((tx) => [tx.id, tx]));
+
+  // Top-left corners, in flow units. Only placements that actually render are
+  // included: a label has no reason to steer around a node that was dropped for
+  // having no track.
+  const nodeRects: NodeRect[] = placed.map(({ node }) => ({ x: node.x, y: node.y }));
   const setOrder = setTrackIds(activeSet);
 
   // 1-based, because it is read aloud and printed on the node — a DJ counts
@@ -228,17 +275,18 @@ function project(input: ProjectionInput): { nodes: CanvasNode[]; edges: CanvasEd
    */
   const pairTotals = new Map<string, number>();
   model.forEachDirectedEdge((_key, _attributes, source, target) => {
-    const pair = `${source} ${target}`;
+    const pair = pairKey(source, target);
     pairTotals.set(pair, (pairTotals.get(pair) ?? 0) + 1);
   });
   const pairSeen = new Map<string, number>();
 
   const edges: CanvasEdge[] = [];
+  const geometry: EdgeGeometry[] = [];
   model.forEachDirectedEdge((_key, attributes, source, target) => {
-    const sourceNodeId = nodeIdByTrack.get(source);
-    const targetNodeId = nodeIdByTrack.get(target);
+    const sourceNode = nodeByTrack.get(source);
+    const targetNode = nodeByTrack.get(target);
     const transition = transitionById.get(attributes.id);
-    if (!sourceNodeId || !targetNodeId || !transition) return;
+    if (!sourceNode || !targetNode || !transition) return;
 
     // React Flow names its focusable edge wrapper from the source and target
     // *node ids* unless told otherwise, so a keyboard user hears
@@ -250,44 +298,81 @@ function project(input: ProjectionInput): { nodes: CanvasNode[]; edges: CanvasEd
     const endpoints =
       sourceTrack && targetTrack ? ` from ${sourceTrack.title} to ${targetTrack.title}` : "";
 
+    // Zero for a lone route; ±1, ±2 … for parallel ones, so each gets its own
+    // arc and its own label position.
+    const pair = pairKey(source, target);
+    let parallelOffset = 0;
+    if ((pairTotals.get(pair) ?? 1) > 1) {
+      const seen = pairSeen.get(pair) ?? 0;
+      pairSeen.set(pair, seen + 1);
+      // Spread symmetrically about the direct line: 0, +1, -1, +2, -2 …
+      parallelOffset = seen === 0 ? 0 : Math.ceil(seen / 2) * (seen % 2 === 1 ? 1 : -1);
+    }
+
+    const spec = techniqueSpec(transition.technique);
+    const inActiveSet = activeSetTransitionIds.has(transition.id);
+    const isAiSuggested = transition.origin === "ai";
+    const hasWarning = transition.warnings.length > 0;
+
     edges.push({
       id: transition.id,
       type: "transition",
-      source: sourceNodeId,
-      target: targetNodeId,
+      source: sourceNode.id,
+      target: targetNode.id,
       selected: transition.id === selectedTransitionId,
+      /*
+       * One tab stop per transition, and it is the label chip.
+       *
+       * React Flow makes its edge `<g>` a tab stop carrying `ariaLabel`, and
+       * the chip inside `TransitionEdge` is a `Button` carrying a superset of
+       * the same sentence — so a keyboard user heard every transition twice
+       * and needed eighteen stops to cross a nine-edge graph. The chip wins
+       * because it is the visible affordance and the thing a pointer user
+       * presses. Dropping `focusable` leaves the `<g>` as `role="img"` with
+       * its name intact, so the edge is still described where a reader meets
+       * it; it is simply no longer a second stop.
+       *
+       * If Tier 3 label clustering ever ships, the clustered branch has no
+       * chip of its own and this must become `focusable: placement.kind !==
+       * "clustered"`.
+       */
+      focusable: false,
       // The length is omitted when it has not been chosen: interpolating the
-      // null announced "…, null bars" on every unrefined transition. Same rule
-      // as the edge label in `transition-edge.tsx`, which React Flow renders
-      // over this one.
-      ariaLabel:
-        `${techniqueSpec(transition.technique).label}${endpoints}` +
-        (transition.bars === null ? "" : `, ${transition.bars} bars`),
+      // null announced "…, null bars" on every unrefined transition. Same
+      // guard as the edge label in `transition-edge.tsx`, which React Flow
+      // renders over this one — one predicate, so the two cannot drift.
+      ariaLabel: `${spec.label}${endpoints}${barsClause(transition.bars)}`,
       // Alternatives must stay clickable at their thin weight, so the hit area
       // is widened well past the stroke.
       interactionWidth: 18,
       data: {
         transitionId: transition.id,
         technique: transition.technique,
-        // Zero for a lone route; ±1, ±2 … for parallel ones, so each gets its
-        // own arc and its own label position.
-        parallelOffset: (() => {
-          const pair = `${source} ${target}`;
-          const total = pairTotals.get(pair) ?? 1;
-          if (total === 1) return 0;
-          const seen = pairSeen.get(pair) ?? 0;
-          pairSeen.set(pair, seen + 1);
-          // Spread symmetrically about the direct line: 0, +1, -1, +2, -2 …
-          return seen === 0 ? 0 : Math.ceil(seen / 2) * (seen % 2 === 1 ? 1 : -1);
-        })(),
-        inActiveSet: activeSetTransitionIds.has(transition.id),
-        isAiSuggested: transition.origin === "ai",
-        hasWarning: transition.warnings.length > 0,
+        parallelOffset,
+        inActiveSet,
+        isAiSuggested,
+        hasWarning,
       },
+    });
+
+    // The handle points React Flow will route this bezier between. Both are on
+    // the node's midline because that is where `Position.Left` / `.Right` put a
+    // handle, and the node is a fixed 240×104 on every one of its three render
+    // branches so the arithmetic holds at any zoom.
+    geometry.push({
+      id: transition.id,
+      source: { x: sourceNode.x + NODE_WIDTH, y: sourceNode.y + NODE_HEIGHT / 2 },
+      target: { x: targetNode.x, y: targetNode.y + NODE_HEIGHT / 2 },
+      curvature: edgeCurvature(parallelOffset),
+      text: spec.label,
+      technique: transition.technique,
+      inActiveSet,
+      isAiSuggested,
+      hasWarning,
     });
   });
 
-  return { nodes, edges };
+  return { nodes, edges, geometry, nodeRects };
 }
 
 /** The fields the projection authors. Everything else on a node is React Flow's. */
@@ -345,6 +430,29 @@ function adoptProjection(current: CanvasNode[], projected: CanvasNode[]): Canvas
   return changed ? next : current;
 }
 
+/**
+ * The graph node an event happened inside, by node id — or null.
+ *
+ * React Flow marks its node wrapper with `data-id`, and that attribute is what
+ * its own focus moves between, so it is the right thing to read. What is not
+ * right is trusting the nearest one: every handle carries a compound `data-id`
+ * of its own (`<nodeId>-<handleId>-<type>`), and the wrapper's class name is
+ * third-party API a minor release is free to rename. So this walks every
+ * `data-id` ancestor and returns the first the projection actually recognises.
+ * An id this canvas does not know is not a node, whatever it is attached to.
+ */
+function nodeIdAt(target: EventTarget | null, known: ReadonlyMap<string, string>): string | null {
+  let from = target instanceof Element ? target : null;
+  while (from) {
+    const candidate = from.closest("[data-id]");
+    if (!candidate) return null;
+    const id = candidate.getAttribute("data-id");
+    if (id !== null && known.has(id)) return id;
+    from = candidate.parentElement;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------- empty state -- */
 
 /** Why each empty-state action is inert, shown on hover and read out. */
@@ -389,6 +497,7 @@ function Canvas() {
   const setMultiSelection = useWorkspace((state) => state.setMultiSelection);
   const moveNode = useWorkspace((state) => state.moveNode);
   const addTrackToGraph = useWorkspace((state) => state.addTrackToGraph);
+  const batchEdit = useWorkspace((state) => state.batchEdit);
   const announce = useWorkspace((state) => state.announce);
 
   const activeSetTransitionIds = useActiveSetTransitionIds();
@@ -396,7 +505,18 @@ function Canvas() {
   const { screenToFlowPosition, zoomIn, zoomOut, zoomTo, fitView, setViewport } =
     useReactFlow<CanvasNode, CanvasEdge>();
 
-  const [zoom, setZoom] = useState(1);
+  /*
+   * The viewport scale, read from React Flow's own store.
+   *
+   * It was local state seeded at 1 and only written by `onMove`, which meant
+   * the opening `fitView` — routinely well below 1.0 on a crowded graph —
+   * produced a first solve that sized every label's flow-unit footprint as if
+   * the canvas were at 100%. `TransitionEdge` counter-scales from the store,
+   * so the solver and the renderer disagreed for exactly the case the solver
+   * exists to fix. One source, no frame of skew. `transform[2]` is a number,
+   * so a pan does not re-render this component.
+   */
+  const zoom = useStore((state) => state.transform[2]);
   const [tool, setTool] = useState<CanvasTool>("select");
   /**
    * The track a keyboard connection started from, or null.
@@ -445,6 +565,31 @@ function Canvas() {
   );
 
   /**
+   * Where each edge label sits, so none of them lands on a node.
+   *
+   * Deliberately its own memo rather than part of `projection`: a zoom step
+   * changes the solve — the label's footprint in flow units is its pixel height
+   * counter-scaled — but changes nothing about the thousand edge objects, and
+   * rebuilding those on every wheel tick is the cost this split avoids. The
+   * zoom is quantised to 0.05 for the same reason in the other direction, so a
+   * pinch re-solves a handful of times instead of once a frame.
+   *
+   * The node rectangles come from the store's placements, not from the local
+   * drag state, so a drag re-solves once on release rather than sixty times a
+   * second while it is in flight.
+   */
+  const zoomBucket = Math.round(zoom * 20) / 20;
+  const placements = useMemo(
+    () =>
+      solveEdgeLabels({
+        edges: projection.geometry,
+        nodes: projection.nodeRects,
+        zoom: zoomBucket,
+      }),
+    [projection.geometry, projection.nodeRects, zoomBucket],
+  );
+
+  /**
    * Node positions are held locally for the duration of a drag.
    *
    * §18 commits on pointer release only, so between pointerdown and pointerup
@@ -482,16 +627,29 @@ function Canvas() {
       const next = applyNodeChanges(changes, nodes);
       setNodes(next);
 
-      for (const change of changes) {
-        if (change.type !== "position" || change.dragging !== false) continue;
-        // Read the position back out of the applied result: the settling change
-        // carries `dragging: false` but not always a position.
+      // Read positions back out of the applied result: the settling change
+      // carries `dragging: false` but not always a position.
+      const settled = changes.flatMap((change) => {
+        if (change.type !== "position" || change.dragging !== false) return [];
         const moved = next.find((node) => node.id === change.id);
-        if (!moved) continue;
-        moveNode(moved.id, Math.round(moved.position.x), Math.round(moved.position.y));
-      }
+        return moved ? [moved] : [];
+      });
+      if (settled.length === 0) return;
+
+      const commit = () => {
+        for (const moved of settled) {
+          moveNode(moved.id, Math.round(moved.position.x), Math.round(moved.position.y));
+        }
+      };
+
+      // A marquee drag settles every node it holds in one synchronous pass, and
+      // each `moveNode` is an undoable edit of its own — so without the batch a
+      // four-node drag takes four presses of Cmd-Z to put back, and the three
+      // intermediate states are arrangements the DJ never made.
+      if (settled.length === 1) commit();
+      else batchEdit(`Move ${settled.length} tracks`, commit);
     },
-    [nodes, moveNode],
+    [nodes, moveNode, batchEdit],
   );
 
   /**
@@ -630,18 +788,32 @@ function Canvas() {
         );
         return;
       }
+      /*
+       * Leaving Connect.
+       *
+       * Only an actual change of state is reported. This used to end with
+       * `announce(null)` on every other tool — a clear of the whole status
+       * channel — and while that channel was a single slot the clear took the
+       * undo offer with it: pressing V after deleting a track quietly removed
+       * the only way back, from a control that had nothing to do with the
+       * deletion. Messages and the standing recovery are separate now, so a
+       * tool change cannot reach the offer at all; and a tool that has nothing
+       * to report stays silent rather than wiping what the last edit said. The
+       * arming instruction is transient and fades on its own.
+       */
+      const wasArmed = connectFrom !== null;
       setConnectFrom(null);
-      announce(
-        next === "link"
-          ? "Drag from a track's right edge to its next track to connect them."
-          : null,
-      );
+      if (wasArmed) announce("Connection cancelled.");
+      if (next === "link") {
+        announce("Drag from a track's right edge to its next track to connect them.");
+      }
     },
-    [announce],
+    [announce, connectFrom],
   );
 
   /**
-   * Escape cancels an armed connection; Backspace removes the selected track.
+   * Cmd-Z steps the edit history; Escape cancels an armed connection;
+   * Backspace removes the selected track.
    *
    * Bound to the canvas wrapper rather than to `window` so it only fires while
    * focus is inside the graph — the tool rail's own accelerators are global,
@@ -650,6 +822,25 @@ function Canvas() {
    */
   const handleCanvasKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      /*
+       * Undo and redo.
+       *
+       * Scoped to the canvas for the same reason as Backspace below: the top
+       * bar owns the visible controls, and a global listener taking the chord
+       * would eat it inside every text field in the app. The store announces
+       * its own refusal, so the string it hands back is deliberately dropped —
+       * two voices for one refusal is how a live region starts repeating
+       * itself.
+       */
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+        if (isTypingTarget(event.target)) return;
+        event.preventDefault();
+        const state = useWorkspace.getState();
+        if (event.shiftKey) state.redo();
+        else state.undo();
+        return;
+      }
+
       /*
        * The second half of the keyboard connect route.
        *
@@ -664,9 +855,7 @@ function Canvas() {
        * React Flow puts there and what its focus actually moves between.
        */
       if (connectFrom !== null && (event.key === "Enter" || event.key === " ")) {
-        const nodeId = (event.target as HTMLElement | null)
-          ?.closest(".react-flow__node")
-          ?.getAttribute("data-id");
+        const nodeId = nodeIdAt(event.target, trackIdByNodeId);
         const targetTrackId = nodeId ? trackIdByNodeId.get(nodeId) : undefined;
         if (targetTrackId) {
           event.preventDefault();
@@ -706,12 +895,6 @@ function Canvas() {
     },
     [connectFrom, announce, trackIdByNodeId, connectTracks],
   );
-
-  const handleMove: OnMove = useCallback((_event, viewport) => {
-    // Panning reports the same zoom on every frame; bailing out keeps a pan
-    // from re-rendering the whole canvas sixty times a second.
-    setZoom((current) => (current === viewport.zoom ? current : viewport.zoom));
-  }, []);
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
@@ -799,112 +982,143 @@ function Canvas() {
       onDragLeave={handleDragLeave}
       onKeyDown={handleCanvasKeyDown}
     >
-      <ReactFlow<CanvasNode, CanvasEdge>
-        nodes={nodes}
-        edges={projection.edges}
-        nodeTypes={NODE_TYPES}
-        edgeTypes={EDGE_TYPES}
-        onNodesChange={handleNodesChange}
-        onSelectionChange={handleSelectionChange}
-        onMove={handleMove}
-        onNodeClick={(event, node) => {
-          // A modified click is additive, and `onSelectionChange` already
-          // reports the resulting set. Setting the primary selection here would
-          // clear the multi-selection the same gesture just built.
-          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+      {/* The solved label positions reach every TransitionEdge from here.
+          React Flow renders edges deep inside its own tree, so context is
+          the only seam that does not mean threading a map through props it
+          has no say over. */}
+      <EdgeLabelLayoutContext.Provider value={placements}>
+        <ReactFlow<CanvasNode, CanvasEdge>
+          nodes={nodes}
+          edges={projection.edges}
+          nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
+          onNodesChange={handleNodesChange}
+          onSelectionChange={handleSelectionChange}
+          onNodeClick={(event, node) => {
+            // A modified click is additive, and `onSelectionChange` already
+            // reports the resulting set. Setting the primary selection here would
+            // clear the multi-selection the same gesture just built.
+            if (event.metaKey || event.ctrlKey || event.shiftKey) return;
 
-          // Completing an armed connection takes priority over selecting: the
-          // second half of the keyboard route arrives as an ordinary node
-          // activation, whether it came from Enter or from a pointer.
-          if (connectFrom !== null) {
-            const target = node.data.trackId;
-            setConnectFrom(null);
-            setTool("select");
-            connectTracks(connectFrom, target);
-            return;
-          }
-          selectTrack(node.data.trackId);
-        }}
-        // Edge ids are transition ids by construction in `project`.
-        onEdgeClick={(event, edge) => {
-          event.stopPropagation();
-          selectTransition(edge.id);
-        }}
-        onPaneClick={() => clearSelection()}
-        fitView
-        fitViewOptions={FIT_VIEW_OPTIONS}
-        minZoom={MIN_ZOOM}
-        maxZoom={MAX_ZOOM}
-        // Viewport culling — plan §9.4 mitigation 2, ADR-0011.
-        //
-        // The pair with `SIMPLIFY_BELOW_ZOOM` rather than a duplicate of it.
-        // They cover opposite ends: zoomed out, everything is on screen but
-        // each node is a cheap chip; zoomed in, each node is a full card but
-        // almost all of them are off-viewport. Simplification answers the
-        // first, culling answers the second, and neither helps where the
-        // other does.
-        //
-        // Safe because every node carries an explicit width and height from
-        // `project`. React Flow can only decide what intersects the viewport
-        // if it knows how big things are; without measurements it renders
-        // everything anyway, so this would be an inert prop rather than a
-        // broken one.
-        onlyRenderVisibleElements
-        proOptions={{ hideAttribution: true }}
-        // Removal stays off React Flow's own delete path so it goes through the
-        // store, which announces it with an undo rather than mutating the
-        // projection behind it. There is no confirm dialog by design — the undo
-        // is the safety. `Backspace` on a selected node is handled above.
-        deleteKeyCode={null}
-        onConnect={handleConnect}
-        isValidConnection={isValidConnection}
-        // Connecting starts on a handle, so it never competes with pan or
-        // marquee, which start on the canvas. Live in every tool mode except
-        // pan, where a drag must always move the viewport. Each node renders
-        // one source and one target handle, near-invisible until the node is
-        // hovered or focused.
-        nodesConnectable={tool !== "pan"}
-        // The rail drives React Flow's own interaction modes rather than running
-        // a parallel implementation of pan and marquee.
-        panOnDrag={tool === "box-select" ? PAN_BUTTONS : true}
-        selectionOnDrag={tool === "box-select"}
-        nodesDraggable={tool !== "pan"}
-      >
-        <Background
-          variant={BackgroundVariant.Lines}
-          gap={22}
-          size={0.7}
-          color="var(--color-grid)"
-        />
+            // Completing an armed connection takes priority over selecting: the
+            // second half of the keyboard route arrives as an ordinary node
+            // activation, whether it came from Enter or from a pointer.
+            if (connectFrom !== null) {
+              const target = node.data.trackId;
+              setConnectFrom(null);
+              setTool("select");
+              connectTracks(connectFrom, target);
+              return;
+            }
+            selectTrack(node.data.trackId);
+          }}
+          // Edge ids are transition ids by construction in `project`.
+          onEdgeClick={(event, edge) => {
+            event.stopPropagation();
+            selectTransition(edge.id);
+          }}
+          onPaneClick={() => clearSelection()}
+          fitView
+          fitViewOptions={FIT_VIEW_OPTIONS}
+          minZoom={MIN_ZOOM}
+          maxZoom={MAX_ZOOM}
+          // Viewport culling — plan §9.4 mitigation 2, ADR-0011.
+          //
+          // The pair with `SIMPLIFY_BELOW_ZOOM` rather than a duplicate of it.
+          // They cover opposite ends: zoomed out, everything is on screen but
+          // each node is a cheap chip; zoomed in, each node is a full card but
+          // almost all of them are off-viewport. Simplification answers the
+          // first, culling answers the second, and neither helps where the
+          // other does.
+          //
+          // Safe because every node carries an explicit width and height from
+          // `project`. React Flow can only decide what intersects the viewport
+          // if it knows how big things are; without measurements it renders
+          // everything anyway, so this would be an inert prop rather than a
+          // broken one.
+          onlyRenderVisibleElements
+          proOptions={{ hideAttribution: true }}
+          // Removal stays off React Flow's own delete path so it goes through the
+          // store, which announces it with an undo rather than mutating the
+          // projection behind it. There is no confirm dialog by design — the undo
+          // is the safety. `Backspace` on a selected node is handled above.
+          deleteKeyCode={null}
+          onConnect={handleConnect}
+          isValidConnection={isValidConnection}
+          // Connecting starts on a handle, so it never competes with pan or
+          // marquee, which start on the canvas. Live in every tool mode except
+          // pan, where a drag must always move the viewport. Each node renders
+          // one source and one target handle, near-invisible until the node is
+          // hovered or focused.
+          nodesConnectable={tool !== "pan"}
+          // The rail drives React Flow's own interaction modes rather than running
+          // a parallel implementation of pan and marquee.
+          panOnDrag={tool === "box-select" ? PAN_BUTTONS : true}
+          selectionOnDrag={tool === "box-select"}
+          nodesDraggable={tool !== "pan"}
+        >
+          {/* Every arrowhead on the canvas, defined once.
+              A child of <ReactFlow> rather than of the viewport: React Flow
+              renders its children outside the transformed pane, so a zero-size
+              absolute svg here paints nothing and moves with nothing, while
+              `url(#…)` still resolves for the edge paths inside it. Each edge
+              used to emit its own <defs>, which at a thousand edges meant a
+              thousand definition blocks and nine hundred duplicate ids. */}
+          <EdgeMarkerDefs />
 
-        {showMiniMap && (
-          <MiniMap<CanvasNode>
-            pannable
-            zoomable
-            position="bottom-left"
-            ariaLabel="Graph overview"
-            // React Flow's 200×150 default eats a quarter of a short canvas and
-            // hides the nodes it exists to summarise.
-            style={{ width: 150, height: 100 }}
-            maskColor="rgba(8,8,12,0.72)"
-            // Three states a DJ can tell apart at 8px: what is selected, what is
-            // on the set path, and what is merely on the canvas. Selection also
-            // gets an outline, since a 6px block is too small to judge hue on.
-            nodeColor={(node) =>
-              node.selected
-                ? "var(--color-accent)"
-                : setNodeIds.has(node.id)
-                  ? "var(--color-ok)"
-                  : "var(--color-border-strong)"
-            }
-            nodeStrokeColor={(node) =>
-              node.selected ? "var(--color-ink)" : "transparent"
-            }
-            nodeStrokeWidth={2}
-            nodeBorderRadius={3}
+          <Background
+            variant={BackgroundVariant.Lines}
+            gap={22}
+            size={0.7}
+            color="var(--color-grid)"
           />
-        )}
-      </ReactFlow>
+
+          {showMiniMap && (
+            <MiniMap<CanvasNode>
+              pannable
+              zoomable
+              position="bottom-left"
+              ariaLabel="Graph overview"
+              // React Flow's 200×150 default eats a quarter of a short canvas and
+              // hides the nodes it exists to summarise.
+              style={{ width: 150, height: 100 }}
+              maskColor="rgba(8,8,12,0.72)"
+              /*
+               * Three states, each separated twice over.
+               *
+               * Set membership is violet here because set membership is violet
+               * everywhere else in the product. It was `--color-ok` green, which
+               * made this the one surface where the committed path wore a second
+               * colour, and made green stand for both "saved" and "in the set".
+               *
+               * The separation that survives a 6px block and a greyscale print
+               * is *filled versus outlined*, not hue — so the fill is spent on
+               * the state that has to be findable across a thousand-node canvas,
+               * and only that one. The selected node is the single filled block
+               * on the map; a set member is a violet *ring* over the node's own
+               * Card Black; a track merely on the canvas is the same hollow
+               * block over a hairline. Filling both selection and membership
+               * (which is what it did before) left a forty-track set painting
+               * forty violet blocks with the selection somewhere among them,
+               * told apart only by a 2px stroke hue — which is the One Voice
+               * Rule's own stated risk, on the surface it exists to serve.
+               */
+              nodeColor={(node) =>
+                node.selected ? "var(--color-accent)" : "var(--color-surface-card)"
+              }
+              nodeStrokeColor={(node) =>
+                node.selected
+                  ? "var(--color-ink)"
+                  : setNodeIds.has(node.id)
+                    ? "var(--color-accent)"
+                    : "var(--color-border-strong)"
+              }
+              nodeStrokeWidth={2}
+              nodeBorderRadius={3}
+            />
+          )}
+        </ReactFlow>
+      </EdgeLabelLayoutContext.Provider>
 
       <CanvasToolbar
         tool={tool}
@@ -926,7 +1140,12 @@ function Canvas() {
       {/* Framing and chrome, kept apart from the zoom cluster: these change what
           the canvas shows rather than how far in you are. Fit lives in the zoom
           cluster above, which already owns it. */}
-      <div className="border-border bg-surface absolute top-[3.75rem] right-3 z-10 flex gap-0.5 rounded-lg border p-1 shadow-lg shadow-black/30">
+      {/* The same chrome the tool rail and the zoom cluster wear, from the one
+          definition rather than a third copy of the string. It sits three
+          pixels under the zoom cluster in the same corner, so a hand-copy that
+          drifts is not a subtle difference — and the shadow it used to carry
+          was one: nothing at rest is lifted off the plane. */}
+      <div className={cx(FLOATING_CHROME, "absolute top-[3.75rem] right-3 z-10 flex gap-0.5")}>
         <span
           className="inline-flex"
           {...(focusNodeId === null ? { title: "Select a track to focus on it" } : {})}

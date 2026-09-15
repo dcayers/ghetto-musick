@@ -2,6 +2,7 @@ import { memo } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { Layers, Sparkles, TriangleAlert } from "lucide-react";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
+import { peaksAreInvented } from "../../lib/workspace-data.js";
 import {
   Artwork,
   Bpm,
@@ -69,8 +70,11 @@ export const TrackNode = memo(function TrackNode({
       <div
         role="img"
         aria-label="Track unavailable"
-        style={{ width: NODE_WIDTH }}
-        className="border-border-strong bg-surface-card text-ink-subtle rounded-card flex h-8 items-center border border-dashed px-2 text-node-label"
+        // Full node geometry even here. React Flow measures whatever this
+        // branch renders and re-centres the handles on it, so a short box
+        // would move this node's edge anchors somewhere no other node's are.
+        style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
+        className="border-border-strong bg-surface-card text-ink-subtle rounded-card flex items-center border border-dashed px-2 text-node-label"
       >
         <Handle type="target" position={Position.Left} />
         <Truncate className="flex-1">{`Track unavailable — ${data.trackId}`}</Truncate>
@@ -87,24 +91,35 @@ export const TrackNode = memo(function TrackNode({
      * thousand tracks the artwork, waveform, and badges cost more than they
      * communicate at 8px tall. The set bar rides on the left border so the
      * chip keeps its element count.
+     *
+     * The *box* does not shrink with the contents, though. This branch used to
+     * set width only and measure about 26px tall, so crossing the zoom
+     * threshold moved every handle from the node's midline to near its top and
+     * every edge anchor on the canvas jumped with it. Fixed geometry is what
+     * The Fixed-Node Rule is protecting, and the cheap rendering is separate
+     * from it: same 240×104 footprint, three elements inside instead of a
+     * dozen.
      */
     return (
       <div
         aria-hidden="true"
         style={{
           width: NODE_WIDTH,
+          height: NODE_HEIGHT,
           ...(data.inActiveSet ? { borderLeftColor: "var(--color-accent)" } : {}),
         }}
         className={cx(
-          "rounded-control flex items-center gap-2 border px-2 py-1",
+          // Cards round at 8px, and at this size the chip *is* the card — a
+          // 6px radius here would pop a step the moment the zoom crossed.
+          "rounded-card flex items-center gap-2 border px-2 py-1",
           data.inActiveSet && "border-l-[3px]",
           isSelected
             ? "border-accent bg-surface-selected ring-accent/60 ring-1"
             : isMultiSelected
-              ? "border-accent/70 bg-surface-raised"
+              ? "border-accent/85 bg-surface-raised"
               : cx(
                   "bg-surface-card hover:border-border-strong",
-                  data.isAiSuggested ? "border-accent/50 border-dashed" : "border-border",
+                  data.isAiSuggested ? "border-accent/85 border-dashed" : "border-border",
                 ),
           dragging && "opacity-90 shadow-lg shadow-black/60",
         )}
@@ -128,23 +143,44 @@ export const TrackNode = memo(function TrackNode({
       style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
       className={cx(
         "rounded-card relative flex flex-col justify-between gap-1.5 border px-2.5 py-2 transition-colors",
-        // Selection is a border, a raised surface, *and* a ring; the ring is
-        // what survives greyscale and what separates it from set membership,
-        // which paints a bar and nothing else (§17).
+        /*
+         * Selection is a border, a raised surface, *and* a ring; the ring is
+         * what survives greyscale and what separates it from set membership,
+         * which paints a bar and nothing else (§17). No shadow on either
+         * state: a selected node is picked, not picked *up*, and the only
+         * thing on this canvas genuinely held above the plane is the one under
+         * the cursor.
+         *
+         * Every alpha below is set by measurement, not by taste. A translucent
+         * border composites over the node's OWN background (`background-clip`
+         * is border-box), and the five surface steps are 1.04–1.24:1 against
+         * the canvas — so the 1px border is the only thing separating a node
+         * from what is behind it, and SC 1.4.11's 3:1 floor lands squarely on
+         * it. At the old values the three states below composited to 2.91,
+         * 2.19 and 2.59:1. `accent/85` over Raised Black is 3.68:1 against the
+         * canvas and 3.37:1 against its own fill; over Card Black, 3.72 and
+         * 3.25. `danger/65` is 3.86 and 3.37. The alphas stay rather than
+         * going solid because they are what keeps a provisional node quieter
+         * than a chosen one; they are just no longer quieter than visible.
+         */
         isSelected
-          ? "border-accent bg-surface-selected ring-accent/60 shadow-lg shadow-black/40 ring-1"
+          ? "border-accent bg-surface-selected ring-accent/60 ring-1"
           : isMultiSelected
-            ? // A group member: same violet, no ring and no tint. The
-              // difference is geometric, not chromatic.
-              "border-accent/70 bg-surface-raised shadow-md shadow-black/30"
+            ? // A group member: same violet as the primary, and the ring and
+              // the violet tint are what the primary has that this does not.
+              // That difference is geometric; the difference from an
+              // *unselected* node is the hue plus the tonal step up to Raised
+              // Black, which is the pair the removed `shadow-md` used to be a
+              // third of.
+              "border-accent/85 bg-surface-raised"
             : cx(
                 "bg-surface-card hover:border-border-strong hover:bg-surface-hover",
                 data.isAiSuggested
                   ? // Dashed reads as provisional at any zoom and in any
                     // palette — the Sparkles pill is the second cue.
-                    "border-accent/50 border-dashed"
+                    "border-accent/85 border-dashed"
                   : missing
-                    ? "border-danger/45"
+                    ? "border-danger/65"
                     : "border-border",
               ),
         dragging && "opacity-90 shadow-2xl shadow-black/60",
@@ -160,7 +196,7 @@ export const TrackNode = memo(function TrackNode({
       )}
 
       <div className="flex items-start gap-2">
-        <Artwork seed={track.id} size={40} />
+        <Artwork seed={track.id} size="40px" />
         <div className="min-w-0 flex-1">
           <Truncate className="text-ink text-node-title leading-tight font-medium">
             {track.title}
@@ -174,16 +210,18 @@ export const TrackNode = memo(function TrackNode({
       </div>
 
       <div className="flex items-center gap-2">
-        {/* Muted where there is no local file: the peaks would be invented. */}
+        {/* Muted where there is no local file: the peaks would be invented.
+            The predicate is shared so the library row, the timeline card and
+            the inspector cannot answer it three different ways. */}
         <Waveform
           trackId={track.id}
           bars={28}
           energy={track.energy}
-          muted={track.source !== "local"}
+          muted={peaksAreInvented(track.source)}
           {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
           className="flex-1"
         />
-        <EnergyDots value={track.energy} size={5} />
+        <EnergyDots value={track.energy} size="5px" />
       </div>
 
       <div className="flex h-3.5 items-center gap-1.5">

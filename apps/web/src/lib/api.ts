@@ -120,7 +120,13 @@ export interface SignInInput {
  * AUTH_TRUSTED_ORIGINS, or state-changing routes return 403. That is CSRF
  * protection, not a misconfiguration (ADR-0004).
  */
-async function authRequestJson(path: string, body: unknown): Promise<void> {
+async function authRequestJson(
+  path: string,
+  body: unknown,
+  // "Authentication failed" is the right words for signing in and the wrong
+  // ones for signing out, where nothing was being authenticated.
+  fallbackMessage = "Authentication failed",
+): Promise<void> {
   const response = await fetch(path, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -132,7 +138,7 @@ async function authRequestJson(path: string, body: unknown): Promise<void> {
     const detail = (await response.json().catch(() => null)) as {
       message?: string;
     } | null;
-    throw new ApiError(detail?.message ?? "Authentication failed", response.status);
+    throw new ApiError(detail?.message ?? fallbackMessage, response.status);
   }
 }
 
@@ -142,4 +148,21 @@ export const signIn = (input: SignInInput) =>
 export const signUp = (input: SignInInput & { name: string }) =>
   authRequestJson("/api/auth/sign-up/email", input);
 
-export const signOut = () => authRequestJson("/api/auth/sign-out", {});
+/**
+ * Ends the session.
+ *
+ * A 401 resolves rather than throws: the session this call exists to destroy
+ * is already gone, so the caller's goal is met and reporting a failure would
+ * send someone who *is* signed out looking for a problem that is not there.
+ * Every other status still throws — the cookie is live, the next person at
+ * this laptop still has the library, and the caller must not pretend it went
+ * through.
+ */
+export async function signOut(): Promise<void> {
+  try {
+    await authRequestJson("/api/auth/sign-out", {}, "Could not sign out.");
+  } catch (cause) {
+    if (isUnauthenticated(cause)) return;
+    throw cause;
+  }
+}

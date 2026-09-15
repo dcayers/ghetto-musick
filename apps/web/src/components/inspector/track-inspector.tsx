@@ -1,9 +1,10 @@
-import { useMemo, useRef, useState, type JSX } from "react";
-import { Button, Group, Input, TextField } from "react-aria-components";
-import { ArrowRight, Check, Maximize2, Pencil, Repeat, Star, Trash2 } from "lucide-react";
+import { useMemo, useState, type JSX } from "react";
+import { Button, Group } from "react-aria-components";
+import { ArrowRight, Maximize2, Repeat, Star } from "lucide-react";
 import { rankCandidates, type HarmonicRelation, type TransitionScore } from "@flowgraph/domain";
 import { Artwork, Bpm, CamelotKey, SourceDot, Truncate, cx } from "../primitives.js";
 import {
+  CueStatusPill,
   DetailWaveform,
   Field,
   IconButton,
@@ -15,10 +16,10 @@ import {
   type WaveformCue,
 } from "../ui.js";
 import {
+  PEAKS_ARE_SYNTHETIC,
   formatDuration,
   hotCuesFor,
   stemsFor,
-  type CueStatus,
   type WorkspaceTrack,
   type Provenance,
   type TrackSource,
@@ -31,11 +32,62 @@ import { useWorkspace } from "../../state/workspace.js";
  * The densest surface in the app: a pinned identity header, the waveform, and
  * four collapsible sections. The caller owns the surrounding `Panel` and the
  * track/transition switch; this is only the scroll container.
+ *
+ * Everything here reads. There is no endpoint that writes track metadata back
+ * to the library — Principle 3 makes that a write FlowGraph has not earned —
+ * so rating, favourite, comment, markers and stems are rendered as values with
+ * their origin, not as controls. They were controls backed by local state,
+ * which meant every edit was discarded the moment the selection changed, with
+ * no message and a "Manual" provenance pill sitting beside it.
  */
 
 /* ---------------------------------------------------------------- labels -- */
 
-type PillTone = "neutral" | "ok" | "warn" | "danger" | "accent" | "info";
+/**
+ * Why none of the five metadata controls below can be operated.
+ *
+ * One string rather than five paraphrases: it is the same fact everywhere, and
+ * it reaches the accessible name of every control it applies to.
+ */
+export const NOT_STORED_REASON =
+  "Not stored yet — FlowGraph cannot write track metadata to your library.";
+
+/** Every stem control is disabled, so nothing can reach this. */
+const NO_OP = () => {};
+
+/** Stated once beneath the detail waveform, where the graphic is big enough to be mistaken for analysis. */
+const SYNTHETIC_WAVEFORM_CAPTION =
+  "Placeholder shape — FlowGraph has not analysed this audio.";
+
+const NO_CUES_READ = "FlowGraph has not read your Serato markers yet.";
+const CUES_ARE_PLACEHOLDER = `Placeholder markers, generated from the track id. ${NO_CUES_READ}`;
+const STEMS_ARE_PLACEHOLDER =
+  "Placeholder stem levels, generated from the track id. Stem separation needs a local file and an analysis pass.";
+
+/**
+ * Whether the track claims separated stems — the one real fact this section
+ * has.
+ *
+ * `Stem.available` is derived from `track.hasStems`, and making the section
+ * read-only dropped the line that rendered it, so the interface stopped saying
+ * whether a track claims stems at all while the graph node kept showing its
+ * Layers badge for the same track. Two surfaces, one fact, disagreeing.
+ * Principle 4 is about surfacing what is known, not only about disclaiming
+ * what is not.
+ */
+const STEMS_CLAIMED = "This track claims separated stems.";
+const STEMS_NOT_CLAIMED = "This track claims no separated stems.";
+
+/**
+ * Why the stem controls cannot be operated.
+ *
+ * Not `NOT_STORED_REASON`: Solo and Mute are playback, not a metadata write,
+ * so telling a screen-reader user that FlowGraph "cannot write track metadata
+ * to your library" gives them a different — and wrong — answer from the one
+ * the visible prose above the list gives a sighted user.
+ */
+const STEMS_UNAVAILABLE_REASON =
+  "Stem separation needs a local file and an analysis pass; FlowGraph has not run one.";
 
 const PROVENANCE_LABEL: Readonly<Record<Provenance, string>> = {
   manual: "Manual",
@@ -64,12 +116,6 @@ const SOURCE_SHORT: Readonly<Record<TrackSource, string>> = {
   missing: "File missing",
 };
 
-const CUE_STATUS: Readonly<Record<CueStatus, { label: string; tone: PillTone }>> = {
-  imported: { label: "Imported", tone: "neutral" },
-  suggested: { label: "Suggested", tone: "info" },
-  approved: { label: "Approved", tone: "ok" },
-};
-
 /** Matches the vocabulary `@flowgraph/domain` scores with. */
 const RELATION_LABEL: Readonly<Record<HarmonicRelation, string>> = {
   identical: "Same key",
@@ -79,20 +125,6 @@ const RELATION_LABEL: Readonly<Record<HarmonicRelation, string>> = {
   "energy-boost": "Energy boost",
   distant: "Distant",
 };
-
-/**
- * The palette `hotCuesFor` seeds cues with, restated as tokens.
- *
- * The dataset carries literal colours per cue; anything *this* file creates has
- * to come from the theme, so new cues draw from the token equivalents.
- */
-const CUE_PALETTE = [
-  "var(--color-ok)",
-  "var(--color-warn)",
-  "var(--color-energy-5)",
-  "var(--color-tx-blend)",
-  "var(--color-energy)",
-] as const;
 
 /**
  * Match strength band.
@@ -118,33 +150,15 @@ function ProvenanceMark({ source }: { source: Provenance | undefined }) {
 /* ------------------------------------------------------------------ shell -- */
 
 export function TrackInspector({ track }: { track: WorkspaceTrack }): JSX.Element {
-  // Every editable block below is local state seeded from the track, so the
-  // body is keyed by id. Remounting is cheaper and far less error-prone than
-  // syncing seven pieces of state in an effect on every selection change —
-  // and keying here rather than at the call site means it holds however the
-  // caller chooses to render us.
+  // The playhead and the suggestion window are both positions inside *this*
+  // track, so they are keyed by id: carrying a scroll offset or a 4:12
+  // playhead across a selection change would point at the wrong record.
+  // Keying here rather than at the call site means it holds however the caller
+  // chooses to render us.
   return <InspectorBody key={track.id} track={track} />;
 }
 
-/* ------------------------------------------------------------------- body -- */
-
-interface CueRow {
-  /** Stable across renames and deletions; the displayed number is positional. */
-  key: string;
-  seconds: number;
-  label: string;
-  color: string;
-  status: CueStatus;
-}
-
-interface StemRow {
-  name: string;
-  level: number;
-  solo: boolean;
-  mute: boolean;
-  loop: boolean;
-  expanded: boolean;
-}
+/* ------------------------------------------------------ suggestion window -- */
 
 interface SuggestionRow {
   track: WorkspaceTrack;
@@ -153,39 +167,129 @@ interface SuggestionRow {
 
 const COLLAPSED_SUGGESTIONS = 5;
 
+/**
+ * "View All" ranks the whole library, and a real library is a thousand tracks.
+ * Rendering that into a side panel is a thousand nodes the panel never shows,
+ * so the expanded list windows in the same shape the library does: a spacer
+ * sized to the full list, a translated slice, and a scroll offset.
+ *
+ * Row heights vary with warning count rather than being uniform, so the window
+ * runs off a table of cumulative tops instead of a multiply. Heights are
+ * derived from the data, never measured — the warning lines are clamped to one
+ * line each, which is what makes the arithmetic exact. The collapsed top five
+ * render in normal flow and let their warnings wrap in full.
+ */
+const SUGGESTION_OVERSCAN = 5;
+/** The list's own scroll window. Explicit: an auto-height one inside the inspector's scroller collapses to nothing. */
+const SUGGESTION_VIEWPORT = 320;
+/** Title line, metric line, and the row's padding, at desk density. */
+const SUGGESTION_ROW = 46;
+const SUGGESTION_WARNING_ROW = 13;
+
+function suggestionHeight(warnings: number): number {
+  return SUGGESTION_ROW + warnings * SUGGESTION_WARNING_ROW;
+}
+
+/** The row containing `y`, by binary search over cumulative tops. */
+function rowAt(tops: readonly number[], y: number): number {
+  let low = 0;
+  let high = tops.length - 2;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (tops[mid]! <= y) low = mid;
+    else high = mid - 1;
+  }
+  return Math.max(0, low);
+}
+
+function SuggestionItem({
+  candidate,
+  score,
+  position,
+  setSize,
+  height,
+}: {
+  candidate: WorkspaceTrack;
+  score: TransitionScore;
+  position?: number;
+  setSize?: number;
+  /** Fixed height, in px, when the list is windowed; omitted in normal flow. */
+  height?: number;
+}) {
+  const percent = Math.round(score.overall * 100);
+  const band = confidenceBand(score.overall);
+  const windowed = height !== undefined;
+
+  return (
+    <li
+      className={cx("hover:bg-surface-raised rounded-md px-1 py-1", windowed && "overflow-hidden")}
+      {...(height !== undefined ? { style: { height } } : {})}
+      {...(position !== undefined ? { "aria-posinset": position } : {})}
+      {...(setSize !== undefined ? { "aria-setsize": setSize } : {})}
+    >
+      <div className="flex items-center gap-2">
+        <ArrowRight size={12} className="text-ink-subtle shrink-0" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <Truncate className="text-ink text-label">{candidate.title}</Truncate>
+          <span className="mt-0.5 flex flex-wrap items-center gap-1">
+            <Bpm value={candidate.bpm} />
+            <CamelotKey value={candidate.keySignature} />
+            {score.harmonicRelation !== null && (
+              <Pill>{RELATION_LABEL[score.harmonicRelation]}</Pill>
+            )}
+          </span>
+        </div>
+        {/* Bar length is the scannable comparison, the digits are the value;
+            the band colour only reinforces both. */}
+        <span
+          role="img"
+          aria-label={`${percent} percent compatible`}
+          className="flex shrink-0 items-center gap-1.5"
+        >
+          {/* `bg-meter-track`, not a border token. The retone lifted
+              `border-strong` to #88889a, which put the trough at 1.30:1 under a
+              low-confidence `ink-muted` fill and 1.81 under a high-confidence
+              `ok` one — so the bar's *length* stopped being readable and the
+              band collapsed to hue plus digits. A trough is a surface. */}
+          <span className="bg-meter-track block h-1 w-8 overflow-hidden rounded-full">
+            <span
+              className="block h-full rounded-full"
+              style={{ width: `${percent}%`, background: band.fill }}
+            />
+          </span>
+          <span className={cx("font-mono text-label tabular-nums", band.text)}>{percent}%</span>
+        </span>
+      </div>
+
+      {/* Text, not a title tooltip: a tooltip is unreachable by keyboard and on
+          touch, and the warning is the reason a high score can still be a bad
+          idea. Clamped to one line only in the windowed list, where a wrapping
+          line would make the row taller than the table says it is; the string
+          stays whole in the DOM, so nothing is lost to a screen reader. */}
+      {score.warnings.length > 0 && (
+        <ul className={cx("text-warn mt-0.5 pl-5 text-meta", windowed && "leading-[13px]")}>
+          {score.warnings.map((warning) => (
+            <li key={warning} className={cx(windowed && "truncate")}>
+              {warning}
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/* ------------------------------------------------------------------- body -- */
+
 function InspectorBody({ track }: { track: WorkspaceTrack }) {
   const tracks = useWorkspace((state) => state.tracks);
-  const announce = useWorkspace((state) => state.announce);
 
-  const [isFavourite, setIsFavourite] = useState(false);
   const [position, setPosition] = useState(0);
-  const [rating, setRating] = useState(track.rating);
-  const [comment, setComment] = useState(track.comment);
-  const [isEditingComment, setIsEditingComment] = useState(false);
-  const [draftComment, setDraftComment] = useState("");
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
 
-  const [cues, setCues] = useState<CueRow[]>(() =>
-    hotCuesFor(track).map((cue) => ({
-      key: cue.id,
-      seconds: cue.seconds,
-      label: cue.label,
-      color: cue.color,
-      status: cue.status,
-    })),
-  );
-  const nextCueOrdinal = useRef(cues.length);
-
-  const [stems, setStems] = useState<StemRow[]>(() =>
-    stemsFor(track).map(({ name, level }) => ({
-      name,
-      level,
-      solo: false,
-      mute: false,
-      loop: false,
-      expanded: false,
-    })),
-  );
+  const cues = useMemo(() => hotCuesFor(track), [track]);
+  const stems = useMemo(() => stemsFor(track), [track]);
 
   const waveformCues = useMemo<WaveformCue[]>(
     () =>
@@ -212,57 +316,50 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
     });
   }, [track, tracks]);
 
-  const visibleSuggestions = showAllSuggestions
-    ? suggestions
-    : suggestions.slice(0, COLLAPSED_SUGGESTIONS);
+  /** Cumulative row tops; `tops[n]` is the full list height. */
+  const tops = useMemo(() => {
+    const acc: number[] = [0];
+    for (const row of suggestions) {
+      acc.push(acc[acc.length - 1]! + suggestionHeight(row.score.warnings.length));
+    }
+    return acc;
+  }, [suggestions]);
 
-  function commitComment(next: string) {
-    setComment(next);
-    setIsEditingComment(false);
-  }
+  const listHeight = tops[suggestions.length]!;
+  // The stored offset outlives the list it was measured against: switching
+  // sections or narrowing the library shrinks the content under a viewport
+  // still scrolled down, and an unclamped start index slices out nothing.
+  const windowTop = Math.min(scrollTop, Math.max(0, listHeight - SUGGESTION_VIEWPORT));
+  const first = Math.max(0, rowAt(tops, windowTop) - SUGGESTION_OVERSCAN);
+  const last = Math.min(
+    suggestions.length,
+    rowAt(tops, windowTop + SUGGESTION_VIEWPORT) + 1 + SUGGESTION_OVERSCAN,
+  );
+  // A list that already fits stays in normal flow, where its warnings wrap
+  // instead of clamping. Windowing costs the wrap, so it is only paid for.
+  const windowed = showAllSuggestions && listHeight > SUGGESTION_VIEWPORT;
+  const flowRows = showAllSuggestions ? suggestions : suggestions.slice(0, COLLAPSED_SUGGESTIONS);
 
-  function addCue() {
-    setCues((current) => {
-      const ordinal = nextCueOrdinal.current;
-      nextCueOrdinal.current += 1;
-      return [
-        ...current,
-        {
-          key: `${track.id}-cue-new-${ordinal}`,
-          // A cue is dropped where you are listening, and the playhead is the
-          // one piece of transport that actually moves here.
-          seconds: Math.round(position),
-          label: "New cue",
-          // Keyed off the monotonic ordinal, not the live length: deleting two
-          // cues and adding one must not reuse a colour already on screen.
-          color: CUE_PALETTE[ordinal % CUE_PALETTE.length] ?? CUE_PALETTE[0],
-          status: "approved",
-        },
-      ];
-    });
-  }
-
-  function updateCue(key: string, patch: Partial<CueRow>) {
-    setCues((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)));
-  }
-
-  function updateStem(name: string, patch: Partial<StemRow>) {
-    setStems((current) =>
-      current.map((stem) => (stem.name === name ? { ...stem, ...patch } : stem)),
-    );
-  }
-
-  const stemsUnavailable = !track.hasStems;
   /** Appended to every stem control's name so the reason survives the tooltip. */
-  const stemSuffix = stemsUnavailable ? " — unavailable, this track has no stems" : "";
+  const stemSuffix = ` — ${STEMS_UNAVAILABLE_REASON}`;
+  /**
+   * Read from the track, not from the rows.
+   *
+   * It used to be `stems.some((stem) => stem.available)`, which was the same
+   * answer only while there were always four rows to ask. `stemsFor` returns
+   * none for a library track, and this is the one fact in the section that
+   * survives that — the node's Layers badge reads the same field, and the two
+   * must not disagree.
+   */
+  const hasStems = track.hasStems;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       {/* Pinned: the sections below run long, and "which track am I editing"
           must never be a scroll away. Opaque, not translucent — the waveform
           would otherwise smear through it. */}
-      <header className="bg-surface border-border sticky top-0 z-10 flex items-start gap-3 border-b p-3">
-        <Artwork seed={track.id} size={48} />
+      <header className="bg-surface border-border-quiet sticky top-0 z-10 flex items-start gap-3 border-b p-3">
+        <Artwork seed={track.id} size="48px" />
         <div className="min-w-0 flex-1">
           <Truncate className="text-ink text-title font-medium">{track.title}</Truncate>
           <Truncate className="text-ink-muted text-body">{track.artist}</Truncate>
@@ -278,25 +375,24 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
             </span>
           </div>
         </div>
-        <IconButton
-          icon={Star}
-          // The name states the outcome, so the star's fill is never the only
-          // thing distinguishing the two states.
-          label={isFavourite ? "Remove from favourites" : "Add to favourites"}
-          isActive={isFavourite}
-          onPress={() => setIsFavourite((value) => !value)}
-          {...(isFavourite ? { iconClassName: "fill-warn text-warn" } : {})}
-        />
+        {/* Disabled rather than removed: favourites are a real Serato field,
+            and the visible word leads the name so it still reads as itself.
+            The title sits on the wrapper because a disabled button emits no
+            pointer events, so its own tooltip would never open. */}
+        <span title={NOT_STORED_REASON} className="shrink-0">
+          <IconButton icon={Star} label={`Favourite — ${NOT_STORED_REASON}`} isDisabled />
+        </span>
       </header>
 
       {/* Outside the collapsible stack: the waveform is the track's identity as
           much as its title, and collapsing it would strip the cue markers every
           section below refers to. */}
-      <div className="border-border border-b p-3">
+      <div className="border-border-quiet border-b p-3">
         <DetailWaveform
           trackId={track.id}
           durationSeconds={track.durationSeconds}
           energy={track.energy}
+          source={track.source}
           cues={waveformCues}
           positionSeconds={position}
           onSeek={setPosition}
@@ -305,6 +401,9 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
           <span>{formatDuration(position)}</span>
           <span>{formatDuration(track.durationSeconds)}</span>
         </div>
+        {PEAKS_ARE_SYNTHETIC && (
+          <p className="text-ink-subtle mt-1 text-meta">{SYNTHETIC_WAVEFORM_CAPTION}</p>
+        )}
       </div>
 
       <Section id="track-metadata" title="Metadata">
@@ -323,56 +422,13 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
           </Field>
           <Field label="Duration">{formatDuration(track.durationSeconds)}</Field>
           <Field label="Rating" aside={<ProvenanceMark source={track.provenance.rating} />}>
-            <StarRating value={rating} onChange={setRating} />
+            <StarRating value={track.rating} unavailableReason={NOT_STORED_REASON} />
           </Field>
-
-          {isEditingComment ? (
-            // `Field`'s value cell is a shrink-to-fit, truncating flex item,
-            // which clips an input and its focus ring — so editing takes the
-            // full row width instead of squeezing into the right-hand column.
-            <div className="py-[3px]">
-              <dt className="text-ink-subtle mb-1 text-label">Comment</dt>
-              <dd>
-                <TextField
-                  aria-label="Track comment"
-                  value={draftComment}
-                  onChange={setDraftComment}
-                  autoFocus
-                  // No "already handled" latch. Enter and Escape both unmount
-                  // the input, and browsers do not fire blur for a removed
-                  // element, so blur can only mean "clicked away while still
-                  // editing" — which is exactly a commit.
-                  onBlur={() => commitComment(draftComment.trim())}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      commitComment(draftComment.trim());
-                    } else if (event.key === "Escape") {
-                      setIsEditingComment(false);
-                    }
-                  }}
-                  className="w-full"
-                >
-                  <Input className="border-border bg-surface-raised text-ink focus:border-accent w-full rounded border px-1.5 py-1 text-label outline-none" />
-                </TextField>
-              </dd>
-            </div>
-          ) : (
-            <Field label="Comment" aside={<ProvenanceMark source={track.provenance.comment} />}>
-              <Button
-                onPress={() => {
-                  setDraftComment(comment);
-                  setIsEditingComment(true);
-                }}
-                aria-label="Edit comment"
-                className="text-ink hover:text-accent-text flex min-w-0 items-center gap-1"
-              >
-                <span className="min-w-0 truncate" title={comment || "Add a comment"}>
-                  {comment || "Add a comment"}
-                </span>
-                <Pencil size={10} className="text-ink-subtle shrink-0" aria-hidden="true" />
-              </Button>
-            </Field>
-          )}
+          <Field label="Comment" aside={<ProvenanceMark source={track.provenance.comment} />}>
+            {/* An em dash, not "Add a comment": the second is a promise from a
+                control that cannot add one. */}
+            <span title={NOT_STORED_REASON}>{track.comment || "—"}</span>
+          </Field>
 
           <Field label="Tags" aside={<ProvenanceMark source={track.provenance.tags} />}>
             {track.tags.length > 0 ? (
@@ -388,120 +444,105 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
         </dl>
       </Section>
 
-      <Section id="track-cues" title="Hot Cues" onAdd={addCue} addLabel="Add hot cue">
-        <ul className="flex flex-col gap-1">
-          {cues.map((cue, index) => {
-            const status = CUE_STATUS[cue.status];
-            const timestamp = formatDuration(cue.seconds);
-            return (
-              <li key={cue.key} className="flex flex-wrap items-center gap-1.5">
-                {/* The chip's colour is decoration; the number inside it and
-                    the input's accessible name both carry the identity. */}
-                <span
-                  aria-hidden="true"
-                  className="text-canvas grid size-5 shrink-0 place-items-center rounded-control text-meta font-semibold"
-                  style={{ background: cue.color }}
-                >
-                  {index + 1}
-                </span>
-                <span className="text-ink-muted shrink-0 font-mono text-label tabular-nums">
-                  {timestamp}
-                </span>
-                <TextField
-                  aria-label={`Label for hot cue ${index + 1} at ${timestamp}`}
-                  value={cue.label}
-                  onChange={(value) => updateCue(cue.key, { label: value })}
-                  className="min-w-[5rem] flex-1"
-                >
-                  <Input className="border-border/0 hover:border-border focus:border-accent text-ink w-full rounded border bg-transparent px-1 py-0.5 text-label outline-none" />
-                </TextField>
-                <Pill tone={status.tone}>{status.label}</Pill>
-                {cue.status === "suggested" && (
-                  <IconButton
-                    icon={Check}
-                    label={`Approve suggested cue ${index + 1}, ${cue.label}`}
-                    onPress={() => {
-                      updateCue(cue.key, { status: "approved" });
-                      announce(`Hot cue ${index + 1}, ${cue.label}, approved.`);
-                    }}
-                    size={12}
-                  />
-                )}
-                <IconButton
-                  icon={Trash2}
-                  label={`Delete hot cue ${index + 1}, ${cue.label}`}
-                  tone="danger"
-                  onPress={() => setCues((current) => current.filter((row) => row.key !== cue.key))}
-                  size={12}
-                />
-              </li>
-            );
-          })}
-        </ul>
+      <Section id="track-cues" title="Hot Cues">
+        {/* Said before the list, not after it: these markers are generated from
+            the track id, and read as the DJ's own Serato cues otherwise. */}
+        {/* The gap belongs to the list, not to the sentence. With no list
+            under it the sentence is the whole section, and a trailing margin
+            reads as something that failed to render. */}
+        <p className={cx("text-ink-subtle text-label leading-relaxed", cues.length > 0 && "mb-2")}>
+          {cues.length > 0 ? CUES_ARE_PLACEHOLDER : NO_CUES_READ}
+        </p>
+        {cues.length > 0 && (
+          <ul className="flex flex-col gap-1">
+            {cues.map((cue, index) => {
+              const timestamp = formatDuration(cue.seconds);
+              return (
+                <li key={cue.id} className="flex flex-wrap items-center gap-1.5">
+                  {/* The chip's colour is one neutral ink for every marker; the
+                      number inside it is the identity, so it is repeated for a
+                      screen reader rather than left to the fill. */}
+                  <span className="sr-only">Hot cue {index + 1}: </span>
+                  <span
+                    aria-hidden="true"
+                    className="text-canvas grid size-5 shrink-0 place-items-center rounded-control text-meta font-semibold"
+                    style={{ background: cue.color }}
+                  >
+                    {index + 1}
+                  </span>
+                  <span className="text-ink-muted shrink-0 font-mono text-label tabular-nums">
+                    {timestamp}
+                  </span>
+                  <span className="text-ink min-w-0 flex-1 truncate text-label">{cue.label}</span>
+                  <CueStatusPill status={cue.status} />
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </Section>
 
       <Section id="track-stems" title="Stems">
-        {stemsUnavailable && (
-          <p className="text-ink-subtle mb-2 text-label leading-relaxed">
-            No separated stems for this track. Separation needs a local file and an analysis pass,
-            so the controls below are inactive.
-          </p>
+        {/* Both halves. The first sentence is the one thing here that is true
+            of this particular track and comes from the library; the second is
+            either what the rows below are, or — on a library track, where
+            there are none — what has to happen before there are any. Dropping
+            the first left the section saying the same thing about every track
+            while the node's Layers badge went on claiming otherwise. */}
+        <p className={cx("text-ink-subtle text-label leading-relaxed", stems.length > 0 && "mb-2")}>
+          {hasStems ? STEMS_CLAIMED : STEMS_NOT_CLAIMED}{" "}
+          {stems.length > 0 ? STEMS_ARE_PLACEHOLDER : STEMS_UNAVAILABLE_REASON}
+        </p>
+        {stems.length > 0 && (
+          <ul className="flex flex-col gap-1.5">
+            {stems.map((stem) => (
+              <li key={stem.name}>
+                {/* MiniToggle's visible glyph is one letter, so the row group
+                    supplies the context around the per-control description. */}
+                <Group aria-label={`${stem.name} stem`} className="flex items-center gap-1.5">
+                  <span className="text-ink-muted w-12 shrink-0 truncate text-label">
+                    {stem.name}
+                  </span>
+                  <MiniToggle
+                    label="S"
+                    description={`Solo ${stem.name.toLowerCase()} stem${stemSuffix}`}
+                    isSelected={false}
+                    onChange={NO_OP}
+                    isDisabled
+                  />
+                  <MiniToggle
+                    label="M"
+                    description={`Mute ${stem.name.toLowerCase()} stem${stemSuffix}`}
+                    isSelected={false}
+                    onChange={NO_OP}
+                    isDisabled
+                    tone="warn"
+                  />
+                  <LevelSlider
+                    label={`${stem.name} level${stemSuffix}`}
+                    value={stem.level}
+                    onChange={NO_OP}
+                    isDisabled
+                  />
+                  <IconButton
+                    icon={Repeat}
+                    label={`Loop ${stem.name}${stemSuffix}`}
+                    isActive={false}
+                    isDisabled
+                    size={12}
+                  />
+                  <IconButton
+                    icon={Maximize2}
+                    label={`Details for ${stem.name}${stemSuffix}`}
+                    isActive={false}
+                    isDisabled
+                    size={12}
+                  />
+                </Group>
+              </li>
+            ))}
+          </ul>
         )}
-        <ul className="flex flex-col gap-1.5">
-          {stems.map((stem) => (
-            <li key={stem.name}>
-              {/* MiniToggle's visible glyph is one letter, so the row group
-                  supplies the context around the per-control description. */}
-              <Group aria-label={`${stem.name} stem`} className="flex items-center gap-1.5">
-                <span className="text-ink-muted w-12 shrink-0 truncate text-label">
-                  {stem.name}
-                </span>
-                <MiniToggle
-                  label="S"
-                  description={`Solo ${stem.name.toLowerCase()} stem${stemSuffix}`}
-                  isSelected={stem.solo}
-                  onChange={(solo) => updateStem(stem.name, { solo })}
-                  isDisabled={stemsUnavailable}
-                />
-                <MiniToggle
-                  label="M"
-                  description={`Mute ${stem.name.toLowerCase()} stem${stemSuffix}`}
-                  isSelected={stem.mute}
-                  onChange={(mute) => updateStem(stem.name, { mute })}
-                  isDisabled={stemsUnavailable}
-                  tone="warn"
-                />
-                <LevelSlider
-                  label={`${stem.name} level${stemSuffix}`}
-                  value={stem.level}
-                  onChange={(level) => updateStem(stem.name, { level })}
-                  isDisabled={stemsUnavailable}
-                />
-                <IconButton
-                  icon={Repeat}
-                  label={`Loop ${stem.name}${stemSuffix}`}
-                  isActive={stem.loop}
-                  isDisabled={stemsUnavailable}
-                  onPress={() => updateStem(stem.name, { loop: !stem.loop })}
-                  size={12}
-                />
-                <IconButton
-                  icon={Maximize2}
-                  label={`Details for ${stem.name}${stemSuffix}`}
-                  isActive={stem.expanded}
-                  isDisabled={stemsUnavailable}
-                  onPress={() => updateStem(stem.name, { expanded: !stem.expanded })}
-                  size={12}
-                />
-              </Group>
-              {stem.expanded && (
-                <p className="text-ink-subtle pl-[3.25rem] text-meta tabular-nums">
-                  Level {Math.round(stem.level * 100)}%
-                </p>
-              )}
-            </li>
-          ))}
-        </ul>
       </Section>
 
       <Section id="track-suggestions" title="Suggested Transitions">
@@ -509,67 +550,48 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
           <p className="text-ink-subtle text-label">No other tracks to compare against.</p>
         ) : (
           <>
-            <ul className="flex flex-col gap-0.5">
-              {visibleSuggestions.map(({ track: candidate, score }) => {
-                const percent = Math.round(score.overall * 100);
-                const band = confidenceBand(score.overall);
-                return (
-                  <li
-                    key={candidate.id}
-                    className="hover:bg-surface-raised rounded-md px-1 py-1"
+            {windowed ? (
+              <div
+                onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+                style={{ height: SUGGESTION_VIEWPORT }}
+                className="overflow-y-auto"
+              >
+                <div style={{ height: listHeight }}>
+                  <ul
+                    role="list"
+                    aria-label="Suggested transitions"
+                    style={{ transform: `translateY(${tops[first]!}px)` }}
                   >
-                    <div className="flex items-center gap-2">
-                      <ArrowRight
-                        size={12}
-                        className="text-ink-subtle shrink-0"
-                        aria-hidden="true"
+                    {suggestions.slice(first, last).map(({ track: candidate, score }, offset) => (
+                      <SuggestionItem
+                        key={candidate.id}
+                        candidate={candidate}
+                        score={score}
+                        // The window renders a slice, so position has to be
+                        // stated rather than counted from the DOM.
+                        position={first + offset + 1}
+                        setSize={suggestions.length}
+                        height={suggestionHeight(score.warnings.length)}
                       />
-                      <div className="min-w-0 flex-1">
-                        <Truncate className="text-ink text-label">{candidate.title}</Truncate>
-                        <span className="mt-0.5 flex flex-wrap items-center gap-1">
-                          <Bpm value={candidate.bpm} />
-                          <CamelotKey value={candidate.keySignature} />
-                          {score.harmonicRelation !== null && (
-                            <Pill>{RELATION_LABEL[score.harmonicRelation]}</Pill>
-                          )}
-                        </span>
-                      </div>
-                      {/* Bar length is the scannable comparison, the digits are
-                          the value; the band colour only reinforces both. */}
-                      <span
-                        role="img"
-                        aria-label={`${percent} percent compatible`}
-                        className="flex shrink-0 items-center gap-1.5"
-                      >
-                        <span className="bg-border-strong block h-1 w-8 overflow-hidden rounded-full">
-                          <span
-                            className="block h-full rounded-full"
-                            style={{ width: `${percent}%`, background: band.fill }}
-                          />
-                        </span>
-                        <span className={cx("font-mono text-label tabular-nums", band.text)}>
-                          {percent}%
-                        </span>
-                      </span>
-                    </div>
-
-                    {/* Text, not a title tooltip: a tooltip is unreachable by
-                        keyboard and on touch, and the warning is the reason a
-                        high score can still be a bad idea. */}
-                    {score.warnings.length > 0 && (
-                      <ul className="text-warn mt-0.5 pl-5 text-meta">
-                        {score.warnings.map((warning) => (
-                          <li key={warning}>{warning}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : (
+              <ul className="flex flex-col gap-0.5">
+                {flowRows.map(({ track: candidate, score }) => (
+                  <SuggestionItem key={candidate.id} candidate={candidate} score={score} />
+                ))}
+              </ul>
+            )}
 
             <Button
-              onPress={() => setShowAllSuggestions((value) => !value)}
+              onPress={() => {
+                setShowAllSuggestions((value) => !value);
+                // A fresh window starts at the top; the previous offset would
+                // translate the rows away from where the browser is looking.
+                setScrollTop(0);
+              }}
               className="border-border text-ink-muted hover:bg-surface-raised hover:text-ink mt-2 w-full rounded-md border px-2 py-1.5 text-label"
             >
               {showAllSuggestions

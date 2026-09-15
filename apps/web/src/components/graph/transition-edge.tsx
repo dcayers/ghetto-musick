@@ -9,9 +9,11 @@ import {
 } from "@xyflow/react";
 import { Button } from "react-aria-components";
 import { AlertTriangle, Sparkles } from "lucide-react";
-import { TECHNIQUE_COLOR, techniqueSpec } from "../../lib/workspace-data.js";
+import { TECHNIQUE_COLOR, barsClause, techniqueSpec } from "../../lib/workspace-data.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 import { cx } from "../primitives.js";
+import { counterScale, edgeCurvature, useEdgeLabelPlacement } from "./edge-label-layout.js";
+import { STROKE_OPACITY, STROKE_WIDTH, arrowMarkerId, type EdgeWeight } from "./edge-markers.js";
 
 /**
  * A transition on the canvas.
@@ -35,39 +37,6 @@ export interface TransitionEdgeData extends Record<string, unknown> {
   readonly isAiSuggested: boolean;
   readonly hasWarning: boolean;
 }
-
-/**
- * Zoom below which the label stops shrinking with the canvas.
- *
- * Mirrors `SIMPLIFY_BELOW_ZOOM` in graph-canvas.tsx deliberately rather than
- * importing it: graph-canvas imports this module, so the dependency would be
- * circular. Kept equal so a node dropping to its simplified chip and a label
- * reaching its floor happen at the same moment.
- */
-const LABEL_ZOOM_FLOOR = 0.45;
-
-/** Which of the three visual weights an edge is drawn at. */
-type EdgeWeight = "selected" | "set" | "alt";
-
-const STROKE_WIDTH: Readonly<Record<EdgeWeight, number>> = {
-  selected: 4,
-  set: 3,
-  alt: 1.5,
-};
-
-const STROKE_OPACITY: Readonly<Record<EdgeWeight, number>> = {
-  selected: 1,
-  set: 1,
-  alt: 0.45,
-};
-
-/** Arrowhead size in flow units. Fixed rather than stroke-relative so a 4px
- *  selected edge does not sprout an arrow three times the size of its neighbours. */
-const MARKER_SIZE: Readonly<Record<EdgeWeight, number>> = {
-  selected: 11,
-  set: 10,
-  alt: 8,
-};
 
 export const TransitionEdge = memo(function TransitionEdge({
   data,
@@ -95,7 +64,9 @@ export const TransitionEdge = memo(function TransitionEdge({
 
   // Parallel routes bow apart. Curvature rather than a translated copy, so
   // both still meet their handles exactly and the arcs read as alternatives
-  // between the same two tracks rather than as edges to somewhere else.
+  // between the same two tracks rather than as edges to somewhere else. The
+  // curvature comes from the shared module because the label solver has to
+  // reproduce this exact arc to know where the word will land.
   const offset = data?.parallelOffset ?? 0;
   const [path, labelX, labelY] = getBezierPath({
     sourceX,
@@ -104,7 +75,7 @@ export const TransitionEdge = memo(function TransitionEdge({
     targetX,
     targetY,
     targetPosition,
-    curvature: 0.25 + offset * 0.45,
+    curvature: edgeCurvature(offset),
   });
 
   const spec = techniqueSpec(data?.technique ?? "blend");
@@ -117,25 +88,31 @@ export const TransitionEdge = memo(function TransitionEdge({
   const strokeWidth = STROKE_WIDTH[weight];
   const strokeOpacity = STROKE_OPACITY[weight];
 
-  // Keyed by family and weight, not by edge id. Every arrowhead drawn at the
-  // same family and weight is pixel-identical, so one definition serves them
-  // all; keying it any coarser would let one family's colour bleed into
-  // another's arrows, and any finer would mint a marker per edge.
-  const markerId = `fg-arrow-${spec.family}-${weight}`;
-  const markerSize = MARKER_SIZE[weight];
+  /*
+   * Where the word goes.
+   *
+   * The natural bezier midpoint is frequently *inside* a node — a rendered
+   * scan at 1440×900 found two labels 67% covered by an opaque track node —
+   * and at a fitted 0.27 zoom the counter-scaled labels of neighbouring edges
+   * pile into each other. The solver in `edge-label-layout` walks candidate
+   * anchors along the curve and staggers siblings; this edge only applies the
+   * offset it is handed. Absent a solve (first paint) the placement is the
+   * natural midpoint, so the canvas is never blank.
+   */
+  const placement = useEdgeLabelPlacement(transitionId);
+  // "clustered" means another edge's label speaks for this one. Unreachable
+  // until Tier 3 ships, but the branch has to exist for the union.
+  const labelOffset = placement.kind === "clustered" ? null : placement;
+  const hasLeader = placement.kind === "own" && placement.leader;
 
   const from = useTrackById(transition?.sourceTrackId);
   const to = useTrackById(transition?.targetTrackId);
   const endpoints = from && to ? ` from ${from.title} to ${to.title}` : "";
-  // Omitted when the length has not been chosen: a template literal reads a
-  // null as the word "null", so this announced "Echo out, null bars" for every
-  // transition drawn on the canvas and not yet refined.
-  const length =
-    transition?.bars === null || transition?.bars === undefined
-      ? ""
-      : `, ${transition.bars} bars`;
   const ariaLabel =
-    `${spec.label}${endpoints}${length}` +
+    // `barsClause` omits the clause rather than interpolating the null: a
+    // template literal reads a null as the word "null", so this announced
+    // "Echo out, null bars" for every transition drawn and not yet refined.
+    `${spec.label}${endpoints}${barsClause(transition?.bars)}` +
     (isAiSuggested ? ", AI suggested" : "") +
     // The quieter stroke is the only thing that says "alternative" on screen;
     // it has to be said out loud too (§17).
@@ -148,21 +125,6 @@ export const TransitionEdge = memo(function TransitionEdge({
 
   return (
     <>
-      <defs>
-        <marker
-          id={markerId}
-          viewBox="0 0 10 10"
-          refX="9"
-          refY="5"
-          markerWidth={markerSize}
-          markerHeight={markerSize}
-          markerUnits="userSpaceOnUse"
-          orient="auto-start-reverse"
-        >
-          <path d="M0.5 1 L9 5 L0.5 9 Z" fill={color} opacity={strokeOpacity} />
-        </marker>
-      </defs>
-
       {selected && (
         // A halo rather than a colour change: the technique hue has to stay
         // readable while selected, so selection is carried by the extra
@@ -178,9 +140,37 @@ export const TransitionEdge = memo(function TransitionEdge({
         />
       )}
 
+      {hasLeader && labelOffset !== null && (
+        /*
+         * A moved label needs a line back to its stroke, or the word reads as
+         * belonging to whichever edge it now sits nearest. Drawn before the
+         * stroke so the route stays dominant where the two cross.
+         *
+         * The width counter-scales with the label rather than sitting at a
+         * flat 1 flow unit, which would be a third of a pixel at the fitted
+         * zoom where labels are displaced furthest. Opacity follows the route,
+         * not the word: an alternative's leader is as quiet as the alternative
+         * it attaches to, while the word itself stays at full strength.
+         */
+        <line
+          x1={labelX}
+          y1={labelY}
+          x2={labelX + labelOffset.dx}
+          y2={labelY + labelOffset.dy}
+          stroke={color}
+          strokeWidth={counterScale(zoom)}
+          strokeOpacity={strokeOpacity}
+          className="pointer-events-none"
+        />
+      )}
+
       <BaseEdge
         path={path}
-        markerEnd={`url(#${markerId})`}
+        // The arrowhead is defined once per family and weight in
+        // `EdgeMarkerDefs`, mounted once beside `<Background>`. Emitting the
+        // `<defs>` here instead put ~1000 blocks and ~985 duplicate ids in the
+        // document on a full canvas, all resolving to whichever won.
+        markerEnd={`url(#${arrowMarkerId(spec.family, weight)})`}
         style={{
           stroke: color,
           strokeWidth,
@@ -190,72 +180,85 @@ export const TransitionEdge = memo(function TransitionEdge({
         }}
       />
 
-      <EdgeLabelRenderer>
-        <div
-          // The renderer's container is pointer-events:none so edges stay
-          // clickable through it; the label has to opt back in.
-          className="nodrag nopan absolute flex items-center gap-1"
-          onClick={(event) => event.stopPropagation()}
-          style={{
-            /*
-             * Counter-scaled against the viewport.
-             *
-             * `EdgeLabelRenderer` portals *inside* React Flow's transformed
-             * viewport, so an 11px label renders at 11 × zoom. The canvas
-             * allows zoom down to 0.1 and `fitView` opens below 1.0 whenever
-             * the graph does not fit — so the technique labels routinely
-             * opened at two or three pixels. Nodes already have a fallback for
-             * this (they drop to a simplified chip below 0.45); edges had none.
-             *
-             * Only ever scaled *up*, never down: past 1.0 the label is already
-             * legible and enlarging it would swamp the canvas.
-             */
-            transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px) scale(${Math.min(1 / zoom, 1 / LABEL_ZOOM_FLOOR)})`,
-            pointerEvents: "all",
-          }}
-        >
-          <Button
-            isDisabled={transitionId === null}
-            onPress={() => {
-              if (transitionId !== null) selectTransition(transitionId);
-            }}
-            aria-label={ariaLabel}
-            className={cx(
-              "bg-canvas/75 flex items-center gap-1 rounded px-1 py-px text-label font-medium whitespace-nowrap",
-              selected && "ring-accent ring-1",
-            )}
+      {labelOffset !== null && (
+        <EdgeLabelRenderer>
+          <div
+            // The renderer's container is pointer-events:none so edges stay
+            // clickable through it; the label has to opt back in.
+            className="nodrag nopan absolute flex items-center gap-1"
+            onClick={(event) => event.stopPropagation()}
             style={{
-              // Dynamic per technique, so it cannot come from a utility class.
-              color,
               /*
-               * The label is never dimmed.
+               * Counter-scaled against the viewport.
                *
-               * An alternative route is signalled by its stroke — 1.5px at 45%
-               * opacity — and that is the whole of the signal. Fading the label
-               * as well pushed three of the six technique hues under AA (cut
-               * and effect to ~4.3, the unmapped fallback to 2.68), and the
-               * label is the greyscale-survivable half of the triple encoding
-               * that PRODUCT.md requires. Quietening the route is the point;
-               * quietening the word for it is not.
+               * `EdgeLabelRenderer` portals *inside* React Flow's transformed
+               * viewport, so an 11px label renders at 11 × zoom. The canvas
+               * allows zoom down to 0.1 and `fitView` opens below 1.0 whenever
+               * the graph does not fit — so the technique labels routinely
+               * opened at two or three pixels. Nodes already have a fallback for
+               * this (they drop to a simplified chip below 0.45); edges had none.
+               *
+               * Only ever scaled *up*, never down: past 1.0 the label is already
+               * legible and enlarging it would swamp the canvas.
+               *
+               * The solver's offset is added *before* the scale, because a
+               * pre-scale translate inside the transformed viewport is in flow
+               * units — the frame node rectangles live in, and the frame the
+               * solver reasoned in.
                */
+              transform: `translate(-50%, -50%) translate(${labelX + labelOffset.dx}px, ${labelY + labelOffset.dy}px) scale(${counterScale(zoom)})`,
+              pointerEvents: "all",
             }}
           >
-            {isAiSuggested && <Sparkles size={9} aria-hidden="true" className="text-accent-text" />}
-            {spec.label}
-          </Button>
-
-          {hasWarning && (
-            <span
-              role="img"
-              aria-label={warningLabel}
-              title={warningLabel}
-              className="text-warn grid place-items-center"
+            <Button
+              isDisabled={transitionId === null}
+              onPress={() => {
+                if (transitionId !== null) selectTransition(transitionId);
+              }}
+              aria-label={ariaLabel}
+              className={cx(
+                // An opaque chip, not a 75% wash: where a label does land over
+                // a node the wash muddied the word against Card Black. The
+                // hairline is what separates the chip from the node behind it.
+                // No shadow — the chip is not lifted, it is placed.
+                "border-border bg-canvas rounded-control flex items-center gap-1 border px-1 py-px text-label font-medium whitespace-nowrap",
+                selected && "ring-accent ring-1",
+              )}
+              style={{
+                // Dynamic per technique, so it cannot come from a utility class.
+                color,
+                /*
+                 * The label is never dimmed.
+                 *
+                 * An alternative route is signalled by its stroke — 1.5px at 45%
+                 * opacity — and that is the whole of the signal. Fading the label
+                 * as well pushed three of the six technique hues under AA (cut
+                 * and effect to ~4.3, the unmapped fallback to 2.68), and the
+                 * label is the greyscale-survivable half of the triple encoding
+                 * that PRODUCT.md requires. Quietening the route is the point;
+                 * quietening the word for it is not.
+                 */
+              }}
             >
-              <AlertTriangle size={11} aria-hidden="true" />
-            </span>
-          )}
-        </div>
-      </EdgeLabelRenderer>
+              {isAiSuggested && (
+                <Sparkles size={9} aria-hidden="true" className="text-accent-text" />
+              )}
+              {spec.label}
+            </Button>
+
+            {hasWarning && (
+              <span
+                role="img"
+                aria-label={warningLabel}
+                title={warningLabel}
+                className="text-warn grid place-items-center"
+              >
+                <AlertTriangle size={11} aria-hidden="true" />
+              </span>
+            )}
+          </div>
+        </EdgeLabelRenderer>
+      )}
     </>
   );
 });

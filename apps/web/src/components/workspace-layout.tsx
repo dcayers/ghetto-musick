@@ -1,10 +1,7 @@
 import {
-  useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type JSX,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -16,11 +13,16 @@ import { cx } from "./primitives.js";
 import { IconButton } from "./ui.js";
 import { BoothView } from "./booth-view.js";
 import {
+  MESSAGE_TTL_MS,
   PANEL_LIMITS,
+  useMessages,
+  useUndoOffer,
   useWorkspace,
   type PanelKey,
   type PanelState,
+  type StatusTone,
 } from "../state/workspace.js";
+import { useLayoutMode } from "../state/use-layout-mode.js";
 
 /**
  * The workspace shell.
@@ -72,6 +74,43 @@ export function WorkspaceLayout({
   const boothOpen = useWorkspace((state) => state.boothOpen);
   const setBoothOpen = useWorkspace((state) => state.setBoothOpen);
 
+  /*
+   * Where focus goes when the booth closes.
+   *
+   * Captured continuously from `focusin` rather than snapshotted when the booth
+   * mounts, because there is no moment after the mount when the answer still
+   * exists: `inert` goes on the desk in the same commit that renders the
+   * overlay, and making an ancestor inert blurs the focused element on the
+   * spot, so every effect — the booth's own included — reads `<body>`. Focus
+   * moves inside the booth are ignored by asking the store rather than closing
+   * over `boothOpen`: the booth's focus effect is a child's and runs before
+   * this one, so a re-registered listener would be a commit behind.
+   */
+  const boothTrigger = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const remember = (event: FocusEvent) => {
+      if (useWorkspace.getState().boothOpen) return;
+      if (event.target instanceof HTMLElement) boothTrigger.current = event.target;
+    };
+    document.addEventListener("focusin", remember);
+    return () => document.removeEventListener("focusin", remember);
+  }, []);
+
+  /*
+   * Restored here rather than from the booth's cleanup, for the mirror-image
+   * reason: React runs an unmounting component's cleanup during the deletion
+   * phase of the commit that *later* removes `inert`, so focusing from there
+   * lands on an element that is still inert and silently drops to `<body>`
+   * again — leaving a keyboard user at the top of the tab order, fifty stops
+   * from the control they opened the booth with, on the one surface whose
+   * premise is divided attention. A passive effect runs after the whole commit.
+   */
+  const boothWasOpen = useRef(false);
+  useEffect(() => {
+    if (boothWasOpen.current && !boothOpen) boothTrigger.current?.focus();
+    boothWasOpen.current = boothOpen;
+  }, [boothOpen]);
+
   return (
     // §2: the shell is the viewport. Nothing outside a panel ever scrolls.
     <div className="bg-canvas relative flex h-screen flex-col overflow-hidden">
@@ -105,37 +144,6 @@ export function WorkspaceLayout({
       <StatusRegion />
     </div>
   );
-}
-
-/* ------------------------------------------------------------ breakpoints -- */
-
-/**
- * Tailwind's own `md` and `xl`, read through `matchMedia`.
- *
- * The three regimes differ in *behaviour*, not just in styling — tabs, then a
- * rail plus a scrimmed drawer, then columns with draggable separators — and
- * each slot has to mount exactly once (three mounted graph canvases is three
- * React Flow instances). CSS alone would either duplicate the slots or leave
- * controls wired to the wrong regime, so the breakpoint is read here and one
- * arrangement is rendered. `matchMedia` evaluates the same query the stylesheet
- * does, so the two can never disagree; no element is ever measured.
- */
-function useLayoutMode(): "compact" | "medium" | "wide" {
-  const isMedium = useMediaQuery("(min-width: 48rem)");
-  const isWide = useMediaQuery("(min-width: 80rem)");
-  return isWide ? "wide" : isMedium ? "medium" : "compact";
-}
-
-function useMediaQuery(query: string): boolean {
-  const list = useMemo(() => window.matchMedia(query), [query]);
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      list.addEventListener("change", onStoreChange);
-      return () => list.removeEventListener("change", onStoreChange);
-    },
-    [list],
-  );
-  return useSyncExternalStore(subscribe, () => list.matches);
 }
 
 /* -------------------------------------------------------------- wide (xl) -- */
@@ -345,7 +353,7 @@ function CompactLayout({ library, graph, timeline, inspector }: Surfaces) {
           that do not exist yet; `order-2` preserves the bottom navigation. */}
       <TabList
         aria-label="Workspace surface"
-        className="border-border bg-surface order-2 flex shrink-0 items-stretch border-t"
+        className="border-border-quiet bg-surface order-2 flex shrink-0 items-stretch border-t"
         // Home indicators and rounded corners eat the bottom row of a
         // full-bleed bar. Padding, not a fixed offset, so it costs nothing on
         // hardware without an inset.
@@ -422,6 +430,10 @@ function Rail({ panel }: { panel: PanelKey }) {
         label={`Show ${meta.noun}`}
         onPress={() => {
           togglePanel(panel);
+          // Transient chatter, on the channel that only holds chatter. It used
+          // to share one slot with the undo offer, so restoring a panel after
+          // deleting a node destroyed the recovery mid-reach. A toggle is not
+          // an edit either — it pushes nothing onto the history stacks.
           announce(`${meta.label} shown`);
         }}
       />
@@ -586,30 +598,97 @@ function Resizer({ panel, axis, invert = false, className }: ResizerProps) {
  * that was already there (§17).
  */
 function StatusRegion() {
-  const status = useWorkspace((state) => state.status);
-  const statusId = useWorkspace((state) => state.statusId);
-  const announce = useWorkspace((state) => state.announce);
-  const [dismissedId, setDismissedId] = useState<number | null>(null);
-
-  const isFailure = status?.tone === "failure";
-  const visible = status !== null && dismissedId !== statusId;
+  const messages = useMessages();
+  const offer = useUndoOffer();
+  const dismissMessage = useWorkspace((state) => state.dismissMessage);
+  const takeUndo = useWorkspace((state) => state.takeUndo);
+  const dismissUndo = useWorkspace((state) => state.dismissUndo);
 
   /*
-   * Informational messages clear themselves; failures do not.
+   * Informational messages clear themselves; failures do not, and an offer
+   * never does.
    *
    * A failure that fades is a failure the DJ can miss entirely, and this is
    * the surface that reports a rolled-back write — the one thing they must
    * not learn about by noticing later. Successes are the opposite: leaving
-   * "Added to the set" on screen turns confirmation into clutter.
+   * "Added to the set" on screen turns confirmation into clutter. An offer is
+   * neither: it needs time to be taken.
+   *
+   * One timer per message, held in a ref rather than restarted by the effect,
+   * because a message arriving beside an older one must not extend the older
+   * one's life.
    */
-  const offersUndo = status?.undo !== undefined;
+  const timers = useRef(new Map<number, number>());
+  useEffect(() => {
+    const live = new Set(messages.map((message) => message.id));
+    for (const [id, handle] of timers.current) {
+      if (live.has(id)) continue;
+      window.clearTimeout(handle);
+      timers.current.delete(id);
+    }
+    for (const message of messages) {
+      if (!message.transient || timers.current.has(message.id)) continue;
+      timers.current.set(
+        message.id,
+        window.setTimeout(() => {
+          timers.current.delete(message.id);
+          dismissMessage(message.id);
+        }, MESSAGE_TTL_MS),
+      );
+    }
+  }, [messages, dismissMessage]);
 
   useEffect(() => {
-    // An offer the reader has to be given time to take is not a confirmation.
-    if (status === null || isFailure || offersUndo) return undefined;
-    const timer = window.setTimeout(() => setDismissedId(statusId), 6000);
-    return () => window.clearTimeout(timer);
-  }, [status, statusId, isFailure, offersUndo]);
+    const pending = timers.current;
+    return () => {
+      for (const handle of pending.values()) window.clearTimeout(handle);
+      pending.clear();
+    };
+  }, []);
+
+  /*
+   * What the live region is currently saying.
+   *
+   * Messages and offers share one monotonic counter, so "newest" is a
+   * comparison rather than a guess, and the region only ever re-keys on an id
+   * it has not spoken — dismissing one of three standing messages must not
+   * make the reader recite the remaining two.
+   */
+  const [spoken, setSpoken] = useState<{ id: number; text: string }>({ id: 0, text: "" });
+  useEffect(() => {
+    /*
+     * Every message that has not been spoken yet, not just the newest.
+     *
+     * While the channel was one slot, "speak the newest" and "speak all of
+     * them" were the same sentence. The stack broke that: `MESSAGE_CAP` is 3
+     * and a failure never fades, so three can stand at once — and each card's
+     * text carries `aria-hidden` because the live region is what announces, so
+     * an unspoken message existed nowhere in the accessibility tree at all. It
+     * is reachable from code written in this pass: the canvas announces
+     * "Connection cancelled." and the link-tool hint in one synchronous
+     * handler, and only the second was heard.
+     *
+     * The offer is folded in by id rather than handled separately, so the
+     * reader hears things in the order they happened.
+     */
+    const unspoken: Array<{ id: number; text: string }> = messages
+      .filter((message) => message.id > spoken.id)
+      .map((message) => ({
+        id: message.id,
+        text: message.tone === "failure" ? `Failed: ${message.message}` : message.message,
+      }));
+
+    if (offer !== null && offer.id > spoken.id) {
+      // The offer's own sentence plus the recovery, because the offer is the
+      // only thing on screen that says a recovery exists.
+      unspoken.push({ id: offer.id, text: `${offer.message} ${offer.label} is available.` });
+    }
+
+    if (unspoken.length === 0) return;
+    unspoken.sort((a, b) => a.id - b.id);
+    const newest = unspoken[unspoken.length - 1]!;
+    setSpoken({ id: newest.id, text: unspoken.map((entry) => entry.text).join(" ") });
+  }, [messages, offer, spoken.id]);
 
   return (
     <>
@@ -622,73 +701,128 @@ function StatusRegion() {
             speaks when its content changes, so pressing the same inert control
             twice used to be silent — the second announce wrote an equal string
             and the text node never mutated. Re-keying mounts a fresh node. */}
-        <span key={statusId}>
-          {status === null ? "" : isFailure ? `Failed: ${status.message}` : status.message}
-        </span>
+        <span key={spoken.id}>{spoken.text}</span>
       </div>
 
-      {visible && status !== null && (
-        <div
-          /*
-           * Not aria-hidden.
-           *
-           * It was, on the reasoning that the live region above already speaks
-           * the message and two nodes would say it twice. But this container
-           * holds focusable controls, and `aria-hidden` over a focusable
-           * subtree is invalid ARIA: the buttons stay in the tab order while
-           * being absent from the accessibility tree, so a screen-reader user
-           * lands on an Undo they are never told about — the one recovery the
-           * whole surface exists to offer.
-           *
-           * The duplicate-speech problem is solved where it actually lives:
-           * the *message text* below carries `aria-hidden`, since the live
-           * region announces it, while the controls stay reachable and named.
-           */
-          className={cx(
-            // Above the booth overlay (z-50), not below it. The booth is the
-            // one surface that announces without any other visible feedback,
-            // so a toast occluded by it is a toast that does not exist.
-            "bg-surface-overlay rounded-card pointer-events-auto fixed right-3 bottom-3 z-[60] flex max-w-[380px] items-start gap-2 border py-2 pr-2 pl-3 shadow-lg shadow-black/40",
-            // The word carries the severity; the hue only reinforces it (§17).
-            isFailure ? "border-danger/50" : "border-border",
-          )}
-        >
-          {/* The text is hidden from AT, not the container: the live region
-              above is already speaking exactly this sentence. */}
-          {isFailure && (
-            <span aria-hidden="true" className="text-danger mt-px shrink-0 text-label font-medium">
-              Failed
-            </span>
-          )}
-          <p aria-hidden="true" className="text-ink min-w-0 flex-1 text-label leading-relaxed">
-            {status.message}
-          </p>
-
-          {status.undo && (
-            <Button
-              onPress={() => {
-                status.undo?.();
-                setDismissedId(statusId);
-                announce("Undone.");
-              }}
-              // Named for what it undoes. "Undo" alone, reached by tab with no
-              // surrounding context, does not say what is about to change.
-              aria-label={`${status.undoLabel ?? "Undo"}: ${status.message}`}
-              className="text-accent-text hover:bg-accent-muted rounded-control shrink-0 px-1.5 py-0.5 text-label font-medium"
-            >
-              {status.undoLabel ?? "Undo"}
-            </Button>
-          )}
-
-          <Button
-            onPress={() => setDismissedId(statusId)}
-            aria-label="Dismiss message"
-            className="text-ink-subtle hover:bg-surface-hover hover:text-ink rounded-control grid size-5 shrink-0 place-items-center"
-          >
-            <X size={12} aria-hidden="true" />
-          </Button>
+      {/* Bottom-right of the shell, over the canvas so it reads from any panel
+          without moving layout. The offer sits last so it stays anchored to
+          the corner while transient messages come and go above it — a
+          recovery control that moves under the cursor is one that gets
+          mis-hit. Above the booth overlay (z-50), because the booth announces
+          with no other visible feedback and an occluded toast is no toast. */}
+      <div className="pointer-events-none fixed right-3 bottom-3 z-[60] flex max-h-[min(70vh,34rem)] flex-col items-end gap-2">
+        {/*
+         * The messages scroll; the offer does not.
+         *
+         * Three non-fading failures plus an offer is reachable — `MESSAGE_CAP`
+         * is 3 and `announceFailure` never expires — and at booth density each
+         * card is 24px type in a 544px box, which walked the column off the top
+         * of a short display taking its Dismiss buttons with it. The column
+         * owns its own overflow, so The Viewport Rule is untouched. The
+         * recovery is anchored outside the scroller because a control that can
+         * scroll out of reach is not a recovery.
+         */}
+        <div className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
+          {messages.map((message) => (
+            <StatusCard
+              key={message.id}
+              tone={message.tone}
+              message={message.message}
+              onDismiss={() => dismissMessage(message.id)}
+            />
+          ))}
         </div>
-      )}
+
+        {offer !== null && (
+          <StatusCard
+            tone={offer.tone}
+            message={offer.message}
+            onDismiss={dismissUndo}
+            action={
+              <Button
+                onPress={takeUndo}
+                // Named for what it undoes. "Undo" alone, reached by tab with
+                // no surrounding context, does not say what is about to change.
+                aria-label={`${offer.label}: ${offer.message}`}
+                className="text-accent-text hover:bg-accent-muted rounded-control shrink-0 px-1.5 py-0.5 text-label font-medium"
+              >
+                {offer.label}
+              </Button>
+            }
+          />
+        )}
+      </div>
     </>
+  );
+}
+
+/**
+ * One card in the status stack.
+ *
+ * Not aria-hidden as a whole. It was, on the reasoning that the live region
+ * already speaks the message and two nodes would say it twice. But a card can
+ * hold focusable controls, and `aria-hidden` over a focusable subtree is
+ * invalid ARIA: the buttons stay in the tab order while being absent from the
+ * accessibility tree, so a screen-reader user lands on an Undo they are never
+ * told about — the one recovery the whole surface exists to offer.
+ *
+ * The duplicate-speech problem is solved where it actually lives: the
+ * *message text* carries `aria-hidden`, since the live region announces it,
+ * while the controls stay reachable and named.
+ */
+function StatusCard({
+  tone,
+  message,
+  onDismiss,
+  action,
+}: {
+  tone: StatusTone;
+  message: string;
+  onDismiss: () => void;
+  action?: ReactNode;
+}) {
+  const isFailure = tone === "failure";
+
+  return (
+    <div
+      className={cx(
+        // Two caps, not one. `--spacing-toast-max` is 380px at the desk and
+        // 544px in the booth — and the toast deliberately renders above the
+        // booth overlay, so it inherits booth density wherever the booth is
+        // open, including the compact layout the booth can be entered from.
+        // 544px inside a `fixed right-3` container on a 390px viewport
+        // overflows the *left* edge, and `body` has `overflow: hidden`, so
+        // there is no scroll to recover it — on the one channel that reports a
+        // rolled-back write. The vw ceiling gives the venue monitor its full
+        // width and the phone a readable one.
+        "bg-surface-overlay rounded-card pointer-events-auto flex max-w-[min(var(--spacing-toast-max),calc(100vw-1.5rem))] items-start gap-2 border py-2 pr-2 pl-3 shadow-lg shadow-black/40",
+        // The word carries the severity; the hue only reinforces it (§17).
+        isFailure ? "border-danger/50" : "border-border",
+      )}
+    >
+      {isFailure && (
+        <span aria-hidden="true" className="text-danger mt-px shrink-0 text-label font-medium">
+          Failed
+        </span>
+      )}
+      <p aria-hidden="true" className="text-ink min-w-0 flex-1 text-label leading-relaxed">
+        {message}
+      </p>
+
+      {action}
+
+      {/* `size-target`, not `size-5`. 20px is under SC 2.5.8's floor, and this
+          is the one control in the product that is deliberately presented
+          *inside* the booth scene — where every token around it says 48px and
+          the hand is travelling between a mixer and a laptop in the dark. The
+          glyph stays small; the target is what grows. */}
+      <Button
+        onPress={onDismiss}
+        aria-label="Dismiss message"
+        className="text-ink-subtle hover:bg-surface-hover hover:text-ink rounded-control grid size-target shrink-0 place-items-center"
+      >
+        <X size={12} aria-hidden="true" />
+      </Button>
+    </div>
   );
 }

@@ -5,8 +5,10 @@ import {
   TRANSITIONS,
   TRACKS,
   activeSetTransitionIds,
+  techniqueSpec,
   type WorkspaceGraphNode,
   type WorkspaceSet,
+  type WorkspaceSetItem,
   type WorkspaceTrack,
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
@@ -81,13 +83,51 @@ export type SaveState = "saved" | "saving" | "unsaved";
  */
 export type StatusTone = "info" | "failure";
 
-export interface WorkspaceStatus {
+/**
+ * Longest a transient message may stay.
+ *
+ * The surface owns the timer; this is exported so the surface and the store
+ * cannot drift on the number.
+ */
+export const MESSAGE_TTL_MS = 6000;
+
+/**
+ * Most messages held at once.
+ *
+ * Past this the oldest *transient* entry is dropped first, so chatter can
+ * never evict a standing failure.
+ */
+export const MESSAGE_CAP = 3;
+
+export interface WorkspaceMessage {
+  /**
+   * Unique and monotonic across messages *and* offers — one counter serves
+   * both, so ids are safe as React keys either side. Re-announcing the same
+   * string mints a new id: that is what makes a live region speak twice.
+   */
+  readonly id: number;
   readonly message: string;
   readonly tone: StatusTone;
-  /** A single-step recovery offered with the message, when one is possible. */
-  readonly undo?: (() => void) | undefined;
-  /** Label for the recovery control. Present whenever `undo` is. */
-  readonly undoLabel?: string | undefined;
+  /** True when the surface may let it fade. Always false for a failure. */
+  readonly transient: boolean;
+}
+
+/**
+ * A one-step recovery.
+ *
+ * Held apart from the message list rather than hung off one message. An offer
+ * outlives every message — a tool change or a rail toggle used to destroy it
+ * mid-reach — so it is phrased to stand alone rather than as a suffix to a
+ * sentence that has already faded.
+ */
+export interface UndoOffer {
+  readonly id: number;
+  readonly message: string;
+  /** Label for the control. "Undo" unless the caller names the action. */
+  readonly label: string;
+  readonly tone: StatusTone;
+  /** `takeUndo` clears the slot before calling this, so it runs at most once. */
+  readonly run: () => void;
 }
 
 export interface LibraryFilters {
@@ -149,6 +189,126 @@ export const EMPTY_SET: WorkspaceSet = {
   targetKey: null,
 };
 
+/* --------------------------------------------------------------- history -- */
+
+/**
+ * The slices an edit may touch.
+ *
+ * Selection, view, filters, panels, sections, overlayMetric, boothOpen,
+ * saveState, messages, undoOffer and tracks are deliberately excluded: none of
+ * them is an edit to the user's plan, and putting them here would make a
+ * panel resize something Cmd-Z steps over. Viewport and pan are not in this
+ * store at all — React Flow owns them.
+ */
+export interface EditableSlices {
+  readonly nodes: readonly WorkspaceGraphNode[];
+  readonly transitions: readonly WorkspaceTransition[];
+  readonly set: WorkspaceSet;
+}
+
+/**
+ * A transition's stable identity.
+ *
+ * The API's own unique constraint, already relied on by `createTransition`
+ * below. Ids do not survive a delete and re-create, so an op names the edge
+ * and resolves the live id when it runs.
+ */
+export interface TransitionIdentity {
+  readonly sourceTrackId: string;
+  readonly targetTrackId: string;
+  readonly technique: TransitionTechnique;
+}
+
+/**
+ * Which occurrence of a track in the set an op means.
+ *
+ * A set may play the same track twice, and item ids do not survive
+ * delete-and-restore, so an op names the occurrence and resolves the live id
+ * at execution time.
+ */
+export interface SetItemSlot {
+  readonly trackId: string;
+  /** Index among that track's occurrences, not among all items. */
+  readonly occurrence: number;
+}
+
+/**
+ * What an undo or redo sends.
+ *
+ * Held as data, not closures, so an entry survives being re-pushed after a
+ * failed revert and so a test can assert what an undo will send.
+ */
+export type EditOp =
+  | { readonly op: "placeNode"; readonly trackId: string; readonly x: number; readonly y: number }
+  | { readonly op: "removeNode"; readonly trackId: string }
+  | { readonly op: "moveNode"; readonly trackId: string; readonly x: number; readonly y: number }
+  | {
+      readonly op: "createTransition";
+      readonly edge: TransitionIdentity;
+      readonly bars: number | null;
+      readonly notes: string;
+      readonly tags: readonly string[];
+    }
+  | { readonly op: "deleteTransition"; readonly edge: TransitionIdentity }
+  | {
+      readonly op: "patchTransition";
+      readonly edge: TransitionIdentity;
+      readonly patch: {
+        technique?: TransitionTechnique;
+        bars?: number | null;
+        notes?: string | null;
+      };
+    }
+  | {
+      readonly op: "addSetItem";
+      readonly trackId: string;
+      readonly position: number;
+      readonly notes: string | null;
+    }
+  | { readonly op: "removeSetItem"; readonly slot: SetItemSlot }
+  | { readonly op: "reorderSetItem"; readonly slot: SetItemSlot; readonly toIndex: number };
+
+export type EditKind =
+  | "place-track"
+  | "remove-track"
+  | "move-track"
+  | "draw-transition"
+  | "remove-transition"
+  | "refine-transition"
+  | "add-to-set"
+  | "remove-from-set"
+  | "reorder-set"
+  | "batch";
+
+export interface HistoryEntry {
+  readonly id: number;
+  readonly kind: EditKind;
+  /**
+   * What the control says: "Remove Innerbloom", "Move 4 tracks". Rendered as
+   * `Undo ${label}` / `Redo ${label}` — the control must name its target.
+   */
+  readonly label: string;
+  readonly before: EditableSlices;
+  readonly after: EditableSlices;
+  /** Applied on undo, in order. Empty for an edit the API cannot express. */
+  readonly revert: readonly EditOp[];
+  /** Applied on redo, in order. */
+  readonly reapply: readonly EditOp[];
+  /** Coalescing only; never rendered. */
+  readonly at: number;
+}
+
+/** Entries kept. Each is three array references plus a small op list. */
+export const HISTORY_LIMIT = 50;
+
+/**
+ * Repeated refinements of ONE transition inside this window become one entry.
+ *
+ * Deliberately equal to `TRANSITION_PATCH_DEBOUNCE_MS`, so one history step
+ * maps to exactly one server PATCH.
+ */
+export const HISTORY_COALESCE_MS = 500;
+
 interface WorkspaceState {
   /* Data */
   source: DataSource;
@@ -179,16 +339,24 @@ interface WorkspaceState {
   openSections: Readonly<Record<string, boolean>>;
   /** True while the booth view is showing. Session-local; never persisted. */
   boothOpen: boolean;
-  status: WorkspaceStatus | null;
+
+  /* Status */
+  /** Oldest first, length <= MESSAGE_CAP. */
+  messages: readonly WorkspaceMessage[];
   /**
-   * Bumped on every announce, including a repeat of the same message.
+   * The standing recovery, or null.
    *
-   * A live region only speaks when its content *changes*, so pressing the same
-   * inert control twice was silent — the second `set` wrote an equal string,
-   * zustand bailed on the selector, and the text node never mutated. The
-   * consumer keys on this so a repeat still produces a fresh node.
+   * Cleared by `takeUndo`, `dismissUndo`, another `offerUndo`, or any change
+   * to the history stacks. Never by a message — the single-slot channel this
+   * replaced let a "Grid shown" toast destroy an undo the DJ was reaching for.
    */
-  statusId: number;
+  undoOffer: UndoOffer | null;
+
+  /* History */
+  /** Oldest first; the next undo is `past[past.length - 1]`. <= HISTORY_LIMIT. */
+  past: readonly HistoryEntry[];
+  /** Oldest first; the next redo is `future[future.length - 1]`. */
+  future: readonly HistoryEntry[];
 
   /* Actions */
   /** Replaces the demo snapshot with a live graph and library page. */
@@ -233,20 +401,57 @@ interface WorkspaceState {
    */
   removeNode: (nodeId: string, title?: string | null) => void;
   /**
-   * Reports something that happened.
+   * Steps back one edit.
    *
-   * Passing `undo` makes the message persistent rather than self-clearing —
-   * an offer the reader has to be given time to take.
+   * Returns why it refused, or null when it went ahead — the same convention
+   * `createTransition` uses. The store announces the refusal itself, so
+   * callers must not announce the returned string again.
    */
-  announce: (message: string | null, undo?: () => void) => void;
+  undo: () => string | null;
+  redo: () => string | null;
   /**
-   * Reports a failure, with an optional single-step recovery.
+   * Runs `mutate` as ONE undoable step.
+   *
+   * Exact grouping, not a time heuristic: the canvas calls `moveNode` once per
+   * node inside a synchronous loop, and a four-node marquee drag must be one
+   * Cmd-Z rather than four. Nested calls join the outermost batch.
+   */
+  batchEdit: (label: string, mutate: () => void) => void;
+  /**
+   * Reports something that happened. Fades after `MESSAGE_TTL_MS`.
+   *
+   * `null` clears every transient message and leaves failures standing.
+   */
+  announce: (message: string | null) => void;
+  /**
+   * Reports a failure. Never fades; cleared only by `dismissMessage`.
    *
    * Split from `announce` because the visible surface has to distinguish the
    * two: an informational message may fade on its own, while a failure has to
    * stay until it is read and carry a word rather than only a colour.
    */
-  announceFailure: (message: string, undo?: () => void) => void;
+  announceFailure: (message: string) => void;
+  /**
+   * Offers a one-step recovery.
+   *
+   * Replaces any standing offer — a superseded offer is dropped, not queued,
+   * because its closure describes a workspace that has since moved. Multi-step
+   * recovery is `undo`, not this.
+   */
+  offerUndo: (offer: {
+    message: string;
+    run: () => void;
+    /** Default "Undo". */
+    label?: string;
+    /** Default "info". Use "failure" when the offer accompanies a failed write. */
+    tone?: StatusTone;
+  }) => void;
+  /** Clears the slot, runs the offer, then announces `${label}: done`. */
+  takeUndo: () => void;
+  /** Clears the standing offer without running it. */
+  dismissUndo: () => void;
+  /** Removes one message by id. The only way a failure leaves the screen. */
+  dismissMessage: (id: number) => void;
   setBoothOpen: (open: boolean) => void;
 }
 
@@ -458,6 +663,12 @@ async function reloadGraph(graphId: string, message: string): Promise<void> {
       transitions: detail.transitions,
       tracks: mergeTracks(current.tracks, detail.nodeTracks),
       saveState: "saved",
+      // The reloaded graph is the truth. Every snapshot on either stack —
+      // and any standing offer — describes the workspace this one replaced,
+      // so replaying one would reinstate rows the other window deleted.
+      past: [],
+      future: [],
+      undoOffer: null,
     }));
     useWorkspace.getState().announce(message);
   } catch (error) {
@@ -635,9 +846,708 @@ function rekeyTransitionPatch(tempId: string, realId: string): void {
   void flushTransitionPatch(realId);
 }
 
+/* --------------------------------------------------------- status channel -- */
+
+/**
+ * Ids for messages and offers alike.
+ *
+ * One counter for both, so the live region can compare a message against an
+ * offer and speak whichever arrived last. It also means a repeated message
+ * mints a fresh id, which is what makes the region speak the same sentence
+ * twice — a live region only announces when its content *changes*.
+ */
+let messageSeq = 0;
+
+function nextMessageId(): number {
+  messageSeq += 1;
+  return messageSeq;
+}
+
+/**
+ * Appends a message, evicting the oldest *transient* entry when full.
+ *
+ * Transient first, deliberately: a burst of confirmations must never be able
+ * to push a standing failure off the screen. Only when every entry is a
+ * failure does the oldest failure go.
+ */
+function pushMessage(
+  messages: readonly WorkspaceMessage[],
+  entry: WorkspaceMessage,
+): WorkspaceMessage[] {
+  const next = [...messages, entry];
+  while (next.length > MESSAGE_CAP) {
+    const transient = next.findIndex((message) => message.transient);
+    next.splice(transient === -1 ? 0 : transient, 1);
+  }
+  return next;
+}
+
+/* --------------------------------------------------------------- history -- */
+
+/**
+ * Undo/redo, as snapshots plus an op list.
+ *
+ * Two representations because they answer two different questions. The
+ * snapshot is what the workspace looked like, and it restores every field —
+ * including the ones the API has no column for, which is the only way `fx`,
+ * `warnings` and cue bindings come back at all. The op list is what the
+ * *server* has to be told, and it is data rather than closures so an entry
+ * survives being re-pushed after a failed revert and so a test can assert
+ * what an undo will send.
+ *
+ * What is not exact, stated plainly: node and set-item ids change across a
+ * remove and an undo, because there is no un-delete — the op re-creates the
+ * row and the reconciliation below swaps the new id in. A re-created
+ * transition takes the server's freshly computed score, which is
+ * deterministic over the same pair and technique. `fx`, `warnings`, the cue
+ * bindings, `origin`, `provenance` and `tags` have no PATCH columns, so they
+ * are restored locally only — identical fidelity to how they are set in the
+ * first place.
+ */
+let historySeq = 0;
+
+function nowMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function slicesOf(state: WorkspaceState): EditableSlices {
+  return { nodes: state.nodes, transitions: state.transitions, set: state.set };
+}
+
+/**
+ * A track's title, for an entry label.
+ *
+ * The control has to name its target — "Undo" alone, reached by keyboard with
+ * no surrounding context, does not say what is about to change. The fallback
+ * matches `removeNode`'s, so a track the library has not loaded yet still
+ * produces a sentence.
+ */
+function titleOf(state: WorkspaceState, trackId: string): string {
+  return state.tracks.find((track) => track.id === trackId)?.title ?? "that track";
+}
+
+function sameEdge(a: TransitionIdentity, b: TransitionIdentity): boolean {
+  return (
+    a.sourceTrackId === b.sourceTrackId &&
+    a.targetTrackId === b.targetTrackId &&
+    a.technique === b.technique
+  );
+}
+
+/**
+ * A transition's identity.
+ *
+ * The cast is the one place the workspace's loose `technique: string` meets
+ * the contract's closed set. Every row reaching here came from the API or
+ * from `createTransition`, both of which are already constrained to it.
+ */
+function edgeOf(tx: {
+  sourceTrackId: string;
+  targetTrackId: string;
+  technique: string;
+}): TransitionIdentity {
+  return {
+    sourceTrackId: tx.sourceTrackId,
+    targetTrackId: tx.targetTrackId,
+    technique: tx.technique as TransitionTechnique,
+  };
+}
+
+/** Which occurrence of its own track the item at `index` is. */
+function slotAt(items: readonly WorkspaceSetItem[], index: number): SetItemSlot {
+  const item = items[index];
+  if (item === undefined) return { trackId: "", occurrence: 0 };
+  let occurrence = 0;
+  for (let i = 0; i < index; i += 1) {
+    if (items[i]?.trackId === item.trackId) occurrence += 1;
+  }
+  return { trackId: item.trackId, occurrence };
+}
+
+interface PendingEdit {
+  readonly kind: EditKind;
+  readonly label: string;
+  readonly before: EditableSlices;
+  readonly revert: readonly EditOp[];
+  readonly reapply: readonly EditOp[];
+}
+
+/**
+ * The open `batchEdit`, if one is running.
+ *
+ * Module scope rather than store state: nothing renders it, and a re-render
+ * per member of a marquee drag is exactly what the batch exists to avoid.
+ */
+let openBatch: {
+  readonly label: string;
+  readonly before: EditableSlices;
+  readonly revert: EditOp[];
+  readonly reapply: EditOp[];
+} | null = null;
+
+/**
+ * Merges a refinement into the entry before it, or returns null.
+ *
+ * Only refinements coalesce, and only of the same transition inside
+ * `HISTORY_COALESCE_MS`: typing "32" into a bar count is two changes and
+ * holding a stepper is many, and one Cmd-Z has to take all of them back.
+ * "The same transition" is checked through the edges rather than an id
+ * because changing the technique changes the identity — the edge this edit
+ * started from is the edge the previous one ended on.
+ */
+function coalesceRefinement(
+  previous: HistoryEntry,
+  entry: HistoryEntry,
+): HistoryEntry | null {
+  if (previous.kind !== "refine-transition" || entry.kind !== "refine-transition") return null;
+  if (entry.at - previous.at > HISTORY_COALESCE_MS) return null;
+
+  const previousRevert = previous.revert[0];
+  const previousReapply = previous.reapply[0];
+  const entryRevert = entry.revert[0];
+  const entryReapply = entry.reapply[0];
+  // An edit the API cannot express carries no ops, and two of those are not
+  // "the same transition" — they are two snapshots that happen to be adjacent.
+  if (previousRevert === undefined || previousRevert.op !== "patchTransition") return null;
+  if (previousReapply === undefined || previousReapply.op !== "patchTransition") return null;
+  if (entryRevert === undefined || entryRevert.op !== "patchTransition") return null;
+  if (entryReapply === undefined || entryReapply.op !== "patchTransition") return null;
+  if (!sameEdge(previousRevert.edge, entryReapply.edge)) return null;
+
+  return {
+    ...previous,
+    label: entry.label,
+    after: entry.after,
+    at: entry.at,
+    revert: [
+      {
+        op: "patchTransition",
+        edge: entryRevert.edge,
+        // The *first* edit of a field owns the rollback value, for the same
+        // reason `queueTransitionPatch` does it: rolling back only the last
+        // keystroke leaves a value the user never typed.
+        patch: { ...entryRevert.patch, ...previousRevert.patch },
+      },
+    ],
+    reapply: [
+      {
+        op: "patchTransition",
+        edge: previousReapply.edge,
+        patch: { ...previousReapply.patch, ...entryReapply.patch },
+      },
+    ],
+  };
+}
+
+/**
+ * Commits one entry. Returns its id.
+ *
+ * Clearing `undoOffer` here is what makes the toast's Undo and Cmd-Z the same
+ * operation rather than two that can point at different edits. A tool change
+ * or a rail toggle pushes nothing, so the offer survives those — which is the
+ * whole point of splitting the two channels.
+ */
+function commitHistory(edit: PendingEdit): number {
+  historySeq += 1;
+  const state = useWorkspace.getState();
+  const entry: HistoryEntry = {
+    id: historySeq,
+    kind: edit.kind,
+    label: edit.label,
+    before: edit.before,
+    after: slicesOf(state),
+    revert: edit.revert,
+    reapply: edit.reapply,
+    at: nowMs(),
+  };
+
+  const previous = state.past[state.past.length - 1];
+  const merged = previous === undefined ? null : coalesceRefinement(previous, entry);
+  const past = merged
+    ? [...state.past.slice(0, -1), merged]
+    : [...state.past, entry].slice(-HISTORY_LIMIT);
+
+  useWorkspace.setState({ past, future: [], undoOffer: null });
+  return merged ? merged.id : entry.id;
+}
+
+/** Records an edit, or folds it into the open batch. */
+function pushHistory(edit: PendingEdit): number | null {
+  if (openBatch !== null) {
+    openBatch.revert.push(...edit.revert);
+    openBatch.reapply.push(...edit.reapply);
+    return null;
+  }
+  return commitHistory(edit);
+}
+
+/**
+ * Rewrites one row id everywhere the history holds it.
+ *
+ * A snapshot captured while a create was still open holds that row's
+ * temporary id, and the server's id arrives afterwards. Restoring such a
+ * snapshot unchanged would put a dead id back on a row the server knows by
+ * another one, and every later edit to it would refuse as "still saving".
+ * The ops resolve by natural key — track id, edge identity, set slot — and
+ * this is what keeps the snapshots beside them honest.
+ */
+function rekeyHistory(previousId: string, nextId: string): void {
+  if (previousId === nextId) return;
+
+  const rewrite = (slices: EditableSlices): EditableSlices => {
+    const nodes = slices.nodes.some((node) => node.id === previousId)
+      ? slices.nodes.map((node) => (node.id === previousId ? { ...node, id: nextId } : node))
+      : slices.nodes;
+    const transitions = slices.transitions.some((tx) => tx.id === previousId)
+      ? slices.transitions.map((tx) => (tx.id === previousId ? { ...tx, id: nextId } : tx))
+      : slices.transitions;
+    const set = slices.set.items.some((item) => item.id === previousId)
+      ? {
+          ...slices.set,
+          items: slices.set.items.map((item) =>
+            item.id === previousId ? { ...item, id: nextId } : item,
+          ),
+        }
+      : slices.set;
+    // Identity preserved when nothing matched, so an unrelated create does
+    // not invalidate every snapshot reference in the stacks.
+    return nodes === slices.nodes && transitions === slices.transitions && set === slices.set
+      ? slices
+      : { nodes, transitions, set };
+  };
+
+  const walk = (entries: readonly HistoryEntry[]): readonly HistoryEntry[] => {
+    let changed = false;
+    const next = entries.map((entry) => {
+      const before = rewrite(entry.before);
+      const after = rewrite(entry.after);
+      if (before === entry.before && after === entry.after) return entry;
+      changed = true;
+      return { ...entry, before, after };
+    });
+    return changed ? next : entries;
+  };
+
+  useWorkspace.setState((state) => {
+    const past = walk(state.past);
+    const future = walk(state.future);
+    return past === state.past && future === state.future ? {} : { past, future };
+  });
+}
+
+/** Drops one entry, for a recovery that has already been taken another way. */
+function forgetHistoryEntry(id: number | null): void {
+  if (id === null) return;
+  useWorkspace.setState((state) => ({
+    past: state.past.filter((entry) => entry.id !== id),
+    future: state.future.filter((entry) => entry.id !== id),
+  }));
+}
+
+/* --------------------------------------------------- history: execution -- */
+
+/** Refusals. The store announces these itself; callers must not repeat them. */
+const REFUSE_PENDING = "That edit is still saving — try again in a moment.";
+const REFUSE_NO_NODE = "That track is no longer on the canvas, so this cannot be undone.";
+const REFUSE_NO_TRANSITION = "That transition no longer exists, so this cannot be undone.";
+const REFUSE_NO_SET_ITEM = "That track is no longer in the set, so this cannot be undone.";
+const REFUSE_NO_UNDO = "There is nothing to undo.";
+const REFUSE_NO_REDO = "There is nothing to redo.";
+const PARTIAL_TRANSITION = "Put the transition back, but could not restore its bar count.";
+
+/** An `EditOp` with every live id already looked up. */
+type ResolvedOp =
+  | { readonly kind: "placeNode"; readonly trackId: string; readonly x: number; readonly y: number }
+  | { readonly kind: "removeNode"; readonly nodeId: string }
+  | { readonly kind: "moveNode"; readonly nodeId: string; readonly x: number; readonly y: number }
+  | {
+      readonly kind: "createTransition";
+      readonly edge: TransitionIdentity;
+      readonly bars: number | null;
+      readonly notes: string;
+    }
+  | { readonly kind: "deleteTransition"; readonly transitionId: string }
+  | {
+      readonly kind: "patchTransition";
+      readonly transitionId: string;
+      readonly patch: { technique?: TransitionTechnique; bars?: number | null; notes?: string | null };
+    }
+  | {
+      readonly kind: "addSetItem";
+      readonly trackId: string;
+      readonly position: number;
+      readonly notes: string | null;
+    }
+  | { readonly kind: "removeSetItem"; readonly itemId: string }
+  | { readonly kind: "reorderSetItem"; readonly itemId: string; readonly toIndex: number };
+
+function findNodeByTrack(
+  state: WorkspaceState,
+  trackId: string,
+): WorkspaceGraphNode | undefined {
+  return state.nodes.find((node) => node.trackId === trackId);
+}
+
+function findTransitionByEdge(
+  state: WorkspaceState,
+  edge: TransitionIdentity,
+): WorkspaceTransition | undefined {
+  return state.transitions.find((tx) => sameEdge(edgeOf(tx), edge));
+}
+
+function findSetItemBySlot(
+  state: WorkspaceState,
+  slot: SetItemSlot,
+): WorkspaceSetItem | undefined {
+  let seen = 0;
+  for (const item of state.set.items) {
+    if (item.trackId !== slot.trackId) continue;
+    if (seen === slot.occurrence) return item;
+    seen += 1;
+  }
+  return undefined;
+}
+
+type Resolution =
+  | { readonly ok: true; readonly plan: readonly ResolvedOp[] }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Looks every op's target up *before* anything moves.
+ *
+ * An op that cannot be resolved aborts the whole step with the stacks
+ * untouched, so a refused undo leaves the workspace exactly as it was. An op
+ * whose target is still under a temporary id refuses too: there is no server
+ * row to address yet, and waiting a moment is a better answer than entangling
+ * undo with the optimistic-create reconciliation.
+ */
+function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution {
+  const plan: ResolvedOp[] = [];
+
+  for (const op of ops) {
+    switch (op.op) {
+      case "placeNode":
+        plan.push({ kind: "placeNode", trackId: op.trackId, x: op.x, y: op.y });
+        break;
+
+      case "removeNode":
+      case "moveNode": {
+        const node = findNodeByTrack(state, op.trackId);
+        if (node === undefined) return { ok: false, reason: REFUSE_NO_NODE };
+        if (isTempId(node.id)) return { ok: false, reason: REFUSE_PENDING };
+        plan.push(
+          op.op === "removeNode"
+            ? { kind: "removeNode", nodeId: node.id }
+            : { kind: "moveNode", nodeId: node.id, x: op.x, y: op.y },
+        );
+        break;
+      }
+
+      case "createTransition":
+        plan.push({
+          kind: "createTransition",
+          edge: op.edge,
+          bars: op.bars,
+          notes: op.notes,
+        });
+        break;
+
+      case "deleteTransition":
+      case "patchTransition": {
+        const tx = findTransitionByEdge(state, op.edge);
+        if (tx === undefined) return { ok: false, reason: REFUSE_NO_TRANSITION };
+        if (isTempId(tx.id)) return { ok: false, reason: REFUSE_PENDING };
+        plan.push(
+          op.op === "deleteTransition"
+            ? { kind: "deleteTransition", transitionId: tx.id }
+            : { kind: "patchTransition", transitionId: tx.id, patch: op.patch },
+        );
+        break;
+      }
+
+      case "addSetItem":
+        plan.push({
+          kind: "addSetItem",
+          trackId: op.trackId,
+          position: op.position,
+          notes: op.notes,
+        });
+        break;
+
+      case "removeSetItem":
+      case "reorderSetItem": {
+        const item = findSetItemBySlot(state, op.slot);
+        if (item === undefined) return { ok: false, reason: REFUSE_NO_SET_ITEM };
+        if (isTempId(item.id)) return { ok: false, reason: REFUSE_PENDING };
+        plan.push(
+          op.op === "removeSetItem"
+            ? { kind: "removeSetItem", itemId: item.id }
+            : { kind: "reorderSetItem", itemId: item.id, toIndex: op.toIndex },
+        );
+        break;
+      }
+    }
+  }
+
+  return { ok: true, plan };
+}
+
+function requireGraphId(): string {
+  const graphId = useWorkspace.getState().graphId;
+  if (graphId === null) throw new Error("This workspace has no graph to write to.");
+  return graphId;
+}
+
+function requireSetId(): string {
+  const setId = useWorkspace.getState().setId;
+  if (setId === null) throw new Error("This workspace has no set to write to.");
+  return setId;
+}
+
+/**
+ * Sends one op and reconciles the ids it changed.
+ *
+ * Returns a warning when the row came back but part of it did not, which is
+ * not the same thing as a failure and must not be reported as success either.
+ */
+async function runOp(op: ResolvedOp): Promise<string | null> {
+  switch (op.kind) {
+    case "placeNode": {
+      const created = adaptNode(
+        await addNodeRequest(requireGraphId(), { trackId: op.trackId, x: op.x, y: op.y }),
+      );
+      // Re-placed, not un-deleted: the row is gone, so this is a fresh node at
+      // the same coordinates and its id changes under the snapshot.
+      const stale = useWorkspace.getState().nodes.find((node) => node.trackId === op.trackId);
+      useWorkspace.setState((state) => ({
+        nodes: state.nodes.map((node) =>
+          node.trackId === op.trackId ? { ...created, x: node.x, y: node.y } : node,
+        ),
+      }));
+      if (stale !== undefined) rekeyHistory(stale.id, created.id);
+      return null;
+    }
+
+    case "removeNode":
+      await removeNodeRequest(requireGraphId(), op.nodeId);
+      return null;
+
+    case "moveNode":
+      // Through the same debounced batch a drag uses, which owns its own
+      // retry and conflict handling. Awaiting it here would serialise a
+      // marquee undo behind one request per node.
+      pendingPositions.set(op.nodeId, { id: op.nodeId, x: op.x, y: op.y });
+      scheduleLayoutFlush();
+      return null;
+
+    case "createTransition": {
+      const created = adaptTransition(
+        await createTransitionRequest({
+          fromTrackId: op.edge.sourceTrackId,
+          toTrackId: op.edge.targetTrackId,
+          technique: op.edge.technique,
+          notes: op.notes,
+        }),
+      );
+
+      // POST then PATCH: `POST /v1/transitions` has no `bars` field, so the
+      // bar count is a second call and can fail on its own.
+      let bars = op.bars;
+      let warning: string | null = null;
+      if (op.bars !== null) {
+        try {
+          await updateTransitionRequest(created.id, { bars: op.bars });
+        } catch {
+          bars = null;
+          warning = PARTIAL_TRANSITION;
+        }
+      }
+
+      const stale = useWorkspace
+        .getState()
+        .transitions.find((tx) => sameEdge(edgeOf(tx), op.edge));
+      useWorkspace.setState((state) => ({
+        transitions: state.transitions.map((tx) =>
+          tx.id === stale?.id
+            ? // `confidence` is the server's freshly computed score, not the
+              // snapshot's: it is deterministic over the same pair and
+              // technique, so it comes back equal without being asserted.
+              { ...tx, id: created.id, confidence: created.confidence, bars }
+            : tx,
+        ),
+        selectedTransitionId:
+          stale !== undefined && state.selectedTransitionId === stale.id
+            ? created.id
+            : state.selectedTransitionId,
+      }));
+      if (stale !== undefined) rekeyHistory(stale.id, created.id);
+      return warning;
+    }
+
+    case "deleteTransition":
+      // A queued refinement of a row on its way out would 404 and report a
+      // failure about an edit this step already superseded.
+      discardTransitionPatch(op.transitionId);
+      await deleteTransitionRequest(op.transitionId);
+      return null;
+
+    case "patchTransition":
+      // Same reason: an in-flight burst would land after the undo and undo it.
+      discardTransitionPatch(op.transitionId);
+      await updateTransitionRequest(op.transitionId, op.patch);
+      return null;
+
+    case "addSetItem": {
+      const created = adaptSetItem(
+        await addSetItemRequest(requireSetId(), {
+          trackId: op.trackId,
+          position: op.position,
+          ...(op.notes !== null ? { notes: op.notes } : {}),
+        }),
+      );
+      const stale = useWorkspace.getState().set.items[op.position];
+      useWorkspace.setState((state) => ({
+        set: {
+          ...state.set,
+          items: state.set.items.map((item, index) =>
+            index === op.position && item.trackId === op.trackId ? created : item,
+          ),
+        },
+      }));
+      if (stale !== undefined && stale.trackId === op.trackId) {
+        rekeyHistory(stale.id, created.id);
+      }
+      return null;
+    }
+
+    case "removeSetItem":
+      await removeSetItemRequest(requireSetId(), op.itemId);
+      return null;
+
+    case "reorderSetItem":
+      await reorderSetItemRequest(requireSetId(), op.itemId, op.toIndex);
+      return null;
+  }
+}
+
+/**
+ * Sends a resolved step, and puts the workspace back if the server refuses.
+ *
+ * Local state and the stacks must never diverge from what the server
+ * accepted, so a failure rolls the slices the other way and re-pushes the
+ * entry on the stack it came from. Only a batch can hold more than one
+ * awaiting op, and the only batch the app produces is a marquee drag, whose
+ * ops do not await — so the ops before a failure have not been accepted.
+ */
+async function runStep(
+  plan: readonly ResolvedOp[],
+  direction: "undo" | "redo",
+  entry: HistoryEntry,
+): Promise<void> {
+  const warnings: string[] = [];
+  try {
+    for (const op of plan) {
+      const warning = await runOp(op);
+      if (warning !== null) warnings.push(warning);
+    }
+  } catch (error) {
+    const rollback = direction === "undo" ? entry.after : entry.before;
+    useWorkspace.setState((state) => ({
+      nodes: rollback.nodes,
+      transitions: rollback.transitions,
+      set: rollback.set,
+      past:
+        direction === "undo"
+          ? [...state.past, entry]
+          : state.past.filter((held) => held.id !== entry.id),
+      future:
+        direction === "undo"
+          ? state.future.filter((held) => held.id !== entry.id)
+          : [...state.future, entry],
+      saveState: "saved",
+    }));
+    useWorkspace
+      .getState()
+      .announceFailure(
+        error instanceof Error
+          ? error.message
+          : direction === "undo"
+            ? "Could not undo that edit."
+            : "Could not redo that edit.",
+      );
+    return;
+  }
+
+  useWorkspace.setState({
+    // A queued layout batch is still outstanding; saying "saved" would
+    // describe this request rather than the workspace.
+    saveState: pendingPositions.size > 0 ? "unsaved" : "saved",
+  });
+  for (const warning of warnings) useWorkspace.getState().announceFailure(warning);
+}
+
+/** One step in either direction. Returns the refusal, or null. */
+function stepHistory(direction: "undo" | "redo"): string | null {
+  const state = useWorkspace.getState();
+  const stack = direction === "undo" ? state.past : state.future;
+  const entry = stack[stack.length - 1];
+
+  if (entry === undefined) {
+    const reason = direction === "undo" ? REFUSE_NO_UNDO : REFUSE_NO_REDO;
+    useWorkspace.getState().announceFailure(reason);
+    return reason;
+  }
+
+  const live = state.source === "live";
+  const ops = direction === "undo" ? entry.revert : entry.reapply;
+
+  // Demo mode is a pure snapshot swap and is exact — there is no server to
+  // tell, so there is nothing to resolve and nothing that can refuse.
+  const resolved: Resolution = live ? resolvePlan(state, ops) : { ok: true, plan: [] };
+  if (!resolved.ok) {
+    useWorkspace.getState().announceFailure(resolved.reason);
+    return resolved.reason;
+  }
+
+  const slices = direction === "undo" ? entry.before : entry.after;
+  useWorkspace.setState((current) => ({
+    nodes: slices.nodes,
+    transitions: slices.transitions,
+    set: slices.set,
+    past:
+      direction === "undo" ? current.past.slice(0, -1) : [...current.past, entry],
+    future:
+      direction === "undo" ? [...current.future, entry] : current.future.slice(0, -1),
+    // Selection is not part of the snapshot — stepping over an edit must not
+    // move the inspector — but a selected transition the step removed would
+    // leave the inspector describing a row that is gone.
+    selectedTransitionId: slices.transitions.some(
+      (tx) => tx.id === current.selectedTransitionId,
+    )
+      ? current.selectedTransitionId
+      : null,
+    // An offer standing over the edit we just stepped over would, if taken,
+    // apply the same recovery a second time.
+    undoOffer: null,
+    saveState: live ? "saving" : "unsaved",
+  }));
+
+  if (!live) return null;
+  void runStep(resolved.plan, direction, entry);
+  return null;
+}
+
 /* ------------------------------------------------------------------ store -- */
 
 const initial = loadPersisted();
+
+/**
+ * Local ids for set items the server has not named yet.
+ *
+ * A plain counter. It previously borrowed the announce counter, which tied a
+ * row's identity to how much had been said on screen.
+ */
+let localItemSeq = 0;
 
 export const useWorkspace = create<WorkspaceState>((set, get) => ({
   source: "demo",
@@ -661,8 +1571,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   panels: initial.panels,
   openSections: initial.openSections,
   boothOpen: false,
-  status: null,
-  statusId: 0,
+  messages: [],
+  undoOffer: null,
+  past: [],
+  future: [],
 
   hydrateLive: ({ graph, tracks, set: liveSet }) => {
     pendingPositions.clear();
@@ -684,6 +1596,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       selectedTransitionId: null,
       multiSelectedTrackIds: [],
       saveState: "saved",
+      // The demo snapshot the live graph replaces is a different workspace.
+      // Anything still on a stack would restore its rows into this one.
+      past: [],
+      future: [],
+      undoOffer: null,
     });
   },
 
@@ -756,6 +1673,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   moveNode: (nodeId, x, y) => {
+    const before = get();
+    const moved = before.nodes.find((node) => node.id === nodeId);
+    if (moved === undefined) return;
+    // A settling change can arrive for a node that never left its position —
+    // a click on the canvas produces one. An entry for it would be a Cmd-Z
+    // that visibly does nothing.
+    if (moved.x === x && moved.y === y) return;
+
     set((state) => ({
       nodes: state.nodes.map((node) => (node.id === nodeId ? { ...node, x, y } : node)),
       // "unsaved", like every other mutation. This previously set "saved",
@@ -764,9 +1689,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: "unsaved",
     }));
 
+    pushHistory({
+      kind: "move-track",
+      label: `Move ${titleOf(before, moved.trackId)}`,
+      before: slicesOf(before),
+      revert: [{ op: "moveNode", trackId: moved.trackId, x: moved.x, y: moved.y }],
+      reapply: [{ op: "moveNode", trackId: moved.trackId, x, y }],
+    });
+
     // A node the server has not acknowledged yet has no id the layout endpoint
     // would recognise; its position rides along with the POST that creates it.
-    if (get().source !== "live" || isTempId(nodeId)) return;
+    if (before.source !== "live" || isTempId(nodeId)) return;
     pendingPositions.set(nodeId, { id: nodeId, x, y });
     scheduleLayoutFlush();
   },
@@ -790,6 +1723,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: state.source === "live" ? "saving" : "unsaved",
     }));
 
+    // Slots, not item ids: an id does not survive a delete and restore, and a
+    // set may hold the same track twice. The revert's slot is read from the
+    // moved order because that is the order it will resolve against.
+    const entryId = pushHistory({
+      kind: "reorder-set",
+      label: `Move ${titleOf(before, moved.trackId)} in the set`,
+      before: slicesOf(before),
+      revert: [{ op: "reorderSetItem", slot: slotAt(next, to), toIndex: from }],
+      reapply: [{ op: "reorderSetItem", slot: slotAt(items, from), toIndex: to }],
+    });
+
     const setId = before.setId;
     if (before.source !== "live" || setId === null) return;
 
@@ -803,6 +1747,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         // Put the order back. A timeline showing an order the database does
         // not have is worse than a visible failure.
         set((state) => ({ set: { ...state.set, items }, saveState: "saved" }));
+        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not reorder the set.",
         );
@@ -814,12 +1759,29 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const before = get();
     const at = Math.max(0, Math.min(before.set.items.length, position ?? before.set.items.length));
 
+    /* Recorded after the splice either way, so the revert's slot is read from
+       the order the item is actually in. Forgotten again if the write is
+       rolled back. */
+    let entryId: number | null = null;
+    const recordAdd = () => {
+      entryId = pushHistory({
+        kind: "add-to-set",
+        label: `Add ${titleOf(before, trackId)} to the set`,
+        before: slicesOf(before),
+        revert: [{ op: "removeSetItem", slot: slotAt(get().set.items, at) }],
+        reapply: [{ op: "addSetItem", trackId, position: at, notes: null }],
+      });
+    };
+
     if (before.source !== "live") {
+      localItemSeq += 1;
+      const localId = `item-${trackId}-${localItemSeq}`;
       set((state) => {
         const items = [...state.set.items];
-        items.splice(at, 0, { id: `item-${trackId}-${state.statusId}`, trackId });
+        items.splice(at, 0, { id: localId, trackId, notes: null });
         return { set: { ...state.set, items }, saveState: "unsaved" };
       });
+      recordAdd();
       return;
     }
 
@@ -831,12 +1793,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     // Optimistic, under a temporary id — a drop that waits for a round trip
     // before drawing anything reads as a failed drop.
-    const tempId = `${TEMP_NODE_PREFIX}item-${trackId}-${before.statusId}`;
+    localItemSeq += 1;
+    const tempId = `${TEMP_NODE_PREFIX}item-${trackId}-${localItemSeq}`;
     set((state) => {
       const items = [...state.set.items];
-      items.splice(at, 0, { id: tempId, trackId });
+      items.splice(at, 0, { id: tempId, trackId, notes: null });
       return { set: { ...state.set, items }, saveState: "saving" };
     });
+    recordAdd();
 
     void (async () => {
       try {
@@ -848,6 +1812,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           },
           saveState: "saved",
         }));
+        rekeyHistory(tempId, created.id);
       } catch (error) {
         set((state) => ({
           set: {
@@ -856,6 +1821,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           },
           saveState: "saved",
         }));
+        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not add that track to the set.",
         );
@@ -870,6 +1836,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const removed = before.set.items[index];
     if (removed === undefined) return;
 
+    // Read before the splice: the slot the reapply resolves against is the
+    // one the item occupies now, and the note is the thing an undo must carry
+    // back — it is the only field on an item the API stores.
+    const slot = slotAt(before.set.items, index);
+
     set((state) => ({
       set: {
         ...state.set,
@@ -877,6 +1848,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       },
       saveState: state.source === "live" ? "saving" : "unsaved",
     }));
+
+    const entryId = pushHistory({
+      kind: "remove-from-set",
+      label: `Remove ${titleOf(before, removed.trackId)} from the set`,
+      before: slicesOf(before),
+      revert: [
+        { op: "addSetItem", trackId: removed.trackId, position: index, notes: removed.notes },
+      ],
+      reapply: [{ op: "removeSetItem", slot }],
+    });
 
     const setId = before.setId;
     if (before.source !== "live" || setId === null) return;
@@ -892,6 +1873,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           items.splice(Math.min(index, items.length), 0, removed);
           return { set: { ...state.set, items }, saveState: "saved" };
         });
+        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not remove that track.",
         );
@@ -903,6 +1885,19 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const before = get();
     if (before.nodes.some((node) => node.trackId === trackId)) return;
 
+    /* Forgotten again if the write is rolled back: an entry for an edit the
+       server refused would offer to undo something that never happened. */
+    let entryId: number | null = null;
+    const recordPlace = () => {
+      entryId = pushHistory({
+        kind: "place-track",
+        label: `Place ${titleOf(before, trackId)}`,
+        before: slicesOf(before),
+        revert: [{ op: "removeNode", trackId }],
+        reapply: [{ op: "placeNode", trackId, x, y }],
+      });
+    };
+
     if (before.source !== "live") {
       set((state) => ({
         nodes: [...state.nodes, { id: `node-${trackId}`, trackId, x, y }],
@@ -910,6 +1905,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         selectedTransitionId: null,
         saveState: "unsaved",
       }));
+      recordPlace();
       return;
     }
 
@@ -925,6 +1921,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       selectedTransitionId: null,
       saveState: "saving",
     }));
+    recordPlace();
 
     void (async () => {
       try {
@@ -949,6 +1946,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           ),
           saveState: "saved",
         }));
+        rekeyHistory(tempId, created.id);
 
         const placed = get().nodes.find((node) => node.id === created.id);
         if (placed && (placed.x !== created.x || placed.y !== created.y)) {
@@ -960,6 +1958,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           nodes: state.nodes.filter((node) => node.id !== tempId),
           saveState: "saved",
         }));
+        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not place that track.",
         );
@@ -1018,6 +2017,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: before.source === "live" ? "saving" : "unsaved",
     }));
 
+    const edge: TransitionIdentity = { sourceTrackId, targetTrackId, technique };
+    const into = titleOf(before, targetTrackId);
+    const entryId = pushHistory({
+      kind: "draw-transition",
+      label: `Draw ${techniqueSpec(technique).label} into ${into}`,
+      before: slicesOf(before),
+      revert: [{ op: "deleteTransition", edge }],
+      reapply: [{ op: "createTransition", edge, bars: null, notes: "", tags: [] }],
+    });
+
     if (before.source !== "live") return null;
 
     void (async () => {
@@ -1056,6 +2065,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           saveState: "saved",
         }));
         rekeyTransitionPatch(tempId, created.id);
+        rekeyHistory(tempId, created.id);
       } catch (error) {
         set((state) => ({
           transitions: state.transitions.filter((tx) => tx.id !== tempId),
@@ -1063,6 +2073,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
             state.selectedTransitionId === tempId ? null : state.selectedTransitionId,
           saveState: "saved",
         }));
+        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not create that transition.",
         );
@@ -1103,8 +2114,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
      */
     let undone = false;
 
+    /**
+     * The entry this removal put on the history stack.
+     *
+     * Taking the offer consumes it, so the toast's Undo and Cmd-Z cannot both
+     * fire for the same removal and place the track back twice. The reverse
+     * direction is covered in `stepHistory`, which clears the offer.
+     */
+    let entryId: number | null = null;
+
     const restore = () => {
       undone = true;
+      forgetHistoryEntry(entryId);
       set((state) => ({
         nodes: [...state.nodes, removed],
         saveState: state.source === "live" ? "saving" : "unsaved",
@@ -1128,6 +2149,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
             nodes: current.nodes.map((node) => (node.id === nodeId ? recreated : node)),
             saveState: "saved",
           }));
+          rekeyHistory(nodeId, recreated.id);
         } catch (error) {
           set((current) => ({
             nodes: current.nodes.filter((node) => node.id !== nodeId),
@@ -1147,16 +2169,37 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: before.source === "live" ? "saving" : "unsaved",
     }));
 
-    // Announced with its recovery rather than guarded by a confirm. A confirm
-    // on every delete is friction on the common case; an undo is the same
-    // safety without it. The count is what tells the DJ that routes went with
-    // it — and that they were kept, not destroyed.
-    get().announce(
-      hidden === 0
-        ? `Removed ${name} from the canvas. Undo is available.`
-        : `Removed ${name}. Its ${hidden} transition${hidden === 1 ? "" : "s"} stay in the workspace. Undo is available.`,
-      restore,
-    );
+    entryId = pushHistory({
+      kind: "remove-track",
+      label: `Remove ${name}`,
+      before: slicesOf(before),
+      revert: [
+        { op: "placeNode", trackId: removed.trackId, x: removed.x, y: removed.y },
+      ],
+      reapply: [{ op: "removeNode", trackId: removed.trackId }],
+    });
+
+    /*
+     * Offered rather than guarded by a confirm. A confirm on every delete is
+     * friction on the common case; an undo is the same safety without it. The
+     * count is what tells the DJ that routes went with it — and that they were
+     * kept, not destroyed.
+     *
+     * One channel, not two: the offer carries the whole sentence and stands
+     * until it is taken, superseded, or dismissed. Announcing the same words
+     * as a transient message beside it would print them twice and speak them
+     * twice, and the fading copy would be the one carrying the recovery.
+     *
+     * After `pushHistory`, which clears any standing offer — including, if the
+     * order were reversed, this one.
+     */
+    get().offerUndo({
+      message:
+        hidden === 0
+          ? `Removed ${name} from the canvas.`
+          : `Removed ${name}. Its ${hidden} transition${hidden === 1 ? "" : "s"} stay in the workspace.`,
+      run: restore,
+    });
 
     const graphId = before.graphId;
 
@@ -1182,10 +2225,20 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         // exists to prevent, and the failure is no longer a failure — the DJ
         // asked for the node to stay and it stayed.
         if (undone) return;
+        // Cmd-Z reaches the same recovery through the history stack, which
+        // restores the snapshot rather than calling `restore`, so the flag
+        // above cannot see it. Either way the track is on the canvas and a
+        // second copy of it is the one outcome worse than a stale row.
+        if (get().nodes.some((node) => node.trackId === removed.trackId)) return;
         // Put it back locally only. `restore` re-places the node on the server,
         // which is right after a *successful* delete and wrong here — the row
         // was never removed, so re-posting would leave two.
         set((state) => ({ nodes: [...state.nodes, removed] }));
+        // The removal did not happen, so neither the offer nor the history
+        // entry describes anything that can be undone. Matched on the closure
+        // rather than cleared outright: a newer offer belongs to a newer edit.
+        if (get().undoOffer?.run === restore) get().dismissUndo();
+        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not remove that track.",
         );
@@ -1209,6 +2262,29 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: before.source === "live" ? "saving" : "unsaved",
     }));
 
+    // `bars` and `notes` are what a re-create can actually carry — the POST
+    // takes notes and a follow-up PATCH takes bars. Everything else on the
+    // row (fx, warnings, cue bindings, origin, and tags, which `PATCHABLE`
+    // does not include) has no write path, so the snapshot is the only thing
+    // that brings it back. `tags` rides along in the op regardless so the
+    // entry describes the whole edge rather than the half of it we can send.
+    const into = titleOf(before, removed.targetTrackId);
+    const entryId = pushHistory({
+      kind: "remove-transition",
+      label: `Remove ${techniqueSpec(removed.technique).label} into ${into}`,
+      before: slicesOf(before),
+      revert: [
+        {
+          op: "createTransition",
+          edge: edgeOf(removed),
+          bars: removed.bars,
+          notes: removed.notes,
+          tags: removed.tags ?? [],
+        },
+      ],
+      reapply: [{ op: "deleteTransition", edge: edgeOf(removed) }],
+    });
+
     if (before.source !== "live") return;
 
     // Deleted while its own create was still open: same orphan problem as a
@@ -1230,6 +2306,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           transitions: [...state.transitions, removed],
           saveState: "saved",
         }));
+        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not delete that transition.",
         );
@@ -1238,10 +2315,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   updateTransition: (transitionId, patch) => {
-    const before = get().transitions.find((tx) => tx.id === transitionId);
+    const state0 = get();
+    const before = state0.transitions.find((tx) => tx.id === transitionId);
     if (!before) return;
 
-    const live = get().source === "live";
+    const live = state0.source === "live";
     set((state) => ({
       transitions: state.transitions.map((tx) =>
         tx.id === transitionId ? { ...tx, ...patch } : tx,
@@ -1249,30 +2327,123 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: live ? "saving" : "unsaved",
     }));
 
+    /*
+     * Only the three persistable fields become ops.
+     *
+     * A refinement of anything else is still one undoable step — the snapshot
+     * restores it — but there is no request that expresses it, and an op the
+     * server would reject is worse than no op at all. `PATCHABLE` is the same
+     * list the debounced write uses, so a history step and a server PATCH
+     * cover exactly the same ground.
+     */
+    const revertPatch: TransitionPatch = {};
+    const reapplyPatch: TransitionPatch = {};
+    for (const field of PATCHABLE) {
+      if (!(field in patch)) continue;
+      Object.assign(revertPatch, { [field]: before[field] });
+      Object.assign(reapplyPatch, { [field]: patch[field] });
+    }
+    const hasOps = Object.keys(reapplyPatch).length > 0;
+    const after = get().transitions.find((tx) => tx.id === transitionId) ?? before;
+
+    const into = titleOf(state0, after.targetTrackId);
+    pushHistory({
+      kind: "refine-transition",
+      label: `Refine ${techniqueSpec(after.technique).label} into ${into}`,
+      before: slicesOf(state0),
+      // The identity flips when the technique itself changed: the undo has to
+      // find the edge as it is *now*, and the redo as it was before.
+      revert: hasOps
+        ? [{ op: "patchTransition", edge: edgeOf(after), patch: revertPatch }]
+        : [],
+      reapply: hasOps
+        ? [{ op: "patchTransition", edge: edgeOf(before), patch: reapplyPatch }]
+        : [],
+    });
+
     if (!live) return;
     queueTransitionPatch(transitionId, patch, before);
   },
 
+  undo: () => stepHistory("undo"),
+
+  redo: () => stepHistory("redo"),
+
+  batchEdit: (label, mutate) => {
+    // Nested calls join the outermost batch: a caller that groups two actions
+    // which each group their own must still produce one Cmd-Z.
+    if (openBatch !== null) {
+      mutate();
+      return;
+    }
+
+    const open = {
+      label,
+      before: slicesOf(get()),
+      revert: [] as EditOp[],
+      reapply: [] as EditOp[],
+    };
+    openBatch = open;
+    try {
+      mutate();
+    } finally {
+      openBatch = null;
+    }
+
+    if (open.revert.length === 0 && open.reapply.length === 0) return;
+    commitHistory({
+      kind: "batch",
+      label: open.label,
+      before: open.before,
+      // Reversed: the last edit made is the first one undone.
+      revert: [...open.revert].reverse(),
+      reapply: open.reapply,
+    });
+  },
+
   setBoothOpen: (boothOpen) => set({ boothOpen }),
 
-  announce: (message, undo) =>
+  announce: (message) =>
     set((state) => ({
-      status:
+      messages:
         message === null
-          ? null
-          : { message, tone: "info" as const, ...(undo ? { undo, undoLabel: "Undo" } : {}) },
-      statusId: state.statusId + 1,
+          ? // Clears the chatter and leaves failures standing: a failure that
+            // something else can dismiss is a failure the DJ can miss.
+            state.messages.filter((held) => !held.transient)
+          : pushMessage(state.messages, {
+              id: nextMessageId(),
+              message,
+              tone: "info",
+              transient: true,
+            }),
     })),
 
-  announceFailure: (message, undo) =>
+  announceFailure: (message) =>
     set((state) => ({
-      status: {
+      messages: pushMessage(state.messages, {
+        id: nextMessageId(),
         message,
-        tone: "failure" as const,
-        ...(undo ? { undo, undoLabel: "Undo" } : {}),
-      },
-      statusId: state.statusId + 1,
+        tone: "failure",
+        transient: false,
+      }),
     })),
+
+  offerUndo: ({ message, run, label = "Undo", tone = "info" }) =>
+    set({ undoOffer: { id: nextMessageId(), message, label, tone, run } }),
+
+  takeUndo: () => {
+    const offer = get().undoOffer;
+    if (offer === null) return;
+    // Cleared first, so a double press cannot run the recovery twice.
+    set({ undoOffer: null });
+    offer.run();
+    get().announce(`${offer.label}: done`);
+  },
+
+  dismissUndo: () => set({ undoOffer: null }),
+
+  dismissMessage: (id) =>
+    set((state) => ({ messages: state.messages.filter((held) => held.id !== id) })),
 }));
 
 /* ------------------------------------------------------------- selectors -- */
@@ -1324,4 +2495,34 @@ export function useActiveSetTransitionIds(): ReadonlySet<string> {
 export function usePlacedTrackIds(): ReadonlySet<string> {
   const nodes = useWorkspace((state) => state.nodes);
   return new Set(nodes.map((node) => node.trackId));
+}
+
+export function useMessages(): readonly WorkspaceMessage[] {
+  return useWorkspace((state) => state.messages);
+}
+
+export function useUndoOffer(): UndoOffer | null {
+  return useWorkspace((state) => state.undoOffer);
+}
+
+/** The newest message, for surfaces with room for exactly one. */
+export function useLatestMessage(): WorkspaceMessage | null {
+  return useWorkspace((state) => state.messages[state.messages.length - 1] ?? null);
+}
+
+export function useCanUndo(): boolean {
+  return useWorkspace((state) => state.past.length > 0);
+}
+
+export function useCanRedo(): boolean {
+  return useWorkspace((state) => state.future.length > 0);
+}
+
+/** Label of the next undo, or null. For the control's accessible name. */
+export function useUndoLabel(): string | null {
+  return useWorkspace((state) => state.past[state.past.length - 1]?.label ?? null);
+}
+
+export function useRedoLabel(): string | null {
+  return useWorkspace((state) => state.future[state.future.length - 1]?.label ?? null);
 }

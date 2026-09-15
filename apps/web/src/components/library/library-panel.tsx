@@ -49,6 +49,7 @@ import {
   useWorkspace,
   type LibraryFilters,
 } from "../../state/workspace.js";
+import { peaksAreInvented } from "../../lib/workspace-data.js";
 import type { WorkspaceGraphNode, WorkspaceTrack } from "../../lib/workspace-data.js";
 import { DEMO_IMPORT_HINT, useSeratoImport } from "../../state/use-serato-import.js";
 
@@ -169,6 +170,34 @@ function nextNodePosition(nodes: readonly WorkspaceGraphNode[]): { x: number; y:
   const maxX = Math.max(...nodes.map((node) => node.x));
   const meanY = Math.round(nodes.reduce((sum, node) => sum + node.y, 0) / nodes.length);
   return { x: maxX + 320, y: meanY };
+}
+
+/**
+ * The row's accessible name.
+ *
+ * Stated rather than derived from the row's contents. The title, the artist and
+ * the two metric spans sit adjacent with no text between them, so the computed
+ * name fuses into "AwakeSolomun1246A" — four fields announced as one word.
+ *
+ * An unknown value drops its clause instead of contributing the em dash the row
+ * renders. A name is read aloud in sequence, and the list is scanned rather than
+ * read, so silence is both the honest mark for an absent value and the shorter
+ * one.
+ */
+function rowLabel(track: WorkspaceTrack): string {
+  const parts = [`${track.title} by ${track.artist}`];
+  if (track.bpm !== null) parts.push(`${Math.round(track.bpm)} BPM`);
+  if (track.keySignature) parts.push(`Camelot key ${track.keySignature}`);
+  // EnergyDots' own wording and rounding, so the count a reader hears and the
+  // count a reader sees can never disagree.
+  if (track.energy !== null) parts.push(`energy ${Math.round(track.energy)} of 5`);
+  // Only the two states that change what the DJ can do with the track. A local
+  // file is the unremarkable case, and naming it on every row is noise — but
+  // the missing case is otherwise carried by a dimmed row, which is nothing a
+  // screen reader can perceive.
+  if (track.source === "streaming") parts.push("streaming only");
+  if (track.source === "missing") parts.push("file missing");
+  return parts.join(", ");
 }
 
 /* --------------------------------------------------------------- controls -- */
@@ -492,7 +521,7 @@ export function LibraryPanel() {
       }
     >
       {searchOpen && (
-        <div className="border-border shrink-0 border-b p-2">
+        <div className="border-border-quiet shrink-0 border-b p-2">
           <SearchField
             value={filters.query}
             onChange={(query) => setFilters({ query })}
@@ -503,10 +532,13 @@ export function LibraryPanel() {
               placeholder="Search title or artist…"
               className="border-border bg-surface-raised text-ink placeholder:text-ink-subtle focus:border-accent rounded-control w-full border py-1.5 pr-7 pl-2 text-body outline-none"
             />
+            {/* `size-6`, not `size-5`: 20px is under SC 2.5.8's 24px floor, and
+                the field is 28px tall so the box fits without changing the row.
+                The glyph stays 13px — the target grew, not the mark. */}
             {filters.query && (
               <Button
                 aria-label="Clear search"
-                className="text-ink-subtle hover:text-ink absolute top-1/2 right-1 grid size-5 -translate-y-1/2 place-items-center rounded"
+                className="text-ink-subtle hover:text-ink absolute top-1/2 right-1 grid size-6 -translate-y-1/2 place-items-center rounded"
               >
                 <X size={13} aria-hidden="true" />
               </Button>
@@ -515,7 +547,7 @@ export function LibraryPanel() {
         </div>
       )}
 
-      <div className="border-border shrink-0 border-b px-2 py-1.5">
+      <div className="border-border-quiet shrink-0 border-b px-2 py-1.5">
         <FilterSelect
           label="Collection"
           hideLabel
@@ -526,7 +558,7 @@ export function LibraryPanel() {
       </div>
 
       {drawerOpen && (
-        <div className="border-border bg-surface-raised/40 shrink-0 space-y-2 border-b p-2">
+        <div className="border-border-quiet bg-surface-raised/40 shrink-0 space-y-2 border-b p-2">
           <div className="grid grid-cols-2 gap-2">
             <FilterSelect
               label="Genre"
@@ -651,6 +683,7 @@ export function LibraryPanel() {
                     <Button
                       id={rowId(track.id)}
                       excludeFromTabOrder={index !== tabbable}
+                      aria-label={rowLabel(track)}
                       aria-current={isSelected}
                       onFocus={() => setActiveIndex(index)}
                       onPress={() => selectTrack(track.id)}
@@ -669,7 +702,7 @@ export function LibraryPanel() {
                         draggingId === track.id && "opacity-40",
                       )}
                     >
-                      <Artwork seed={track.id} size={44} />
+                      <Artwork seed={track.id} size="44px" />
 
                       <span className="flex min-w-0 flex-1 flex-col gap-px">
                         <Truncate className="text-ink text-body leading-4 font-medium">
@@ -678,11 +711,18 @@ export function LibraryPanel() {
                         <Truncate className="text-ink-muted text-label leading-[13px]">
                           {track.artist}
                         </Truncate>
+                        {/* `peaksAreInvented`, not `isMissing`. This row asked
+                            "is the file missing" while the node and the
+                            timeline card asked "is there a local file", so a
+                            streaming track painted a bright energy hue here
+                            and a dim one on the canvas — visible side by side
+                            on a wide layout, and against the commitment that a
+                            track reads identically on all four surfaces. */}
                         <Waveform
                           trackId={track.id}
                           bars={24}
                           energy={track.energy}
-                          muted={isMissing}
+                          muted={peaksAreInvented(track.source)}
                           {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
                         />
                       </span>
@@ -693,7 +733,7 @@ export function LibraryPanel() {
                           <CamelotKey value={track.keySignature} />
                         </span>
                         <span className="flex items-center gap-1.5">
-                          <EnergyDots value={track.energy} size={5} />
+                          <EnergyDots value={track.energy} size="5px" />
                           <SourceDot source={track.source} />
                         </span>
                       </span>
@@ -723,18 +763,22 @@ export function LibraryPanel() {
         </div>
       )}
 
-      <div className="border-border shrink-0 border-t p-2">
+      <div className="border-border-quiet shrink-0 border-t p-2">
         {/* `title` sits on the wrapper because a disabled button emits no
             pointer events, so a React Aria tooltip on it would never open. */}
         <span
           {...(seratoImport.isAvailable ? {} : { title: DEMO_IMPORT_HINT })}
           className="block"
         >
+          {/* The outline button, not a dashed one. A dashed border means
+              provisional — it is what marks an AI-suggested node as unconfirmed
+              — and reading the library is a committed action the DJ asked for.
+              Emphasis here comes from the fill and the border weight instead. */}
           <Button
             isDisabled={!seratoImport.isAvailable || seratoImport.isImporting}
             aria-label={seratoImport.label}
             onPress={seratoImport.run}
-            className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex w-full items-center justify-center gap-1.5 border border-dashed px-2 py-1.5 text-body transition-colors disabled:opacity-60"
+            className="border-border bg-surface-raised text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex w-full items-center justify-center gap-1.5 border px-2 py-1.5 text-body transition-colors disabled:opacity-60"
           >
             <Music4 size={13} aria-hidden="true" />
             {seratoImport.isImporting ? "Reading library…" : "Import from Serato"}

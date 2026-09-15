@@ -1,5 +1,5 @@
 import { MousePointerSquareDashed, PanelRightClose } from "lucide-react";
-import { Panel, EmptyState, Skeleton } from "../primitives.js";
+import { Panel, EmptyState } from "../primitives.js";
 import { IconButton } from "../ui.js";
 import { TrackInspector } from "./track-inspector.js";
 import { TransitionInspector } from "./transition-inspector.js";
@@ -12,8 +12,13 @@ import { useTrackById, useWorkspace } from "../../state/workspace.js";
  * a section (§10) — a transition is a different subject, not an attribute of
  * the track, and showing both at once is what makes an inspector feel like a
  * dump rather than a view of the thing you selected.
+ *
+ * There is no loading state here on purpose. `LiveWorkspace` holds the whole
+ * shell back until the store actually holds live data, so by the time this
+ * mounts the selection reads straight out of the store. A skeleton would be
+ * scaffolding for a frame that never renders.
  */
-export function InspectorPanel({ isLoading = false }: { isLoading?: boolean }) {
+export function InspectorPanel() {
   const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
   const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
   const transitions = useWorkspace((state) => state.transitions);
@@ -39,9 +44,7 @@ export function InspectorPanel({ isLoading = false }: { isLoading?: boolean }) {
         />
       }
     >
-      {isLoading ? (
-        <InspectorSkeleton />
-      ) : transition ? (
+      {transition ? (
         <TransitionInspector transition={transition} />
       ) : track ? (
         <TrackInspector track={track} />
@@ -53,29 +56,5 @@ export function InspectorPanel({ isLoading = false }: { isLoading?: boolean }) {
         />
       )}
     </Panel>
-  );
-}
-
-/**
- * Matches the loaded inspector's dimensions — §11 requires skeletons that do
- * not collapse the panel or shift layout when the real content arrives.
- */
-function InspectorSkeleton() {
-  return (
-    <div className="min-h-0 flex-1 overflow-hidden p-3" aria-busy="true">
-      <div className="flex items-start gap-3">
-        <Skeleton className="size-12 shrink-0" />
-        <div className="min-w-0 flex-1 space-y-2">
-          <Skeleton className="h-3.5 w-3/4" />
-          <Skeleton className="h-3 w-1/2" />
-        </div>
-      </div>
-      <Skeleton className="mt-4 h-[72px] w-full" />
-      <div className="mt-4 space-y-2">
-        {Array.from({ length: 7 }, (_, index) => (
-          <Skeleton key={index} className="h-3 w-full" />
-        ))}
-      </div>
-    </div>
   );
 }

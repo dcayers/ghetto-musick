@@ -28,9 +28,24 @@ import { IconButton } from "./ui.js";
 
 export type CanvasTool = "select" | "pan" | "box-select" | "connect" | "link";
 
-/** One surface treatment for both floating clusters, rather than two copies. */
-const FLOATING_CHROME =
-  "border-border bg-surface flex gap-0.5 rounded-lg border p-1 shadow-lg shadow-black/30";
+/**
+ * One surface treatment for every cluster floating over the canvas.
+ *
+ * No shadow. A shadow is evidence that something is being held above the plane
+ * right now, and these sit still — the hairline is what separates them from
+ * the canvas, and at `--color-border` it reads 4.33:1 on Chart Black, which is
+ * the job the shadow was imitating. React Flow's own controls and minimap are
+ * already drawn this way (`.react-flow__controls` in theme.css sets
+ * `box-shadow: none` over the same border and radius); these two overlays were
+ * carrying opposite treatments.
+ *
+ * Exported because the framing cluster in `graph-canvas.tsx` hand-copies this
+ * string and is the one place a fourth divergent treatment can appear.
+ *
+ * Layout is deliberately absent. Each cluster groups its own controls, and how
+ * they group is exactly what differs between them.
+ */
+export const FLOATING_CHROME = "border-border bg-surface rounded-card border p-1";
 
 interface ToolSpec {
   id: CanvasTool;
@@ -150,7 +165,7 @@ export function CanvasToolbar({
     <Toolbar
       aria-label="Canvas tools"
       orientation="vertical"
-      className={cx(FLOATING_CHROME, "flex-col", className)}
+      className={cx(FLOATING_CHROME, "flex flex-col gap-0.5", className)}
     >
       {TOOLS.map((spec) => (
         <IconButton
@@ -198,7 +213,15 @@ function formatZoom(zoom: number): string {
 }
 
 /**
- * Floating zoom cluster: out, current level (click to reset), in, fit.
+ * Floating zoom cluster: a scale stepper, and fit.
+ *
+ * Four buttons, but only two decisions — how far in you are, and framing the
+ * whole graph — so they are drawn as two objects. Out / readout / in share a
+ * Raised Black well, which is the ramp's step for a control group and the same
+ * construction the view switcher uses; fit sits outside it at `gap-cluster`,
+ * four times the 2px micro-gap inside. This corner already carries the framing
+ * cluster below, and grouping is the only thing keeping the whole of it under
+ * a glance.
  *
  * The percentage is a button rather than a label because "click the number to
  * get back to 1:1" is the cheapest reset affordance available and costs no
@@ -224,36 +247,53 @@ export function CanvasZoomControls({
     <Toolbar
       aria-label="Canvas zoom"
       orientation="horizontal"
-      className={cx(FLOATING_CHROME, "items-center", className)}
+      className={cx(FLOATING_CHROME, "flex items-center gap-cluster", className)}
     >
-      <IconButton
-        icon={Minus}
-        label="Zoom out"
-        onPress={onZoomOut}
-        isDisabled={atMin}
-        size={14}
-      />
-
-      <Button
-        onPress={onZoomReset}
-        // WCAG 2.5.3: the visible text is part of the accessible name, so a
-        // voice-control user can say "one hundred percent" and hit this.
-        aria-label={`Zoom ${label}, reset to 100%`}
-        className="text-ink-muted hover:bg-surface-raised hover:text-ink min-w-[3.25rem] rounded-md px-1 py-1 text-center font-mono text-label tabular-nums transition-colors"
+      {/* A plain div rather than React Aria's `Group`, which sets
+          `data-focus-visible` on focus-within and would draw a second violet
+          outline around the well every time a button inside it took keyboard
+          focus. `role="group"` alone gives assistive tech the same grouping the
+          well gives the eye; the toolbar's roving focus walks the subtree, so
+          nesting costs no keyboard behaviour. */}
+      <div
+        role="group"
+        aria-label="Zoom level"
+        className="bg-surface-raised rounded-control flex items-center gap-0.5"
       >
-        {label}
-      </Button>
+        <IconButton
+          icon={Minus}
+          label="Zoom out"
+          onPress={onZoomOut}
+          isDisabled={atMin}
+          size={14}
+        />
 
-      <IconButton
-        icon={Plus}
-        label="Zoom in"
-        onPress={onZoomIn}
-        isDisabled={atMax}
-        size={14}
-      />
+        <Button
+          onPress={onZoomReset}
+          // WCAG 2.5.3: the visible text is part of the accessible name, so a
+          // voice-control user can say "one hundred percent" and hit this.
+          aria-label={`Zoom ${label}, reset to 100%`}
+          // `h-7` matches `IconButton`'s 28px cell: flush inside the well, a
+          // shorter readout would show the three apart again. The minimum width
+          // holds the stepper still as the readout goes from "5.5%" to "100%".
+          className="text-ink-muted hover:bg-surface-hover hover:text-ink rounded-control flex h-7 min-w-[3.25rem] items-center justify-center px-1 font-mono text-label tabular-nums transition-colors"
+        >
+          {label}
+        </Button>
 
-      <span aria-hidden="true" className="bg-border mx-0.5 h-4 w-px shrink-0" />
+        <IconButton
+          icon={Plus}
+          label="Zoom in"
+          onPress={onZoomIn}
+          isDisabled={atMax}
+          size={14}
+        />
+      </div>
 
+      {/* Framing, not scale. The hairline tick that used to stand here is gone:
+          the well plus the gap separate these more strongly than a rule did,
+          and at the current `--color-border` a 16px line inside the chrome
+          reads louder than the buttons it was dividing. */}
       <IconButton icon={Maximize2} label="Fit graph to view" onPress={onFitView} size={14} />
     </Toolbar>
   );

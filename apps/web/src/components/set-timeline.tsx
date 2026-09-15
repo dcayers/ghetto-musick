@@ -1,4 +1,4 @@
-import { useMemo, useState, type DragEvent } from "react";
+import { useId, useMemo, useState, type DragEvent } from "react";
 import {
   Button,
   ListBox,
@@ -25,21 +25,25 @@ import {
   EmptyState,
   EnergyDots,
   Panel,
+  TechniqueMark,
   Truncate,
   Waveform,
   cx,
 } from "./primitives.js";
 import { IconButton, Pill } from "./ui.js";
 import {
-  TECHNIQUE_COLOR,
   activeSetTransitionIds,
+  barsClause,
+  barsText,
   formatDuration,
+  peaksAreInvented,
   setDuration,
   techniqueSpec,
   transitionBetween,
   type WorkspaceTrack,
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
+import { useLayoutMode } from "../state/use-layout-mode.js";
 import { PANEL_LIMITS, useWorkspace, type OverlayMetric } from "../state/workspace.js";
 
 /**
@@ -55,15 +59,46 @@ import { PANEL_LIMITS, useWorkspace, type OverlayMetric } from "../state/workspa
  * Lane geometry in pixels rather than Tailwind spacing.
  *
  * Every control point on the curve has to sit dead centre under its card.
- * Deriving both the flex row and the SVG x positions from these four numbers is
- * the only way to guarantee that; a `gap-1.5` class would silently drift the
- * moment the root font size changed.
+ * Deriving both the flex row and the SVG x positions from these numbers is the
+ * only way to guarantee that; a `gap-1.5` class would silently drift the moment
+ * the root font size changed.
+ *
+ * One object rather than loose constants because the lane now has two settings,
+ * and four things have to agree on which one is in force: the flex row, the
+ * curve's control points, the boundary guides, and the block widths.
  */
-const CARD_WIDTH = 150;
-const TRANSITION_WIDTH = 18;
-const LANE_GAP = 2;
-/** Card + its trailing transition block, i.e. the distance between two cards. */
-const SLOT_STEP = CARD_WIDTH + TRANSITION_WIDTH + LANE_GAP * 2;
+interface LaneGeometry {
+  readonly cardWidth: number;
+  readonly transitionWidth: number;
+  readonly gap: number;
+  /** Card + its trailing transition block, i.e. the distance between two cards. */
+  readonly step: number;
+  readonly showCardDuration: boolean;
+}
+
+const LANE_DESK: LaneGeometry = {
+  cardWidth: 150,
+  transitionWidth: 68,
+  gap: 2,
+  step: 222,
+  showCardDuration: true,
+};
+
+/**
+ * Narrow screens: the card yields width, not the transition.
+ *
+ * Principle 2 decides which of the two gives way — the transition is the unit
+ * of value, and the technique word is the whole reason the block is 68px wide.
+ * The card drops its duration instead, which is the one figure already stated
+ * elsewhere: the panel header carries the set total.
+ */
+const LANE_COMPACT: LaneGeometry = {
+  cardWidth: 124,
+  transitionWidth: 68,
+  gap: 2,
+  step: 196,
+  showCardDuration: false,
+};
 
 /** `addAt` sentinel: drop lands past the last card. */
 const APPEND = -1;
@@ -80,16 +115,17 @@ const CHART_PAD = 10;
 /** The axis gutter, pinned outside the scroller so it stays legible while panning. */
 const AXIS_WIDTH = 24;
 
-function laneWidth(count: number): number {
+function laneWidth(count: number, geo: LaneGeometry): number {
   if (count <= 0) return 0;
-  return count * CARD_WIDTH + (count - 1) * (TRANSITION_WIDTH + LANE_GAP * 2);
+  return count * geo.cardWidth + (count - 1) * (geo.transitionWidth + geo.gap * 2);
 }
 
-const cardCenterX = (index: number): number => index * SLOT_STEP + CARD_WIDTH / 2;
+const cardCenterX = (index: number, geo: LaneGeometry): number =>
+  index * geo.step + geo.cardWidth / 2;
 
 /** Centre of the transition block that follows card `index`. */
-const boundaryX = (index: number): number =>
-  index * SLOT_STEP + CARD_WIDTH + LANE_GAP + TRANSITION_WIDTH / 2;
+const boundaryX = (index: number, geo: LaneGeometry): number =>
+  index * geo.step + geo.cardWidth + geo.gap + geo.transitionWidth / 2;
 
 const METRICS: ReadonlyArray<{ id: OverlayMetric; label: string }> = [
   { id: "energy", label: "Energy" },
@@ -134,7 +170,11 @@ function metricText(track: WorkspaceTrack, metric: OverlayMetric): string {
       ? "Key unknown"
       : `Camelot ${track.keySignature ?? ""}`.trim();
   }
-  return `Energy ${track.energy} of 5`;
+  // Guarded like the two branches above it. A template literal renders a null
+  // as the word "null", so an unknown energy was announced and tooltipped as
+  // "Energy null of 5" — on the one point the curve deliberately draws hollow
+  // to say the value is unknown. `Math.round` matches what EnergyDots fills.
+  return track.energy === null ? "Energy unknown" : `Energy ${Math.round(track.energy)} of 5`;
 }
 
 /**
@@ -169,6 +209,30 @@ function axisLabels(
   return { top: `${Math.round(domain.max)}`, bottom: `${Math.round(domain.min)}` };
 }
 
+/**
+ * The card's accessible name.
+ *
+ * Stated rather than derived from the card's contents, for the same reason the
+ * library row states its own: `Bpm` and `CamelotKey` render bare digits with no
+ * text between them, so the computed name fused into
+ * "Position 1 of 6 Innerbloom RÜFÜS DU SOL 1246A Energy 4 of 5 5:48" — and the
+ * Alt+Arrow hint that was added inside the button bolted a ten-word sentence
+ * onto the end of it. The hint now rides on `aria-keyshortcuts` and one shared
+ * description node, which is where a shortcut belongs.
+ *
+ * An unknown value drops its clause instead of contributing the em dash the
+ * card renders: a name is read in sequence and the lane is scanned, so silence
+ * is both the honest mark and the shorter one.
+ */
+function cardLabel(track: WorkspaceTrack, position: number, total: number): string {
+  const parts = [`Position ${position} of ${total}`, `${track.title} by ${track.artist}`];
+  if (track.bpm !== null) parts.push(`${Math.round(track.bpm)} BPM`);
+  if (track.keySignature) parts.push(`Camelot key ${track.keySignature}`);
+  if (track.energy !== null) parts.push(`energy ${Math.round(track.energy)} of 5`);
+  if (track.durationSeconds !== null) parts.push(formatDuration(track.durationSeconds));
+  return parts.join(", ");
+}
+
 /** A set entry that resolved to a real track, carrying its true set index. */
 interface Slot {
   readonly index: number;
@@ -199,6 +263,21 @@ export function SetTimeline() {
   const setPanelSize = useWorkspace((state) => state.setPanelSize);
   const panelHeight = useWorkspace((state) => state.panels.timeline.size);
   const announce = useWorkspace((state) => state.announce);
+
+  // Read from JS rather than a Tailwind variant: the curve's SVG `width` is an
+  // attribute, so the two layouts have to be one value both the row and the
+  // chart can see.
+  const geo = useLayoutMode() === "compact" ? LANE_COMPACT : LANE_DESK;
+
+  /**
+   * One description node for the whole lane, not one per card.
+   *
+   * Every card carries the same reorder shortcut, so forty cards pointing at
+   * forty copies of the same sentence is forty nodes the reader can land on.
+   * `aria-describedby` is read after the name, which is where a shortcut
+   * belongs — inside the name it was part of what the control is called.
+   */
+  const shortcutHintId = useId();
 
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
@@ -436,6 +515,10 @@ export function SetTimeline() {
                   That is what fixes the band to CHART_HEIGHT above the bottom
                   edge at every panel height, which is what the gutter mirrors. */}
               <div className="min-h-0 flex-1">
+                {/* Outside the flex row, so it is never a flex item. */}
+                <span id={shortcutHintId} className="sr-only">
+                  Alt+Left or Alt+Right moves this track in the set.
+                </span>
                 <div
                   className={cx(
                     "flex items-start rounded-md",
@@ -443,7 +526,7 @@ export function SetTimeline() {
                     // greyscale and any colour vision deficiency.
                     addAt !== null && "outline-accent outline-2 outline-offset-4 outline-dashed",
                   )}
-                  style={{ gap: LANE_GAP }}
+                  style={{ gap: geo.gap }}
                 >
                   {slots.map((slot, position) => {
                     const next = slots[position + 1];
@@ -452,7 +535,9 @@ export function SetTimeline() {
                         key={slot.itemId}
                         slot={slot}
                         next={next}
+                        geo={geo}
                         total={set.items.length}
+                        shortcutHintId={shortcutHintId}
                         isSelected={slot.track.id === selectedTrackId}
                         isDropTarget={dragOver === slot.index && dragFrom !== slot.index}
                         isDragging={dragFrom === slot.index}
@@ -512,6 +597,7 @@ export function SetTimeline() {
                   slots={slots}
                   metric={overlayMetric}
                   domain={domain}
+                  geo={geo}
                   selectedTrackId={selectedTrackId}
                 />
               </div>
@@ -533,7 +619,9 @@ export function SetTimeline() {
 function TrackSlotWithLink({
   slot,
   next,
+  geo,
   total,
+  shortcutHintId,
   isSelected,
   isDropTarget,
   isDragging,
@@ -551,7 +639,10 @@ function TrackSlotWithLink({
 }: {
   slot: Slot;
   next: Slot | undefined;
+  geo: LaneGeometry;
   total: number;
+  /** The lane's one shared reorder-shortcut description. */
+  shortcutHintId: string;
   isSelected: boolean;
   isDropTarget: boolean;
   isDragging: boolean;
@@ -580,17 +671,29 @@ function TrackSlotWithLink({
         onDragOver={onDragOver}
         onDrop={onDrop}
         onDragEnd={onDragEnd}
+        // The keyboard reorder lives on the card's own key handler and was
+        // named nowhere in the interface. React Aria's `Button` filters any
+        // attribute outside its allow-list, so neither `title` nor
+        // `aria-keyshortcuts` survives on the card itself — both go on the
+        // draggable wrapper, which is the element the gesture belongs to. The
+        // fact used to be repeated as `sr-only` text *inside* the button, which
+        // appended a ten-word sentence to every card's accessible name; a
+        // shortcut is metadata about a control, not part of what it is called.
+        title={`${track.title} — drag to move, or press Alt+Left / Alt+Right`}
+        aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
         className={cx(
-          "group/slot relative h-[88px] shrink-0 rounded-lg",
+          "relative h-[88px] shrink-0 rounded-lg",
           isDragging && "opacity-40",
           // Not colour alone: the drop target grows a dashed outline offset
           // clear of the card's own border.
           isDropTarget && "outline-accent outline-2 outline-offset-2 outline-dashed",
         )}
-        style={{ width: CARD_WIDTH }}
+        style={{ width: geo.cardWidth }}
       >
         <Button
           onPress={() => onSelectTrack(track.id)}
+          aria-label={cardLabel(track, index + 1, total)}
+          aria-describedby={shortcutHintId}
           // `aria-current` rather than `aria-pressed`: the card is not a toggle,
           // it is the one item of the set currently in focus elsewhere.
           {...(isSelected ? { "aria-current": "true" as const } : {})}
@@ -614,8 +717,11 @@ function TrackSlotWithLink({
         >
           <div className="flex items-start gap-2">
             <div className="relative shrink-0">
-              <Artwork seed={track.id} size={32} />
+              <Artwork seed={track.id} size="32px" />
+              {/* Visible only. The position is stated at the head of the card's
+                  own `aria-label`, so repeating it here would say it twice. */}
               <span
+                aria-hidden="true"
                 className={cx(
                   "absolute -top-1.5 -right-1.5 grid size-[19px] place-items-center rounded-full border text-meta font-semibold tabular-nums",
                   isSelected
@@ -623,12 +729,13 @@ function TrackSlotWithLink({
                     : "border-border bg-surface text-ink-muted",
                 )}
               >
-                <span className="sr-only">Position </span>
                 {index + 1}
-                <span className="sr-only"> of {total}</span>
               </span>
             </div>
-            <div className="min-w-0 flex-1">
+            {/* The right gutter is the remove control's 24px box, which sits
+                inside the card rather than overhanging it — an overhang would
+                land on the transition block's own target. */}
+            <div className="min-w-0 flex-1 pr-5">
               <Truncate className="text-ink text-label font-medium">{track.title}</Truncate>
               <Truncate className="text-ink-muted text-meta">{track.artist}</Truncate>
             </div>
@@ -638,6 +745,7 @@ function TrackSlotWithLink({
             trackId={track.id}
             bars={24}
             energy={track.energy}
+            muted={peaksAreInvented(track.source)}
             className="h-3"
             {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
           />
@@ -645,25 +753,38 @@ function TrackSlotWithLink({
           <div className="mt-auto flex items-center gap-1.5">
             <Bpm value={track.bpm} />
             <CamelotKey value={track.keySignature} />
-            <EnergyDots value={track.energy} size={4} />
-            <span className="text-ink-subtle ml-auto font-mono text-meta tabular-nums">
-              {formatDuration(track.durationSeconds)}
-            </span>
+            <EnergyDots value={track.energy} size="4px" />
+            {geo.showCardDuration && (
+              <span className="text-ink-subtle ml-auto font-mono text-meta tabular-nums">
+                {formatDuration(track.durationSeconds)}
+              </span>
+            )}
           </div>
         </Button>
 
         {/* A sibling of the card, not a child: a button inside a button is
-            neither valid nor operable. Revealed on hover or keyboard focus so
-            the lane is not a row of permanent delete crosses, but it stays in
-            the tab order either way — a control only pointer users can reach
-            is not a control. */}
-        <Button
-          onPress={onRemove}
-          aria-label={`Remove ${track.title} from the set`}
-          className="border-border bg-surface text-ink-subtle hover:border-danger hover:text-danger absolute -top-1.5 -right-1.5 grid size-[18px] place-items-center rounded-full border opacity-0 transition-opacity group-hover/slot:opacity-100 focus-visible:opacity-100"
+            neither valid nor operable.
+
+            It used to be an 18px box revealed on hover, which meant it did not
+            exist at all for touch and was below the 24px target floor even for
+            a mouse. The box is now 24px and always present; the visible disc
+            stays 18px inside it, and it stays quiet at rest and firms up on
+            hover like every other control here, so the lane still is not a row
+            of shouting delete crosses. */}
+        <span
+          className="absolute -top-1.5 right-0"
+          title={`Remove ${track.title} from the set`}
         >
-          <X size={11} aria-hidden="true" />
-        </Button>
+          <Button
+            onPress={onRemove}
+            aria-label={`Remove ${track.title} from the set`}
+            className="group/remove grid size-6 place-items-center rounded-full outline-none"
+          >
+            <span className="border-border bg-surface text-ink-subtle group-hover/remove:border-danger group-hover/remove:text-danger grid size-[18px] place-items-center rounded-full border transition-colors">
+              <X size={11} aria-hidden="true" />
+            </span>
+          </Button>
+        </span>
       </div>
 
       {next &&
@@ -672,6 +793,7 @@ function TrackSlotWithLink({
             transition={transition}
             fromTitle={track.title}
             toTitle={next.track.title}
+            geo={geo}
             isSelected={transition.id === selectedTransitionId}
             onPress={() => onSelectTransition(transition.id)}
           />
@@ -679,6 +801,7 @@ function TrackSlotWithLink({
           <AddTransitionBlock
             fromTitle={track.title}
             toTitle={next.track.title}
+            geo={geo}
             onPress={() =>
               // The live region is driven by a store value, and setting it to
               // the string it already holds re-announces nothing. Naming the
@@ -698,68 +821,97 @@ function TrackSlotWithLink({
 /**
  * The link between two adjacent tracks.
  *
- * Styled from the same `TECHNIQUE_COLOR`/dash pair the graph edge uses, so a
- * filter sweep is recognisably the same object in both surfaces — and the dash
- * is drawn as a real line, not implied, because §7 forbids colour as the only
- * cue for technique.
+ * Styled from the same `TechniqueMark` the inspector and the graph edge use, so
+ * a filter sweep is recognisably the same object in all three surfaces — and it
+ * carries all three encodings §17 requires: the family hue, the dash pattern
+ * drawn as a real line, and the written technique.
+ *
+ * The block was a 20px disc holding only the hue and the dash. Neither survives
+ * a glance at arm's length, and the word existed solely in the accessible name,
+ * which meant the one surface that answers "what actually happens, in order"
+ * never said what happens. It is now a card in its own right — 68×88, the whole
+ * of it the target — because Principle 2 says the edge earns the screen space a
+ * list tool would spend on a track.
  */
 function TransitionBlock({
   transition,
   fromTitle,
   toTitle,
+  geo,
   isSelected,
   onPress,
 }: {
   transition: WorkspaceTransition;
   fromTitle: string;
   toTitle: string;
+  geo: LaneGeometry;
   isSelected: boolean;
   onPress: () => void;
 }) {
   const spec = techniqueSpec(transition.technique);
-  const color = TECHNIQUE_COLOR[spec.family];
   const warnings = transition.warnings.length;
 
+  // `barsClause` omits the clause rather than interpolating the value: a
+  // template literal renders a null as the word "null", so this announced
+  // "…, null bars" for every transition drawn and not yet given a length.
   const label =
-    `${spec.label} from ${fromTitle} to ${toTitle}, ${transition.bars} bars` +
+    `${spec.label} from ${fromTitle} to ${toTitle}${barsClause(transition.bars)}` +
     (warnings > 0 ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : "");
 
   return (
-    <span
-      className="relative inline-flex h-[88px] shrink-0 items-center justify-center"
-      style={{ width: TRANSITION_WIDTH }}
-      title={label}
-    >
+    // The tooltip sits on the wrapper because React Aria's `Button` filters
+    // `title` out of the props it forwards to the DOM.
+    <span className="inline-flex shrink-0" style={{ width: geo.transitionWidth }} title={label}>
       <Button
         onPress={onPress}
         {...(isSelected ? { "aria-current": "true" as const } : {})}
         aria-label={label}
         className={cx(
-          "relative grid size-5 place-items-center rounded-full outline-none transition-colors",
+          // `px-1` leaves the 56px mark its full width inside a 68px block
+          // once the hairline is counted — the mark and the block widths are
+          // the two numbers that have to stay in step.
+          "rounded-control flex h-[88px] w-full flex-col items-center justify-center gap-0.5 border px-1 outline-none transition-colors",
+          // The same triple signal the track card carries, so a selected
+          // transition and a selected track read as one state, not two.
           isSelected
-            ? "bg-surface-selected ring-accent ring-2"
-            : "hover:bg-surface-overlay",
+            ? "border-accent ring-accent bg-surface-selected ring-1"
+            : "border-border hover:bg-surface-overlay hover:border-border-strong",
         )}
       >
-        <svg width={20} height={20} aria-hidden="true">
-          <line
-            x1={0}
-            y1={10}
-            x2={20}
-            y2={10}
-            stroke={color}
-            strokeWidth={2}
-            strokeLinecap="round"
-            {...(spec.dash !== null ? { strokeDasharray: spec.dash } : {})}
-          />
-          <circle cx={10} cy={10} r={3} fill="var(--color-surface)" stroke={color} strokeWidth={2} />
-        </svg>
+        <TechniqueMark spec={spec} width={56} />
+
+        {/* Long names wrap on their own spaces and are never truncated: a
+            clipped "Filter swe…" is not a technique, and the word is the only
+            one of the three encodings that survives greyscale and distance.
+            `line-clamp-3` is a backstop nothing in TECHNIQUES reaches. */}
+        <span
+          className="text-ink line-clamp-3 w-full text-center text-label font-medium"
+          style={{
+            // Curated labels wrap on their own spaces only. An *unmapped*
+            // technique falls back to the raw id from the API — one unbreakable
+            // token like `long_blend_with_filter`, ~134px inside a 58px content
+            // box — so the one case that can overflow gets the one setting that
+            // stops it painting over the neighbouring card. `line-clamp-3`
+            // bounds the height, never the width.
+            overflowWrap: spec.family === "unmapped" ? "anywhere" : "normal",
+            hyphens: "none",
+          }}
+        >
+          {spec.label}
+        </span>
+
+        {/* Bar counts are compared down the lane, so they are tab-aligned. */}
+        <span className="text-ink-subtle font-mono text-meta tabular-nums">
+          {barsText(transition.bars)}
+        </span>
+
         {warnings > 0 && (
-          <AlertTriangle
-            size={10}
-            aria-hidden="true"
-            className="text-warn absolute -top-1.5 -right-1.5"
-          />
+          // Hue, glyph and count — the warning was a floating glyph with no
+          // number, so two warnings looked exactly like one.
+          <span className="text-warn flex items-center gap-0.5 font-mono text-meta tabular-nums">
+            <AlertTriangle size={10} aria-hidden="true" />
+            {warnings}
+          </span>
         )}
       </Button>
     </span>
@@ -769,25 +921,29 @@ function TransitionBlock({
 function AddTransitionBlock({
   fromTitle,
   toTitle,
+  geo,
   onPress,
 }: {
   fromTitle: string;
   toTitle: string;
+  geo: LaneGeometry;
   onPress: () => void;
 }) {
   const label = `Add a transition from ${fromTitle} to ${toTitle}`;
   return (
-    <span
-      className="inline-flex h-[88px] shrink-0 items-center justify-center"
-      style={{ width: TRANSITION_WIDTH }}
-      title={label}
-    >
+    <span className="inline-flex shrink-0" style={{ width: geo.transitionWidth }} title={label}>
       <Button
         onPress={onPress}
         aria-label={label}
-        className="border-border-strong text-ink-subtle hover:border-accent hover:text-accent-text grid size-5 place-items-center rounded-full border border-dashed outline-none transition-colors"
+        // Dashed reads as provisional at any zoom. Hover goes to Hairline
+        // Strong, not to the accent: this slot is not a selection, and violet
+        // that means anything other than selection corrupts the one voice.
+        className="border-border text-ink-subtle hover:border-border-strong hover:text-ink rounded-control flex h-[88px] w-full flex-col items-center justify-center gap-1 border border-dashed px-1 outline-none transition-colors"
       >
-        <Plus size={11} aria-hidden="true" />
+        <Plus size={12} aria-hidden="true" />
+        {/* The visible word, so an empty slot reads as an action rather than a
+            dashed hole. The accessible name still opens with it. */}
+        <span className="text-label">Add</span>
       </Button>
     </span>
   );
@@ -832,14 +988,16 @@ function MetricCurve({
   slots,
   metric,
   domain,
+  geo,
   selectedTrackId,
 }: {
   slots: Slot[];
   metric: OverlayMetric;
   domain: { min: number; max: number };
+  geo: LaneGeometry;
   selectedTrackId: string | null;
 }) {
-  const width = laneWidth(slots.length);
+  const width = laneWidth(slots.length, geo);
   const color = METRIC_COLOR[metric];
   const metricLabel = METRICS.find((entry) => entry.id === metric)?.label ?? "Energy";
   const span = domain.max - domain.min || 1;
@@ -858,7 +1016,7 @@ function MetricCurve({
       itemId: slot.itemId,
       track: slot.track,
       value,
-      x: cardCenterX(position),
+      x: cardCenterX(position, geo),
       y: CHART_PAD + (1 - Math.max(0, Math.min(1, ratio))) * plotHeight,
     };
   });
@@ -888,11 +1046,15 @@ function MetricCurve({
         {points.slice(0, -1).map((point, position) => (
           <line
             key={`guide-${point.itemId}`}
-            x1={boundaryX(position)}
+            x1={boundaryX(position, geo)}
             y1={0}
-            x2={boundaryX(position)}
+            x2={boundaryX(position, geo)}
             y2={CHART_HEIGHT}
-            stroke="var(--color-border)"
+            // Quiet, not control-grade. These guides identify nothing and are
+            // decoration in the strict sense the token was minted for; at
+            // `--color-border`'s post-retone 4.17:1 a set of twenty of them
+            // read louder than the 2.25px curve they exist to annotate.
+            stroke="var(--color-border-quiet)"
             strokeWidth={1}
           />
         ))}

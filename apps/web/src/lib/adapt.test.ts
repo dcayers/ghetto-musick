@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { adaptGraph, adaptTrack, adaptTransition, mergeTracks } from "./adapt.js";
 import type { GraphDetail, TransitionDto } from "./graph-api.js";
+import { TRACKS, hotCuesFor, stemsFor } from "./workspace-data.js";
 
 /**
  * Fixtures are annotated with the generated types, not cast to them.
@@ -88,6 +89,34 @@ describe("adaptTrack", () => {
     expect(track.rating).toBeNull();
     expect(track.hasStems).toBe(false);
     expect(track.provenance).toEqual({});
+  });
+
+  /**
+   * The same discipline, one step further out.
+   *
+   * `adaptTrack` nulls what the schema does not hold, but two generators sit
+   * downstream of it and will happily invent hot cues and stem levels from a
+   * track id. Labelling their output "Placeholder" was not enough: four
+   * markers the DJ never set, at timestamps derived from a hash, occupy the
+   * place their real cues will occupy. The gate is `isDemo`, and it is
+   * asserted here because nothing at runtime distinguishes a generated cue
+   * from a read one by looking at it.
+   */
+  it("does not let the cue and stem generators speak for a library track", () => {
+    const live = adaptTrack({ ...trackDto, durationSeconds: 508, source: "local" });
+
+    expect(live.isDemo).toBe(false);
+    // A duration is the only other thing hotCuesFor needs, so this track would
+    // have produced four cues before the gate.
+    expect(hotCuesFor(live)).toEqual([]);
+    expect(stemsFor(live)).toEqual([]);
+
+    // And the gate is a gate, not an off switch: the demo snapshot is what
+    // these generators exist to populate, and it still gets them.
+    const demo = TRACKS.find((candidate) => candidate.durationSeconds !== null);
+    expect(demo?.isDemo).toBe(true);
+    expect(hotCuesFor(demo!)).toHaveLength(4);
+    expect(stemsFor(demo!)).toHaveLength(4);
   });
 
   it("carries the metadata the Serato import supplies", () => {

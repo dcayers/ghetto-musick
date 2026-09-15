@@ -65,6 +65,11 @@ export function adaptTrack(dto: TrackDto): WorkspaceTrack {
     // file nor a provider — one typed in by hand.
     source: dto.source,
     tags: dto.tags,
+    // Everything that arrives through this function is a row from the user's
+    // library, which is what gates the hot-cue and stem generators off. Set
+    // here rather than in TRACK_FIELDS_WITHOUT_COLUMNS: this is not a column
+    // the API is missing, it is a fact about where the record came from.
+    isDemo: false,
   };
 }
 
@@ -165,7 +170,12 @@ export function adaptSetItem(dto: SetItemDto): WorkspaceSetItem {
   // `rank` is deliberately dropped. It is the server's ordering mechanism, and
   // the API already returns items in rank order — carrying it into the client
   // would invite code that sorts or, worse, generates one.
-  return { id: dto.id, trackId: dto.trackId };
+  //
+  // `notes` is NOT dropped, and that is load-bearing: undoing "remove from set"
+  // replays an `addSetItem`, and an item adapted without its note would come
+  // back stripped of the one thing the DJ typed about it. Silent data loss
+  // wearing the word "Undo".
+  return { id: dto.id, trackId: dto.trackId, notes: dto.notes };
 }
 
 export interface AdaptedSet {

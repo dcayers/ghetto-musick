@@ -1,9 +1,13 @@
 import { useState } from "react";
 import {
   Button,
+  Dialog,
+  Heading,
   Menu,
   MenuItem,
   MenuTrigger,
+  Modal,
+  ModalOverlay,
   Popover,
   Separator,
   ToggleButton,
@@ -15,6 +19,7 @@ import {
   Clock,
   Download,
   List,
+  LogOut,
   Pause,
   Play,
   Plus,
@@ -26,7 +31,16 @@ import {
 } from "lucide-react";
 import { Bpm, CamelotKey, cx } from "./primitives.js";
 import { IconButton, Pill } from "./ui.js";
-import { useWorkspace, type SaveState, type ViewMode } from "../state/workspace.js";
+import { signOut } from "../lib/api.js";
+import {
+  useCanRedo,
+  useCanUndo,
+  useRedoLabel,
+  useUndoLabel,
+  useWorkspace,
+  type SaveState,
+  type ViewMode,
+} from "../state/workspace.js";
 
 /**
  * Application top navigation.
@@ -54,6 +68,7 @@ const SAVE_STATE: Record<SaveState, { label: string; tone: "neutral" | "ok" | "w
 };
 
 const NEW_SET_KEY = "__new-set__";
+const SIGN_OUT_KEY = "__sign-out__";
 
 function isViewMode(value: string): value is ViewMode {
   return value === "graph" || value === "timeline" || value === "list";
@@ -66,6 +81,13 @@ export function TopNav() {
   const saveState = useWorkspace((state) => state.saveState);
   const announce = useWorkspace((state) => state.announce);
 
+  const undo = useWorkspace((state) => state.undo);
+  const redo = useWorkspace((state) => state.redo);
+  const canUndo = useCanUndo();
+  const canRedo = useCanRedo();
+  const undoLabel = useUndoLabel();
+  const redoLabel = useRedoLabel();
+
   // No audio engine behind this yet, so the transport flag is local. It still
   // announces, because a button that changes only its own glyph gives a
   // screen-reader user nothing to go on.
@@ -73,13 +95,33 @@ export function TopNav() {
 
   const save = SAVE_STATE[saveState];
 
+  /*
+   * What the bar drops, and where.
+   *
+   * All three regions used to hold their content at `shrink-0` inside
+   * shrinkable parents, so below roughly 1100px the overflow simply painted
+   * under the next opaque sibling: at 390px the wordmark rendered beneath the
+   * view switcher and only "Flow" survived. Nothing here is `shrink-0` unless
+   * it is small enough to always fit; everything else leaves at a breakpoint
+   * where the remaining budget stops covering it, and the set name — the one
+   * elastic thing on the bar — truncates.
+   *
+   *   < 640  set name + save state · switcher glyphs only · undo, redo,
+   *          Settings — the three controls that do something, and the last of
+   *          them holds sign-out, the only way out of the session
+   *   ≥ 640  the switcher's words come back
+   *   ≥ 768  Play
+   *   ≥ 1024 the wordmark — identity costs ~160px, and below the laptop desk
+   *          the set name and save state need it more
+   *   ≥ 1280 set tempo and key, the divider, Export
+   */
   return (
-    <header className="border-border bg-surface flex h-14 shrink-0 items-center gap-3 border-b px-3">
+    <header className="border-border-quiet bg-surface flex h-14 shrink-0 items-center gap-3 border-b px-3">
       {/* Left and right both take `flex-1 basis-0` so the view switcher lands
           on the true centre of the bar rather than the centre of whatever is
           left over — otherwise it drifts as the set name grows. */}
       <div className="flex min-w-0 flex-1 basis-0 items-center gap-2">
-        <span className="border-border text-ink mr-1 flex shrink-0 items-center gap-3 border-r pr-8 text-headline font-semibold">
+        <span className="border-border-quiet text-ink mr-1 hidden shrink-0 items-center gap-3 border-r pr-8 text-wordmark font-semibold lg:flex">
           <Waypoints size={20} className="text-accent-text" aria-hidden="true" />
           FlowGraph
         </span>
@@ -117,7 +159,11 @@ export function TopNav() {
                 <span className="sr-only">(current set)</span>
               </MenuItem>
 
-              <Separator className="bg-border my-1 h-px" />
+              {/* Quiet. A rule inside a menu separates groups the layout has
+                  already separated; it identifies no control, so SC 1.4.11
+                  does not reach it and `--color-border`'s 3.65:1 on Overlay
+                  Black makes it louder than the items either side. */}
+              <Separator className="bg-border-quiet my-1 h-px" />
 
               <MenuItem
                 id={NEW_SET_KEY}
@@ -155,9 +201,20 @@ export function TopNav() {
           <ToggleButton
             key={id}
             id={id}
+            // The word is what names the option below `sm`, where it is not
+            // painted: the accessible name is the same string either way, so
+            // hiding the glyph's label never changes what the control is
+            // called.
+            aria-label={label}
             className={({ isSelected }) =>
               cx(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-body transition-colors",
+                // Both overrides only bite once the word is gone: `min-h-7`
+                // because a bare 14px glyph with `py-1` measures 22px, under
+                // the 24px target floor, and the tighter padding because the
+                // switcher is the fixed anchor and every pixel it gives back
+                // is two the set name can keep. Above `sm` the text sets the
+                // height and the padding returns.
+                "flex min-h-7 items-center gap-1.5 rounded-md px-2 py-1 text-body transition-colors sm:min-h-0 sm:px-2.5",
                 // Every option shows its label, so the label cannot be what
                 // distinguishes the active one. The ring can: it is an outline
                 // that is either present or absent, which survives greyscale
@@ -169,18 +226,18 @@ export function TopNav() {
             }
           >
             <Icon size={14} aria-hidden="true" />
-            {label}
+            <span className="hidden sm:inline">{label}</span>
           </ToggleButton>
         ))}
       </ToggleButtonGroup>
 
       <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-2">
-        {/* Set aggregates and the secondary actions drop below `md`. At 375px
-            the bar cannot hold them, and a readout clipped to "KEY" with no
-            value reads as broken — §16 says adapt rather than squeeze. Both
-            survive: the set's tempo and key are on every node and card, and
-            these actions are all currently unavailable anyway. */}
-        <dl className="hidden items-center gap-3 md:flex">
+        {/* Set aggregates and the secondary actions drop as the bar narrows.
+            At 390px it cannot hold them, and a readout clipped to "KEY" with
+            no value reads as broken — §16 says adapt rather than squeeze. All
+            of them survive elsewhere: the set's tempo and key are on every
+            node and card, and Export and Play are both still unavailable. */}
+        <dl className="hidden items-center gap-3 xl:flex">
           <div className="flex items-center gap-1.5">
             <dt className="text-ink-subtle text-section font-medium uppercase">
               BPM
@@ -207,23 +264,42 @@ export function TopNav() {
           )}
         </dl>
 
-        <span className="bg-border hidden h-5 w-px shrink-0 md:block" aria-hidden="true" />
+        {/* Same reasoning as the menu separator, and the same diagnosis the
+            zoom cluster reached when it deleted its own tick: at the retoned
+            `--color-border` a 20px rule on the bar reads louder than the
+            controls it divides. */}
+        <span className="bg-border-quiet hidden h-5 w-px shrink-0 xl:block" aria-hidden="true" />
 
-        <div className="hidden items-center gap-0.5 md:flex">
-          {/* There is no edit history in the store yet. Disabled with the reason
-              in the name beats a live button that silently does nothing. */}
-          <IconButton icon={Undo2} label="Undo — no edit history yet" isDisabled />
-          <IconButton icon={Redo2} label="Redo — no edit history yet" isDisabled />
+        {/* The 28px cluster is 88px wide and stays at every width: undo, redo
+            and sign-out are the three controls here that actually do
+            something, and PRODUCT.md §9.9 makes undo a requirement rather than
+            a convenience. Undo and redo name their target, because "Undo"
+            alone does not say what is about to change. The store announces its
+            own refusals, so the returned string is deliberately dropped —
+            re-announcing it here would say it twice. */}
+        <div className="flex items-center gap-0.5">
           <IconButton
-            icon={Settings}
-            label="Settings"
-            onPress={() => announce("Settings are not available yet")}
+            icon={Undo2}
+            label={canUndo && undoLabel ? `Undo ${undoLabel}` : "Undo — nothing to undo"}
+            isDisabled={!canUndo}
+            onPress={() => {
+              undo();
+            }}
           />
+          <IconButton
+            icon={Redo2}
+            label={canRedo && redoLabel ? `Redo ${redoLabel}` : "Redo — nothing to redo"}
+            isDisabled={!canRedo}
+            onPress={() => {
+              redo();
+            }}
+          />
+          <SettingsMenu />
         </div>
 
         <Button
           onPress={() => announce("Export is not available yet")}
-          className="border-border-strong text-ink-muted hover:border-accent/60 hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors md:flex"
+          className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors xl:flex"
         >
           <Download size={14} aria-hidden="true" />
           Export
@@ -250,7 +326,7 @@ export function TopNav() {
            * meant to stay visible; the emphasis does not, because emphasis is
            * a claim about importance and this one was false.
            */
-          className="border-border-strong text-ink-muted hover:border-accent/60 hover:text-ink rounded-control flex items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors"
+          className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors md:flex"
         >
           {isPlaying ? (
             <Pause size={14} className="fill-current" aria-hidden="true" />
@@ -261,5 +337,128 @@ export function TopNav() {
         </Button>
       </div>
     </header>
+  );
+}
+
+/**
+ * Settings menu.
+ *
+ * Sign-out is the only setting that exists, and it is the only exit from the
+ * session — so the gear keeps its place on the bar at every width while the
+ * rest of the right-hand cluster drops away.
+ */
+function SettingsMenu() {
+  const announceFailure = useWorkspace((state) => state.announceFailure);
+  const [isConfirming, setIsConfirming] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
+
+  const confirmSignOut = async () => {
+    setIsBusy(true);
+    try {
+      await signOut();
+    } catch (cause) {
+      // The session is still live, so the dialog has done its job and the
+      // failure belongs on the workspace's one status channel, where it stays
+      // until it is read. Closing first means the toast is not behind a scrim.
+      setIsBusy(false);
+      setIsConfirming(false);
+      announceFailure(cause instanceof Error ? cause.message : "Could not sign out.");
+      return;
+    }
+
+    /*
+     * A full reload rather than clearing the query cache.
+     *
+     * The cookie is gone, but the store still holds this account's library,
+     * graph and set, and nothing outside the session gate resets it — signing
+     * in as someone else would render the previous account's tracks for a
+     * frame. Reloading is the only exit that leaves nothing behind.
+     */
+    window.location.reload();
+  };
+
+  return (
+    <>
+      <MenuTrigger>
+        <Button
+          aria-label="Settings"
+          className="text-ink-muted hover:bg-surface-hover hover:text-ink data-[pressed]:bg-surface-hover data-[pressed]:text-ink rounded-control grid size-7 shrink-0 place-items-center transition-colors"
+        >
+          <Settings size={15} aria-hidden="true" />
+        </Button>
+
+        <Popover
+          placement="bottom end"
+          className="border-border bg-surface-overlay min-w-[220px] rounded-lg border p-1 shadow-2xl"
+        >
+          <Menu
+            aria-label="Settings"
+            className="outline-none"
+            onAction={(key) => {
+              if (key === SIGN_OUT_KEY) setIsConfirming(true);
+            }}
+          >
+            <MenuItem
+              id={SIGN_OUT_KEY}
+              textValue="Sign out"
+              className="text-ink-muted data-[focused]:bg-surface-raised data-[focused]:text-ink flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-body outline-none"
+            >
+              <LogOut size={13} aria-hidden="true" />
+              {/* The ellipsis is the promise that a confirmation follows — the
+                  same promise "New set…" makes in the set menu. */}
+              Sign out…
+            </MenuItem>
+          </Menu>
+        </Popover>
+      </MenuTrigger>
+
+      {/* Above the toast's z-[60] and the booth's z-50, because a modal that
+          something else covers is a modal that has not taken the screen. */}
+      <ModalOverlay
+        isOpen={isConfirming}
+        onOpenChange={setIsConfirming}
+        isDismissable={!isBusy}
+        isKeyboardDismissDisabled={isBusy}
+        className="bg-canvas/70 fixed inset-0 z-[70] grid place-items-center p-4 backdrop-blur-[1px]"
+      >
+        <Modal className="w-full max-w-sm">
+          {/* `alertdialog` rather than `dialog`: the body states a consequence
+              the reader has to weigh before answering, and the role is what
+              makes a screen reader read it on open rather than only the
+              title. */}
+          <Dialog
+            role="alertdialog"
+            className="border-border bg-surface-overlay rounded-panel border p-4 shadow-2xl outline-none"
+          >
+            <Heading slot="title" className="text-ink text-title font-medium">
+              Sign out of FlowGraph?
+            </Heading>
+            <p className="text-ink-muted mt-2 text-body">
+              This ends the session on this machine and closes the workspace. Anything
+              the bar still shows as Unsaved has not reached the server yet.
+            </p>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <Button
+                onPress={() => setIsConfirming(false)}
+                isDisabled={isBusy}
+                className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+              >
+                Stay signed in
+              </Button>
+              {/* Danger is a hover state, never a resting fill: this is a
+                  confirmation, not the loudest thing on the screen. */}
+              <Button
+                onPress={() => void confirmSignOut()}
+                isDisabled={isBusy}
+                className="border-border text-ink hover:bg-danger/15 hover:border-danger/50 hover:text-danger rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+              >
+                {isBusy ? "Signing out…" : "Sign out"}
+              </Button>
+            </div>
+          </Dialog>
+        </Modal>
+      </ModalOverlay>
+    </>
   );
 }

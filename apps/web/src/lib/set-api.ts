@@ -72,13 +72,17 @@ export async function getSet(setId: string): Promise<SetDetail> {
  */
 export async function addSetItem(
   setId: string,
-  input: { trackId: string; position?: number },
+  input: { trackId: string; position?: number; notes?: string },
 ): Promise<SetItemDto> {
   const { data, error, response } = await api.POST("/v1/sets/{setId}/items", {
     params: { path: { setId } },
     body: {
       trackId: input.trackId,
       ...(input.position !== undefined ? { position: input.position } : {}),
+      // Carried so the undo of a removal can put the note back with the item.
+      // Omitted rather than sent as null when there was none: the field is
+      // optional on the way in, and an explicit null is a different statement.
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
     },
   });
   if (error || !data) fail(response.status, "Failed to add the track", error);

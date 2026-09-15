@@ -17,18 +17,26 @@ import {
   parseKey,
   type HarmonicRelation,
 } from "@flowgraph/domain";
-import { Artwork, Bpm, CamelotKey, EmptyState, EnergyDots, Truncate, cx } from "../primitives.js";
-import { Field, Pill, Section } from "../ui.js";
+import {
+  Artwork,
+  Bpm,
+  CamelotKey,
+  EmptyState,
+  EnergyDots,
+  TechniqueMark,
+  Truncate,
+  cx,
+} from "../primitives.js";
+import { CueStatusPill, Field, Pill, Section } from "../ui.js";
 import {
   TECHNIQUES,
-  TECHNIQUE_COLOR,
   bpmDelta,
   formatDuration,
-  hotCuesFor,
+  resolveCue,
   techniqueSpec,
   type WorkspaceTrack,
   type WorkspaceTransition,
-  type HotCue,
+  type CueBinding,
   type TechniqueSpec,
 } from "../../lib/workspace-data.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
@@ -131,8 +139,8 @@ function TransitionBody({
 
   const spec = techniqueSpec(transition.technique);
 
-  const outCue = hotCuesFor(from).find((cue) => cue.id === transition.mixOutCueId) ?? null;
-  const inCue = hotCuesFor(to).find((cue) => cue.id === transition.mixInCueId) ?? null;
+  const outBinding = resolveCue(from, transition.mixOutCueId);
+  const inBinding = resolveCue(to, transition.mixInCueId);
 
   const delta = bpmDelta(from, to);
   const fromKey = parseKey(from.keySignature);
@@ -159,7 +167,7 @@ function TransitionBody({
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* Sticky so the pair stays visible while the detail list scrolls — the
             whole inspector is meaningless without knowing which mix it is. */}
-        <header className="bg-surface border-border sticky top-0 z-10 border-b p-3">
+        <header className="bg-surface border-border-quiet sticky top-0 z-10 border-b p-3">
           <p className="text-ink-subtle text-section font-medium uppercase">
             Transition
           </p>
@@ -240,10 +248,10 @@ function TransitionBody({
             </Field>
 
             <Field label="Mix-out cue">
-              <CueValue cue={outCue} />
+              <CueValue binding={outBinding} />
             </Field>
             <Field label="Mix-in cue">
-              <CueValue cue={inCue} />
+              <CueValue binding={inBinding} />
             </Field>
 
             <Field
@@ -315,9 +323,9 @@ function TransitionBody({
                 : {})}
             >
               <span className="inline-flex items-center gap-1.5">
-                <EnergyDots value={from.energy} size={5} />
+                <EnergyDots value={from.energy} size="5px" />
                 <ArrowRight size={9} className="text-ink-subtle" aria-hidden="true" />
-                <EnergyDots value={to.energy} size={5} />
+                <EnergyDots value={to.energy} size="5px" />
               </span>
             </Field>
 
@@ -422,7 +430,7 @@ function TransitionBody({
         </Section>
       </div>
 
-      <footer className="border-border bg-surface shrink-0 border-t p-3">
+      <footer className="border-border-quiet bg-surface shrink-0 border-t p-3">
         <div className="flex items-center gap-2">
           {/* Disabled rather than a button that shrugs: there is no persistence
               endpoint, and edits already reach the store the moment they are
@@ -441,14 +449,17 @@ function TransitionBody({
 
           {isConfirmingRemove ? (
             <>
+              {/* Focus lands on Cancel, never on the destructive half. The
+                  confirmation exists to make the removal deliberate, and
+                  pre-arming Confirm turns a stray Return into a deleted edge. */}
               <Button
+                autoFocus
                 onPress={() => setIsConfirmingRemove(false)}
                 className="border-border text-ink-muted hover:bg-surface-raised hover:text-ink rounded-md border px-2.5 py-1 text-label"
               >
                 Cancel
               </Button>
               <Button
-                autoFocus
                 onPress={() => {
                   removeTransition(transition.id);
                   announce(`Removed the transition from ${from.title} to ${to.title}.`);
@@ -488,35 +499,13 @@ const FAMILY_LABEL: Readonly<Record<TechniqueSpec["family"], string>> = {
   filter: "Filter",
   energy: "Energy",
   cut: "Cut",
+  unmapped: "Unmapped",
 };
-
-/**
- * The technique's edge styling, in miniature.
- *
- * Colour *and* dash, matching what the canvas draws, so the Select is
- * legible in greyscale and a technique is recognisable from the edge alone.
- */
-function TechniqueMark({ spec }: { spec: TechniqueSpec }) {
-  return (
-    <svg width="18" height="6" viewBox="0 0 18 6" aria-hidden="true" className="shrink-0">
-      <line
-        x1="1"
-        y1="3"
-        x2="17"
-        y2="3"
-        strokeWidth="2"
-        strokeLinecap="round"
-        stroke={TECHNIQUE_COLOR[spec.family]}
-        {...(spec.dash !== null ? { strokeDasharray: spec.dash } : {})}
-      />
-    </svg>
-  );
-}
 
 function TransitionEnd({ track, role }: { track: WorkspaceTrack; role: string }) {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2">
-      <Artwork seed={track.id} size={32} />
+      <Artwork seed={track.id} size="32px" />
       <div className="min-w-0">
         {/* The arrow is the only visual cue for direction; without this a
             screen reader hears two titles and no ordering. */}
@@ -529,18 +518,40 @@ function TransitionEnd({ track, role }: { track: WorkspaceTrack; role: string })
 }
 
 /**
- * A resolved cue, or the fact that it did not resolve.
+ * A cue binding, in whichever of its four states it is actually in.
  *
  * §7 treats a dangling marker id as a real state, not an error: cues live in
  * the track's GEOB tags and can be renumbered or deleted out from under a
- * transition that referenced them.
+ * transition that referenced them. That is worth amber. An id that was never
+ * chosen is a different fact, and `createTransition` writes two of them — so
+ * collapsing both to one warning greeted every freshly drawn edge with a pair
+ * of alarms about work the DJ had just done correctly. A track with no cue
+ * list at all is a third fact, and nothing about it is broken either.
  */
-function CueValue({ cue }: { cue: HotCue | null }) {
-  if (cue === null) {
+function CueValue({ binding }: { binding: CueBinding }) {
+  if (binding.state === "unbound") {
+    return (
+      <span className="text-ink-subtle font-mono tabular-nums">
+        —<span className="sr-only">No cue bound</span>
+      </span>
+    );
+  }
+
+  if (binding.state === "unavailable") {
+    return (
+      <span className="inline-flex items-baseline gap-1.5">
+        <span className="text-ink-subtle font-mono tabular-nums">—</span>
+        <span className="text-ink-subtle text-meta">No cues for this track</span>
+      </span>
+    );
+  }
+
+  if (binding.state === "dangling") {
     return (
       <span className="text-warn inline-flex items-center gap-1">
         <AlertTriangle size={11} aria-hidden="true" className="shrink-0" />
         Missing marker binding
+        <span className="text-ink-subtle min-w-0 truncate font-mono">{binding.cueId}</span>
       </span>
     );
   }
@@ -550,10 +561,17 @@ function CueValue({ cue }: { cue: HotCue | null }) {
       <span
         aria-hidden="true"
         className="size-2.5 shrink-0 rounded-[2px]"
-        style={{ background: cue.color }}
+        style={{ background: binding.cue.color }}
       />
-      <span className="truncate">{cue.label}</span>
-      <span className="text-ink-muted font-mono tabular-nums">{formatDuration(cue.seconds)}</span>
+      <span className="truncate">{binding.cue.label}</span>
+      <span className="text-ink-muted font-mono tabular-nums">
+        {formatDuration(binding.cue.seconds)}
+      </span>
+      {/* The same mark the track inspector puts beside the same marker, from
+          the same definition. Without it this surface presented
+          `hash(trackId)` as a mix-out point of fact — the last place in the
+          product still asserting a Serato origin for a generated value. */}
+      <CueStatusPill status={binding.cue.status} />
     </span>
   );
 }
