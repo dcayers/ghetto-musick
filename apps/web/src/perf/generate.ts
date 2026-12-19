@@ -89,6 +89,7 @@ export function generateGraph(nodeCount = 1000, edgeCount = 3000): SyntheticGrap
       // A generated fixture, like the demo snapshot — the harness measures the
       // inspector with its cue and stem rows populated.
       isDemo: true,
+      addedAt: null,
       provenance: {},
     });
 
