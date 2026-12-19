@@ -12240,6 +12240,7 @@
                   "type": "object",
                   "required": [
                     "setId",
+                    "versionNumber",
                     "root",
                     "crateName",
                     "fileName",
@@ -12256,6 +12257,12 @@
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "versionNumber": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991,
+                      "nullable": true
                     },
                     "root": {
                       "type": "string"
@@ -12627,7 +12634,7 @@
             }
           },
           "404": {
-            "description": "No such set, or no known Serato library.",
+            "description": "No such set or version, or no known Serato library.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12819,9 +12826,9 @@
           "Exports"
         ],
         "summary": "Preview a set as a Serato crate",
-        "description": "Writes nothing. Lists every set item with whether it goes into the crate and why not, where the crate will be written, and whether the name is taken. The returned `previewToken` is required to export.",
+        "description": "Writes nothing. Lists every set item with whether it goes into the crate and why not, where the crate will be written, and whether the name is taken. Give `versionNumber` to preview a published version in its frozen order instead of the live set. The returned `previewToken` is required to export.",
         "requestBody": {
-          "description": "The set, and optionally a name and library.",
+          "description": "The set, optionally a published version of it, a name and a library.",
           "required": true,
           "content": {
             "application/json": {
@@ -12835,6 +12842,11 @@
                     "type": "string",
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "versionNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
                   },
                   "name": {
                     "type": "string",
@@ -12869,6 +12881,7 @@
                 "schema": {
                   "type": "object",
                   "required": [
+                    "versionNumber",
                     "root",
                     "crateName",
                     "fileName",
@@ -12878,6 +12891,12 @@
                     "writtenAt"
                   ],
                   "properties": {
+                    "versionNumber": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991,
+                      "nullable": true
+                    },
                     "root": {
                       "type": "string"
                     },
@@ -13194,7 +13213,7 @@
             }
           },
           "404": {
-            "description": "No such set, or no known Serato library.",
+            "description": "No such set or version, or no known Serato library.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13480,7 +13499,7 @@
           "Exports"
         ],
         "summary": "Export a set as a new Serato crate",
-        "description": "Creates `Subcrates/<name>.crate` and never overwrites one. Refused unless `previewToken` still matches the set as it is now. The file is read back and parsed before success is reported; a crate that does not verify is removed.",
+        "description": "Creates `Subcrates/<name>.crate` from the live set, or from the published version named by `versionNumber`, and never overwrites one. Refused unless `previewToken` still matches what would be written now. The file is read back and parsed before success is reported; a crate that does not verify is removed.",
         "requestBody": {
           "description": "The previewed export.",
           "required": true,
@@ -13498,6 +13517,11 @@
                     "type": "string",
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "versionNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
                   },
                   "name": {
                     "type": "string",

@@ -15,14 +15,16 @@ import {
   type CrateTarget,
 } from "./crate-target.js";
 import { SetNotFoundError } from "../sets/set.service.js";
+import { SetVersionNotFoundError } from "../sets/set-version.service.js";
 
 /**
  * Serato crate export — plan §12.3 S2, ADR-0010.
  *
- * Writes a set out as a **new** `.crate` file and nothing else: never an
- * existing crate, never `database V2`, never an audio file. The constraint is
- * enforced below this layer, in `@flowgraph/serato/crate-writer`; this layer
- * decides *what* goes in the crate and makes the write two-phase.
+ * Writes a set — the live one, or a published version of it — out as a
+ * **new** `.crate` file and nothing else: never an existing crate, never
+ * `database V2`, never an audio file. The constraint is enforced below this
+ * layer, in `@flowgraph/serato/crate-writer`; this layer decides *what* goes in
+ * the crate and makes the write two-phase.
  *
  * Preview and export share one planning function, so they cannot disagree
  * about the crate. The preview hashes the plan into a token; the export
@@ -68,6 +70,7 @@ export class StalePreviewError extends Error {
 
 interface CratePlan {
   readonly setId: string;
+  readonly versionNumber: number | null;
   readonly root: string;
   readonly crateName: string;
   readonly fileName: string;
@@ -90,7 +93,7 @@ export class ExportService {
     workspaceId: string,
     input: CrateExportPreviewRequest,
   ): Promise<CrateExportPreview> {
-    const plan = await this.plan(workspaceId, input.setId, input.name, input.root);
+    const plan = await this.plan(workspaceId, input);
     const nameTaken = this.nameTaken(plan);
 
     const count = (status: CrateExportEntry["status"]) =>
@@ -98,6 +101,7 @@ export class ExportService {
 
     return {
       setId: plan.setId,
+      versionNumber: plan.versionNumber,
       root: plan.root,
       crateName: plan.crateName,
       fileName: plan.fileName,
@@ -116,7 +120,7 @@ export class ExportService {
     workspaceId: string,
     input: CrateExportRequest,
   ): Promise<CrateExportResult> {
-    const plan = await this.plan(workspaceId, input.setId, input.name, input.root);
+    const plan = await this.plan(workspaceId, input);
 
     if (plan.previewToken !== input.previewToken) throw new StalePreviewError();
     if (plan.trackPaths.length === 0) throw new NothingToExportError();
@@ -126,6 +130,7 @@ export class ExportService {
     const written = this.target.write(plan.root, plan.crateName, plan.trackPaths);
 
     return {
+      versionNumber: plan.versionNumber,
       root: plan.root,
       crateName: plan.crateName,
       fileName: written.fileName,
@@ -155,16 +160,27 @@ export class ExportService {
 
   private async plan(
     workspaceId: string,
-    setId: string,
-    requestedName: string | undefined,
-    requestedRoot: string | undefined,
+    input: CrateExportPreviewRequest,
   ): Promise<CratePlan> {
-    const set = await this.repository.findSetForExport(workspaceId, setId);
-    if (!set) throw new SetNotFoundError(setId);
+    const versionNumber = input.versionNumber ?? null;
+    const set =
+      versionNumber === null
+        ? await this.repository.findSetForExport(workspaceId, input.setId)
+        : await this.repository.findVersionForExport(workspaceId, input.setId, versionNumber);
+    if (!set) {
+      // One answer for "no such set" and "no such version", as the versions
+      // API gives: telling them apart would say whether another workspace's
+      // set id exists.
+      throw versionNumber === null
+        ? new SetNotFoundError(input.setId)
+        : new SetVersionNotFoundError(versionNumber);
+    }
 
-    const root = this.resolveRoot(requestedRoot);
+    const root = this.resolveRoot(input.root);
 
-    const raw = requestedName ?? set.name;
+    // A version's crate carries its number, so it sits beside the live set's
+    // crate in Serato rather than colliding with it, and says which plan it is.
+    const raw = input.name ?? (versionNumber === null ? set.name : `${set.name} v${versionNumber}`);
     const crateName = sanitizeCrateName(raw);
     if (crateName === null) throw new InvalidCrateNameError();
 
@@ -173,13 +189,14 @@ export class ExportService {
 
     return {
       setId: set.id,
+      versionNumber,
       root,
       crateName,
       fileName,
       nameAdjusted: crateName !== raw.trim(),
       entries,
       trackPaths,
-      previewToken: previewToken(root, fileName, trackPaths),
+      previewToken: previewToken(versionNumber, root, fileName, trackPaths),
     };
   }
 
@@ -227,14 +244,22 @@ export class ExportService {
 }
 
 /**
- * A digest of everything the write would put on disk, and where.
+ * A digest of everything the write would put on disk, where, and which plan it
+ * came from. The version is in it so a preview of the live set cannot
+ * authorise writing a version (or the reverse), even when the two happen to
+ * hold the same tracks today: the write must be the one that was shown.
  *
  * Deliberately excludes whether files are present right now: a drive mounting
  * between preview and export changes a status label, not a single byte of the
  * crate, and refusing over it would be noise.
  */
-function previewToken(root: string, fileName: string, trackPaths: readonly string[]): string {
+function previewToken(
+  versionNumber: number | null,
+  root: string,
+  fileName: string,
+  trackPaths: readonly string[],
+): string {
   return createHash("sha256")
-    .update(JSON.stringify({ v: 1, root, fileName, trackPaths }))
+    .update(JSON.stringify({ v: 2, versionNumber, root, fileName, trackPaths }))
     .digest("hex");
 }

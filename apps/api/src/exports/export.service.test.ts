@@ -14,6 +14,7 @@ import {
   type CrateTarget,
 } from "./crate-target.js";
 import { SetNotFoundError } from "../sets/set.service.js";
+import { SetVersionNotFoundError } from "../sets/set-version.service.js";
 
 /**
  * Crate export planning and the two-phase write.
@@ -39,13 +40,26 @@ const local = (n: number, over: Partial<ExportSetItem> = {}): ExportSetItem => (
 
 function setup(
   items: ExportSetItem[],
-  opts: { taken?: string[]; absent?: string[]; roots?: string[]; subcrates?: boolean } = {},
+  opts: {
+    taken?: string[];
+    absent?: string[];
+    roots?: string[];
+    subcrates?: boolean;
+    /** Published versions by number, as the repository would read them. */
+    versions?: Record<number, ExportSetItem[]>;
+  } = {},
 ) {
   let set: ExportSet | null = { id: SET, name: "Friday Peak", items };
   const repository = {
     findSetForExport: vi.fn(async (workspaceId: string, setId: string) =>
       workspaceId === WS && setId === SET ? set : null,
     ),
+    findVersionForExport: vi.fn(async (workspaceId: string, setId: string, number: number) => {
+      const versionItems = opts.versions?.[number];
+      return workspaceId === WS && setId === SET && versionItems
+        ? { id: SET, name: "Friday Peak", items: versionItems }
+        : null;
+    }),
   } as unknown as ExportRepository;
 
   const written: Array<{ root: string; name: string; paths: readonly string[] }> = [];
@@ -87,6 +101,7 @@ describe("previewCrate", () => {
       root: ROOT,
       crateName: "Friday Peak",
       fileName: "Friday Peak.crate",
+      versionNumber: null,
       nameTaken: false,
       nameAdjusted: false,
       includedCount: 3,
@@ -203,6 +218,7 @@ describe("exportCrate", () => {
       { root: ROOT, name: "Friday Peak", paths: ["Users/dj/Music/2.mp3", "Users/dj/Music/1.mp3"] },
     ]);
     expect(result).toEqual({
+      versionNumber: null,
       root: ROOT,
       crateName: "Friday Peak",
       fileName: "Friday Peak.crate",
@@ -282,5 +298,103 @@ describe("exportCrate", () => {
       }),
     ).rejects.toThrow(NothingToExportError);
     expect(target.write).not.toHaveBeenCalled();
+  });
+});
+
+describe("exporting a published version", () => {
+  it("previews the version's frozen order under a name that carries its number", async () => {
+    // The live set has moved on since v2 was published; the version has not.
+    const { service } = setup([local(3), local(1)], { versions: { 2: [local(1), local(2)] } });
+    const preview = await service.previewCrate(WS, { setId: SET, versionNumber: 2 });
+
+    expect(preview.entries.map((e) => [e.position, e.trackId, e.status])).toEqual([
+      [1, local(1).trackId, "included"],
+      [2, local(2).trackId, "included"],
+    ]);
+    expect(preview).toMatchObject({
+      versionNumber: 2,
+      crateName: "Friday Peak v2",
+      fileName: "Friday Peak v2.crate",
+      includedCount: 2,
+    });
+  });
+
+  it("writes the version, not the live set", async () => {
+    const { service, written } = setup([local(3)], { versions: { 1: [local(2), local(1)] } });
+    const preview = await service.previewCrate(WS, { setId: SET, versionNumber: 1 });
+
+    const result = await service.exportCrate(WS, {
+      setId: SET,
+      versionNumber: 1,
+      name: preview.crateName,
+      previewToken: preview.previewToken,
+    });
+
+    expect(written).toEqual([
+      {
+        root: ROOT,
+        name: "Friday Peak v1",
+        paths: ["Users/dj/Music/2.mp3", "Users/dj/Music/1.mp3"],
+      },
+    ]);
+    expect(result).toMatchObject({ versionNumber: 1, crateName: "Friday Peak v1", trackCount: 2 });
+  });
+
+  it("is not stale when only the live set changed", async () => {
+    // A version cannot change, so editing the live set between preview and
+    // export must not refuse a version's write.
+    const { service, target, replaceSet } = setup([local(1)], { versions: { 1: [local(1)] } });
+    const preview = await service.previewCrate(WS, { setId: SET, versionNumber: 1 });
+    replaceSet({ id: SET, name: "Friday Peak", items: [local(2), local(3)] });
+
+    await service.exportCrate(WS, {
+      setId: SET,
+      versionNumber: 1,
+      name: preview.crateName,
+      previewToken: preview.previewToken,
+    });
+    expect(target.write).toHaveBeenCalledOnce();
+  });
+
+  it("will not let a live preview authorise writing a version, or the reverse", async () => {
+    // Same tracks, same name: only the token's record of the source differs.
+    const { service, target } = setup([local(1)], { versions: { 1: [local(1)] } });
+    const live = await service.previewCrate(WS, { setId: SET, name: "Peak" });
+    const version = await service.previewCrate(WS, { setId: SET, versionNumber: 1, name: "Peak" });
+    expect(live.previewToken).not.toBe(version.previewToken);
+
+    await expect(
+      service.exportCrate(WS, {
+        setId: SET,
+        versionNumber: 1,
+        name: "Peak",
+        previewToken: live.previewToken,
+      }),
+    ).rejects.toThrow(StalePreviewError);
+    await expect(
+      service.exportCrate(WS, { setId: SET, name: "Peak", previewToken: version.previewToken }),
+    ).rejects.toThrow(StalePreviewError);
+    expect(target.write).not.toHaveBeenCalled();
+  });
+
+  it("refuses a version that does not exist, or is another workspace's", async () => {
+    const { service } = setup([local(1)], { versions: { 1: [local(1)] } });
+    await expect(service.previewCrate(WS, { setId: SET, versionNumber: 2 })).rejects.toThrow(
+      SetVersionNotFoundError,
+    );
+    await expect(
+      service.previewCrate("00000000-0000-7000-8000-0000000000ff", { setId: SET, versionNumber: 1 }),
+    ).rejects.toThrow(SetVersionNotFoundError);
+  });
+
+  it("keeps a requested name as given", async () => {
+    const { service } = setup([local(1)], { versions: { 3: [local(1)] } });
+    const preview = await service.previewCrate(WS, {
+      setId: SET,
+      versionNumber: 3,
+      name: "Booth Saturday",
+    });
+    expect(preview.crateName).toBe("Booth Saturday");
+    expect(preview.nameAdjusted).toBe(false);
   });
 });

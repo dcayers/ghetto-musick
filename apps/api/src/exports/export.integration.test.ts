@@ -12,6 +12,8 @@ import { CrateNameTakenError, LocalCrateTarget } from "./crate-target.js";
 import { ExportRepository } from "./export.repository.js";
 import { ExportService } from "./export.service.js";
 import { SetNotFoundError } from "../sets/set.service.js";
+import { SetVersionRepository } from "../sets/set-version.repository.js";
+import { SetVersionNotFoundError, SetVersionService } from "../sets/set-version.service.js";
 
 /**
  * Crate export end to end below HTTP: real Postgres, real migrations, a real
@@ -137,5 +139,107 @@ describe("Serato crate export", () => {
     const other = (await seedWorkspace(db(), "Other")).workspaceId;
 
     await expect(service.previewCrate(other, { setId })).rejects.toThrow(SetNotFoundError);
+  });
+
+  describe("a published version", () => {
+    const publish = (setId: string, ws = workspaceId) =>
+      new SetVersionService(new SetVersionRepository(db())).publish(ws, setId);
+
+    it("exports its frozen order even after the live set changes", async () => {
+      const strobe = await localTrack("Strobe");
+      const opus = await localTrack("Opus");
+      const halcyon = await localTrack("Halcyon");
+      const setId = await set("Friday Peak", [strobe, opus, halcyon]);
+      const { version } = await publish(setId);
+
+      // After publishing: Opus leaves the set and the rest is reversed.
+      await db().setItem.deleteMany({ where: { setId, trackId: opus } });
+      await db().setItem.updateMany({ where: { setId, trackId: strobe }, data: { rank: "z" } });
+
+      const live = await service.previewCrate(workspaceId, { setId });
+      expect(live.entries.map((e) => e.title)).toEqual(["Halcyon", "Strobe"]);
+
+      const preview = await service.previewCrate(workspaceId, {
+        setId,
+        versionNumber: version.number,
+      });
+      expect(preview).toMatchObject({ versionNumber: 1, crateName: "Friday Peak v1" });
+      expect(preview.entries.map((e) => [e.title, e.status])).toEqual([
+        ["Strobe", "included"],
+        ["Opus", "included"],
+        ["Halcyon", "included"],
+      ]);
+      expect(readdirSync(subcrates)).toEqual([]);
+
+      const result = await service.exportCrate(workspaceId, {
+        setId,
+        versionNumber: version.number,
+        name: preview.crateName,
+        previewToken: preview.previewToken,
+      });
+
+      expect(result).toMatchObject({
+        versionNumber: 1,
+        fileName: "Friday Peak v1.crate",
+        trackCount: 3,
+        verified: true,
+      });
+      const crate = readCrate(join(subcrates, "Friday Peak v1.crate"));
+      expect(crate.trackPaths).toEqual([
+        "Users/dj/Music/Strobe.mp3",
+        "Users/dj/Music/Opus.mp3",
+        "Users/dj/Music/Halcyon.mp3",
+      ]);
+      expect(crate.trailingBytes).toBe(0);
+    });
+
+    it("keeps the published titles but points at where the file is now", async () => {
+      const strobe = await localTrack("Strobe");
+      const setId = await set("Friday Peak", [strobe]);
+      await publish(setId);
+
+      // Renamed and re-imported to a new path since publishing.
+      await db().track.update({ where: { id: strobe }, data: { title: "Strobe (Club Mix)" } });
+      await db().localFile.updateMany({
+        where: { trackId: strobe },
+        data: { seratoPath: "Volumes/Gig/Strobe.mp3" },
+      });
+
+      const preview = await service.previewCrate(workspaceId, { setId, versionNumber: 1 });
+      expect(preview.entries).toMatchObject([
+        { title: "Strobe", seratoPath: "Volumes/Gig/Strobe.mp3" },
+      ]);
+    });
+
+    it("refuses another workspace's version", async () => {
+      const setId = await set("Friday Peak", [await localTrack("Strobe")]);
+      await publish(setId);
+      const other = (await seedWorkspace(db(), "Other")).workspaceId;
+
+      await expect(
+        service.previewCrate(other, { setId, versionNumber: 1 }),
+      ).rejects.toThrow(SetVersionNotFoundError);
+
+      // Even holding a valid token for it, the other workspace cannot write it.
+      const preview = await service.previewCrate(workspaceId, { setId, versionNumber: 1 });
+      await expect(
+        service.exportCrate(other, {
+          setId,
+          versionNumber: 1,
+          name: preview.crateName,
+          previewToken: preview.previewToken,
+        }),
+      ).rejects.toThrow(SetVersionNotFoundError);
+      expect(readdirSync(subcrates)).toEqual([]);
+    });
+
+    it("refuses a version number the set never published", async () => {
+      const setId = await set("Friday Peak", [await localTrack("Strobe")]);
+      await publish(setId);
+
+      await expect(
+        service.previewCrate(workspaceId, { setId, versionNumber: 2 }),
+      ).rejects.toThrow(SetVersionNotFoundError);
+    });
   });
 });
