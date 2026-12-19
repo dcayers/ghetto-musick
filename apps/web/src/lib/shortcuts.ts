@@ -51,8 +51,7 @@ export interface ModifierNames {
  * be tested, and so a server render (there is none today) would not throw.
  */
 export function modifierNames(platform: string): ModifierNames {
-  const isApple = /mac|iphone|ipad|ipod/i.test(platform);
-  return isApple
+  return isApplePlatform(platform)
     ? { mod: "⌘", alt: "⌥", shift: "⇧" }
     : { mod: "Ctrl", alt: "Alt", shift: "Shift" };
 }
@@ -71,6 +70,68 @@ const gesture = (text: string): ShortcutInput => ({ kind: "gesture", text });
 
 /** The key that opens the reference. Shared with the listener so the two cannot disagree. */
 export const SHORTCUT_REFERENCE_KEY = "?";
+
+/** The letter that, with the platform's command key, opens the command palette. */
+export const COMMAND_PALETTE_KEY = "k";
+
+/** True on the platforms whose command key is ⌘ rather than Ctrl. */
+export function isApplePlatform(platform: string): boolean {
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+interface ChordEvent {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+}
+
+/**
+ * Whether a key event is the command-palette chord: ⌘K on Apple platforms,
+ * Ctrl+K everywhere else.
+ *
+ * Stricter than the history chord, which takes either modifier. On a Mac,
+ * Ctrl+K is the Cocoa text system's "delete to end of line" in every text
+ * field, so taking it there would steal an editing key from the DJ; ⌘K types
+ * nothing anywhere. Off Apple platforms the Meta key belongs to the OS.
+ */
+export function isCommandPaletteChord(
+  event: ChordEvent,
+  platform: string,
+): boolean {
+  if (event.key.toLowerCase() !== COMMAND_PALETTE_KEY) return false;
+  if (event.altKey || event.shiftKey) return false;
+  return isApplePlatform(platform)
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+}
+
+/**
+ * The actions that are both in this reference and in the command palette.
+ *
+ * Keyed so the palette can print the same keys the reference does without
+ * restating them: each entry below is used by `shortcutGroups` *and* by the
+ * command that performs the action, so the two cannot drift apart.
+ */
+export type CommandShortcutId =
+  "undo" | "redo" | "shortcut-reference" | "command-palette";
+
+export function commandShortcut(
+  id: CommandShortcutId,
+  names: ModifierNames,
+): readonly ShortcutInput[] {
+  switch (id) {
+    case "undo":
+      return [chord(names.mod, "Z")];
+    case "redo":
+      return [chord(names.shift, names.mod, "Z")];
+    case "shortcut-reference":
+      return [chord(SHORTCUT_REFERENCE_KEY)];
+    case "command-palette":
+      return [chord(names.mod, COMMAND_PALETTE_KEY.toUpperCase())];
+  }
+}
 
 export function shortcutGroups(
   tools: readonly ToolShortcut[],
@@ -110,14 +171,8 @@ export function shortcutGroups(
           inputs: [chord("Delete"), chord("Backspace")],
           action: "Remove the selected track (with undo)",
         },
-        {
-          inputs: [chord(names.mod, "Z")],
-          action: "Undo",
-        },
-        {
-          inputs: [chord(names.shift, names.mod, "Z")],
-          action: "Redo",
-        },
+        { inputs: commandShortcut("undo", names), action: "Undo" },
+        { inputs: commandShortcut("redo", names), action: "Redo" },
         { inputs: [gesture("Drag empty canvas")], action: "Pan" },
         {
           inputs: [gesture("Scroll"), gesture("double-click empty canvas")],
@@ -199,14 +254,18 @@ export function shortcutGroups(
       ],
     },
     {
-      // booth-view.tsx, and the reference's own listener.
+      // booth-view.tsx, the reference's own listener, and command-palette.tsx.
       id: "general",
       title: "General",
       shortcuts: [
         { inputs: [chord("Esc")], action: "Leave booth view" },
         {
-          inputs: [chord(SHORTCUT_REFERENCE_KEY)],
+          inputs: commandShortcut("shortcut-reference", names),
           action: "Show this reference",
+        },
+        {
+          inputs: commandShortcut("command-palette", names),
+          action: "Open the command palette",
         },
       ],
     },

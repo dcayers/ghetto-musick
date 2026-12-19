@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Button,
@@ -46,6 +46,7 @@ import {
   type ViewMode,
 } from "../state/workspace.js";
 import { useHistoryShortcuts } from "../state/history-shortcuts.js";
+import { useRegisterCommands } from "../state/commands.js";
 
 /**
  * Application top navigation.
@@ -368,6 +369,27 @@ function AccountMenu() {
   const session = useQuery({ queryKey: ["account"], queryFn: getSession });
   const user = session.data;
   const isSignedOut = session.isSuccess && user === null;
+
+  // The palette's Sign out opens this menu's confirmation, and is offered
+  // whenever the menu itself offers sign-out.
+  useRegisterCommands(
+    "account",
+    useMemo(
+      () =>
+        isSignedOut
+          ? []
+          : [
+              {
+                id: "sign-out",
+                title: "Sign out…",
+                group: "account" as const,
+                keywords: ["log out", "logout", "session"],
+                run: () => setIsConfirming(true),
+              },
+            ],
+      [isSignedOut],
+    ),
+  );
 
   const confirmSignOut = async () => {
     setIsBusy(true);

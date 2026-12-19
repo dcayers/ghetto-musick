@@ -65,6 +65,7 @@ import {
   sortTracks,
   type SortField,
 } from "../../lib/library-sort.js";
+import { settleLibraryRequest, useLibraryRequest } from "./library-commands.js";
 
 /**
  * The track library.
@@ -470,6 +471,67 @@ export function LibraryPanel() {
     pendingFocus.current = true;
   }
 
+  /*
+   * Requests from the command palette: open the search, or show a track.
+   *
+   * Handled a frame after the render that sees them. The palette asks the
+   * layout to bring the library forward in the same breath, and on a phone or
+   * a tablet the panel is hidden, inert or not yet mounted until that lands —
+   * a focus call made sooner goes nowhere and says nothing.
+   */
+  const libraryRequest = useLibraryRequest();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    const request = libraryRequest;
+    if (request === null) return;
+
+    if (request.kind === "search") {
+      if (!searchOpen) {
+        setSearchOpen(true);
+        return;
+      }
+      const frame = requestAnimationFrame(() => {
+        const input = searchInputRef.current;
+        if (input === null) return;
+        settleLibraryRequest(request);
+        input.focus();
+        input.select();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+
+    const index = visible.findIndex((track) => track.id === request.trackId);
+    if (index === -1) {
+      const track = tracks.find((candidate) => candidate.id === request.trackId);
+      if (track && filtered) {
+        // Clearing is the honest way to show it: a track the filters hide is
+        // still in the library. Said aloud, because the list just changed.
+        resetFilters();
+        announce(`Cleared the library filters to show ${track.title}.`);
+        return;
+      }
+      settleLibraryRequest(request);
+      announce("That track is no longer in the library.");
+      return;
+    }
+
+    const frame = requestAnimationFrame(() => {
+      settleLibraryRequest(request);
+      selectTrack(request.trackId);
+      // Centred rather than scrolled just into view: the DJ asked for this
+      // row, so it should not arrive pinned to an edge.
+      const element = listRef.current;
+      if (element) {
+        const top = Math.max(0, index * ROW_HEIGHT - (element.clientHeight - ROW_HEIGHT) / 2);
+        element.scrollTop = top;
+        setScrollTop(element.scrollTop);
+      }
+      setActiveIndex(index);
+      pendingFocus.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
   function onListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
     const next =
       event.key === "ArrowDown"
@@ -574,6 +636,7 @@ export function LibraryPanel() {
           >
             <Label className="sr-only">Search tracks by title or artist</Label>
             <Input
+              ref={searchInputRef}
               placeholder="Search title or artist…"
               className="border-border bg-surface-raised text-ink placeholder:text-ink-subtle focus:border-accent rounded-control w-full border py-1.5 pr-7 pl-2 text-body outline-none"
             />

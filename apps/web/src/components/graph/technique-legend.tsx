@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useMemo } from "react";
 import { Button } from "react-aria-components";
 import { AlertTriangle, ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 import {
@@ -7,6 +7,7 @@ import {
   legendEntryTechniques,
 } from "../../lib/technique-legend.js";
 import { useStoredFlag } from "../../state/use-stored-flag.js";
+import { useRegisterCommands } from "../../state/commands.js";
 import { FLOATING_CHROME } from "../canvas-tools.js";
 import { TechniqueMark, cx } from "../primitives.js";
 import {
@@ -51,6 +52,25 @@ const SWATCH_HEIGHT = 10;
 
 export function TechniqueLegend({ className }: { className?: string }) {
   const [isOpen, setOpen] = useStoredFlag(STORAGE_KEY, false);
+  useRegisterCommands(
+    "technique-legend",
+    useMemo(
+      () => [
+        {
+          id: "canvas-toggle-legend",
+          title: isOpen
+            ? "Hide the technique legend"
+            : "Show the technique legend",
+          group: "view" as const,
+          // After the canvas's own framing commands, which it renders inside.
+          order: 1,
+          keywords: ["key", "colours", "colors", "toggle"],
+          run: () => setOpen(!isOpen),
+        },
+      ],
+      [isOpen, setOpen],
+    ),
+  );
   const regionId = useId();
   const headingId = useId();
 

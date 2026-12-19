@@ -97,7 +97,7 @@ export function ShortcutReference({
                           {shortcut.action}
                         </dt>
                         <dd className="text-ink flex shrink-0 flex-wrap items-baseline justify-end gap-1 text-right text-label">
-                          <Inputs inputs={shortcut.inputs} />
+                          <ShortcutInputs inputs={shortcut.inputs} />
                         </dd>
                       </div>
                     ))}
@@ -115,8 +115,14 @@ export function ShortcutReference({
 /**
  * Alternatives joined by "or"; a chord followed by a gesture ("⌘ click", "C
  * then Enter…") is one input sequence and joins with a space.
+ *
+ * Shared with the command palette, so a key reads the same in both places.
  */
-function Inputs({ inputs }: { inputs: readonly ShortcutInput[] }) {
+export function ShortcutInputs({
+  inputs,
+}: {
+  inputs: readonly ShortcutInput[];
+}) {
   return inputs.map((input, index) => {
     const previous = index > 0 ? inputs[index - 1] : undefined;
     // A gesture that follows a chord completes it rather than replacing it.
