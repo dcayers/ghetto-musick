@@ -20,6 +20,8 @@ import {
   SelectValue,
 } from "react-aria-components";
 import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   Check,
   ChevronDown,
   Music4,
@@ -52,6 +54,16 @@ import {
 import { peaksAreInvented } from "../../lib/workspace-data.js";
 import type { WorkspaceGraphNode, WorkspaceTrack } from "../../lib/workspace-data.js";
 import { DEMO_IMPORT_HINT, useSeratoImport } from "../../state/use-serato-import.js";
+import { useLibrarySort } from "../../state/use-library-sort.js";
+import {
+  DEFAULT_SORT,
+  SORT_FIELDS,
+  availableSortFields,
+  camelotOrder,
+  describeSort,
+  sortTracks,
+  type SortField,
+} from "../../lib/library-sort.js";
 
 /**
  * The track library.
@@ -98,21 +110,6 @@ const FILTER_KEYS = Object.keys(EMPTY_FILTERS) as Array<keyof LibraryFilters>;
 
 function hasActiveFilters(filters: LibraryFilters): boolean {
   return FILTER_KEYS.some((key) => filters[key] !== EMPTY_FILTERS[key]);
-}
-
-/**
- * Camelot sort order.
- *
- * "10A" sorts before "2A" lexically, which puts the wheel in an order no DJ
- * recognises — the number is the position on the wheel, so it has to be
- * compared as one.
- */
-function camelotOrder(key: string): number {
-  const match = /^(\d{1,2})([AB])$/.exec(key);
-  const number = match?.[1];
-  const mode = match?.[2];
-  if (number === undefined || mode === undefined) return Number.MAX_SAFE_INTEGER;
-  return Number(number) * 2 + (mode === "B" ? 1 : 0);
 }
 
 function matches(
@@ -208,12 +205,20 @@ function FilterSelect({
   options,
   onChange,
   hideLabel = false,
+  prefix,
 }: {
   label: string;
   value: string;
   options: readonly Option[];
   onChange: (id: string) => void;
   hideLabel?: boolean;
+  /**
+   * A visible word ahead of the value, for a select whose label is hidden but
+   * whose value alone would not say what it controls — "BPM" could be a filter
+   * as easily as an order. Visual only: React Aria names the trigger from the
+   * value and the hidden label, so a reader already hears "BPM, Sort by".
+   */
+  prefix?: string;
 }) {
   return (
     <Select
@@ -231,7 +236,14 @@ function FilterSelect({
         {label}
       </Label>
       <Button className="border-border bg-surface-raised text-ink hover:border-border-strong rounded-control flex w-full items-center justify-between gap-1 border px-2 py-1 text-body transition-colors">
-        <SelectValue className="min-w-0 truncate" />
+        <span className="flex min-w-0 items-baseline gap-1">
+          {prefix && (
+            <span aria-hidden="true" className="text-ink-subtle shrink-0">
+              {prefix}
+            </span>
+          )}
+          <SelectValue className="min-w-0 truncate" />
+        </span>
         <ChevronDown size={13} className="text-ink-subtle shrink-0" aria-hidden="true" />
       </Button>
       <Popover className="border-border bg-surface-overlay rounded-card z-50 w-[var(--trigger-width)] border p-1 shadow-2xl">
@@ -310,6 +322,7 @@ export function LibraryPanel() {
 
   const placed = usePlacedTrackIds();
   const inSet = useActiveSetTrackIds();
+  const [storedSort, setSort] = useLibrarySort();
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -342,9 +355,26 @@ export function LibraryPanel() {
     return [...distinct].sort((a, b) => camelotOrder(a) - camelotOrder(b));
   }, [tracks]);
 
-  // Cheap enough to run per render (126 rows, a handful of predicates each) and
-  // memoising it would miss anyway: the membership sets are rebuilt per render.
-  const visible = tracks.filter((track) => matches(track, filters, placed, inSet));
+  const sortFields = useMemo(() => availableSortFields(tracks), [tracks]);
+  // A stored order this library cannot honour — "Added" on the demo, which has
+  // no import dates — falls back without overwriting the preference, so it
+  // returns the next time a live library loads.
+  const sort = sortFields.includes(storedSort.field) ? storedSort : DEFAULT_SORT;
+  const sortOptions = useMemo(
+    () => sortFields.map((field) => ({ id: field, label: SORT_FIELDS[field].label })),
+    [sortFields],
+  );
+  const directionLabel = SORT_FIELDS[sort.field].directions[sort.direction];
+
+  // Sorted once per change of library or order, then filtered per render.
+  // Sorting is the O(n log n) half and its inputs are stable store references;
+  // filtering stays per render because the membership sets are rebuilt each
+  // time and a memo keyed on them would always miss. Filtering a sorted list
+  // keeps its order, so the two compose without re-sorting.
+  // `sort` is either the hook's state or the DEFAULT_SORT constant, so its
+  // identity only changes when the order does.
+  const sorted = useMemo(() => sortTracks(tracks, sort), [tracks, sort]);
+  const visible = sorted.filter((track) => matches(track, filters, placed, inSet));
   const total = visible.length;
 
   const dropSpot = nextNodePosition(nodes);
@@ -454,6 +484,19 @@ export function LibraryPanel() {
     focusRow(next);
   }
 
+  /**
+   * A new order starts from the top.
+   *
+   * The scroll offset and the roving tab stop are positions in the old order;
+   * kept, they would land the DJ somewhere arbitrary in the new one.
+   */
+  function changeSort(field: SortField, direction = SORT_FIELDS[field].initial) {
+    setSort({ field, direction });
+    if (listRef.current) listRef.current.scrollTop = 0;
+    setScrollTop(0);
+    setActiveIndex(0);
+  }
+
   function addToCanvas(track: WorkspaceTrack) {
     if (placed.has(track.id)) {
       announce(`${track.title} is already on the canvas.`);
@@ -547,13 +590,36 @@ export function LibraryPanel() {
         </div>
       )}
 
-      <div className="border-border-quiet shrink-0 border-b px-2 py-1.5">
-        <FilterSelect
-          label="Collection"
-          hideLabel
-          value={filters.collection}
-          options={COLLECTIONS}
-          onChange={(collection) => setFilters({ collection })}
+      {/* Scope and order share one row: both are answers to "which tracks,
+          in what order", and a second row would cost the list a track. */}
+      <div className="border-border-quiet flex shrink-0 items-end gap-1.5 border-b px-2 py-1.5">
+        <div className="min-w-0 flex-1">
+          <FilterSelect
+            label="Collection"
+            hideLabel
+            value={filters.collection}
+            options={COLLECTIONS}
+            onChange={(collection) => setFilters({ collection })}
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <FilterSelect
+            label="Sort by"
+            hideLabel
+            prefix="Sort"
+            value={sort.field}
+            options={sortOptions}
+            onChange={(field) => changeSort(field as SortField)}
+          />
+        </div>
+        {/* Not `isActive`: the direction is a setting, not a selection, and
+            the violet active treatment is reserved for selection. The glyph's
+            shape carries the direction; the name says it in words. */}
+        <IconButton
+          icon={sort.direction === "asc" ? ArrowUpNarrowWide : ArrowDownWideNarrow}
+          label={`Reverse order (currently ${directionLabel})`}
+          size={14}
+          onPress={() => changeSort(sort.field, sort.direction === "asc" ? "desc" : "asc")}
         />
       </div>
 
@@ -610,9 +676,11 @@ export function LibraryPanel() {
       )}
 
       {/* The visible count is in the header; this repeats it for screen readers,
-          which otherwise get no signal that a filter changed anything. */}
+          which otherwise get no signal that a filter changed anything. The
+          order rides along for the same reason: re-sorting moves every row
+          and says nothing on its own. */}
       <span role="status" aria-live="polite" className="sr-only">
-        {total} tracks shown
+        {total} tracks shown, sorted by {describeSort(sort)}
       </span>
 
       {total === 0 ? (

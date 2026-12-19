@@ -74,6 +74,8 @@ describe("adaptTrack", () => {
       bpm: 124,
       keySignature: "6A",
       tags: ["opener"],
+      // The library's "Added" order reads this; it is the row's own date.
+      addedAt: trackDto.createdAt,
     });
   });
 

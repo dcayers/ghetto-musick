@@ -65,6 +65,7 @@ export function adaptTrack(dto: TrackDto): WorkspaceTrack {
     // file nor a provider — one typed in by hand.
     source: dto.source,
     tags: dto.tags,
+    addedAt: dto.createdAt,
     // Everything that arrives through this function is a row from the user's
     // library, which is what gates the hot-cue and stem generators off. Set
     // here rather than in TRACK_FIELDS_WITHOUT_COLUMNS: this is not a column

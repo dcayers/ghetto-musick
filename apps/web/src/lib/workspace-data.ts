@@ -104,6 +104,12 @@ export interface WorkspaceTrack extends ScorableTrack {
   readonly source: TrackSource | null;
   readonly hasStems: boolean;
   /**
+   * When the track entered the workspace (ISO 8601), or null when nothing
+   * recorded it. The demo fixture has no import history, so it is null there
+   * rather than a date someone made up.
+   */
+  readonly addedAt: string | null;
+  /**
    * Whether this record is a demo fixture rather than a row from the user's
    * own library.
    *
@@ -681,6 +687,7 @@ function buildTrack(seed: Seed): WorkspaceTrack {
     source: seed.source,
     hasStems: seed.hasStems,
     isDemo: true,
+    addedAt: null,
     provenance: {
       // A believable mixture: the DJ typed the comment, Serato holds the
       // library metadata, the analyser derived tempo and key.
@@ -722,6 +729,7 @@ function buildFiller(index: number): WorkspaceTrack {
     source: local ? "local" : "streaming",
     hasStems: random() > 0.7,
     isDemo: true,
+    addedAt: null,
     provenance: {
       bpm: "analysis",
       keySignature: "analysis",
