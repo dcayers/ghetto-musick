@@ -429,9 +429,16 @@ function AccountMenu() {
                 label and never lands in the arrow-key order. */}
             {user && (
               <MenuSection>
+                {/* The two lines are separate spans, and a group label is
+                    their text run together — without the hidden words it
+                    reads "Ada Lovelaceada@…" as one name. */}
                 <Header className="flex flex-col px-2 pt-1.5 pb-2">
+                  <span className="sr-only">Signed in as </span>
                   {user.name !== "" && (
-                    <span className="text-ink truncate text-body font-medium">{user.name}</span>
+                    <span className="text-ink truncate text-body font-medium">
+                      {user.name}
+                      <span className="sr-only">, </span>
+                    </span>
                   )}
                   <span className="text-ink-muted truncate text-body">{user.email}</span>
                 </Header>
