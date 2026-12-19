@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Button,
   Dialog,
@@ -20,6 +20,8 @@ import {
 import { Check, ChevronDown, Pencil, Plus } from "lucide-react";
 
 import { cx } from "./primitives.js";
+import { SWITCH_SET_COMMAND_ID } from "../lib/commands.js";
+import { useRegisterCommands } from "../state/commands.js";
 import { useWorkspace } from "../state/workspace.js";
 import { useSetList, type SetChoice } from "../state/use-set-list.js";
 
@@ -68,8 +70,57 @@ export function SetSwitcher() {
   const announce = useWorkspace((state) => state.announce);
   const list = useSetList();
   const [dialog, setDialog] = useState<NameDialog>(null);
+  // Controlled so the palette's "Switch set…" can open the same menu the bar
+  // does, rather than a second list of sets that could disagree with it.
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const live = source === "live";
+  const { refetch } = list;
+  // Counts move with every edit and another window may have added or deleted
+  // a set, so the list is read again each time the menu opens — from the bar
+  // or from the palette, which opens it without an `onOpenChange`.
+  useEffect(() => {
+    if (menuOpen && live) void refetch();
+  }, [menuOpen, live, refetch]);
+
+  const canRename = live && setId !== null;
+
+  // Registered here, beside the menu and dialogs they open. The switch itself
+  // stays the store's, so the palette and the bar can never disagree.
+  useRegisterCommands(
+    "set-switcher",
+    useMemo(
+      () => [
+        {
+          id: SWITCH_SET_COMMAND_ID,
+          title: "Switch set…",
+          group: "set" as const,
+          keywords: ["open", "change", "sets"],
+          run: () => setMenuOpen(true),
+        },
+        {
+          id: "new-set",
+          title: "New set…",
+          group: "set" as const,
+          keywords: ["create", "add", "sets"],
+          disabledReason: live ? null : "Sign in to create sets",
+          run: () => setDialog("create"),
+        },
+        ...(canRename
+          ? [
+              {
+                id: "rename-set",
+                title: "Rename set…",
+                group: "set" as const,
+                keywords: ["name", "title"],
+                run: () => setDialog("rename"),
+              },
+            ]
+          : []),
+      ],
+      [live, canRename],
+    ),
+  );
   const openChoice: SetChoice | null =
     live && setId === null
       ? null
@@ -87,11 +138,8 @@ export function SetSwitcher() {
   return (
     <>
       <MenuTrigger
-        onOpenChange={(isOpen) => {
-          // Counts move with every edit and another window may have added or
-          // deleted a set, so the list is read again each time it is opened.
-          if (isOpen && live) void list.refetch();
-        }}
+        isOpen={menuOpen}
+        onOpenChange={setMenuOpen}
       >
         <Button
           className="text-ink-muted hover:bg-surface-raised hover:text-ink data-[pressed]:bg-surface-raised flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-body transition-colors"
@@ -185,7 +233,7 @@ export function SetSwitcher() {
                 {/* The ellipsis promises a dialog follows. */}
                 New set…
               </MenuItem>
-              {live && setId !== null ? (
+              {canRename ? (
                 <MenuItem id={RENAME_SET_KEY} textValue="Rename set" className={ITEM}>
                   <Pencil size={13} aria-hidden="true" />
                   Rename set…

@@ -737,12 +737,42 @@ test.describe("planning a set from a Serato library", () => {
     const librarySearch = page.getByRole("searchbox", { name: /search tracks/i });
     await expect(librarySearch).toBeFocused();
 
+    // A track shown in the library: its row is selected and takes focus, so
+    // the arrow keys carry on from it.
+    await page.keyboard.press(chord);
+    await page.keyboard.type(LOCAL_TRACK.title);
+    await palette
+      .getByRole("menuitem", {
+        name: `Show ${LOCAL_TRACK.title} by ${LOCAL_TRACK.artist} in the library`,
+      })
+      .click();
+    await expect(palette).toHaveCount(0);
+    const shownRow = page
+      .getByRole("grid", { name: "Tracks" })
+      .getByRole("row", { name: new RegExp(`^${LOCAL_TRACK.title} by`) });
+    await expect(shownRow).toBeFocused();
+    await expect(shownRow).toHaveAttribute("aria-selected", "true");
+
     // The chord works from inside a text field — and closes the palette from
     // inside its own.
     await page.keyboard.press(chord);
     await expect(palette).toBeVisible();
     await page.keyboard.press(chord);
     await expect(palette).toHaveCount(0);
+
+    // "Switch set…" opens the top bar's own set menu rather than a second
+    // list, so the two can never disagree about which set is open.
+    await page.keyboard.press(chord);
+    await page.keyboard.type("switch set");
+    await page.keyboard.press("Enter");
+    await expect(palette).toHaveCount(0);
+    const sets = page.getByRole("menu").getByRole("group", { name: "Sets" });
+    await expect(sets.getByRole("menuitemradio", { name: /^Rooftop/ })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
   test("signing out ends the session and returns to the sign-in form", async () => {
