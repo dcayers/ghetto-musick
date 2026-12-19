@@ -373,6 +373,59 @@ test.describe("planning a set from a Serato library", () => {
     await expect(dialog).toHaveCount(0);
   });
 
+  test("a second set can be created, switched to and renamed, and the open set survives a reload", async () => {
+    // The critique's heuristic 7: there was no way to have more than one set.
+    // Driven through the top bar's set menu, which is the only place it lives.
+    const switcher = (name: string) =>
+      page.getByRole("button", { name: new RegExp(`^${name} — switch set$`) });
+    const original = await page
+      .getByRole("button", { name: / — switch set$/ })
+      .getAttribute("aria-label");
+    const originalName = original!.replace(/ — switch set$/, "");
+
+    await switcher(originalName).click();
+    await page.getByRole("menuitem", { name: /new set/i }).click();
+    const create = page.getByRole("dialog", { name: "New set" });
+    await create.getByRole("textbox", { name: "Set name" }).fill("Second set");
+    await create.getByRole("button", { name: "Create set" }).click();
+
+    // Opened as soon as it exists, and empty — the first set's track is not
+    // carried across.
+    await expect(switcher("Second set")).toBeVisible();
+    await expect(page.getByText("No tracks in this set")).toBeVisible();
+
+    // Remembered: a reload comes back to the set that was open, not to
+    // whichever one the API happens to list first.
+    await page.reload();
+    await expect(switcher("Second set")).toBeVisible();
+
+    // Both sets listed; the open one is the checked radio item.
+    await switcher("Second set").click();
+    // React Aria names the menu after its trigger, so it is found by role;
+    // the sets are the group inside it.
+    const menu = page.getByRole("menu").getByRole("group", { name: "Sets" });
+    await expect(menu.getByRole("menuitemradio", { name: /^Second set/ })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    const first = menu.getByRole("menuitemradio", { name: new RegExp(`^${originalName}`) });
+    await expect(first).toContainText("1 track");
+    await first.click();
+    await expect(switcher(originalName)).toBeVisible();
+    await expect(page.getByText(/^1 track ·/)).toBeVisible();
+
+    await switcher(originalName).click();
+    await page.getByRole("menuitem", { name: /rename set/i }).click();
+    const rename = page.getByRole("dialog", { name: "Rename set" });
+    await rename.getByRole("textbox", { name: "Set name" }).fill("Rooftop");
+    await rename.getByRole("button", { name: "Rename" }).click();
+    await expect(switcher("Rooftop")).toBeVisible();
+
+    await page.reload();
+    await expect(switcher("Rooftop")).toBeVisible();
+    await expect(page.getByText(/^1 track ·/)).toBeVisible();
+  });
+
   test("signing out ends the session and returns to the sign-in form", async () => {
     // Last, because it ends the account this journey has been building. It
     // goes through the real browser rather than a request with a hand-set
