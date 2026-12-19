@@ -7,6 +7,7 @@ import {
 import { TrackController } from "./tracks/track.controller.js";
 import { GraphController } from "./graphs/graph.controller.js";
 import { SetController } from "./sets/set.controller.js";
+import { SetVersionController } from "./sets/set-version.controller.js";
 import { ImportController } from "./imports/import.controller.js";
 import { HealthController } from "./health/health.controller.js";
 import { restoreNullability } from "./openapi-nullability.js";
@@ -41,6 +42,7 @@ export const API_CONTROLLERS = [
   TrackController,
   GraphController,
   SetController,
+  SetVersionController,
   ImportController,
   HealthController,
 ] as const;

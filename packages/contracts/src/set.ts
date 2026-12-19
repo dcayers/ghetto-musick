@@ -15,10 +15,11 @@ import { trackSchema } from "./track.js";
  * rank, because the rank algorithm is a server concern and two clients that
  * disagreed about it would corrupt the order.
  *
- * Branches, publish snapshots, and `SetItemTransition` from §8.5 are absent
- * here: branches are deferred (decision 11), and publishing follows the
- * validation work. Adjacent transitions are resolved by the client against the
- * transitions it already holds, which is why there is no endpoint for them.
+ * Branches and `SetItemTransition` from §8.5 are absent here: branches are
+ * deferred (decision 11), and adjacent transitions are resolved by the client
+ * against the transitions it already holds, which is why there is no endpoint
+ * for them. Publishing — which does freeze that choice — is in
+ * `set-version.ts`.
  */
 
 // --- Sets -------------------------------------------------------------------

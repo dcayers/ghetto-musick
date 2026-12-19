@@ -31,6 +31,7 @@ import {
   cx,
 } from "./primitives.js";
 import { IconButton, Pill } from "./ui.js";
+import { SetPublishControls } from "./set-versions.js";
 import {
   activeSetTransitionIds,
   barsClause,
@@ -367,6 +368,9 @@ export function SetTimeline() {
               useWorkspace.getState().setBoothOpen(true);
             }}
           />
+
+          {/* Publish and version history — plan §10.4. */}
+          <SetPublishControls />
 
           <Select
             aria-label="Overlay metric"

@@ -282,6 +282,56 @@ test.describe("planning a set from a Serato library", () => {
     await expect(page.getByText(/^2 tracks ·/)).toBeVisible();
   });
 
+  test("publishing freezes the set, and later edits leave the published version alone", async () => {
+    // §26: "publishing creates an immutable snapshot". The claim is only worth
+    // anything across an edit and a reload, so the step makes both: publish,
+    // change the live set, publish again, then read version 1 back from a
+    // freshly loaded page and find it as it was.
+    const saved = page.getByText("Saved", { exact: true }).first();
+    await expect(saved).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: /^publish .* as version 1$/i }).click();
+    await expect(page.getByText(/published version 1 of/i).first()).toBeVisible();
+
+    // Publishing an unchanged set is refused, and said as news, not failure.
+    // The 409 behind it is one of the expected console lines above.
+    await expect(page.getByRole("button", { name: /^publish .* as version 2$/i })).toBeEnabled();
+    await page.getByRole("button", { name: /^publish .* as version 2$/i }).click();
+    await expect(
+      page.getByText(/nothing has changed since version 1 was published/i).first(),
+    ).toBeVisible();
+
+    // Edit the live set: drop the first track.
+    await page.getByRole("button", { name: `Remove ${LOCAL_TRACK.title} from the set` }).click();
+    await expect(page.getByText(/^1 track ·/)).toBeVisible();
+    await expect(saved).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: /^publish .* as version 2$/i }).click();
+    await expect(page.getByText(/published version 2 of/i).first()).toBeVisible();
+
+    await page.reload();
+    await page.getByRole("button", { name: /^published versions — 2/i }).click();
+
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /^version 1,/i }).click();
+
+    // Both tracks, with the transition chosen then — the live set now holds
+    // one track and no transition at all. `.first()` because a title can also
+    // appear in a validation message under the same heading.
+    const v1 = dialog.getByRole("article", { name: "Version 1" });
+    await expect(v1.getByText(LOCAL_TRACK.title, { exact: false }).first()).toBeVisible();
+    await expect(v1.getByText(STREAMING_TRACK.title, { exact: false }).first()).toBeVisible();
+    await expect(v1.getByText("Cut", { exact: true })).toBeVisible();
+
+    await dialog.getByRole("button", { name: /^version 2,/i }).click();
+    const v2 = dialog.getByRole("article", { name: "Version 2" });
+    await expect(v2.getByText(STREAMING_TRACK.title, { exact: false }).first()).toBeVisible();
+    await expect(v2.getByText(LOCAL_TRACK.title, { exact: false })).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  });
+
   test("the journey produced no unexpected console errors", () => {
     // Collected across every step above. A React key warning or an unhandled
     // rejection is a real defect that no individual assertion would catch —
