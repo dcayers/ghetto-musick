@@ -50,6 +50,7 @@ const probe = (window.__probe = {
   custom: stored.custom ?? [], // controls added from the page
   raw: loadJson(RAW_KEY), // control id -> every message, for controls marked raw
   noise: stored.noise ?? [], // messages that arrive with nobody touching anything
+  listeners: [], // other modules on this page that want every message (live.js)
 });
 
 const pass = { active: false, title: "", queue: [], index: 0, step: null, idle: null, last: "", note: "" };
@@ -75,6 +76,7 @@ function handleMessage(data, stamp, inputName) {
   const msg = parse(data);
   freeMessage(msg, data, now, inputName);
   passMessage(msg, data, now, stamp);
+  for (const listener of probe.listeners) listener(msg, now);
 }
 
 function freeMessage(msg, data, now, inputName) {
@@ -726,7 +728,7 @@ function renderFree() {
 }
 
 function showTab(name) {
-  for (const t of ["map", "free"]) {
+  for (const t of ["map", "live", "free"]) {
     $(`tab-${t}`).hidden = t !== name;
     $(`tabBtn-${t}`).classList.toggle("active", t === name);
   }
@@ -752,6 +754,7 @@ deckEl.onmouseleave = () => {
 
 $("connect").onclick = connect;
 $("tabBtn-map").onclick = () => showTab("map");
+$("tabBtn-live").onclick = () => showTab("live");
 $("tabBtn-free").onclick = () => showTab("free");
 $("sections").onclick = (e) => {
   const id = e.target.closest("button[data-section]")?.dataset.section;

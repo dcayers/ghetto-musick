@@ -63,8 +63,18 @@
   "unidentified": [
     {
       "key": "note ch16 n65",
-      "seen": "three presses (127 then 0) before the pass began",
+      "seen": "three presses before the pass began, and one more during the live check",
       "note": "No control in the list sends it."
+    },
+    {
+      "key": "note ch5 n54",
+      "seen": "one press during the live check",
+      "note": "Next to loop x1/2 (52) and x2 (53) on deck 1's pad channel, and Shift was pressed in the same run, so it may be a Shift layer. Not confirmed."
+    },
+    {
+      "key": "note ch5 n55",
+      "seen": "three presses during the live check",
+      "note": "As note 54."
     }
   ],
   "notTested": [
@@ -208,7 +218,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch1.mid",
@@ -225,7 +236,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch1.low",
@@ -242,7 +254,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch1.filter",
@@ -259,7 +272,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch1.pfl",
@@ -351,7 +365,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch2.mid",
@@ -368,7 +383,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch2.low",
@@ -385,7 +401,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch2.filter",
@@ -402,7 +419,8 @@
           "min": 0,
           "max": 127
         }
-      ]
+      ],
+      "centre": 64
     },
     {
       "id": "ch2.pfl",
@@ -873,7 +891,8 @@
           "max": 127
         }
       ],
-      "note": "Coarse byte first, fine byte second (controller number + 32). Value = coarse × 128 + fine. Centre is coarse 64, fine 0."
+      "note": "The value rises as the slider moves down, toward you, which is the faster end. Seen on the hardware in the live check.",
+      "zeroAt": "top"
     },
     {
       "id": "deck1.range",
@@ -1569,7 +1588,8 @@
           "max": 127
         }
       ],
-      "note": "Coarse byte first, fine byte second (controller number + 32). Value = coarse × 128 + fine. Centre is coarse 64, fine 0."
+      "note": "The value rises as the slider moves down, toward you, which is the faster end. Seen on the hardware in the live check.",
+      "zeroAt": "top"
     },
     {
       "id": "deck2.range",
@@ -2046,10 +2066,9 @@
           "number": 35,
           "count": 62,
           "min": 0,
-          "max": 31
+          "max": 127
         }
-      ],
-      "note": "The range is what the move covered, not the limits of the control."
+      ]
     },
     {
       "id": "mixer.booth",
@@ -2064,7 +2083,7 @@
           "number": 36,
           "count": 60,
           "min": 0,
-          "max": 30
+          "max": 75
         }
       ],
       "note": "The range is what the move covered, not the limits of the control."
@@ -2459,5 +2478,10 @@
       ],
       "note": "The range is what the move covered, not the limits of the control."
     }
-  ]
+  ],
+  "liveCheck": {
+    "runOn": "2026-12-19",
+    "reacted": "46 of 116 controls were touched and each lit the right part of the picture",
+    "note": "Not a full sweep: the knobs were set back to their resting places rather than taken to both ends."
+  }
 }

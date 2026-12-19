@@ -250,14 +250,23 @@ Nothing had to be recorded twice on the hardware for either.
 ## Not yet known
 
 - **Note 65 on channel 16.** Three presses of something were heard before the
-  pass began. No control in the list sends it.
+  pass began, and one more during the live check. No control in the list
+  sends it.
+- **Notes 54 and 55 on channel 5.** Heard during the live check; possibly
+  Shift with the loop x1/2 and x2 buttons. The live check's "not in the map"
+  list shows them the moment they are pressed, so they are quick to trace.
 - **Shift layers.** Nothing was recorded with Shift held.
 - **The pads in other modes.** They were tapped in Hot Cue mode only. Whether
   Saved Loop, Roll, Sampler or Slicer mode changes the notes is not known.
 - **Which way round** the relative encoders count (63 against 65) and which
   position of a three-position switch sends which value.
-- The full range of the master and front-panel knobs: they were only moved a
-  little, so the ranges on record are what the move covered.
+- The full travel of the master and front-panel knobs (apart from main
+  level), the Stop Time knobs and the search strips: they were only moved a
+  little, so the ranges on record are what the move covered. The scale is
+  0–127 either way.
+- **Where a control sits before it is touched.** MIDI only reports changes,
+  and this page never sends anything, so a knob's position is unknown until
+  it moves.
 - The crossfader's cut-in point: how far from the end the sound opens. That is
   set by the contour knob and happens in the mixer, not in MIDI. The contour
   knob's position is now readable (CC 30 ch16), which may help.
@@ -319,6 +328,79 @@ platter study steps. The platter study's raw recordings live only in the
 browser, under `rane-one-raw-v1`; the saved results are under
 `rane-one-map-v2`, with a copy from before the paddle correction under
 `rane-one-map-v2-backup-before-paddle-fix`.
+
+## Live check
+
+The "Live check" tab of the mapping page (`live.js`) tests the finished map
+and collects ranges in one free-form run. It loads `rane-one-map.json`, not
+the browser's saved pass, so it checks the file the lessons will read.
+
+- Touch anything, in any order. The matching part of the picture lights up
+  and its name appears in large type. A button stays lit while held; the
+  platter markers turn with the records; an FX button lights when a paddle
+  reports it.
+- A part turns green once it has reacted, and blue once a slider or knob has
+  been to both ends. The page lists what has not been touched yet.
+- For every slider and knob it keeps the lowest and highest value reached,
+  so taking each one to both ends once gives the real ranges. No published
+  MIDI chart for the Rane One turned up in a search, and a chart would not
+  say how far the physical travel reaches anyway.
+- A resting control's twitch does not count: a value has to move 2 steps
+  (64 for a 14-bit value, half a degree for a platter) to register.
+- Messages that no control in the map sends are listed by themselves, which
+  is how the stray note 65 on channel 16 can be traced.
+- The run is saved in the browser under `rane-one-live-v1` and listed as
+  plain text at the bottom of the tab. It never changes the saved map.
+
+### The mirror
+
+The picture in that tab is drawn to match the unit: knob pointers turn,
+fader caps slide, switches sit left, middle or right, the platter markers
+turn with the records, and anything held or lit is yellow.
+
+- **A control's place is unknown until it moves.** The unit only reports
+  changes and the page never asks it anything, so on opening every knob,
+  slider and switch is drawn faint. A resting twitch is enough to place it.
+- Places are kept between visits and drawn dashed until the control moves
+  again, since it may have been moved while the page was closed.
+- **The tempo sliders send 0 at the top.** The value rises as the slider
+  moves down, toward the faster end. Seen on the hardware; the map records
+  it as `zeroAt: "top"` and the mirror draws it that way.
+- **For the rest, which way each scale runs is assumed, not measured:** 0 is
+  drawn as fully left for knobs, the crossfader, the search strips and
+  switches, and as the bottom for the channel faders. The first hardware
+  run found nothing else the wrong way round. An endless knob
+  is drawn turning clockwise on 65. Clicking a part on the picture turns
+  its direction round; the choice is saved under `rane-one-live-flip-v1`
+  and listed in the plain-text run, so it can be written into the map.
+- The search strip shows the last place touched, not a resting position.
+
+It is in two modules a lesson can use without the mapping page:
+
+- `deck-state.js`: `createDeckState(map, partOf)` gives an object whose
+  `handle(msg, now)` takes each message and whose `controls` hold, per
+  control, `held`, `now`, `lo`, `hi`, `pos` (platter ticks, encoder clicks)
+  and `seen`. `messageOf(bytes)` turns raw MIDI bytes into that message
+  shape, and `place(control)` gives 0 to 1 along the scale, or null. No DOM.
+- `deck-mirror.js`: `mountMirror(element, state, flipped)` draws the
+  picture and returns `draw(isHot)`, to be called on a timer or each frame.
+
+First seen against the hardware on 2026-12-19: close, with the tempo
+sliders upside down, since corrected.
+
+First run on the hardware, 2026-12-19: 46 of the 116 controls were touched
+and each lit the right part of the picture. It was not a full sweep. The
+knobs were set back to where they belong rather than taken to both ends, so
+it added little on ranges: the main level knob covers the full 0–127, and
+the EQ and filter knobs all read 64 at their centre. The mixer strip
+(faders, level, EQ, filter) and the crossfader had already shown 0–127 in
+the pass. Everything else is 0–127 by the MIDI scale; whether each knob's
+travel reaches both ends was not swept, and is left for when it matters.
+
+The run turned up two more messages that are not in the map: notes 54 and 55
+on channel 5, next to loop x1/2 (52) and x2 (53). Shift was pressed in the
+same run, so they may be a Shift layer. Note 65 on channel 16 came up once
+more as well.
 
 ## Lesson 1: baby scratch
 

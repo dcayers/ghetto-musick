@@ -71,6 +71,27 @@
   @keyframes pulse { 50% { stroke-opacity: 0.2; } }
   @media (prefers-reduced-motion: reduce) { .ring { animation: none; } }
 
+  #liveCard { margin: 20px 0 0; padding: 14px 24px; border: 2px solid #446; border-bottom: 0; border-radius: 8px 8px 0 0; background: #161820; }
+  #liveLast { font-size: 34px; line-height: 1.15; margin: 2px 0 4px; color: var(--now); min-height: 1.2em; }
+  #liveValue { font-size: 17px; color: #fff; min-height: 1.5em; }
+  #liveWrap { border: 1px solid #446; border-top: 0; border-radius: 0 0 8px 8px; background: #0d0e11; padding: 10px 12px 8px; }
+  #liveDeck svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  #liveDeck .part { cursor: default; }
+  #liveDeck .part.seen .ink { stroke: var(--done); }
+  #liveDeck .part.seen .ink.solid { fill: var(--done); }
+  #liveDeck .part.some .ink { stroke: #b9c26a; }
+  #liveDeck .part.full .ink { stroke: #6af; }
+  #liveDeck .part.full .ink.solid { fill: #6af; }
+  #liveDeck .part.hot .ink { stroke: var(--now); stroke-width: 2.4; fill: rgba(255, 210, 77, 0.28); }
+  #liveDeck .part.hot .ink.thin { fill: none; }
+  #liveDeck .part.hot .ink.solid { fill: var(--now); }
+  #liveDeck .part.hot .lbl { fill: var(--now); }
+  #liveDeck .liveMark { stroke: var(--now); stroke-width: 3; stroke-linecap: round; }
+  #liveDeck .part.flippable { cursor: pointer; }
+  #liveDeck .mark { stroke-width: 3; stroke-linecap: round; }
+  #liveDeck .part.unplaced .mover { opacity: 0.22; }
+  #liveDeck .part.recalled .mover { opacity: 0.55; stroke-dasharray: 2 2; }
+
   .section { display: grid; grid-template-columns: 96px 40ch 9ch 1fr; gap: 8px; align-items: baseline; padding: 4px 0; }
   .section button { margin: 0; }
   .section.current .title { color: #6af; }
@@ -87,6 +108,7 @@
 
 <div class="tabs">
   <button id="tabBtn-map" class="active">Mapping pass</button>
+  <button id="tabBtn-live">Live check</button>
   <button id="tabBtn-free">Free listen</button>
 </div>
 
@@ -137,6 +159,40 @@
   </details>
 </div>
 
+<div id="tab-live" hidden>
+  <div id="liveCard">
+    <div id="liveCount" class="dim"></div>
+    <div id="liveLast">Touch any control</div>
+    <div id="liveValue"></div>
+  </div>
+  <div id="liveWrap">
+    <div id="liveDeck"></div>
+    <div class="legend"><b style="color: var(--now)">Yellow</b>: moving or held right now · <b style="color: var(--done)">Green</b>: has reacted in this run · <b style="color: #6af">Blue</b>: slider or knob that has reached both ends · Grey: not touched yet<br>Knobs, sliders and switches are drawn where they really are. <b>Faint</b>: not moved yet, so its place is not known (the unit only reports changes). <b>Dashed</b>: where it was the last time this page saw it. If one moves the wrong way round, click it on the picture.</div>
+  </div>
+  <p class="dim" style="margin-top: 12px">Touch anything, in any order. The matching part of the picture should light up, move the way you moved it, and its name should appear above. For the ranges, take every slider and knob all the way to both ends once. Nothing here changes the saved map.</p>
+  <p><button id="liveReset">Start a fresh run</button></p>
+
+  <h2>Not touched yet</h2>
+  <p id="liveTodo" class="dim"></p>
+
+  <h2>Sliders and knobs</h2>
+  <table>
+    <thead><tr><th>control</th><th>now</th><th>lowest</th><th>highest</th><th>both ends</th></tr></thead>
+    <tbody id="liveRanges"></tbody>
+  </table>
+
+  <h2>Messages that are not in the map</h2>
+  <table>
+    <thead><tr><th>message</th><th>count</th><th>last</th><th>lowest</th><th>highest</th></tr></thead>
+    <tbody id="liveUnknown"></tbody>
+  </table>
+
+  <details style="margin-top: 14px">
+    <summary class="dim">This run as plain text</summary>
+    <pre id="liveReport" class="dim"></pre>
+  </details>
+</div>
+
 <div id="tab-free" hidden>
   <h2>Whatever arrives, unlabelled</h2>
   <p><button id="freeClear">Clear</button></p>
@@ -149,5 +205,6 @@
 </div>
 
 <script type="module" src="./probe.js"></script>
+<script type="module" src="./live.js"></script>
 </body>
 </html>
