@@ -218,6 +218,13 @@ Crate export shipped as "write a new `.crate` file, nothing else":
   writer's `node:fs` imports are pinned to an exact list, `read.ts` is pinned to
   read primitives, the parsers and encoder import no fs at all, and nothing
   else may import the writer.
+- **A published version exports as well as the live set**, as plan §12.3 S2
+  asks ("export a published set"). The running order and titles come from the
+  frozen snapshot; each track's `seratoPath` is looked up when the crate is
+  planned, because the snapshot records which track was played, not where this
+  machine keeps it. The preview token covers which plan it came from, so a live
+  preview cannot authorise a version's write. The dialog defaults to the latest
+  published version and names its crate `<set> v<n>`.
 - **Streaming entries are left out of exported crates.** How a crate references
   a `<id>.spotify` entry has not been observed, so writing one would be a
   guess.

@@ -50,6 +50,7 @@ import {
   CrateWriteFailedError,
 } from "./crate-target.js";
 import { SetNotFoundError } from "../sets/set.service.js";
+import { SetVersionNotFoundError } from "../sets/set-version.service.js";
 import {
   UnauthenticatedError,
   NoWorkspaceError,
@@ -86,12 +87,20 @@ export class ExportController {
     description:
       "Writes nothing. Lists every set item with whether it goes into the " +
       "crate and why not, where the crate will be written, and whether the " +
-      "name is taken. The returned `previewToken` is required to export.",
+      "name is taken. Give `versionNumber` to preview a published version " +
+      "in its frozen order instead of the live set. The returned " +
+      "`previewToken` is required to export.",
   })
-  @ApiBody({ description: "The set, and optionally a name and library.", schema: crateExportPreviewRequestSchema })
+  @ApiBody({
+    description: "The set, optionally a published version of it, a name and a library.",
+    schema: crateExportPreviewRequestSchema,
+  })
   @ApiOkResponse({ description: "What the export would write.", schema: crateExportPreviewSchema })
   @ApiBadRequestResponse({ description: "Invalid body or unusable name.", schema: errorResponseSchema })
-  @ApiNotFoundResponse({ description: "No such set, or no known Serato library.", schema: errorResponseSchema })
+  @ApiNotFoundResponse({
+    description: "No such set or version, or no known Serato library.",
+    schema: errorResponseSchema,
+  })
   @ApiConflictResponse({ description: "The library has no Subcrates folder.", schema: errorResponseSchema })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
@@ -112,15 +121,19 @@ export class ExportController {
   @ApiOperation({
     summary: "Export a set as a new Serato crate",
     description:
-      "Creates `Subcrates/<name>.crate` and never overwrites one. Refused " +
-      "unless `previewToken` still matches the set as it is now. The file is " +
+      "Creates `Subcrates/<name>.crate` from the live set, or from the " +
+      "published version named by `versionNumber`, and never overwrites one. " +
+      "Refused unless `previewToken` still matches what would be written now. The file is " +
       "read back and parsed before success is reported; a crate that does " +
       "not verify is removed.",
   })
   @ApiBody({ description: "The previewed export.", schema: crateExportRequestSchema })
   @ApiCreatedResponse({ description: "The crate that was written.", schema: crateExportResultSchema })
   @ApiBadRequestResponse({ description: "Invalid body or unusable name.", schema: errorResponseSchema })
-  @ApiNotFoundResponse({ description: "No such set, or no known Serato library.", schema: errorResponseSchema })
+  @ApiNotFoundResponse({
+    description: "No such set or version, or no known Serato library.",
+    schema: errorResponseSchema,
+  })
   @ApiConflictResponse({
     description:
       "The name is taken, the preview is stale, the set has nothing to export, " +
@@ -161,7 +174,11 @@ export class ExportController {
 }
 
 function translate(error: unknown): unknown {
-  if (error instanceof SetNotFoundError || error instanceof CrateRootNotFoundError) {
+  if (
+    error instanceof SetNotFoundError ||
+    error instanceof SetVersionNotFoundError ||
+    error instanceof CrateRootNotFoundError
+  ) {
     return new NotFoundException(error.message);
   }
   if (error instanceof InvalidCrateNameError) return new BadRequestException(error.message);

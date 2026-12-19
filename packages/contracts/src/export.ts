@@ -15,9 +15,16 @@ import { uuidSchema } from "./ids.js";
  *     token, and the write is refused rather than producing a crate nobody
  *     looked at.
  *
- * Only sets are exportable. A canvas selection was considered and left out:
- * it lives in the client, has no version on the server, and so has nothing a
- * preview token could prove was still current.
+ * Only sets are exportable — either the live set or one of its published
+ * versions (`versionNumber`). A published version is what a DJ takes into the
+ * booth: its running order is frozen (plan §10.4), so the crate matches a plan
+ * that cannot change under them. The order and titles come from the snapshot;
+ * the file each track points at is looked up when the crate is planned,
+ * because where a file lives is a fact about this machine, not about the plan.
+ *
+ * A canvas selection was considered and left out: it lives in the client, has
+ * no version on the server, and so has nothing a preview token could prove was
+ * still current.
  */
 
 /**
@@ -44,9 +51,20 @@ export const crateEntryStatusSchema = z.enum(crateEntryStatuses);
 
 const crateNameSchema = z.string().trim().min(1).max(200);
 
+/**
+ * A published version of the set, by its per-set number (`v3` is 3). Omitted
+ * for the live set.
+ */
+const versionNumberSchema = z.number().int().min(1);
+
 export const crateExportPreviewRequestSchema = z.object({
   setId: uuidSchema,
-  /** Defaults to the set's name. Cleaned for use as a filename; see `nameAdjusted`. */
+  /** Export this published version instead of the live set. */
+  versionNumber: versionNumberSchema.optional(),
+  /**
+   * Defaults to the set's name, or for a version to its published name and
+   * number (`Friday Peak v3`). Cleaned for use as a filename; see `nameAdjusted`.
+   */
   name: crateNameSchema.optional(),
   /** A `_Serato_` directory this machine already knows about. Defaults to the first readable one. */
   root: z.string().trim().min(1).max(4096).optional(),
@@ -65,6 +83,8 @@ export const crateExportEntrySchema = z.object({
 
 export const crateExportPreviewSchema = z.object({
   setId: uuidSchema,
+  /** The published version previewed, or null for the live set. */
+  versionNumber: versionNumberSchema.nullable(),
   /** The `_Serato_` directory the crate will be written into. */
   root: z.string(),
   /** The name the crate will have in Serato, after cleaning. */
@@ -85,6 +105,8 @@ export const crateExportPreviewSchema = z.object({
 
 export const crateExportRequestSchema = z.object({
   setId: uuidSchema,
+  /** As previewed. The token covers it, so a preview of one cannot write the other. */
+  versionNumber: versionNumberSchema.optional(),
   /** The cleaned `crateName` from the preview — not the raw input. */
   name: crateNameSchema,
   root: z.string().trim().min(1).max(4096).optional(),
@@ -92,6 +114,8 @@ export const crateExportRequestSchema = z.object({
 });
 
 export const crateExportResultSchema = z.object({
+  /** The published version written, or null for the live set. */
+  versionNumber: versionNumberSchema.nullable(),
   root: z.string(),
   crateName: z.string(),
   fileName: z.string(),
