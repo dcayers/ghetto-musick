@@ -94,6 +94,38 @@ describe("tenant isolation", () => {
       expect(await repository.listNodes(mine, graph.id)).toHaveLength(1);
     });
 
+    it("does not batch-place onto another workspace's graph", async () => {
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(mine, { name: "Private" });
+      const intruderTrack = await seedTrack(db(), theirs, { title: "Theirs" });
+
+      expect(
+        await repository.addNodes(theirs, graph.id, [{ trackId: intruderTrack, x: 0, y: 0 }]),
+      ).toBeNull();
+      expect(await repository.listNodes(mine, graph.id)).toHaveLength(0);
+    });
+
+    it("does not batch-place another workspace's track onto my graph", async () => {
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(mine, { name: "Private" });
+      const theirTrack = await seedTrack(db(), theirs, { title: "Theirs" });
+
+      expect(
+        await repository.addNodes(mine, graph.id, [{ trackId: theirTrack, x: 0, y: 0 }]),
+      ).toBeNull();
+      expect(await repository.listNodes(mine, graph.id)).toHaveLength(0);
+    });
+
+    it("does not batch-remove nodes from another workspace's graph", async () => {
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(mine, { name: "Private" });
+      const trackId = await seedTrack(db(), mine);
+      const node = await repository.addNode(mine, graph.id, { trackId, x: 0, y: 0 });
+
+      expect(await repository.removeNodes(theirs, graph.id, [node!.id])).toBe(false);
+      expect(await repository.listNodes(mine, graph.id)).toHaveLength(1);
+    });
+
     it("does not move nodes on another workspace's graph", async () => {
       const repository = new GraphRepository(db());
       const graph = await repository.createGraph(mine, { name: "Private" });

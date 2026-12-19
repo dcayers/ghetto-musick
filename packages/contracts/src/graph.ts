@@ -76,6 +76,50 @@ export const addGraphNodeSchema = z.object({
   y: z.number(),
 });
 
+/**
+ * Most tracks one batch may place or remove.
+ *
+ * A bound on one transaction, not on the canvas. It is well past any
+ * selection a DJ makes by hand, and low enough that a select-all over a
+ * 5,000-track library is refused rather than turned into one enormous write
+ * nobody meant.
+ */
+export const MAX_NODES_PER_BATCH = 200;
+
+/** True when no two entries share a value — duplicates would be one row twice. */
+function distinct(values: readonly string[]): boolean {
+  return new Set(values).size === values.length;
+}
+
+/**
+ * Placing several tracks as one write.
+ *
+ * All or nothing: one batch is one undoable step in the web app, and a step
+ * the server applied halfway could not be undone exactly.
+ */
+export const addGraphNodesSchema = z.object({
+  nodes: z
+    .array(addGraphNodeSchema)
+    .min(1)
+    .max(MAX_NODES_PER_BATCH)
+    .refine((nodes) => distinct(nodes.map((node) => node.trackId)), {
+      message: "A track can appear on a graph only once",
+    }),
+});
+
+/** Removing several nodes as one write — the inverse of `addGraphNodesSchema`. */
+export const removeGraphNodesSchema = z.object({
+  nodeIds: z
+    .array(uuidSchema)
+    .min(1)
+    .max(MAX_NODES_PER_BATCH)
+    .refine(distinct, { message: "Each node may be listed only once" }),
+});
+
+export const graphNodeListSchema = z.object({
+  items: z.array(graphNodeSchema),
+});
+
 export const nodePositionSchema = z.object({
   id: uuidSchema,
   x: z.number(),
@@ -198,6 +242,8 @@ export const transitionSuggestionsSchema = z.object({
 
 export type CreateGraphInput = z.infer<typeof createGraphSchema>;
 export type AddGraphNodeInput = z.infer<typeof addGraphNodeSchema>;
+export type AddGraphNodesInput = z.infer<typeof addGraphNodesSchema>;
+export type RemoveGraphNodesInput = z.infer<typeof removeGraphNodesSchema>;
 export type UpdateLayoutInput = z.infer<typeof updateLayoutSchema>;
 export type CreateTransitionInput = z.infer<typeof createTransitionSchema>;
 export type UpdateTransitionInput = z.infer<typeof updateTransitionSchema>;

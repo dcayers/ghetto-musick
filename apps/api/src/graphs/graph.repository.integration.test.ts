@@ -113,6 +113,121 @@ describe("graph persistence", () => {
     expect(await repository.listNodes(workspaceId, one.id)).toHaveLength(1);
   });
 
+  describe("batch placement", () => {
+    /*
+     * The multi-select place sends one request for every selected track, and
+     * the web app records it as one undoable step. That only holds if the
+     * server applies the batch as one transaction — these are the claims a
+     * mocked client cannot check.
+     */
+    async function seedTracks(count: number, inWorkspace = workspaceId): Promise<string[]> {
+      const ids: string[] = [];
+      for (let index = 0; index < count; index += 1) {
+        ids.push(await seedTrack(db(), inWorkspace, { title: `T${index}` }));
+      }
+      return ids;
+    }
+
+    it("places every track and returns the nodes in request order", async () => {
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(workspaceId, { name: "G" });
+      const trackIds = await seedTracks(3);
+      // Reversed, so request order cannot be mistaken for insertion order.
+      const request = [...trackIds]
+        .reverse()
+        .map((trackId, index) => ({ trackId, x: index * 320, y: 40 }));
+
+      const placed = await repository.addNodes(workspaceId, graph.id, request);
+
+      expect(placed?.map((node) => [node.trackId, node.x, node.y])).toEqual(
+        request.map((node) => [node.trackId, node.x, node.y]),
+      );
+      expect(placed?.every((node) => node.track.id === node.trackId)).toBe(true);
+      expect(await repository.listNodes(workspaceId, graph.id)).toHaveLength(3);
+    });
+
+    it("writes nothing when one track is outside the workspace", async () => {
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(workspaceId, { name: "G" });
+      const [mine] = await seedTracks(1);
+      const elsewhere = (await seedWorkspace(db(), "Other")).workspaceId;
+      const [theirs] = await seedTracks(1, elsewhere);
+
+      const placed = await repository.addNodes(workspaceId, graph.id, [
+        { trackId: mine!, x: 0, y: 0 },
+        { trackId: theirs!, x: 320, y: 0 },
+      ]);
+
+      expect(placed).toBeNull();
+      // The valid track did not land on its own.
+      expect(await repository.listNodes(workspaceId, graph.id)).toHaveLength(0);
+    });
+
+    it("keeps a track already on the graph where it was", async () => {
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(workspaceId, { name: "G" });
+      const [onCanvas, fresh] = await seedTracks(2);
+      const existing = await repository.addNode(workspaceId, graph.id, {
+        trackId: onCanvas!,
+        x: 7,
+        y: 7,
+      });
+
+      const placed = await repository.addNodes(workspaceId, graph.id, [
+        { trackId: onCanvas!, x: 500, y: 500 },
+        { trackId: fresh!, x: 820, y: 500 },
+      ]);
+
+      expect(placed?.[0]).toMatchObject({ id: existing!.id, x: 7, y: 7 });
+      expect(placed?.[1]).toMatchObject({ trackId: fresh, x: 820, y: 500 });
+      expect(await repository.listNodes(workspaceId, graph.id)).toHaveLength(2);
+    });
+
+    it("removes a batch as one write", async () => {
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(workspaceId, { name: "G" });
+      const trackIds = await seedTracks(3);
+      const placed = await repository.addNodes(
+        workspaceId,
+        graph.id,
+        trackIds.map((trackId) => ({ trackId, x: 0, y: 0 })),
+      );
+
+      const removed = await repository.removeNodes(
+        workspaceId,
+        graph.id,
+        placed!.slice(0, 2).map((node) => node.id),
+      );
+
+      expect(removed).toBe(true);
+      const left = await repository.listNodes(workspaceId, graph.id);
+      expect(left.map((node) => node.trackId)).toEqual([trackIds[2]]);
+    });
+
+    it("removes nothing when one id does not match", async () => {
+      // An undo of a batch whose rows were partly removed elsewhere must
+      // refuse whole, not take the rest away and report failure.
+      const repository = new GraphRepository(db());
+      const graph = await repository.createGraph(workspaceId, { name: "G" });
+      const trackIds = await seedTracks(2);
+      const placed = await repository.addNodes(
+        workspaceId,
+        graph.id,
+        trackIds.map((trackId) => ({ trackId, x: 0, y: 0 })),
+      );
+      await repository.removeNode(workspaceId, graph.id, placed![1]!.id);
+
+      const removed = await repository.removeNodes(
+        workspaceId,
+        graph.id,
+        placed!.map((node) => node.id),
+      );
+
+      expect(removed).toBe(false);
+      expect(await repository.listNodes(workspaceId, graph.id)).toHaveLength(1);
+    });
+  });
+
   it("refuses a transition whose endpoints are not both in the workspace", async () => {
     const repository = new GraphRepository(db());
     const from = await seedTrack(db(), workspaceId, { title: "From" });
