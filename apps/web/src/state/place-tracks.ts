@@ -1,0 +1,60 @@
+import { NODE_HEIGHT, NODE_WIDTH } from "../components/graph/track-node.js";
+import { canvasViewport } from "../lib/canvas-viewport.js";
+import { describePlacement } from "../lib/library-selection.js";
+import { fallbackCentre, layoutPlacement, type Point } from "../lib/placement-layout.js";
+import { useWorkspace, type PlaceTracksOutcome } from "./workspace.js";
+
+const NODE = { width: NODE_WIDTH, height: NODE_HEIGHT };
+
+/**
+ * Places a set of tracks on the canvas as one block, and says what happened.
+ *
+ * The one route for every multi-track place — the library's "Place" action
+ * and a multi-row drag dropped on the canvas — so both lay out, skip, record
+ * and announce identically.
+ *
+ * `aim` is where the block should be centred, in flow coordinates: the drop
+ * point for a drag. Without one it is the middle of the canvas's viewport,
+ * or, with no canvas mounted, beside what is already placed.
+ *
+ * Tracks already on the canvas are left where they are and named in the
+ * announcement. The grid is laid out over the remaining tracks only, so a
+ * skipped track leaves no hole in the block.
+ */
+export function placeTracks(trackIds: readonly string[], aim: Point | null = null): PlaceTracksOutcome {
+  const state = useWorkspace.getState();
+  const onCanvas = new Set(state.nodes.map((node) => node.trackId));
+  const unique = [...new Set(trackIds)];
+  const fresh = unique.filter((id) => !onCanvas.has(id));
+  const alreadyPlaced = unique.filter((id) => onCanvas.has(id));
+
+  const viewport = canvasViewport();
+  const centre = aim ?? viewport?.centre() ?? fallbackCentre(state.nodes, NODE);
+  const positions = layoutPlacement({
+    count: fresh.length,
+    centre,
+    occupied: state.nodes,
+    node: NODE,
+  });
+
+  const stored =
+    fresh.length === 0
+      ? { placed: [], skipped: [], refused: null }
+      : state.addTracksToGraph(fresh.map((trackId, index) => ({ trackId, ...positions[index]! })));
+  const outcome: PlaceTracksOutcome = {
+    placed: stored.placed,
+    skipped: [...alreadyPlaced, ...stored.skipped],
+    refused: stored.refused,
+  };
+
+  if (outcome.refused !== null) {
+    state.announceFailure(outcome.refused);
+    return outcome;
+  }
+
+  const titles = new Map(state.tracks.map((track) => [track.id, track.title]));
+  const title = (id: string) => titles.get(id) ?? "Untitled";
+  state.announce(describePlacement(outcome.placed.map(title), outcome.skipped.map(title)));
+  if (outcome.placed.length > 0) viewport?.reveal(outcome.placed);
+  return outcome;
+}

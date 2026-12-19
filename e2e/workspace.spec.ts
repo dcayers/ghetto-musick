@@ -152,6 +152,49 @@ test.describe("planning a set from a Serato library", () => {
     await expect(page.locator(".react-flow__node")).toHaveCount(2);
   });
 
+  test("several selected tracks are placed together, and one undo takes them all back", async () => {
+    const [, , OPUS, LOSING_IT] = FIXTURE_TRACKS;
+    const tracks = page.getByRole("grid", { name: "Tracks" });
+    const row = (title: string) => tracks.getByRole("row", { name: new RegExp(`^${title} by`) });
+
+    // Click, then Shift-click to extend: a range rather than Cmd/Ctrl-click,
+    // because the Desktop Chrome profile reports Windows (so React Aria
+    // wants Ctrl) and Chromium on a Mac host turns Ctrl-click into a context
+    // click. The library sorts by BPM by default, so Losing It (125) to
+    // Strobe (128) spans three rows, one of them already on the canvas from
+    // the step above.
+    await row(LOSING_IT.title).click();
+    await row(LOCAL_TRACK.title).click({ modifiers: ["Shift"] });
+    await expect(tracks.locator('[aria-selected="true"]')).toHaveCount(3);
+
+    const selected = page.getByRole("group", { name: "Selected tracks" });
+    await expect(selected).toContainText("3 selected · 1 on canvas");
+    await selected.getByRole("button", { name: "Place 2 on canvas" }).click();
+
+    // Placed in one request, laid out side by side rather than stacked, and
+    // the one already there is named as skipped rather than silently dropped.
+    const nodes = page.locator(".react-flow__node");
+    await expect(nodes).toHaveCount(4);
+    await expect(
+      page.getByText(`Skipped ${LOCAL_TRACK.title}, which is already there.`, { exact: false }).first(),
+    ).toBeVisible();
+    const boxes = await Promise.all(
+      [OPUS, LOSING_IT].map((entry) => nodes.filter({ hasText: entry.title }).boundingBox()),
+    );
+    expect(boxes[0]!.x === boxes[1]!.x && boxes[0]!.y === boxes[1]!.y).toBe(false);
+
+    const saved = page.getByText("Saved", { exact: true }).first();
+    await expect(saved).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole("button", { name: "Undo Place 2 tracks" }).click();
+    await expect(nodes).toHaveCount(2);
+    await expect(saved).toBeVisible({ timeout: 15_000 });
+
+    // The undo reached the server: a fresh load shows the two from before.
+    await page.reload();
+    await expect(page.locator(".react-flow__node")).toHaveCount(2);
+  });
+
   test("connecting two tracks creates a transition that survives a reload", async () => {
     await page.getByText(LOCAL_TRACK.title, { exact: false }).first().click();
     await page.getByRole("button", { name: /connect tracks/i }).click();
