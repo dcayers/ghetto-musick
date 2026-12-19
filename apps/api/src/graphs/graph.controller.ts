@@ -36,6 +36,9 @@ import {
   createGraphSchema,
   graphIdParamSchema,
   addGraphNodeSchema,
+  addGraphNodesSchema,
+  removeGraphNodesSchema,
+  graphNodeListSchema,
   updateLayoutSchema,
   nodeIdParamSchema,
   createTransitionSchema,
@@ -52,6 +55,8 @@ import {
   validator,
   type CreateGraphInput,
   type AddGraphNodeInput,
+  type AddGraphNodesInput,
+  type RemoveGraphNodesInput,
   type UpdateLayoutInput,
   type CreateTransitionInput,
   type UpdateTransitionInput,
@@ -76,6 +81,8 @@ import { GRAPH_SERVICE, WORKSPACE_CONTEXT } from "../tokens.js";
 const createGraphBody = validator(createGraphSchema);
 const graphIdParam = validator(graphIdParamSchema);
 const addNodeBody = validator(addGraphNodeSchema);
+const addNodesBody = validator(addGraphNodesSchema);
+const removeNodesBody = validator(removeGraphNodesSchema);
 const layoutBody = validator(updateLayoutSchema);
 const nodeIdParam = validator(nodeIdParamSchema);
 const createTransitionBody = validator(createTransitionSchema);
@@ -172,6 +179,62 @@ export class GraphController {
   ) {
     const { workspaceId } = await this.requireWorkspace(request);
     return this.translate(() => this.graphs.addNode(workspaceId, params.graphId, body));
+  }
+
+  @Post("/graphs/:graphId/nodes/batch")
+  @HttpCode(201)
+  @ApiOperation({
+    summary: "Place several tracks on the graph",
+    description:
+      "One transaction: either every track is placed or none is. A track " +
+      "outside the caller's workspace fails the whole batch with 404. A " +
+      "track already on the canvas keeps its node and position, as with the " +
+      "single place. Results are in request order. At most 200 tracks, each " +
+      "listed once.",
+  })
+  @ApiParam({ name: "graphId", type: "string", description: "Graph UUID." })
+  @ApiBody({ description: "Tracks and positions.", schema: addGraphNodesSchema })
+  @ApiCreatedResponse({ description: "Nodes placed.", schema: graphNodeListSchema })
+  @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
+  @ApiNotFoundResponse({ description: "Graph or a track not found.", schema: errorResponseSchema })
+  @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
+  @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
+  async addNodes(
+    @Param(graphIdParam) params: { graphId: string },
+    @Body(addNodesBody) body: AddGraphNodesInput,
+    @Req() request: FastifyRequest,
+  ) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    return this.translate(async () => ({
+      items: await this.graphs.addNodes(workspaceId, params.graphId, body),
+    }));
+  }
+
+  @Post("/graphs/:graphId/nodes/batch-remove")
+  @HttpCode(204)
+  @ApiOperation({
+    summary: "Remove several tracks from the graph",
+    description:
+      "The inverse of the batch place, and what undoing one sends. One " +
+      "transaction: if any id is not a node of this graph, nothing is " +
+      "removed and the response is 404. Delete-from-graph only — the tracks " +
+      "stay in the workspace.",
+  })
+  @ApiParam({ name: "graphId", type: "string", description: "Graph UUID." })
+  @ApiBody({ description: "Nodes to remove.", schema: removeGraphNodesSchema })
+  @ApiOkResponse({ description: "Nodes removed." })
+  @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
+  @ApiNotFoundResponse({ description: "Graph or a node not found.", schema: errorResponseSchema })
+  @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
+  @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
+  async removeNodes(
+    @Param(graphIdParam) params: { graphId: string },
+    @Body(removeNodesBody) body: RemoveGraphNodesInput,
+    @Req() request: FastifyRequest,
+  ) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    await this.translate(() => this.graphs.removeNodes(workspaceId, params.graphId, body));
+    return null;
   }
 
   @Patch("/graphs/:graphId/layout")

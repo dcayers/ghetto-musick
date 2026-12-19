@@ -8,6 +8,8 @@ import {
 } from "@flowgraph/domain";
 import type {
   AddGraphNodeInput,
+  AddGraphNodesInput,
+  RemoveGraphNodesInput,
   CreateGraphInput,
   CreateTransitionInput,
   UpdateTransitionInput,
@@ -108,6 +110,36 @@ export class GraphService {
     const node = await this.repository.addNode(workspaceId, graphId, input);
     if (!node) throw new TrackNotInWorkspaceError();
     return toNodeDto(node);
+  }
+
+  /**
+   * Places several tracks as one write — the multi-select place.
+   *
+   * One request rather than one per track: a batch is one undoable step on
+   * the client, and only a single transaction lets that step be all or
+   * nothing. A track outside the workspace fails the whole batch.
+   */
+  async addNodes(
+    workspaceId: string,
+    graphId: string,
+    input: AddGraphNodesInput,
+  ): Promise<GraphNodeDto[]> {
+    if ((await this.repository.findGraph(workspaceId, graphId)) === null) {
+      throw new GraphNotFoundError(graphId);
+    }
+    const nodes = await this.repository.addNodes(workspaceId, graphId, input.nodes);
+    if (!nodes) throw new TrackNotInWorkspaceError();
+    return nodes.map(toNodeDto);
+  }
+
+  /** Removes several nodes as one write; nothing changes unless every id matches. */
+  async removeNodes(
+    workspaceId: string,
+    graphId: string,
+    input: RemoveGraphNodesInput,
+  ): Promise<void> {
+    const removed = await this.repository.removeNodes(workspaceId, graphId, input.nodeIds);
+    if (!removed) throw new GraphNotFoundError(graphId);
   }
 
   async removeNode(workspaceId: string, graphId: string, nodeId: string): Promise<void> {

@@ -1,12 +1,13 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
+  type DragEvent,
 } from "react";
+import { useGridList, useGridListItem } from "react-aria";
+import { useListState, type Key, type ListState, type Node, type Selection } from "react-stately";
 import {
   Button,
   Input,
@@ -44,13 +45,18 @@ import {
   cx,
 } from "../primitives.js";
 import { IconButton, Waveform } from "../ui.js";
+import { EMPTY_FILTERS, useWorkspace, type LibraryFilters } from "../../state/workspace.js";
+import { placeTracks } from "../../state/place-tracks.js";
+import { MAX_NODES_PER_BATCH } from "../../lib/graph-api.js";
 import {
-  EMPTY_FILTERS,
-  useActiveSetTrackIds,
-  usePlacedTrackIds,
-  useWorkspace,
-  type LibraryFilters,
-} from "../../state/workspace.js";
+  TRACK_LIST_MIME,
+  TrackCollection,
+  TrackKeyboardDelegate,
+  mirrorStoreSelection,
+  primaryTrack,
+  pruneSelection,
+  selectedTracks,
+} from "../../lib/library-selection.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
 import { MAX_LIBRARY_TRACKS } from "../../lib/track-paging.js";
 import type { WorkspaceGraphNode, WorkspaceTrack } from "../../lib/workspace-data.js";
@@ -305,15 +311,155 @@ function BpmField({
   );
 }
 
-/* ------------------------------------------------------------------ panel -- */
+/* -------------------------------------------------------------------- row -- */
 
+interface LibraryRowProps {
+  readonly node: Node<WorkspaceTrack>;
+  readonly state: ListState<WorkspaceTrack>;
+  /** Position in the filtered, sorted list — the row's place in the scroll. */
+  readonly index: number;
+  /** True while two or more rows are selected, which is when the tick shows. */
+  readonly inGroup: boolean;
+  readonly isDragging: boolean;
+  readonly onAdd: (track: WorkspaceTrack) => void;
+  readonly onDragStart: (event: DragEvent<HTMLDivElement>, track: WorkspaceTrack) => void;
+  readonly onDragEnd: () => void;
+}
+
+/**
+ * One track, as a row of React Aria's grid list.
+ *
+ * The row is the focus and selection target; React Aria gives it the roving
+ * tab stop, `aria-selected`, and the pointer and keyboard conventions (see
+ * `library-selection.ts`). The add control is a cell child reached with
+ * ArrowRight, as the grid pattern has it, rather than a second tab stop per
+ * row.
+ */
+function LibraryRow({
+  node,
+  state,
+  index,
+  inGroup,
+  isDragging,
+  onAdd,
+  onDragStart,
+  onDragEnd,
+}: LibraryRowProps) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  // `isVirtualized` is left off: with it, React Aria computes `aria-rowindex`
+  // by spreading the whole collection on every row render — 50,000 entries,
+  // per row, per frame. The index is already known here, so it is stated.
+  const { rowProps, gridCellProps, isSelected } = useGridListItem({ node }, state, ref);
+  const track = node.value!;
+  const isMissing = track.source === "missing";
+
+  return (
+    <div
+      {...rowProps}
+      ref={ref}
+      aria-rowindex={index + 1}
+      // `draggable` on the row itself: React Aria's press handling leaves the
+      // pointer-down alone on a draggable element so the browser can start
+      // the drag, and selection waits for the release (`shouldSelectOnPressUp`)
+      // so dragging a selected row does not first collapse the group to it.
+      draggable
+      onDragStart={(event) => onDragStart(event, track)}
+      onDragEnd={onDragEnd}
+      // Absolutely placed rather than translated as a block, so the focused
+      // row can stay mounted at its own offset while it is scrolled out of
+      // the window — it holds the list's only tab stop.
+      style={{ position: "absolute", top: index * ROW_HEIGHT, left: 0, right: 0, height: ROW_HEIGHT }}
+      className="rounded-md px-2 py-1"
+    >
+      <div
+        {...gridCellProps}
+        className={cx(
+          // `pr-9` reserves the lane the add control occupies, so it never
+          // lands on top of the tempo/key readout.
+          "relative flex h-full w-full cursor-grab items-center gap-2 rounded-md border pr-9 pl-2 text-left transition-colors",
+          // Selection is a violet tint with the accent border — never a
+          // saturated fill: a selected row must still read as a row.
+          isSelected
+            ? "border-accent bg-surface-selected"
+            : "border-border bg-surface-raised/45 hover:border-border-strong hover:bg-surface-hover",
+          isMissing && "opacity-60",
+          isDragging && "opacity-40",
+        )}
+      >
+        {/* `flex`, so the artwork stays a flex item: it is a span sized by
+            inline width and height, which an inline box ignores. */}
+        <span className="relative flex shrink-0">
+          <Artwork seed={track.id} size="44px" />
+          {/* The non-colour half of group membership (§17). One selected row
+              is carried by the border and tint like every other selection;
+              once several are, a tick on each is what survives greyscale and
+              lets the DJ count the group at a glance. */}
+          {inGroup && isSelected && (
+            <span
+              aria-hidden="true"
+              className="bg-accent text-ink absolute -top-1 -left-1 grid size-4 place-items-center rounded-full"
+            >
+              <Check size={11} strokeWidth={3} />
+            </span>
+          )}
+        </span>
+
+        <span className="flex min-w-0 flex-1 flex-col gap-px">
+          <Truncate className="text-ink text-body leading-4 font-medium">{track.title}</Truncate>
+          <Truncate className="text-ink-muted text-label leading-[13px]">{track.artist}</Truncate>
+          {/* `peaksAreInvented`, not `isMissing`. This row asked "is the file
+              missing" while the node and the timeline card asked "is there a
+              local file", so a streaming track painted a bright energy hue
+              here and a dim one on the canvas — visible side by side on a
+              wide layout, and against the commitment that a track reads
+              identically on all four surfaces. */}
+          <Waveform
+            trackId={track.id}
+            bars={24}
+            energy={track.energy}
+            muted={peaksAreInvented(track.source)}
+            {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
+          />
+        </span>
+
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <span className="flex items-center gap-1.5">
+            <Bpm value={track.bpm} />
+            <CamelotKey value={track.keySignature} />
+          </span>
+          <span className="flex items-center gap-1.5">
+            <EnergyDots value={track.energy} size="5px" />
+            <SourceDot source={track.source} />
+          </span>
+        </span>
+
+        {/* The single-track place, for a pointer that does not double-click
+            and a keyboard that reaches it with ArrowRight. Enter on the row
+            does the same — or places the whole group when the row is part of
+            one. */}
+        <Button
+          excludeFromTabOrder
+          aria-label={`Add ${track.title} to canvas`}
+          onPress={() => onAdd(track)}
+          className="text-ink-subtle hover:bg-surface-hover hover:text-ink rounded-control absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center transition-colors"
+        >
+          <Plus size={14} aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ panel -- */
 
 export function LibraryPanel() {
   const tracks = useWorkspace((state) => state.tracks);
   const libraryTruncated = useWorkspace((state) => state.libraryTruncated);
   const nodes = useWorkspace((state) => state.nodes);
+  const setItems = useWorkspace((state) => state.set.items);
   const filters = useWorkspace((state) => state.filters);
   const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
+  const multiSelectedTrackIds = useWorkspace((state) => state.multiSelectedTrackIds);
   const setFilters = useWorkspace((state) => state.setFilters);
   const resetFilters = useWorkspace((state) => state.resetFilters);
   const selectTrack = useWorkspace((state) => state.selectTrack);
@@ -322,24 +468,21 @@ export function LibraryPanel() {
   const togglePanel = useWorkspace((state) => state.togglePanel);
   const seratoImport = useSeratoImport();
 
-  const placed = usePlacedTrackIds();
-  const inSet = useActiveSetTrackIds();
+  // Memoised on the store's own arrays rather than read through
+  // `usePlacedTrackIds`, which builds a fresh set every render: the visible
+  // list below is memoised on these, and the selection's collection on that.
+  const placed = useMemo(() => new Set(nodes.map((node) => node.trackId)), [nodes]);
+  const inSet = useMemo(() => new Set(setItems.map((item) => item.trackId)), [setItems]);
   const [storedSort, setSort] = useLibrarySort();
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragging, setDragging] = useState<ReadonlySet<string>>(() => new Set());
 
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const viewportObserver = useRef<ResizeObserver | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(ROW_HEIGHT * 8);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const pendingFocus = useRef(false);
-
-  const panelId = useId();
-  const rowId = (trackId: string) => `${panelId}-${trackId}`;
-
 
   // Option lists are derived, never authored — a genre that exists only in the
   // data would otherwise be unfilterable, and one that no longer exists would
@@ -368,16 +511,86 @@ export function LibraryPanel() {
   );
   const directionLabel = SORT_FIELDS[sort.field].directions[sort.direction];
 
-  // Sorted once per change of library or order, then filtered per render.
-  // Sorting is the O(n log n) half and its inputs are stable store references;
-  // filtering stays per render because the membership sets are rebuilt each
-  // time and a memo keyed on them would always miss. Filtering a sorted list
-  // keeps its order, so the two compose without re-sorting.
-  // `sort` is either the hook's state or the DEFAULT_SORT constant, so its
-  // identity only changes when the order does.
+  // Sorted once per change of library or order, then filtered once per change
+  // of filter or membership. Filtering a sorted list keeps its order, so the
+  // two compose without re-sorting. `sort` is either the hook's state or the
+  // DEFAULT_SORT constant, so its identity only changes when the order does.
   const sorted = useMemo(() => sortTracks(tracks, sort), [tracks, sort]);
-  const visible = sorted.filter((track) => matches(track, filters, placed, inSet));
+  const visible = useMemo(
+    () => sorted.filter((track) => matches(track, filters, placed, inSet)),
+    [sorted, filters, placed, inSet],
+  );
   const total = visible.length;
+  const collection = useMemo(() => new TrackCollection(visible, rowLabel), [visible]);
+
+  /* Selection ------------------------------------------------------------ */
+
+  // Opens on the store's selection, so the row the inspector describes is the
+  // row that is lit.
+  const [selection, setSelection] = useState<ReadonlySet<Key>>(
+    () => new Set(selectedTrackId === null ? [] : [selectedTrackId]),
+  );
+  const stateRef = useRef<ListState<WorkspaceTrack> | null>(null);
+
+  /**
+   * Takes React Aria's new selection and tells the store which track is now
+   * the one to inspect.
+   *
+   * The store hears about one track, not the group: the library's group may
+   * hold tracks the canvas cannot show, and the canvas's own group is what
+   * `multiSelectedTrackIds` means. Writing it also drops any canvas group, so
+   * the two surfaces never show two different groups at once.
+   */
+  const commitSelection = (next: Selection) => {
+    const chosenKeys: ReadonlySet<Key> = next === "all" ? new Set(collection.getKeys()) : next;
+    setSelection(chosenKeys);
+    const focused = stateRef.current?.selectionManager.focusedKey ?? null;
+    const primary = primaryTrack(selectedTracks(visible, chosenKeys), focused);
+    const store = useWorkspace.getState();
+    if (primary === null) {
+      // Escape or "Clear selection": the inspector lets go too, or the
+      // mirror below would hand the row straight back.
+      if (store.selectedTrackId !== null || store.multiSelectedTrackIds.length > 0) {
+        selectTrack(null);
+      }
+      return;
+    }
+    if (primary !== store.selectedTrackId || store.multiSelectedTrackIds.length > 0) {
+      selectTrack(primary);
+    }
+  };
+
+  const state = useListState<WorkspaceTrack>({
+    collection,
+    selectionMode: "multiple",
+    // Click selects one, Cmd/Ctrl-click toggles, Shift-click extends; arrow
+    // keys move the selection. The desktop convention, not checkbox mode.
+    selectionBehavior: "replace",
+    selectedKeys: selection,
+    onSelectionChange: commitSelection,
+  });
+  stateRef.current = state;
+
+  // Mirrors selections made on the canvas and the timeline, and lets go of
+  // rows a filter has just hidden (`pruneSelection` says why).
+  useEffect(() => {
+    setSelection((current) => {
+      const mirrored =
+        mirrorStoreSelection({ selectedTrackId, multiSelectedTrackIds }, current) ?? current;
+      return pruneSelection(mirrored, collection);
+    });
+  }, [collection, selectedTrackId, multiSelectedTrackIds]);
+
+  const chosen = useMemo(() => selectedTracks(visible, selection), [visible, selection]);
+  const toPlace = chosen.filter((track) => !placed.has(track.id));
+  const alreadyOnCanvas = chosen.length - toPlace.length;
+  const tooMany = toPlace.length > MAX_NODES_PER_BATCH;
+
+  function placeSelected() {
+    placeTracks(chosen.map((track) => track.id));
+  }
+
+  /* Windowing ------------------------------------------------------------ */
 
   const dropSpot = nextNodePosition(nodes);
   const filtered = hasActiveFilters(filters);
@@ -391,20 +604,53 @@ export function LibraryPanel() {
 
   const first = Math.max(0, Math.floor(windowTop / ROW_HEIGHT) - OVERSCAN);
   const last = Math.min(total, Math.ceil((windowTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN);
-  const rows = visible.slice(first, last);
 
-  /**
-   * Which row holds the tab stop.
+  /*
+   * The rows to mount: the window, plus the focused row wherever it is.
    *
-   * Clamped into the *rendered* window, not just into the list. A tab stop is an
-   * attribute of a mounted element, so pinning it to a row that has scrolled out
-   * of the window unmounts the only tabbable thing in the list and takes the
-   * whole library out of the tab order.
+   * The focused row holds the list's only tab stop. Unmounting it when it
+   * scrolls out of the window would take the whole library out of the tab
+   * order, and an arrow key pressed on it would have nothing to move from.
    */
-  const tabbable =
-    total === 0
-      ? -1
-      : Math.min(Math.max(Math.max(activeIndex, 0), first), Math.max(first, last - 1));
+  const focusedKey = state.selectionManager.focusedKey;
+  const focusedIndex = focusedKey === null ? -1 : collection.indexOf(focusedKey);
+  const indices: number[] = [];
+  for (let index = first; index < last; index += 1) indices.push(index);
+  if (focusedIndex >= 0 && (focusedIndex < first || focusedIndex >= last)) {
+    indices.push(focusedIndex);
+  }
+
+  const pageSize = useRef(8);
+  pageSize.current = Math.max(1, Math.floor(viewportHeight / ROW_HEIGHT) - 1);
+  const keyboardDelegate = useMemo(
+    () => new TrackKeyboardDelegate(collection, () => pageSize.current),
+    [collection],
+  );
+
+  const { gridProps } = useGridList<WorkspaceTrack>(
+    {
+      "aria-label": "Tracks",
+      // States the row count to assistive tech, since most rows are not in
+      // the DOM to be counted.
+      isVirtualized: true,
+      keyboardDelegate,
+      shouldSelectOnPressUp: true,
+      // Double-click or Enter. On a row inside a group it places the group —
+      // Enter on one of several selected files opens them all, which is the
+      // convention this follows.
+      onAction: (key) => {
+        const track = collection.getItem(key)?.value;
+        if (!track) return;
+        if (chosen.length > 1 && chosen.some((member) => member.id === track.id)) {
+          placeSelected();
+        } else {
+          addToCanvas(track);
+        }
+      },
+    },
+    state,
+    gridRef,
+  );
 
   /**
    * Binds the height observer to whichever scroll container is currently mounted.
@@ -417,7 +663,7 @@ export function LibraryPanel() {
   const attachList = useCallback((element: HTMLDivElement | null) => {
     viewportObserver.current?.disconnect();
     viewportObserver.current = null;
-    listRef.current = element;
+    gridRef.current = element;
     if (element === null) return;
     // A fresh container starts at the top; the previous one's offset would
     // translate the rows away from where the browser is actually looking.
@@ -432,71 +678,17 @@ export function LibraryPanel() {
     viewportObserver.current = observer;
   }, []);
 
-  // Arrow keys move focus to a row that may not have been mounted when the key
-  // was pressed, so the focus call has to wait for the window to re-render.
-  useEffect(() => {
-    if (!pendingFocus.current) return;
-    pendingFocus.current = false;
-    const track = visible[tabbable];
-    if (track) document.getElementById(rowId(track.id))?.focus();
-  });
-
-  function focusRow(index: number) {
-    const clamped = Math.max(0, Math.min(total - 1, index));
-    const element = listRef.current;
-    let scrolled = false;
-    if (element) {
-      const top = clamped * ROW_HEIGHT;
-      let next = element.scrollTop;
-      if (top < next) next = top;
-      else if (top + ROW_HEIGHT > next + element.clientHeight) {
-        next = top + ROW_HEIGHT - element.clientHeight;
-      }
-      if (next !== element.scrollTop) {
-        // Both the DOM and the state are set here: the browser's scroll event
-        // is async, and the focus effect below runs before it would land.
-        element.scrollTop = next;
-        setScrollTop(next);
-        scrolled = true;
-      }
-    }
-    // Only ask for focus when something will actually re-render to consume the
-    // request. ArrowUp on the first row changes nothing, and the effect below
-    // clears the flag only when it runs — a flag left set is picked up by the
-    // next unrelated render and yanks focus back into the library from wherever
-    // the user had moved it.
-    if (clamped === activeIndex && !scrolled) return;
-    setActiveIndex(clamped);
-    pendingFocus.current = true;
-  }
-
-  function onListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
-    const next =
-      event.key === "ArrowDown"
-        ? activeIndex + 1
-        : event.key === "ArrowUp"
-          ? activeIndex - 1
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? total - 1
-              : null;
-    if (next === null) return;
-    event.preventDefault();
-    focusRow(next);
-  }
-
   /**
    * A new order starts from the top.
    *
-   * The scroll offset and the roving tab stop are positions in the old order;
-   * kept, they would land the DJ somewhere arbitrary in the new one.
+   * The scroll offset is a position in the old order; kept, it would land the
+   * DJ somewhere arbitrary in the new one. The selection is kept — it names
+   * tracks, not positions.
    */
   function changeSort(field: SortField, direction = SORT_FIELDS[field].initial) {
     setSort({ field, direction });
-    if (listRef.current) listRef.current.scrollTop = 0;
+    if (gridRef.current) gridRef.current.scrollTop = 0;
     setScrollTop(0);
-    setActiveIndex(0);
   }
 
   function addToCanvas(track: WorkspaceTrack) {
@@ -506,6 +698,31 @@ export function LibraryPanel() {
     }
     addTrackToGraph(track.id, dropSpot.x, dropSpot.y);
     announce(`Added ${track.title} to the canvas.`);
+  }
+
+  /**
+   * Starts a drag of one row, or of the whole group when the row is in one.
+   *
+   * The group travels as a list beside the single id, so a drop target that
+   * only knows one track still gets the row under the pointer.
+   */
+  function startDrag(event: DragEvent<HTMLDivElement>, track: WorkspaceTrack) {
+    const group =
+      chosen.length > 1 && chosen.some((member) => member.id === track.id)
+        ? chosen.map((member) => member.id)
+        : null;
+    event.dataTransfer.setData("application/flowgraph-track", track.id);
+    if (group !== null) event.dataTransfer.setData(TRACK_LIST_MIME, JSON.stringify(group));
+    event.dataTransfer.effectAllowed = "copy";
+    // theme.css keys off this to kill text selection for the duration of the
+    // drag.
+    document.body.dataset.dragging = "true";
+    setDragging(new Set(group ?? [track.id]));
+  }
+
+  function endDrag() {
+    delete document.body.dataset.dragging;
+    setDragging(new Set());
   }
 
   return (
@@ -719,128 +936,75 @@ export function LibraryPanel() {
         />
       ) : (
         <div
+          {...gridProps}
           ref={attachList}
           onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none"
         >
-          <div style={{ height: total * ROW_HEIGHT }}>
-            <ul
-              role="list"
-              aria-label="Tracks"
-              onKeyDown={onListKeyDown}
-              style={{ transform: `translateY(${first * ROW_HEIGHT}px)` }}
-            >
-              {rows.map((track, offset) => {
-                const index = first + offset;
-                const isSelected = track.id === selectedTrackId;
-                const isMissing = track.source === "missing";
-
-                return (
-                  <li
-                    key={track.id}
-                    style={{ height: ROW_HEIGHT }}
-                    // Positioned so the add control can sit over the row's own
-                    // background — a sibling in normal flow would cut the
-                    // selected tint short of the right edge.
-                    className="relative px-2 py-1"
-                    // The window renders a slice, so position has to be stated
-                    // rather than counted from the DOM.
-                    aria-posinset={index + 1}
-                    aria-setsize={total}
-                    draggable
-                    onDragStart={(event) => {
-                      event.dataTransfer.setData("application/flowgraph-track", track.id);
-                      event.dataTransfer.effectAllowed = "copy";
-                      // theme.css keys off this to kill text selection for the
-                      // duration of the drag.
-                      document.body.dataset.dragging = "true";
-                      setDraggingId(track.id);
-                    }}
-                    onDragEnd={() => {
-                      delete document.body.dataset.dragging;
-                      setDraggingId(null);
-                    }}
-                  >
-                    <Button
-                      id={rowId(track.id)}
-                      excludeFromTabOrder={index !== tabbable}
-                      aria-label={rowLabel(track)}
-                      aria-current={isSelected}
-                      onFocus={() => setActiveIndex(index)}
-                      onPress={() => selectTrack(track.id)}
-                      onDoubleClick={() => addToCanvas(track)}
-                      className={cx(
-                        // `pr-9` reserves the lane the add control occupies, so
-                        // it never lands on top of the tempo/key readout.
-                        "flex h-full w-full cursor-grab items-center gap-2 rounded-md border pr-9 pl-2 text-left transition-colors",
-                        // The left bar is the non-colour half of the selected
-                        // state (§17): a stripe that is present or absent
-                        // survives greyscale where the violet tint does not.
-                        isSelected
-                          ? "border-accent bg-surface-selected"
-                          : "border-border bg-surface-raised/45 hover:border-border-strong hover:bg-surface-hover",
-                        isMissing && "opacity-60",
-                        draggingId === track.id && "opacity-40",
-                      )}
-                    >
-                      <Artwork seed={track.id} size="44px" />
-
-                      <span className="flex min-w-0 flex-1 flex-col gap-px">
-                        <Truncate className="text-ink text-body leading-4 font-medium">
-                          {track.title}
-                        </Truncate>
-                        <Truncate className="text-ink-muted text-label leading-[13px]">
-                          {track.artist}
-                        </Truncate>
-                        {/* `peaksAreInvented`, not `isMissing`. This row asked
-                            "is the file missing" while the node and the
-                            timeline card asked "is there a local file", so a
-                            streaming track painted a bright energy hue here
-                            and a dim one on the canvas — visible side by side
-                            on a wide layout, and against the commitment that a
-                            track reads identically on all four surfaces. */}
-                        <Waveform
-                          trackId={track.id}
-                          bars={24}
-                          energy={track.energy}
-                          muted={peaksAreInvented(track.source)}
-                          {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
-                        />
-                      </span>
-
-                      <span className="flex shrink-0 flex-col items-end gap-1">
-                        <span className="flex items-center gap-1.5">
-                          <Bpm value={track.bpm} />
-                          <CamelotKey value={track.keySignature} />
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <EnergyDots value={track.energy} size="5px" />
-                          <SourceDot source={track.source} />
-                        </span>
-                      </span>
-                    </Button>
-
-                    {/* The keyboard equivalent of double-clicking a row. Without
-                        it the app's core action is pointer-only: Enter on a row
-                        selects, and every other route onto the canvas is a drag
-                        or a disabled button. A sibling of the row rather than a
-                        child, because a button inside a button is neither valid
-                        nor operable, and it joins the same roving tab order so
-                        one Tab reaches the row and the next reaches its action
-                        instead of walking all fifteen rendered rows. */}
-                    <Button
-                      excludeFromTabOrder={index !== tabbable}
-                      aria-label={`Add ${track.title} to canvas`}
-                      onPress={() => addToCanvas(track)}
-                      className="text-ink-subtle hover:bg-surface-hover hover:text-ink rounded-control absolute top-1/2 right-3.5 grid size-6 -translate-y-1/2 place-items-center transition-colors"
-                    >
-                      <Plus size={14} aria-hidden="true" />
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
+          <div className="relative" style={{ height: total * ROW_HEIGHT }}>
+            {indices.map((index) => {
+              const node = collection.at(index)!;
+              return (
+                <LibraryRow
+                  key={node.key}
+                  node={node}
+                  state={state}
+                  index={index}
+                  inGroup={chosen.length > 1}
+                  isDragging={dragging.has(String(node.key))}
+                  onAdd={addToCanvas}
+                  onDragStart={startDrag}
+                  onDragEnd={endDrag}
+                />
+              );
+            })}
           </div>
+        </div>
+      )}
+
+      {/* The group and what can be done with it. Shown from two rows up: one
+          selected row is the ordinary selection, with its own add control.
+          React Aria already announces every change to the selection, so this
+          count is not a live region — it would say everything twice. */}
+      {chosen.length > 1 && (
+        <div
+          role="group"
+          aria-label="Selected tracks"
+          className="border-border-quiet flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t px-2 py-1.5"
+        >
+          <span className="text-ink text-label tabular-nums">
+            {chosen.length} selected
+            {alreadyOnCanvas > 0 && (
+              <span className="text-ink-subtle"> · {alreadyOnCanvas} on canvas</span>
+            )}
+          </span>
+          <span className="ml-auto flex items-center gap-1">
+            {/* An outline button, not an accent fill: violet means selection
+                and nothing else, and emphasis here comes from the strong
+                border. */}
+            <Button
+              isDisabled={toPlace.length === 0 || tooMany}
+              onPress={placeSelected}
+              className="border-border-strong bg-surface-raised text-ink hover:bg-surface-hover rounded-control flex items-center gap-1.5 border px-2 py-1 text-label transition-colors disabled:opacity-50"
+            >
+              <Plus size={12} aria-hidden="true" />
+              {toPlace.length === 0
+                ? "All on canvas"
+                : `Place ${toPlace.length} on canvas`}
+            </Button>
+            <IconButton
+              icon={X}
+              label="Clear selection"
+              size={14}
+              onPress={() => commitSelection(new Set())}
+            />
+          </span>
+          {tooMany && (
+            <p className="text-warn w-full text-meta">
+              One place takes at most {MAX_NODES_PER_BATCH} tracks. Narrow the selection to
+              place it.
+            </p>
+          )}
         </div>
       )}
 

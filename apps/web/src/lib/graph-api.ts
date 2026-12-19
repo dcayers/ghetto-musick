@@ -114,6 +114,42 @@ export async function addNode(
   return data;
 }
 
+/**
+ * Most tracks one batch may carry — the contract's `MAX_NODES_PER_BATCH`.
+ *
+ * Restated because the web app does not depend on `@flowgraph/contracts`;
+ * `openapi.json` carries the same bound as `maxItems`, so a drift fails the
+ * request rather than passing silently.
+ */
+export const MAX_NODES_PER_BATCH = 200;
+
+/**
+ * Places several tracks in one transaction — all of them or none.
+ *
+ * The multi-select place, and the redo of one. Results come back in request
+ * order.
+ */
+export async function addNodes(
+  graphId: string,
+  nodes: readonly { trackId: string; x: number; y: number }[],
+): Promise<GraphNodeDto[]> {
+  const { data, error, response } = await api.POST("/v1/graphs/{graphId}/nodes/batch", {
+    params: { path: { graphId } },
+    body: { nodes: nodes.map(({ trackId, x, y }) => ({ trackId, x, y })) },
+  });
+  if (error || !data) fail(response.status, "Failed to place tracks", error);
+  return data.items;
+}
+
+/** Removes several nodes in one transaction — the undo of `addNodes`. */
+export async function removeNodes(graphId: string, nodeIds: readonly string[]): Promise<void> {
+  const { error, response } = await api.POST("/v1/graphs/{graphId}/nodes/batch-remove", {
+    params: { path: { graphId } },
+    body: { nodeIds: [...nodeIds] },
+  });
+  if (error) fail(response.status, "Failed to remove tracks", error);
+}
+
 export async function removeNode(graphId: string, nodeId: string): Promise<void> {
   const { error, response } = await api.DELETE("/v1/graphs/{graphId}/nodes/{nodeId}", {
     params: { path: { graphId, nodeId } },

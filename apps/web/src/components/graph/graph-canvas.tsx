@@ -1,6 +1,8 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -49,6 +51,9 @@ import {
   type CanvasTool,
 } from "../canvas-tools.js";
 import { suggestTechnique } from "../../lib/suggest-technique.js";
+import { registerCanvasViewport } from "../../lib/canvas-viewport.js";
+import { TRACK_LIST_MIME, readTrackList } from "../../lib/library-selection.js";
+import { placeTracks } from "../../state/place-tracks.js";
 import { EmptyState, cx } from "../primitives.js";
 import { IconButton } from "../ui.js";
 import { barsClause, setTrackIds, techniqueSpec } from "../../lib/workspace-data.js";
@@ -504,8 +509,63 @@ function Canvas() {
 
   const activeSetTransitionIds = useActiveSetTransitionIds();
 
-  const { screenToFlowPosition, zoomIn, zoomOut, zoomTo, fitView, setViewport } =
+  const { screenToFlowPosition, zoomIn, zoomOut, zoomTo, fitView, setViewport, getZoom } =
     useReactFlow<CanvasNode, CanvasEdge>();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  /*
+   * Where a library selection lands. The library sits outside this
+   * provider, so the two answers it needs about the viewport are lent to it
+   * through `canvas-viewport` for as long as this canvas is mounted.
+   */
+  useEffect(() => {
+    const flowRect = () => {
+      const rect = rootRef.current?.getBoundingClientRect();
+      if (!rect || rect.width === 0 || rect.height === 0) return null;
+      return {
+        topLeft: screenToFlowPosition({ x: rect.left, y: rect.top }),
+        bottomRight: screenToFlowPosition({ x: rect.right, y: rect.bottom }),
+      };
+    };
+    return registerCanvasViewport({
+      centre: () => {
+        const rect = flowRect();
+        return rect === null
+          ? null
+          : {
+              x: (rect.topLeft.x + rect.bottomRight.x) / 2,
+              y: (rect.topLeft.y + rect.bottomRight.y) / 2,
+            };
+      },
+      reveal: (trackIds) => {
+        // After the frame that draws the new nodes, so React Flow knows them.
+        requestAnimationFrame(() => {
+          const wanted = new Set(trackIds);
+          const targets = useWorkspace.getState().nodes.filter((node) => wanted.has(node.trackId));
+          const rect = flowRect();
+          if (targets.length === 0 || rect === null) return;
+          const inView = targets.every(
+            (node) =>
+              node.x >= rect.topLeft.x &&
+              node.y >= rect.topLeft.y &&
+              node.x + NODE_WIDTH <= rect.bottomRight.x &&
+              node.y + NODE_HEIGHT <= rect.bottomRight.y,
+          );
+          // Already on screen is the usual case — the block is centred on
+          // the viewport — and moving the camera then would only disorient.
+          if (inView) return;
+          void fitView({
+            nodes: targets.map((node) => ({ id: node.id })),
+            padding: 0.2,
+            // Frame the block without zooming in past where the DJ was.
+            maxZoom: getZoom(),
+            minZoom: MIN_ZOOM,
+            duration: 200,
+          });
+        });
+      },
+    });
+  }, [screenToFlowPosition, fitView, getZoom]);
 
   /*
    * The viewport scale, read from React Flow's own store.
@@ -889,6 +949,15 @@ function Canvas() {
       event.preventDefault();
       setIsDropTarget(false);
 
+      // A drag of several selected rows places them as one block, centred
+      // where it was dropped — the same route the library's Place action
+      // takes, so the layout, the skips and the single undo step agree.
+      const list = readTrackList(event.dataTransfer.getData(TRACK_LIST_MIME));
+      if (list !== null && list.length > 1) {
+        placeTracks(list, screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+        return;
+      }
+
       const trackId = event.dataTransfer.getData("application/flowgraph-track");
       if (!trackId) return;
 
@@ -967,6 +1036,7 @@ function Canvas() {
       // A size container so the legend can choose its corner by the canvas's
       // width rather than the window's: the canvas is a third of a wide
       // display and the whole of a phone.
+      ref={rootRef}
       className="bg-canvas @container relative h-full min-h-px w-full min-w-px"
       onDrop={handleDrop}
       onDragOver={handleDragOver}

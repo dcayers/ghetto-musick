@@ -25,6 +25,9 @@ export class GraphVersionConflictError extends Error {
   }
 }
 
+/** Rolls a batch transaction back when only part of it matched. Never escapes. */
+class IncompleteBatchError extends Error {}
+
 export type GraphNodeWithTrack = GraphNode & { track: Track };
 
 export class GraphRepository {
@@ -81,6 +84,85 @@ export class GraphRepository {
       update: {},
       include: { track: { include: { localFile: { select: { missing: true } } } } },
     });
+  }
+
+  /**
+   * Places several tracks in one transaction.
+   *
+   * All or nothing. Returns null — and writes nothing — when the graph or any
+   * one of the tracks is outside the caller's workspace, so a batch can never
+   * land partly. A track already on the graph keeps its node and position,
+   * the same idempotence `addNode` has, and that node is returned in its slot.
+   *
+   * Results come back in request order, which is what lets the client pair
+   * each one with the temporary node it drew.
+   */
+  async addNodes(
+    workspaceId: string,
+    graphId: string,
+    nodes: readonly AddGraphNodeInput[],
+  ): Promise<GraphNodeWithTrack[] | null> {
+    const trackIds = nodes.map((node) => node.trackId);
+
+    return this.prisma.$transaction(async (tx) => {
+      const graph = await tx.graph.findFirst({ where: { id: graphId, workspaceId } });
+      if (!graph) return null;
+
+      const found = await tx.track.count({
+        where: { id: { in: trackIds }, workspaceId, deletedAt: null },
+      });
+      if (found !== new Set(trackIds).size) return null;
+
+      // `skipDuplicates` is the batch spelling of `addNode`'s empty-update
+      // upsert: the unique (graphId, trackId) pair decides, and an existing
+      // node is left exactly where it is.
+      await tx.graphNode.createMany({
+        data: nodes.map((node) => ({
+          id: newId(),
+          graphId,
+          trackId: node.trackId,
+          x: node.x,
+          y: node.y,
+        })),
+        skipDuplicates: true,
+      });
+
+      const rows = await tx.graphNode.findMany({
+        where: { graphId, trackId: { in: trackIds } },
+        include: { track: { include: { localFile: { select: { missing: true } } } } },
+      });
+      const byTrack = new Map(rows.map((row) => [row.trackId, row]));
+      return trackIds.map((trackId) => byTrack.get(trackId)!);
+    });
+  }
+
+  /**
+   * Removes several nodes in one transaction.
+   *
+   * All or nothing, for the same reason as `addNodes`: this is what an undo of
+   * a batch placement sends, and an undo the server half-applied would leave
+   * the canvas in a state the history cannot describe. If any id is not a node
+   * of this graph in this workspace, nothing is deleted and false comes back.
+   */
+  async removeNodes(
+    workspaceId: string,
+    graphId: string,
+    nodeIds: readonly string[],
+  ): Promise<boolean> {
+    return this.prisma
+      .$transaction(async (tx) => {
+        const { count } = await tx.graphNode.deleteMany({
+          where: { id: { in: [...nodeIds] }, graphId, graph: { workspaceId } },
+        });
+        // Thrown rather than returned: returning would commit the deletes
+        // that did match.
+        if (count !== new Set(nodeIds).size) throw new IncompleteBatchError();
+        return true;
+      })
+      .catch((error: unknown) => {
+        if (error instanceof IncompleteBatchError) return false;
+        throw error;
+      });
   }
 
   async removeNode(
