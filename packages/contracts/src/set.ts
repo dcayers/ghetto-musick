@@ -74,8 +74,20 @@ export const setSchema = z.object({
   updatedAt: z.iso.datetime(),
 });
 
+/**
+ * A set as the switcher lists it: the set plus how many tracks it holds.
+ *
+ * The count is what tells two sets apart at a glance when their names do not —
+ * "Warehouse" with 3 tracks is a sketch, with 31 it is the gig. It is counted
+ * by the database in the same query rather than by the client loading every
+ * set's items to find out.
+ */
+export const setSummarySchema = setSchema.extend({
+  itemCount: z.number().int().nonnegative(),
+});
+
 export const setSummaryListSchema = z.object({
-  items: z.array(setSchema),
+  items: z.array(setSummarySchema),
 });
 
 // --- Items ------------------------------------------------------------------
@@ -128,5 +140,6 @@ export type UpdateSetInput = z.infer<typeof updateSetSchema>;
 export type AddSetItemInput = z.infer<typeof addSetItemSchema>;
 export type ReorderSetItemInput = z.infer<typeof reorderSetItemSchema>;
 export type SetDto = z.infer<typeof setSchema>;
+export type SetSummaryDto = z.infer<typeof setSummarySchema>;
 export type SetItemDto = z.infer<typeof setItemSchema>;
 export type SetDetail = z.infer<typeof setDetailSchema>;
