@@ -183,6 +183,22 @@ export const TECHNIQUE_COLOR: Readonly<Record<TechniqueFamily, string>> = {
   unmapped: "var(--color-tx-default)",
 };
 
+/**
+ * Each family's name, as the legend and the inspector print it.
+ *
+ * Typed against the union so a sixth family cannot ship without a word: the
+ * label is the greyscale-survivable third of the encoding, and a family the
+ * legend cannot name is a hue the DJ has to guess at.
+ */
+export const TECHNIQUE_FAMILY_LABEL: Readonly<Record<TechniqueFamily, string>> = {
+  blend: "Blend",
+  effect: "Effect",
+  filter: "Filter",
+  energy: "Energy",
+  cut: "Cut",
+  unmapped: "Unmapped",
+};
+
 export function techniqueSpec(id: string): TechniqueSpec {
   return TECHNIQUES[id] ?? { id, label: id, family: "unmapped", dash: null };
 }

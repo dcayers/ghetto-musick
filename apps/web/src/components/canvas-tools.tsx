@@ -47,7 +47,7 @@ export type CanvasTool = "select" | "pan" | "box-select" | "connect" | "link";
  */
 export const FLOATING_CHROME = "border-border bg-surface rounded-card border p-1";
 
-interface ToolSpec {
+export interface ToolSpec {
   id: CanvasTool;
   icon: typeof MousePointer2;
   label: string;
@@ -55,7 +55,11 @@ interface ToolSpec {
   shortcut: string;
 }
 
-const TOOLS: readonly ToolSpec[] = [
+/**
+ * Exported so the shortcut reference lists these accelerators from the list
+ * that binds them, rather than from a copy that can fall out of step.
+ */
+export const TOOLS: readonly ToolSpec[] = [
   { id: "select", icon: MousePointer2, label: "Select", shortcut: "V" },
   { id: "pan", icon: Hand, label: "Pan canvas", shortcut: "H" },
   { id: "box-select", icon: SquareDashed, label: "Box select", shortcut: "M" },
