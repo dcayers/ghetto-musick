@@ -1,0 +1,168 @@
+import { describe, expect, it } from "vitest";
+import type { Set as SetRecord } from "@flowgraph/db";
+
+import {
+  PublishRevisionConflictError,
+  SetUnchangedSincePublishError,
+  SetVersionNotFoundError,
+  SetVersionService,
+} from "./set-version.service.js";
+import { SetNotFoundError } from "./set.service.js";
+import type {
+  PublishResult,
+  SetVersionRepository,
+  SetVersionWithContent,
+  SnapshotContent,
+  SnapshotSource,
+} from "./set-version.repository.js";
+
+/**
+ * The service's decisions, against an in-memory repository.
+ *
+ * The repository's transaction and locking are the integration suite's job;
+ * this covers what the service decides inside them — when a publish is a
+ * duplicate, and how each outcome reaches the caller.
+ */
+
+const NOW = new Date("2026-12-19T12:00:00.000Z");
+
+const EMPTY_SET: SetRecord = {
+  id: "set-1",
+  workspaceId: "ws-1",
+  name: "Empty",
+  targetBpm: null,
+  targetKey: null,
+  version: 3,
+  createdAt: NOW,
+  updatedAt: NOW,
+};
+
+/** Stores what `build` produced, the way the real repository would. */
+function fakeRepository(setExists = true) {
+  const versions: SetVersionWithContent[] = [];
+
+  function store(content: SnapshotContent): SetVersionWithContent {
+    const number = versions.length + 1;
+    const version = {
+      id: `v-${number}`,
+      workspaceId: "ws-1",
+      setId: "set-1",
+      number,
+      setRevision: EMPTY_SET.version,
+      name: content.name,
+      targetBpm: null,
+      targetKey: content.targetKey,
+      validationAlgorithm: content.validationAlgorithm,
+      validationIssues: content.validationIssues,
+      contentHash: content.contentHash,
+      publishedAt: NOW,
+      _count: { items: content.items.length },
+      items: [],
+      transitions: [],
+    } as unknown as SetVersionWithContent;
+    versions.unshift(version);
+    return version;
+  }
+
+  const repository: Pick<SetVersionRepository, "publish" | "listVersions" | "findVersion"> = {
+    async publish(_workspaceId, _setId, expectedRevision, build): Promise<PublishResult> {
+      if (!setExists) return { kind: "set-not-found" };
+      if (expectedRevision !== undefined && expectedRevision !== EMPTY_SET.version) {
+        return { kind: "revision-conflict", expected: expectedRevision, actual: EMPTY_SET.version };
+      }
+      const source: SnapshotSource = { set: EMPTY_SET, items: [], transitions: [] };
+      const latest = versions[0] ?? null;
+      const content = build(source, latest);
+      if (content === null) return { kind: "unchanged", number: latest?.number ?? 0 };
+      return { kind: "created", version: store(content) };
+    },
+    async listVersions() {
+      return setExists ? versions : null;
+    },
+    async findVersion(_workspaceId, _setId, number) {
+      return versions.find((version) => version.number === number) ?? null;
+    },
+  };
+
+  return { repository: repository as SetVersionRepository, versions };
+}
+
+describe("SetVersionService", () => {
+  it("publishes version 1 with its validation summary", async () => {
+    const { repository } = fakeRepository();
+    const detail = await new SetVersionService(repository).publish("ws-1", "set-1");
+
+    expect(detail.version).toMatchObject({
+      number: 1,
+      setRevision: 3,
+      name: "Empty",
+      itemCount: 0,
+      errorCount: 0,
+      warningCount: 0,
+      publishedAt: NOW.toISOString(),
+    });
+    expect(detail.validation).toEqual({ algorithmVersion: 1, issues: [] });
+  });
+
+  it("refuses to publish an unchanged set a second time", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+    await service.publish("ws-1", "set-1");
+
+    const second = service.publish("ws-1", "set-1");
+    await expect(second).rejects.toBeInstanceOf(SetUnchangedSincePublishError);
+    await expect(second).rejects.toThrow("Nothing has changed since version 1 was published");
+    expect(versions).toHaveLength(1);
+  });
+
+  it("refuses a publish against a revision the set has moved past", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+
+    await expect(service.publish("ws-1", "set-1", { expectedRevision: 2 })).rejects.toBeInstanceOf(
+      PublishRevisionConflictError,
+    );
+    expect(versions).toHaveLength(0);
+    await expect(service.publish("ws-1", "set-1", { expectedRevision: 3 })).resolves.toBeDefined();
+  });
+
+  it("reports an unknown set as not found, on publish and on list", async () => {
+    const service = new SetVersionService(fakeRepository(false).repository);
+
+    await expect(service.publish("ws-1", "set-x")).rejects.toBeInstanceOf(SetNotFoundError);
+    await expect(service.listVersions("ws-1", "set-x")).rejects.toBeInstanceOf(SetNotFoundError);
+  });
+
+  it("reports an unknown version number as not found", async () => {
+    const service = new SetVersionService(fakeRepository().repository);
+
+    await expect(service.getVersion("ws-1", "set-1", 4)).rejects.toBeInstanceOf(
+      SetVersionNotFoundError,
+    );
+  });
+
+  it("counts stored issues by severity", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+    await service.publish("ws-1", "set-1");
+    Object.assign(versions[0]!, {
+      validationIssues: [
+        { code: "missing-file", severity: "error", position: 0, message: "m" },
+        { code: "key-clash", severity: "warning", position: 0, message: "k" },
+        { code: "tempo-jump", severity: "warning", position: 1, message: "t" },
+      ],
+    });
+
+    const [summary] = await service.listVersions("ws-1", "set-1");
+    expect(summary).toMatchObject({ errorCount: 1, warningCount: 2 });
+  });
+
+  it("fails loudly on a stored issue list that does not match the contract", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+    await service.publish("ws-1", "set-1");
+    Object.assign(versions[0]!, { validationIssues: [{ code: "invented" }] });
+
+    await expect(service.getVersion("ws-1", "set-1", 1)).rejects.toThrow();
+  });
+});

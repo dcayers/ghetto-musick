@@ -35,6 +35,7 @@ model Workspace {
   sets        Set[]
   localFiles  LocalFile[]
   importRuns  ImportRun[]
+  setVersions SetVersion[]
 
   @@map("workspaces")
 }
@@ -324,10 +325,12 @@ enum ImportRunStatus {
 // directly rather than graph nodes: the same track can be planned into a set
 // without being placed on any canvas, and moving a node must not move a set.
 //
-// `SetVersion`, `SetBranch`, and `SetItemTransition` from the §7.3 outline are
-// not here. Branches are deferred (decision 11) and publish snapshots follow
-// the validation work; adding empty tables for them now would suggest a
-// capability that does not exist.
+// `SetBranch` from the §7.3 outline is not here: branches are deferred
+// (decision 11), and an empty table would suggest a capability that does not
+// exist. Published snapshots are `SetVersion`, below. `SetItemTransition` is
+// not a live table either: the live set resolves its adjacent transitions
+// against the workspace's transitions on read, and only a snapshot freezes
+// that choice (`SetVersionTransition`).
 model Set {
   id          String @id @db.Uuid
   workspaceId String @db.Uuid
@@ -348,8 +351,9 @@ model Set {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   items     SetItem[]
+  versions  SetVersion[]
 
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("sets")
@@ -381,6 +385,111 @@ model SetItem {
   @@index([setId, rank])
   @@index([trackId])
   @@map("set_items")
+}
+
+// --- Published set snapshots ------------------------------------------------
+
+// A published set, frozen — plan §10.4, §26: "publishing creates an immutable
+// snapshot". PRODUCT.md states the rule this exists for: a later track edit
+// must never silently alter the historical plan used at a gig.
+//
+// Immutable in the database, not just by convention. The migration installs a
+// trigger on all three snapshot tables that rejects every UPDATE and every
+// DELETE issued directly against them; the only way a snapshot row goes away
+// is the cascade from deleting its set or workspace. The repository offers no
+// update or delete either, but a trigger is what holds when someone reaches
+// for `prisma.setVersion.update` or psql.
+//
+// Snapshotted by value. The items copy the track metadata they were published
+// with, and `trackId` / `transitionId` are plain columns rather than foreign
+// keys: a cascading FK would let a track delete reach into history, and a
+// SET NULL one would be an UPDATE the trigger refuses.
+model SetVersion {
+  id          String @id @db.Uuid
+  workspaceId String @db.Uuid
+  setId       String @db.Uuid
+
+  /// 1, 2, 3 … per set, in publish order. What the UI calls "v3".
+  number Int
+  /// The live set's `version` when it was read, so a snapshot can be tied to
+  /// the edit history it came from.
+  setRevision Int
+
+  name      String
+  targetBpm Decimal? @db.Decimal(6, 2)
+  targetKey String?
+
+  // Deterministic validation at publish time — plan §10.5. Stored with the
+  // algorithm version that produced it, so a later rule change cannot quietly
+  // re-grade a set that was already played. JSON because the issue list is
+  // read whole and never queried into.
+  validationAlgorithm Int
+  validationIssues    Json
+
+  /// SHA-256 over the canonical snapshot content. Two publishes of an
+  /// unchanged set hash equal, which is how a no-op publish is refused.
+  contentHash String
+
+  publishedAt DateTime @default(now())
+
+  workspace   Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  set         Set                    @relation(fields: [setId], references: [id], onDelete: Cascade)
+  items       SetVersionItem[]
+  transitions SetVersionTransition[]
+
+  @@unique([setId, number])
+  @@index([workspaceId, setId, number(sort: Desc)])
+  @@map("set_versions")
+}
+
+// One track occurrence in a published set, with the metadata it was published
+// with. Ordered by a dense `position` rather than a rank: nothing ever inserts
+// into a snapshot, so the fractional-rank machinery has nothing to do here.
+model SetVersionItem {
+  id           String @id @db.Uuid
+  setVersionId String @db.Uuid
+  position     Int
+
+  /// Historical reference, deliberately not a foreign key — see SetVersion.
+  trackId String @db.Uuid
+  notes   String?
+
+  title           String
+  artist          String
+  album           String?
+  genre           String?
+  bpm             Decimal? @db.Decimal(6, 2)
+  keySignature    String?
+  durationSeconds Int?
+  /// `local`, `missing`, `streaming`, or null — the track's source as it was.
+  source          String?
+
+  setVersion SetVersion @relation(fields: [setVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([setVersionId, position])
+  @@map("set_version_items")
+}
+
+// The transition chosen between item `fromPosition` and `fromPosition + 1` at
+// publish time. A pair with no transition has no row: the gap is part of what
+// was published, and validation records it as an issue.
+model SetVersionTransition {
+  id           String @id @db.Uuid
+  setVersionId String @db.Uuid
+  fromPosition Int
+
+  /// Historical reference, deliberately not a foreign key — see SetVersion.
+  transitionId   String   @db.Uuid
+  technique      String
+  bars           Int?
+  notes          String?
+  score          Decimal? @db.Decimal(4, 3)
+  scoreAlgorithm Int?
+
+  setVersion SetVersion @relation(fields: [setVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([setVersionId, fromPosition])
+  @@map("set_version_transitions")
 }
 
 // --- Track library ----------------------------------------------------------

@@ -14,6 +14,12 @@ export type {
   // an unaliased `Set` shadows the global in any file that builds one.
   Set,
   SetItem,
+  SetVersion,
+  SetVersionItem,
+  SetVersionTransition,
+  // Type-only: input and include shapes for repositories that need to name
+  // them (JSON columns, shared `include` constants).
+  Prisma,
   LocalFile,
   ImportRun,
 } from "./generated/client.js";

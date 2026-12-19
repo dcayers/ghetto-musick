@@ -77,10 +77,10 @@ const reorderBody = validator(reorderSetItemSchema);
  * codes. Ordering lives in `@flowgraph/domain`; all persistence in the
  * repository.
  *
- * The §8.5 branch, validate, publish, and versions routes are deliberately
- * absent. Branches are deferred (decision 11); validation and publish follow,
- * and stub routes returning "not implemented" would appear in the contract as
- * capabilities the API does not have.
+ * Publish and version history live in `SetVersionController`, under the same
+ * prefix. The §8.5 branch routes are deliberately absent — branches are
+ * deferred (decision 11), and stub routes returning "not implemented" would
+ * appear in the contract as capabilities the API does not have.
  */
 @Controller("/v1/sets")
 @ApiTags("Sets")
