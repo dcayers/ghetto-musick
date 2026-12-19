@@ -1,0 +1,146 @@
+import { defineLesson } from "./scratch-engine.js";
+
+/**
+ * The scratch lessons, as data. Each one says how the record moves over the
+ * beats, when the crossfader is open, what to tell the player, and which
+ * controls to light up on the picture of the decks.
+ *
+ * highlight names parts of layout.js; "platter" and "channelFader" mean the
+ * ones on the deck being used. No browser code here, so the list can move
+ * into the app as it stands.
+ *
+ * A step is text, or { text, targets } where each target says where a
+ * control should be before starting (see setTargets in deck-mirror.js):
+ * { part, at, within, hint }. `at` is 0 to 1 along the control's scale, or
+ * "faderRest" for just inside the point where this deck's sound starts.
+ * Targets are generous and only shown: nothing waits for them.
+ */
+
+// Push forward on the click, back halfway to the next: half a cosine each way.
+const BABY_RECORD = { cycle: 1, keys: [[0, 0], [0.5, 1], [1, 0]] };
+
+const CHANNEL_FADER_UP = {
+  text: "Check that the channel fader for this deck is up.",
+  targets: [{ part: "channelFader", at: 1, within: 0.15, hint: "Push the channel fader up." }],
+};
+const FADER_RESTING_OPEN = { part: "mixer.crossfader", at: "faderRest", within: 0.1, hint: "Rest the crossfader on the tick, just inside where the sound starts." };
+const FADER_RESTING_SHUT = { part: "mixer.crossfader", at: "faderShut", within: 0.04, hint: "Push the crossfader all the way to the end where this deck is silent." };
+const FADER_LIT = ["platter", "mixer.crossfader", "channelFader"];
+
+export const LESSONS = [
+  defineLesson({
+    id: "baby",
+    number: 1,
+    name: "Baby scratch",
+    title: "Lesson 1 — Baby scratch",
+    blurb: "The first scratch everyone learns: the record goes forward and back in time, and the fader stays open.",
+    steps: [
+      {
+        text: "Leave the crossfader open. The middle is fine.",
+        targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.4, hint: "Slide the crossfader towards the middle." }],
+      },
+      "Rest your fingertips lightly on the record, a little in from the edge.",
+      "Start each push as the click sounds, not before it, and move the record forward about a fifth of a turn. Halfway to the next click, start pulling it back to where it began.",
+    ],
+    highlight: ["platter", "mixer.crossfader"],
+    demoText: "Playing the example. Watch the yellow marker on the record and the yellow line below.",
+    takeText: "Your turn: wait for the count-in, then start a push as each click sounds and start the pull halfway to the next.",
+    strokeDegrees: 70,
+    beats: 8,
+    record: BABY_RECORD,
+    fader: null,
+  }),
+  defineLesson({
+    id: "chirp",
+    number: 2,
+    name: "Chirp",
+    title: "Lesson 2 — Chirp",
+    blurb: "A baby scratch with the turns cut out. The crossfader shuts just before the record changes direction, so every stroke ends in a short, clean chirp.",
+    steps: [
+      CHANNEL_FADER_UP,
+      "Record hand: the baby scratch you know. Push as the click sounds, pull back halfway to the next click.",
+      {
+        text: "Fader hand: rest the crossfader just inside the point where the sound starts. Shut it just before the record turns, and flick it open again as the next stroke starts. That is two flicks per click: at the top of the push and at the bottom of the pull.",
+        targets: [FADER_RESTING_OPEN],
+      },
+      "Go slowly first. The fader is the new part; the record moves exactly as before.",
+    ],
+    highlight: FADER_LIT,
+    demoText: "Playing the example. The yellow marker is the record; the yellow block on the crossfader shows when it shuts. Below, the fader line is open where it is yellow.",
+    takeText: "Your turn: after the count-in, baby scratch on the clicks and shut the fader just before each turn.",
+    strokeDegrees: 70,
+    beats: 8,
+    record: BABY_RECORD,
+    // Open for most of each stroke, shut for the last tenth of a beat before each turn.
+    fader: { cycle: 1, open: [[0, 0.4], [0.5, 0.9]], style: "cuts", label: "Chirps" },
+  }),
+  defineLesson({
+    id: "forwards",
+    number: 3,
+    name: "Forwards and releases",
+    title: "Lesson 3 — Forwards and releases",
+    blurb: "Only the forward stroke is heard. Push the record (or let it go) with the fader open, shut the fader as the stroke ends, and bring the record back in silence.",
+    steps: [
+      CHANNEL_FADER_UP,
+      { text: "Rest the crossfader open, just inside the point where the sound starts.", targets: [FADER_RESTING_OPEN] },
+      "On the click, push the record forward about a fifth of a turn. You hear it.",
+      "As the push ends, shut the fader, and keep it shut while you pull the record back to where it started. Open it again as the next push starts, on the next click.",
+      "Once the push feels easy, try releases: instead of pushing, let go of the record on the click and catch it a fifth of a turn later. The page scores a release the same way as a push.",
+    ],
+    highlight: FADER_LIT,
+    demoText: "Playing the example. Each push is heard; the yellow block on the crossfader shuts as the push ends and stays shut for the pull back.",
+    takeText: "Your turn: after the count-in, push on each click with the fader open, shut it as the push ends, and pull back in silence.",
+    strokeDegrees: 70,
+    beats: 8,
+    record: BABY_RECORD,
+    // Open from the click until just before the record turns; shut for the whole pull back.
+    fader: { cycle: 1, open: [[0, 0.45]], style: "cuts", label: "Forwards" },
+  }),
+  defineLesson({
+    id: "transformer",
+    number: 4,
+    name: "Transformer",
+    title: "Lesson 4 — Transformer",
+    blurb: "The record moves slowly while the fader, resting shut, is tapped open in short bursts on the beat and halfway between. The sound comes through in pieces.",
+    steps: [
+      CHANNEL_FADER_UP,
+      { text: "Start with the crossfader shut: all the way to the end where this deck is silent.", targets: [FADER_RESTING_SHUT] },
+      "Record hand: push the record forward slowly over one whole click, and pull it back over the next. Keep it moving the whole time.",
+      "Fader hand: on every click and halfway between, tap the fader open and straight back shut. Your fingers bounce off the silent end; they do not travel far.",
+      "Get the taps even first. The record only has to keep moving.",
+    ],
+    highlight: FADER_LIT,
+    demoText: "Playing the example. The record moves slowly; the yellow block on the crossfader taps open on every beat and half beat. Below, each yellow piece is a tap.",
+    takeText: "Your turn: after the count-in, move the record slowly over a whole click each way, and tap the fader open on every beat and half beat.",
+    strokeDegrees: 70,
+    beats: 8,
+    // Forward over one beat, back over the next.
+    record: { cycle: 2, keys: [[0, 0], [1, 1], [2, 0]] },
+    // Shut except for short taps on the beat and the half beat.
+    fader: { cycle: 1, open: [[0, 0.15], [0.5, 0.65]], rest: "shut", style: "taps", label: "Taps" },
+  }),
+  defineLesson({
+    id: "flare",
+    number: 5,
+    name: "Flare",
+    title: "Lesson 5 — Flare",
+    blurb: "The opposite of the chirp: the fader stays open, and clicks shut for a moment in the middle of each stroke, so every stroke sounds as two. This is the one-click flare.",
+    steps: [
+      CHANNEL_FADER_UP,
+      { text: "Rest the crossfader open, just inside the point where the sound starts.", targets: [FADER_RESTING_OPEN] },
+      "Record hand: the baby scratch. Push as the click sounds, pull back halfway to the next.",
+      "Fader hand: in the middle of each stroke, click the fader shut and straight back open: one quick tap towards the silent end. Each push and each pull turns into two short sounds.",
+      "Leave the fader open as the record turns: the click goes in the middle of the stroke, not at the end. Two clicks per stroke come later.",
+    ],
+    highlight: FADER_LIT,
+    demoText: "Playing the example. The yellow block on the crossfader clicks shut once in the middle of every push and every pull; the turns stay open.",
+    takeText: "Your turn: after the count-in, baby scratch on the clicks and click the fader shut once in the middle of each stroke.",
+    strokeDegrees: 70,
+    beats: 8,
+    record: BABY_RECORD,
+    // Open, with a short shut in the middle of each stroke.
+    fader: { cycle: 1, open: [[0, 0.2], [0.3, 0.7], [0.8, 1]], style: "clicks", label: "Flares" },
+  }),
+];
+
+export const lessonById = (id) => LESSONS.find((l) => l.id === id) ?? null;

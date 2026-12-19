@@ -1,0 +1,391 @@
+# Scratch lessons: runner and lessons 1–5
+
+Notes for `lesson.html`. The hardware facts behind it are in `FINDINGS.md`.
+
+## What was built
+
+### The lesson runner
+
+- **Lessons are data**, in `lessons.js`. Each lesson gives its name, a short
+  description, its steps, which controls to light up on the deck picture, what
+  to say while the example plays and during a take, and:
+  - `record`: where the record is over one repeating cycle, as keys
+    `[beat, place]`. Place is a fraction of `strokeDegrees`; between keys the
+    record eases in and out the way a hand does.
+  - `fader`: when the crossfader is open over one cycle, as `[from, to]`
+    stretches, or `null` for open the whole time.
+- `scratch-engine.js` turns that into the curve, its speed, the direction
+  changes the take is scored against, and the fader targets. It is still free
+  of browser code. `defineLesson` replaces the hand-written `babyScratch`
+  object.
+- **The page** has a lesson picker at the top. The choice goes into the
+  address (`lesson.html#chirp`), so a refresh or a bookmark keeps it. The
+  heading, steps, highlighted controls, fader lane, scorecard and takes table
+  all follow the lesson. Lessons cannot be switched during a take.
+- **Takes are per lesson**: numbered within the lesson, compared with the take
+  before in the same lesson at the same tempo, the last 40 kept for each
+  lesson. "Forget" clears only the lesson on show.
+- **Saved takes keep the same storage key and format**
+  (`scratch-lesson-takes-v1`). Chirp takes add a `faderTrace` and a
+  `result.fader` section; nothing in a baby take changed. Takes with no
+  `lesson` field are read as baby scratches. The five takes already in the
+  user's Chrome need no migration.
+
+### Lesson 2: the chirp
+
+The record moves exactly as in the baby scratch. The fader is open for most
+of each stroke, shuts for the last tenth of a beat before each change of
+direction, and opens again as the next stroke starts. That makes two fader
+flicks per click: at the top of the push and at the bottom of the pull.
+Sources do not agree on every detail. Some describe the fader as open only in
+the middle of each movement and shut at each turn; others open it as the push
+starts and close it as the push ends, then the same on the pull. This version
+follows both.
+
+- **Recording**: the crossfader (CC 8 on channel 16) is recorded during a take
+  on the same clock as the platter. It only reports when it moves, so the
+  take starts from the last position seen.
+- **Picture**: the crossfader, the channel fader and the platter are lit. A
+  yellow block on the crossfader plays the example's fader hand, and the
+  player's real fader is shown in blue. The fader hand moves only a few
+  millimetres, too little to follow on the whole picture, so a **crossfader
+  close-up** under the deck shows the silent stretch, where the sound starts,
+  the example's fader and the player's.
+- **Fader lane** under the graph: the example's open stretches in yellow, the
+  player's in blue (live during a take).
+- **Sound**: the example's sound is cut by its fader lane, with the cuts
+  scheduled on the audio clock so they land exactly. With "make a scratch
+  sound from my hands" ticked, the page's sound is cut by the real
+  crossfader. The worklet's gate follows in about a millisecond, like a
+  scratch mixer's sharp cut. The baby scratch is never gated: its fader stays
+  open.
+- **Scorecard**: three fader numbers come first, then the six baby-scratch
+  numbers:
+  - **Chirps**: strokes that were heard and ended shut, out of 16.
+  - **Fader shut**: when the fader closed, measured from the player's own
+    change of direction. The target is about a tenth of a beat before it
+    (65 ms at 90 a minute).
+  - **Fader open again**: when it reopened after the turn. The target is as
+    the next stroke starts.
+
+  The fader is judged against where the player's hand actually turned the
+  record, not against the click. Rhythm and fader are therefore separate: a
+  take that is early on the clicks can still have perfect chirps.
+- **Complete** means: the baby-scratch rhythm rule still holds, and at least
+  12 of the 16 strokes are chirps. The one thing to work on is chosen from
+  the fader numbers first when they are as far off as the rest, because the
+  fader is the new skill.
+
+### Where the sound starts (the cut-in), and why it works this way
+
+The crossfader contour knob on the front panel sets where a deck's sound
+comes in, and MIDI does not report it. What was chosen:
+
+- **A guess by default.** Each deck is taken as silent at the far end (deck 1
+  at the right, deck 2 at the left), with sound from 5% in. The page's own
+  scratch sound uses the same point, so anyone practising with the page's
+  sound is judged exactly as they hear it, with no setup step.
+- **An optional one-time step, "Sound starts here"**, for listening through
+  the mixer (Serato's sound). With a track playing on the deck, slide the
+  crossfader in from the silent end until the track is heard, then press the
+  button. The page stores the point per deck
+  (`scratch-lesson-fader-v1`). It takes the silent end to be the nearer end,
+  which also covers the crossfader reverse switch. "Go back to the guess"
+  undoes it.
+- A take keeps the cut-in it was judged with, and the scorecard says when the
+  fader numbers rest on the guess.
+
+Why: the only thing that knows where the sound starts is the player's ear on
+the real mixer. Asking for it every time would stand in the way of practice.
+A guess that matches the page's own sound is exactly right for one way of
+practising and close for a sharp scratch contour, and setting it is a single
+press.
+
+### The deck mirror and step targets (added later the same day)
+
+The picture is now the mirror from the mapping session (`deck-state.js`,
+`deck-mirror.js`; read only here):
+
+- **Wiring.** Once `rane-one-map.json` loads, the page builds a deck state
+  from it and mounts the mirror in place of the plain picture. Every MIDI
+  message, notes included, goes to the deck state first, and each frame
+  redraws the mirror. If the map fails to load, the plain picture stays and
+  the page says so under the MIDI line.
+- **What it shows.** Knobs, faders and switches sit where the real ones are,
+  faint until they move in this visit, and anything held or moving lights up
+  blue. That includes parts the lesson does not highlight: they come up to
+  full strength while touched. The platters are left to the lesson's own
+  markers and are not lit, so scratching does not flood the record.
+- **Colours.** The page's own meanings carry over: blue is you (the mirror's
+  live colour), yellow is what the lesson wants (the example, and the
+  mirror's target ticks), green is met.
+- **Overlap.** The mirror now draws the live crossfader and channel-fader
+  caps, so the lesson's own blue crossfader rect is only drawn before the map
+  loads. The yellow example fader, the "sound starts" tick and the close-up
+  stay the lesson's. All of them follow a crossfader turned round on the
+  mapping page (`rane-one-live-flip-v1`).
+- **Step targets** (data in `lessons.js`, `{ text, targets }`), all generous
+  and shown only while idle. Nothing waits for them, and a take can start
+  with any of them unmet.
+  - Baby scratch, step 1: crossfader near the middle (`at` 0.5, `within`
+    0.4).
+  - Chirp, step 1: channel fader up (`at` 1, `within` 0.15).
+  - Chirp, step 3: crossfader resting just inside where the sound starts
+    (follows the cut-in, `within` 0.1).
+
+  Beside each such step the page says "✓ Ready.", the hint ("Push the
+  channel fader up."), or "Move it a little so the page can see where it
+  is." The last appears when the control has not moved in this visit and its
+  place is unknown. During the example and a take, targets are hidden so they
+  do not flicker as the fader works.
+- The channel-fader-down warning in the fader setup box was removed: the
+  chirp's step 1 target does that job now.
+
+### Lessons 3–5: forwards, transformer, flare (built unattended)
+
+These three were built one at a time while the user was away. Each was
+checked like the chirp before the next was started. No real take was asked
+for. Every test ran silently, and the hardware was never read.
+
+**One change makes room for all three.** The fader lane now has a `style`,
+and each style scores a different kind of fader hand:
+
+- `cuts` (chirp, forwards): each stroke is heard or silent, and shut at its
+  end or not. All of that comes from the lane, so the forwards lesson needed
+  no new scoring. The main number takes its name from the lesson (`label`).
+- `taps` (transformer): the lane's short openings are matched to the
+  player's openings, within a quarter beat.
+- `clicks` (flare): short shuts in the middle of a stroke are counted, and
+  the turns are checked for being open.
+
+Each style shows its own three numbers first in the scorecard and in the
+takes table. The record numbers follow, as before. Chirp takes saved before
+this change are read as `cuts` and labelled "Chirps". Lane `rest: "shut"`
+says where the fader sits before the take starts and while the page is
+idle, which is how the transformer's example fader sits at the silent end.
+
+#### Lesson 3: forwards and releases
+
+- **Technique.** The record moves as in the baby scratch. The fader is open
+  from the click to just before the top of the push (0.45 of a beat), then
+  shut for the whole pull back, so only the push is heard.
+- **Releases.** The last step asks the player to let go on the click instead
+  of pushing. That is scored the same way, because the page sees only the
+  record's position.
+- **Numbers.**
+  - **Forwards**: strokes right, out of 16. A push counts if it was heard and
+    shut at its end; a pull counts if it was silent.
+  - **Fader shut**: when the fader closed, against about 35 ms before the top
+    at 90 bpm.
+  - **Fader open again**: when it reopened, against "as the next stroke
+    starts", which here is the click.
+- **Targets.** Step 1: channel fader up. Step 2: crossfader resting open,
+  just inside where the sound starts.
+- **Advice.**
+  - Pulls heard: "The pull back should be silent…"
+  - Pushes silent: "Some strokes were silent all the way through…"
+  - Shut too late: shut sooner.
+  - Reopened late: open as the record turns.
+
+#### Lesson 4: transformer
+
+- **Technique.** The record moves slowly: forward over one whole beat, back
+  over the next. The fader rests shut and is tapped open for 0.15 of a beat
+  (100 ms at 90 bpm) on every beat and every half beat. That makes 16 taps in
+  8 beats.
+- **Scoring.**
+  - A tap counts when an opening starts within a quarter beat of where the
+    lesson taps.
+  - Openings that do not match a tap are counted as **extra**. An extra
+    counts against the number as much as a missing tap does, so tapping on
+    every quarter beat is not rated on target.
+  - **Complete** needs the rhythm rule as before, and (taps − extras) of at
+    least 12.
+  - An opening at the very end of the take, on beat 8, is ignored.
+- **Numbers.** Taps ("16 of 16", or "16 of 16, 18 extra"); Tap timing, from
+  the beat; Tap length, against about 100 ms.
+- **Record numbers.** The stroke now lasts a beat, so the rhythm numbers find
+  that from the turns. The push-centred check is skipped, because it belongs
+  to the half-beat baby stroke. Drift advice says "full beat".
+- **Targets.** Step 1: channel fader up. Step 2: crossfader all the way to
+  the silent end (`within` 0.04, or a little inside the cut-in if that is
+  smaller).
+- **Advice.**
+  - Fader left open, or open most of the time: "Rest the fader shut…"
+  - Many extras: "Tap only on the beat and halfway between…"
+  - Otherwise: tap every beat and half beat. Then timing and length.
+
+#### Lesson 5: flare (one-click)
+
+- **Technique.** The record moves as in the baby scratch. The fader is open
+  and clicks shut once in the middle of every stroke, from 0.2 to 0.3 of a
+  beat and from 0.7 to 0.8. Each push and each pull is heard as two sounds.
+  The turns stay open. This is the reverse of the chirp.
+- **Scoring.** A click is a shut stretch that:
+  - has its middle within the middle 70% of the stroke;
+  - is shorter than 0.6 of the stroke.
+
+  A stroke counts when it has exactly one click and the record was heard as
+  it turned. So a shut at the turn, the chirp habit, is not a click.
+- **Numbers.**
+  - Flares: strokes right, out of 16.
+  - Click place: how far through the stroke the click fell, against the
+    middle. On target within 12%, close within 25%.
+  - Turns heard, out of 16.
+- **Targets.** Step 1: channel fader up. Step 2: crossfader resting open.
+- **Advice.**
+  - When more than half the turns were shut, the advice is about that first:
+    "Keep the fader open as the record turns…"
+  - Then "One click per stroke", if there were extra clicks.
+  - Then click every stroke, then the click's place.
+
+## How it was checked
+
+- `node docs/spikes/midi-probe/check-engine.js [old-engine.js]` runs 64
+  checks:
+  - The baby curve matches the original formula to 1e-12.
+  - With a copy of the pre-runner engine as the argument, simulated baby
+    takes (perfect, late, fast, short strokes, push centred on the click)
+    give exactly the same scorecard as before.
+  - Simulated chirp takes with known faults are scored and advised as
+    expected: perfect; fader shut late; shut early; never moved; shut and
+    left shut; slow to open; early on the clicks with a perfect fader; deck 2
+    mirrored; a cut-in set past the hand's travel; a result surviving a JSON
+    round trip.
+  - A chirp result saved before fader styles existed still reads as
+    "Chirps".
+  - The lesson order is baby, chirp, forwards, transformer, flare.
+  - **Forwards**:
+    - the plan has the push heard and shut at its end, and the pull silent;
+    - a perfect take;
+    - the fader opened halfway through each pull;
+    - a chirp hand used on this lesson;
+    - shut late;
+    - every other push left shut;
+    - opened late;
+    - releases at 90 bpm: let go on the click, record at normal speed until
+      caught. Scored as complete.
+  - **Transformer**:
+    - the plan: 16 taps, fader resting shut, 8 one-beat strokes;
+    - a perfect take;
+    - taps 80 ms late;
+    - long taps;
+    - the fader left open;
+    - tapping only on the beat (8 of 16);
+    - tapping every quarter beat (extras reported, not complete);
+    - the record rushing (drift advice says "full beat").
+  - **Flare**:
+    - the plan: one click in the middle of each stroke, turns open;
+    - a perfect take;
+    - clicks early in the stroke;
+    - two clicks per stroke;
+    - the fader never moved;
+    - a chirp hand (turns shut);
+    - every other click missing;
+    - deck 2 mirrored.
+- **Built-in browser pane, with injected MIDI and every sound option
+  unticked**:
+  - Takes saved in the old format, including a dots-only take with no trace
+    and no time, still list and redraw.
+  - A simulated chirp take: 16 of 16 chirps, shut 65 ms before the turn,
+    opened on it, saved with its fader trace.
+  - A second chirp take that opens late: "Fader open again 135 ms after the
+    turn, to work on", listed as 134 ms further than take 1.
+  - Switching lessons swaps the heading, highlights, fader setup, takes table
+    and take on show. The address follows.
+  - "Sound starts here" stores the point, and "Go back to the guess" undoes
+    it. Deck 2 flips the silent end. A channel fader down is reported.
+  - The example plays with the fader moving on the picture and the
+    close-up.
+  - A baby take still runs end to end (simulated 40 ms early, 0.9 stroke size,
+    reported as 41 ms early and 63°).
+  - No console errors.
+- **Sound gate, rendered offline** (no speakers) through `scratch-worklet.js`
+  with scheduled fader events: about −115 dB while shut, full level while
+  open, a 20 ms cut audible as a clear dip.
+- **Mirror and targets, in the pane with injected MIDI**:
+  - The mirror mounts once the map loads.
+  - Channel fader 1 at 127 ticks chirp step 1 "Ready".
+  - Crossfader in the middle shows step 3's hint; at the rest point it shows
+    "Ready".
+  - On deck 2, with its channel fader never moved, step 1 says to move it.
+  - Holding deck 1 Cue (note on) lights it, and letting go unlights it.
+  - Switching lessons swaps the targets.
+  - A simulated chirp take still scores 16 of 16, with no targets shown
+    during the take; they come back after it.
+  - No console errors.
+- `pnpm exec eslint docs/spikes` passes.
+
+- **Lessons 3–5 in the pane**, with injected MIDI, every sound option
+  unticked and the page's storage cleared afterwards:
+  - **Forwards**: a simulated take scored 16 of 16, shut 30 ms before the top
+    (target 35), and complete.
+  - **Transformer**:
+    - Step 2's "all the way to the silent end" target showed its hint, then
+      "Ready" once the crossfader was at the end.
+    - The example fader rests at the silent end.
+    - A simulated take scored 16 of 16 taps, on the beat, open 100 ms, all 8
+      strokes, and complete.
+  - **Flare**: a simulated take clicking 40% of the way through each stroke
+    scored 16 of 16 flares, click place 41% (on target), every turn heard,
+    and complete.
+  - **Every lesson**:
+    - Picking each of the five shows its own title, takes-table columns and
+      targets.
+    - The crossfader close-up and fader setup show for lessons 2–5 and are
+      hidden for the baby scratch.
+    - No console errors.
+- **Not observed**: whether the Rane One sends MIDI with Serato closed. The
+  hardware was not read during this work, so this is still open.
+
+## Not yet tried on the real hardware
+
+- Recording the crossfader during a real take, and whether its messages fall
+  on the same clock as the platter without an offset.
+- Whether 5% is close to where the Rane One's sound starts with the contour
+  knob where the user keeps it, and whether "Sound starts here" is easy to do
+  by ear.
+- Whether the crossfader reverse switch changes the MIDI values. The page
+  assumes it does not: it reads the position, and the one-time step finds the
+  silent end either way.
+- How the gated page sound feels with the delay through Web MIDI. The cut is
+  applied as soon as the fader message arrives, not on the audio clock.
+- Whether the thresholds are fair to a real hand: a stroke counts as cut if
+  the fader is shut at any moment from 0.15 beat before the turn to 0.08
+  after it. The ratings for shut and open are 45 ms on target and 100 ms
+  close.
+- The chirp example's sound and look at real speed with the clicks on: the
+  checks above ran silently.
+- The mirror on the lesson page with the real unit, and whether the target
+  tolerances feel right. In particular, whether "channel fader up" within
+  0.15 matches how the user sets it.
+
+**Lessons 3–5: what only a real take can show** (all of them can be tried in
+one sitting):
+
+- **Forwards**:
+  - Whether shutting about 35 ms before the top feels natural, or whether real
+    forwards cut nearer the turn.
+  - Whether a real release, where the record speeds up and is caught, gives
+    turns the page finds. It was checked only with a straight-line model.
+- **Transformer**:
+  - Whether a real tap shows up at all. A 100 ms bounce off the silent end may
+    send only one or two crossfader messages; if so, short taps could be
+    missed or measured too short.
+  - Whether "all the way to the silent end, within 0.04" is easy to meet.
+  - Whether a quarter beat is a fair window for counting a tap.
+- **Flare**:
+  - Whether a real click is long enough to be seen between two crossfader
+    messages. At 90 bpm the shut lasts about 65 ms.
+  - Whether the middle 70% window is fair to a hand that clicks early.
+  - Whether the turns read as open when the fader rests close to the cut-in.
+- **All three**:
+  - How the gated sound feels with "make a scratch sound from my hands" on.
+  - Whether the one thing to work on matches what the user feels is wrong.
+
+## Files
+
+`lesson.html`, `lesson.js`, `lessons.js` (new, all five lessons), `scratch-engine.js`,
+`scratch-worklet.js`, `check-engine.js` (new), and this file. `sample.js` is
+unchanged. `index.html` (not mine) still links to the page as "Scratch lesson
+1: baby scratch", which still works but no longer describes it.

@@ -1,4 +1,4 @@
-/* global AudioWorkletProcessor, registerProcessor, sampleRate */
+/* global AudioWorkletProcessor, registerProcessor, sampleRate, currentTime */
 
 /**
  * Plays a sample the way a record plays it: wherever the record is, that is
@@ -10,6 +10,14 @@
  * speed). Between posts the target carries on at that velocity, and the read
  * head follows it with a few milliseconds of smoothing so that stepped
  * updates do not turn into clicks.
+ *
+ * { fader } is the crossfader as a gate, 1 open and 0 shut. It follows in
+ * about a millisecond, as a scratch mixer's sharp cut does, so a chirp
+ * sounds clipped rather than faded. It starts open.
+ *
+ * { faderEvents: [[time, value], ...] } schedules gate changes on the audio
+ * clock, so the example's cuts land exactly; { clearFaderEvents: true }
+ * drops any still waiting.
  */
 class ScratchProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -20,6 +28,10 @@ class ScratchProcessor extends AudioWorkletProcessor {
     this.velocity = 0;
     this.gain = 0;
     this.targetGain = 0;
+    this.fader = 1;
+    this.targetFader = 1;
+    this.faderFollow = 1 - Math.exp(-1 / (0.001 * sampleRate));
+    this.faderEvents = [];
     this.lastIn = 0;
     this.lastOut = 0;
     this.follow = 1 - Math.exp(-1 / (0.004 * sampleRate));
@@ -28,6 +40,12 @@ class ScratchProcessor extends AudioWorkletProcessor {
       if (data.position !== undefined) this.target = data.position;
       if (data.velocity !== undefined) this.velocity = data.velocity;
       if (data.gain !== undefined) this.targetGain = data.gain;
+      if (data.clearFaderEvents) this.faderEvents = [];
+      if (data.fader !== undefined) this.targetFader = data.fader;
+      if (data.faderEvents) {
+        this.faderEvents.push(...data.faderEvents);
+        this.faderEvents.sort((a, b) => a[0] - b[0]);
+      }
     };
   }
 
@@ -37,6 +55,7 @@ class ScratchProcessor extends AudioWorkletProcessor {
     const s = this.sample;
     if (!s) return true;
     for (let i = 0; i < out.length; i++) {
+      while (this.faderEvents.length && this.faderEvents[0][0] <= currentTime + i / sampleRate) this.targetFader = this.faderEvents.shift()[1];
       this.target += this.velocity;
       this.head += (this.target - this.head) * this.follow;
       const p = this.head;
@@ -50,7 +69,8 @@ class ScratchProcessor extends AudioWorkletProcessor {
       this.lastIn = x;
       this.lastOut = y;
       this.gain += (this.targetGain - this.gain) * 0.002;
-      out[i] = y * this.gain * 0.6; // headroom: a quick reversal can briefly overshoot the sample's own peak
+      this.fader += (this.targetFader - this.fader) * this.faderFollow;
+      out[i] = y * this.gain * this.fader * 0.6; // headroom: a quick reversal can briefly overshoot the sample's own peak
     }
     for (let c = 1; c < channels.length; c++) channels[c].set(out);
     return true;

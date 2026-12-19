@@ -10,6 +10,8 @@
 export const TICKS_PER_DEGREE = 10;
 export const DEGREES_PER_SECOND_AT_33 = 200;
 
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
 /**
  * Turn the platter's 7-bit tick counter into a running position in ticks.
  * The counter wraps at 128, so each new value is read as a step of -64..63
@@ -31,33 +33,153 @@ export function createTickCounter() {
 }
 
 /**
- * Baby scratch: push the record forward on the beat, pull it back halfway to
- * the next one, with the fader open throughout. Position is in degrees from
- * where the record started; time is in beats.
+ * Build a lesson from plain data.
+ *
+ * spec.record says where the record is over one repeating cycle:
+ * `{ cycle, keys: [[beat, place], ...] }`, where place is a fraction of
+ * `strokeDegrees` (0 is where the record started, 1 is a full stroke
+ * forward). Between keys the record eases in and out like a hand does, so a
+ * push from 0 to 1 and back over one beat is exactly half a cosine each way.
+ *
+ * spec.fader says when the crossfader is open over one repeating cycle:
+ * `{ cycle, open: [[from, to], ...], rest, style, label }`, or null for open
+ * the whole time. rest is "open" (the default) or "shut": where the fader
+ * sits before the first click. style says how the fader is scored:
+ *   "cuts"    shut at the end of a stroke, or for a whole stroke (chirp, forwards)
+ *   "taps"    short openings on the beat grid from a shut fader (transformer)
+ *   "clicks"  short shuts in the middle of each stroke from an open fader (flare)
+ * label names the main fader number ("Chirps", "Forwards").
+ *
+ * Everything else in spec (name, steps, which controls to highlight) is
+ * carried through for the page. Position is in degrees from where the record
+ * started; time is in beats from the first click after the count-in.
  */
-export const babyScratch = {
-  id: "baby",
-  name: "Baby scratch",
-  strokeDegrees: 70,
-  beats: 8,
-  position(beat) {
-    if (beat < 0) return 0;
-    return (this.strokeDegrees * (1 - Math.cos(2 * Math.PI * beat))) / 2;
-  },
-  /** Degrees per beat. */
-  velocity(beat) {
-    if (beat < 0) return 0;
-    return this.strokeDegrees * Math.PI * Math.sin(2 * Math.PI * beat);
-  },
-  /** Where the record should change direction: "low" starts a forward stroke, "high" starts the pull back. */
-  turnarounds() {
-    const out = [];
-    for (let k = 0; k < this.beats; k++) {
-      out.push({ kind: "low", beat: k }, { kind: "high", beat: k + 0.5 });
+export function defineLesson(spec) {
+  const { beats, strokeDegrees, record, fader = null } = spec;
+  const keys = record.keys;
+  const wrap = (beat, cycle) => beat - Math.floor(beat / cycle) * cycle;
+  const segment = (beat) => {
+    const u = wrap(beat, record.cycle);
+    let i = 0;
+    while (i < keys.length - 2 && u >= keys[i + 1][0]) i++;
+    const [t0, a] = keys[i];
+    const [t1, b] = keys[i + 1];
+    return { a, b, d: t1 - t0, s: (u - t0) / (t1 - t0) };
+  };
+  const faderOpen = (beat) => {
+    if (!fader) return true;
+    if (beat < 0) return fader.rest !== "shut";
+    const u = wrap(beat, fader.cycle);
+    return fader.open.some(([from, to]) => u >= from && u < to);
+  };
+
+  // Direction changes within one cycle: a key where the record starts moving the other way.
+  const slopes = keys.slice(0, -1).map((k, i) => Math.sign(keys[i + 1][1] - k[1]));
+  const cycleTurns = [];
+  slopes.forEach((after, i) => {
+    if (!after) return;
+    let j = i - 1;
+    let before = 0;
+    for (let n = 0; n < slopes.length && !before; n++, j--) before = slopes[(j + slopes.length) % slopes.length];
+    if (before !== after) cycleTurns.push({ kind: after > 0 ? "low" : "high", at: keys[i][0] });
+  });
+
+  const lesson = {
+    ...spec,
+    fader,
+    position(beat) {
+      if (beat < 0) return 0;
+      const { a, b, s } = segment(beat);
+      return strokeDegrees * (a + ((b - a) * (1 - Math.cos(Math.PI * s))) / 2);
+    },
+    /** Degrees per beat. */
+    velocity(beat) {
+      if (beat < 0) return 0;
+      const { a, b, d, s } = segment(beat);
+      return (strokeDegrees * (b - a) * Math.PI * Math.sin(Math.PI * s)) / (2 * d);
+    },
+    /** Whether the example has the crossfader open at this beat. */
+    faderOpen,
+    /** Where the record should change direction: "low" starts a forward stroke, "high" starts the pull back. */
+    turnarounds() {
+      const out = [];
+      for (let c = 0; c * record.cycle < beats; c++) {
+        for (const t of cycleTurns) out.push({ kind: t.kind, beat: c * record.cycle + t.at });
+      }
+      return out;
+    },
+  };
+
+  if (fader) {
+    fader.style ??= "cuts";
+    fader.label ??= "Chirps";
+    Object.assign(lesson, faderPlan(lesson));
+  }
+  return lesson;
+}
+
+/**
+ * What the example's fader lane asks of each stroke, worked out once from
+ * the lane so the scoring needs no per-lesson code. Measured over the second
+ * cycle, clear of the start. Times are in beats from the turn that ends the
+ * stroke ("high" ends a push, "low" ends a pull).
+ */
+function faderPlan(lesson) {
+  const { faderOpen } = lesson;
+  const cycle = lesson.record.cycle;
+  const step = 0.001;
+  const turns = lesson.turnarounds();
+  const strokeExpect = {};
+  for (let i = 1; i < turns.length; i++) {
+    const a = turns[i - 1].beat;
+    const b = turns[i].beat;
+    if (b <= cycle || b > 2 * cycle || strokeExpect[turns[i].kind]) continue;
+    const next = turns[i + 1]?.beat ?? b + (b - a);
+    const heard = faderOpen((a + b) / 2);
+    const shutAtEnd = !faderOpen(b - step);
+    let cutBeats = null;
+    if (heard && shutAtEnd) {
+      let back = b - step;
+      while (!faderOpen(back - step) && back > a) back -= step;
+      cutBeats = back - b;
     }
-    return out;
-  },
-};
+    let reopenBeats = null;
+    if (shutAtEnd && faderOpen((b + next) / 2)) {
+      let ahead = b - step;
+      while (!faderOpen(ahead) && ahead < next) ahead += step;
+      reopenBeats = Math.abs(ahead - b) < step ? 0 : ahead - b;
+    }
+    // Short shuts wholly inside the stroke: a flare's clicks.
+    const clicks = [];
+    let inGap = null;
+    for (let t = a + step; t < b - step; t += step) {
+      const open = faderOpen(t);
+      if (!open && inGap === null && faderOpen(a + step)) inGap = t;
+      if (open && inGap !== null) {
+        clicks.push((inGap + t) / 2);
+        inGap = null;
+      }
+    }
+    strokeExpect[turns[i].kind] = { heard, shutAtEnd, cutBeats, reopenBeats, clicks: clicks.length, clickPlace: clicks.length ? mean(clicks.map((c) => (c - a) / (b - a))) : null, openAtTurn: faderOpen(b) };
+  }
+  const all = Object.values(strokeExpect);
+  const cuts = all.filter((e) => e.cutBeats !== null).map((e) => e.cutBeats);
+  const opens = all.filter((e) => e.reopenBeats !== null).map((e) => e.reopenBeats);
+  // A transformer's taps: every opening of the lane, with how long it stays open.
+  const taps = [];
+  for (let c = 0; c * lesson.fader.cycle < lesson.beats; c++) {
+    for (const [from, to] of lesson.fader.open) {
+      if (from === 0 && lesson.fader.open.some(([, t]) => t >= lesson.fader.cycle)) continue; // a stretch that runs on from the cycle before
+      const at = c * lesson.fader.cycle + from;
+      if (at < lesson.beats) taps.push({ at, length: to - from });
+    }
+  }
+  return {
+    strokeExpect,
+    faderTargets: { cutBeats: cuts.length ? mean(cuts) : null, reopenBeats: opens.length ? mean(opens) : null },
+    faderTaps: taps,
+  };
+}
 
 /**
  * Find where a recorded movement changes direction.
@@ -103,7 +225,221 @@ export function findTurnarounds(samples, { hysteresis = 8, plateau = 2 } = {}) {
   return found;
 }
 
-const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+/**
+ * The crossfader as open or shut over a take.
+ *
+ * samples: [{ beat, value }] in time order, value 0..1 from left to right.
+ * cal: { closedEnd, cutIn }: the end (0 or 1) where this deck is silent, and
+ * how far in from that end its sound starts, as a fraction of the travel.
+ * The mixer's contour knob sets that point and MIDI does not report it, so
+ * it comes from the player or from a guess.
+ */
+export function isFaderOpen(value, cal) {
+  return cal.closedEnd === 1 ? value <= 1 - cal.cutIn : value >= cal.cutIn;
+}
+
+export function faderTimeline(samples, cal) {
+  const changes = [];
+  let open = samples.length ? isFaderOpen(samples[0].value, cal) : true;
+  const initial = open;
+  for (const s of samples) {
+    const now = isFaderOpen(s.value, cal);
+    if (now !== open) changes.push({ beat: s.beat, open: now });
+    open = now;
+  }
+  const openAt = (beat) => {
+    let state = initial;
+    for (const c of changes) {
+      if (c.beat > beat) break;
+      state = c.open;
+    }
+    return state;
+  };
+  /** Whether the fader is `want` (open or shut) at any moment between two beats. */
+  const somewhere = (from, to, want) => openAt(from) === want || changes.some((c) => c.beat > from && c.beat <= to && c.open === want);
+  return { changes, openAt, somewhere };
+}
+
+/**
+ * The player's strokes, from one direction change to the next. The last pull
+ * of a take has no change after it, so it ends where the record comes to
+ * rest.
+ */
+function strokesOf(samples, made, lesson) {
+  const ends = made.map((t) => ({ beat: t.beat, kind: t.kind }));
+  const last = made[made.length - 1];
+  if (last?.kind === "high") {
+    const after = samples.filter((s) => s.beat > last.beat);
+    if (after.length) {
+      let lo = 0;
+      for (let i = 1; i < after.length; i++) if (after[i].deg < after[lo].deg) lo = i;
+      if (last.deg - after[lo].deg >= 8) {
+        let left = lo;
+        while (left > 0 && Math.abs(after[left - 1].deg - after[lo].deg) <= 2) left--;
+        if (after[left].beat <= lesson.beats + 0.3) ends.push({ beat: after[left].beat, kind: "low" });
+      }
+    }
+  }
+  const strokes = [];
+  for (let i = 1; i < ends.length; i++) strokes.push({ a: ends[i - 1].beat, b: ends[i].beat, kind: ends[i].kind, next: ends[i + 1]?.beat ?? null });
+  return strokes;
+}
+
+/**
+ * Cuts (chirp, forwards): judged against the player's own strokes, not the
+ * clicks. Each stroke is right when it is heard or silent as the lesson asks,
+ * and shut by the time the record turns if the lesson shuts it there,
+ * whenever the hand turned it.
+ */
+function scoreCuts(strokes, timeline, lesson, beatMs) {
+  const judged = strokes.map((st) => {
+    const { a, b, next } = st;
+    const want = lesson.strokeExpect[st.kind];
+    const heard = timeline.somewhere(a + 0.2 * (b - a), b - 0.2 * (b - a), true);
+    const shut = timeline.somewhere(b - 0.15, b + 0.08, false);
+    const right = heard === want.heard && (!want.shutAtEnd || shut);
+    const cut = [...timeline.changes].reverse().find((c) => !c.open && c.beat > a && c.beat <= b + 0.08);
+    const until = next === null ? b + 0.5 : b + 0.5 * (next - b);
+    const reopen = timeline.changes.find((c) => c.open && c.beat > (cut ? cut.beat : b - 0.15) && c.beat <= until);
+    return {
+      right,
+      silentWrong: want.heard && !heard,
+      heardWrong: !want.heard && heard,
+      notShut: want.shutAtEnd && !shut,
+      cutMs: right && want.cutBeats !== null && cut ? (cut.beat - b) * beatMs : null,
+      idealCutMs: want.cutBeats === null ? null : want.cutBeats * beatMs,
+      reopenMs: right && want.reopenBeats !== null && next !== null && reopen ? (reopen.beat - b) * beatMs : null,
+      idealReopenMs: want.reopenBeats === null ? null : want.reopenBeats * beatMs,
+      stayedShut: right && want.reopenBeats !== null && next !== null && !reopen,
+    };
+  });
+  const cut = judged.filter((s) => s.cutMs !== null);
+  const reopen = judged.filter((s) => s.reopenMs !== null);
+  const count = (key) => judged.filter((s) => s[key]).length;
+  return {
+    expected: lesson.turnarounds().length,
+    strokes: judged.length,
+    right: count("right"),
+    silentWrong: count("silentWrong"),
+    heardWrong: count("heardWrong"),
+    notShut: count("notShut"),
+    stayedShut: count("stayedShut"),
+    cutMs: cut.length ? mean(cut.map((s) => s.cutMs)) : null,
+    idealCutMs: cut.length ? mean(cut.map((s) => s.idealCutMs)) : lesson.faderTargets.cutBeats === null ? null : lesson.faderTargets.cutBeats * beatMs,
+    reopenMs: reopen.length ? mean(reopen.map((s) => s.reopenMs)) : null,
+    idealReopenMs: reopen.length ? mean(reopen.map((s) => s.idealReopenMs)) : lesson.faderTargets.reopenBeats === null ? null : lesson.faderTargets.reopenBeats * beatMs,
+  };
+}
+
+/** Stretches where the fader was shut: [{ from, to }], to the end of the take if it stayed shut. */
+function shutStretches(timeline, end) {
+  const out = [];
+  let from = timeline.openAt(-Infinity) ? null : -Infinity;
+  for (const c of timeline.changes) {
+    if (!c.open && from === null) from = c.beat;
+    if (c.open && from !== null) {
+      out.push({ from, to: c.beat });
+      from = null;
+    }
+  }
+  if (from !== null) out.push({ from, to: end });
+  return out;
+}
+
+/**
+ * Taps (transformer): the fader rests shut and is tapped open on a beat
+ * grid. Each of the lesson's taps is paired with the nearest opening the
+ * player made, up to a quarter beat away; these are judged against the
+ * clicks, since the taps are the rhythm.
+ */
+function scoreTaps(timeline, lesson, beatMs) {
+  const end = lesson.beats + 0.3;
+  const shut = shutStretches(timeline, end);
+  const openings = [];
+  let openFrom = timeline.openAt(-Infinity) ? -Infinity : null;
+  for (const c of timeline.changes) {
+    if (c.open && openFrom === null) openFrom = c.beat;
+    if (!c.open && openFrom !== null) {
+      openings.push({ at: openFrom, to: c.beat });
+      openFrom = null;
+    }
+  }
+  if (openFrom !== null) openings.push({ at: openFrom, to: end });
+  // A tap on the click after the last bar is the next bar's first, so it is neither matched nor extra.
+  const inTake = openings.filter((o) => o.at >= -0.3 && o.at < lesson.beats - 0.1);
+  const used = new Set();
+  const matched = [];
+  for (const tap of lesson.faderTaps) {
+    let best = -1;
+    inTake.forEach((o, i) => {
+      if (used.has(i)) return;
+      if (best === -1 || Math.abs(o.at - tap.at) < Math.abs(inTake[best].at - tap.at)) best = i;
+    });
+    if (best !== -1 && Math.abs(inTake[best].at - tap.at) <= 0.25) {
+      used.add(best);
+      matched.push({ offsetMs: (inTake[best].at - tap.at) * beatMs, lengthMs: (Math.min(inTake[best].to, end) - inTake[best].at) * beatMs });
+    }
+  }
+  // How much of the take the fader spent open, against how much the lesson leaves it open.
+  let openBeats = lesson.beats;
+  for (const st of shut) openBeats -= Math.max(0, Math.min(st.to, lesson.beats) - Math.max(st.from, 0));
+  return {
+    expected: lesson.faderTaps.length,
+    right: matched.length,
+    extra: inTake.length - matched.length,
+    tapMs: matched.length ? mean(matched.map((m) => m.offsetMs)) : null,
+    tapLengthMs: matched.length ? mean(matched.map((m) => m.lengthMs)) : null,
+    idealTapLengthMs: mean(lesson.faderTaps.map((t) => t.length)) * beatMs,
+    openShare: openBeats / lesson.beats,
+    idealOpenShare: lesson.faderTaps.reduce((sum, t) => sum + t.length, 0) / lesson.beats,
+  };
+}
+
+/**
+ * Clicks (flare): the fader rests open and is clicked shut for a moment in
+ * the middle of each stroke, with the turns left open. Judged against the
+ * player's own strokes: where in each stroke the click fell.
+ */
+function scoreClicks(strokes, timeline, lesson) {
+  const shut = shutStretches(timeline, lesson.beats + 0.3);
+  const judged = strokes.map(({ a, b, kind }) => {
+    const want = lesson.strokeExpect[kind];
+    const len = b - a;
+    const clicks = shut.filter((st) => {
+      const centre = (Math.max(st.from, a) + Math.min(st.to, b)) / 2;
+      // A click sits in the middle of the stroke; a shut at either end is a cut, not a click.
+      return st.to > a && st.from < b && centre > a + 0.15 * len && centre < b - 0.15 * len && st.to - st.from < 0.6 * len;
+    });
+    const openTurn = timeline.openAt(b);
+    return {
+      right: clicks.length === want.clicks && openTurn,
+      clicks: clicks.length,
+      want: want.clicks,
+      openTurn,
+      place: clicks.length === 1 ? ((clicks[0].from + clicks[0].to) / 2 - a) / len : null,
+      idealPlace: want.clickPlace,
+    };
+  });
+  const placed = judged.filter((s) => s.place !== null);
+  const count = (fn) => judged.filter(fn).length;
+  return {
+    expected: lesson.turnarounds().length,
+    strokes: judged.length,
+    right: count((s) => s.right),
+    noClick: count((s) => s.clicks < s.want),
+    extraClicks: count((s) => s.clicks > s.want),
+    turnsOpen: count((s) => s.openTurn),
+    clickPlace: placed.length ? mean(placed.map((s) => s.place)) : null,
+    idealClickPlace: mean(Object.values(lesson.strokeExpect).filter((e) => e.clickPlace !== null).map((e) => e.clickPlace)),
+  };
+}
+
+function scoreFader(samples, made, timeline, lesson, beatMs, cal) {
+  const style = lesson.fader.style;
+  const strokes = strokesOf(samples, made, lesson);
+  const scored = style === "taps" ? scoreTaps(timeline, lesson, beatMs) : style === "clicks" ? scoreClicks(strokes, timeline, lesson) : scoreCuts(strokes, timeline, lesson, beatMs);
+  return { style, label: lesson.fader.label, cal, moved: timeline.changes.length > 0, ...scored };
+}
 
 /** Least-squares line through [{ x, y }]. */
 function fitLine(points) {
@@ -131,8 +467,11 @@ function fitLine(points) {
  * is a little bigger than the last. A line fitted through the offsets
  * separates that drift from unevenness, which is how far the offsets scatter
  * around the line.
+ *
+ * fader: { samples: [{ beat, value }], cal } for a lesson that uses the
+ * crossfader; the result then carries a `fader` section.
  */
-export function scoreAttempt(samples, lesson, beatMs) {
+export function scoreAttempt(samples, lesson, beatMs, fader = null) {
   const made = findTurnarounds(samples);
   const expected = lesson.turnarounds();
   const used = new Set();
@@ -157,7 +496,9 @@ export function scoreAttempt(samples, lesson, beatMs) {
   // How far the middle of each push fell from the nearest click. A player can keep perfect time
   // with the middle of the push on the click, which puts every direction change a quarter beat early.
   const midPushes = [];
-  for (let i = 0; i + 1 < made.length; i++) {
+  const turns = lesson.turnarounds();
+  const strokeBeats = turns.length > 1 ? turns[1].beat - turns[0].beat : 0.5;
+  for (let i = 0; i + 1 < made.length && strokeBeats === 0.5; i++) {
     if (made[i].kind !== "low" || made[i].edge || made[i + 1].edge) continue;
     const mid = (made[i].beat + made[i + 1].beat) / 2;
     midPushes.push((mid - Math.round(mid)) * beatMs);
@@ -180,6 +521,10 @@ export function scoreAttempt(samples, lesson, beatMs) {
     midPushOffsetMs: midPushes.length >= 4 ? mean(midPushes) : null,
     pulledBackFirst: made.length > 0 && made[0].kind === "high",
   };
+  if (strokeBeats !== 0.5) result.strokeBeats = strokeBeats;
+  if (lesson.fader && fader) {
+    result.fader = scoreFader(samples, made, faderTimeline(fader.samples, fader.cal), lesson, beatMs, fader.cal);
+  }
   if (timed.length) {
     const m = mean(result.offsets);
     result.meanOffsetMs = m;
@@ -198,6 +543,40 @@ export function scoreAttempt(samples, lesson, beatMs) {
 const against = (ms) => (Math.abs(ms) <= 30 ? "on the click" : `about ${Math.round(Math.abs(ms) / 5) * 5} ms ${ms > 0 ? "behind" : "ahead of"} the click`);
 
 export const RATINGS = ["on target", "close", "to work on"];
+
+/** The fader numbers each style of lesson shows, in order; the first is the lesson's own (its label comes from the lesson). */
+export const FADER_STATS = {
+  cuts: ["strokesRight", "cut", "reopen"],
+  taps: ["taps", "tapTiming", "tapLength"],
+  clicks: ["flares", "clickPlace", "turnsOpen"],
+};
+export const STAT_LABELS = {
+  cut: "Fader shut",
+  reopen: "Fader open again",
+  taps: "Taps",
+  tapTiming: "Tap timing",
+  tapLength: "Tap length",
+  flares: "Flares",
+  clickPlace: "Click place",
+  turnsOpen: "Turns heard",
+  landed: "Strokes in time",
+  timing: "Timing",
+  evenness: "Evenness",
+  tempo: "Speed",
+  stroke: "Stroke size",
+  return: "Return point",
+};
+
+/**
+ * A saved fader result in today's shape. Chirp takes saved before there were
+ * other fader lessons have `chirps` and no style.
+ */
+function faderOf(r) {
+  const f = r.fader;
+  if (!f) return null;
+  if (f.style) return f;
+  return { ...f, style: "cuts", label: "Chirps", right: f.chirps, silentWrong: f.strokes - f.heard, heardWrong: 0, notShut: f.strokes - f.shut };
+}
 const band = (distance, good, close) => (distance <= good ? 0 : distance <= close ? 1 : 2);
 
 /**
@@ -235,15 +614,50 @@ export function summarise(r) {
     add("return", "Return point", by <= 2 ? "back to the start" : `${by}° ${r.meanReturnDegrees < 0 ? "past" : "short of"} the start`, "the start", Math.abs(r.meanReturnDegrees), "°", 8, 15);
   }
 
+  const f = faderOf(r);
+  const fromTurn = (ms) => {
+    const rounded = Math.round(Math.abs(ms) / 5) * 5;
+    return rounded <= 10 ? "on the turn" : `${rounded} ms ${ms < 0 ? "before" : "after"} the turn`;
+  };
+  const fromClick = (ms) => {
+    const rounded = Math.round(Math.abs(ms) / 5) * 5;
+    return rounded <= 10 ? "on the beat" : `${rounded} ms ${ms < 0 ? "early" : "late"}`;
+  };
+  if (f) {
+    // In a fader lesson the fader is the new skill, so its numbers come first.
+    const recordStats = stats.splice(0);
+    const of = `${f.right} of ${f.expected}`;
+    if (f.style === "cuts") {
+      add("strokesRight", f.label, of, `all ${f.expected}`, f.expected - f.right, "", 2, 6);
+      if (f.cutMs !== null) add("cut", STAT_LABELS.cut, fromTurn(f.cutMs), fromTurn(f.idealCutMs), Math.abs(f.cutMs - f.idealCutMs), "ms", 45, 100);
+      if (f.reopenMs !== null) add("reopen", STAT_LABELS.reopen, fromTurn(f.reopenMs), "as the next stroke starts", Math.abs(f.reopenMs - f.idealReopenMs), "ms", 45, 100);
+    } else if (f.style === "taps") {
+      // A tap where none belongs counts against the number as much as a missing one.
+      add("taps", STAT_LABELS.taps, f.extra ? `${of}, ${f.extra} extra` : of, `all ${f.expected}, none extra`, f.expected - f.right + f.extra, "", 2, 6);
+      if (f.tapMs !== null) add("tapTiming", STAT_LABELS.tapTiming, fromClick(f.tapMs), "on the beat and the half beat", Math.abs(f.tapMs), "ms", 40, 90);
+      if (f.tapLengthMs !== null) add("tapLength", STAT_LABELS.tapLength, `open ${Math.round(f.tapLengthMs / 5) * 5} ms`, `about ${Math.round(f.idealTapLengthMs / 5) * 5} ms`, Math.abs(f.tapLengthMs - f.idealTapLengthMs), "ms", 40, 80);
+    } else {
+      add("flares", f.label, of, `all ${f.expected}`, f.expected - f.right, "", 2, 6);
+      if (f.clickPlace !== null) {
+        const pct = Math.round(f.clickPlace * 100);
+        const value = Math.abs(f.clickPlace - f.idealClickPlace) <= 0.08 ? `the middle (${pct}%)` : `${pct}% of the way through`;
+        add("clickPlace", STAT_LABELS.clickPlace, value, "the middle of each stroke", Math.abs(f.clickPlace - f.idealClickPlace) * 100, "%", 12, 25);
+      }
+      add("turnsOpen", STAT_LABELS.turnsOpen, `${f.turnsOpen} of ${f.strokes}`, "every turn", f.strokes - f.turnsOpen, "", 2, 6);
+    }
+    stats.push(...recordStats);
+  }
+
   const stat = (key) => stats.find((x) => x.key === key);
   const inTime = r.matched >= r.expected * 0.75;
-  const complete = inTime && !r.pulledBackFirst && (!stat("tempo") || stat("tempo").distance <= 5);
+  const faderDone = !f || f.right - (f.extra ?? 0) >= f.expected * 0.75;
+  const complete = inTime && faderDone && !r.pulledBackFirst && (!stat("tempo") || stat("tempo").distance <= 5);
 
   const drift = r.playedBpm === null ? 0 : r.endOffsetMs - r.startOffsetMs;
   const drifted = Math.abs(drift) >= 90 && Math.abs(r.playedBpm - r.bpm) >= 1;
   const driftAdvice = () =>
     `You ${drift < 0 ? "sped up" : "slowed down"}: early in the take you were ${against(r.startOffsetMs)}, and by the end ${against(r.endOffsetMs)}. ` +
-    (drift < 0 ? "Let each stroke last a full half beat." : "Keep the record moving so each stroke fills its half beat.");
+    (drift < 0 ? `Let each stroke last a full ${r.strokeBeats === 1 ? "beat" : "half beat"}.` : `Keep the record moving so each stroke fills its ${r.strokeBeats === 1 ? "beat" : "half beat"}.`);
   const advice = {
     tempo: driftAdvice,
     timing: () => {
@@ -255,14 +669,40 @@ export function summarise(r) {
     evenness: () => "Aim for the same rhythm on every stroke before going faster.",
     stroke: () => (r.meanStrokeDegrees < r.targetStrokeDegrees ? "Make each stroke a little longer." : "Make each stroke a little shorter."),
     return: () => (r.meanReturnDegrees < 0 ? "End each pull where the push began, not past it." : "Bring each pull all the way back to where the push began."),
+    strokesRight: () => {
+      if (!f.moved) return "The fader never crossed the point where sound starts. Close it just before each turn, and open it as the next stroke starts.";
+      const worst = Math.max(f.silentWrong, f.heardWrong, f.notShut, f.stayedShut ?? 0);
+      if (f.heardWrong === worst) return "The pull back should be silent. Keep the fader shut until the record is back where it started, then open it for the push.";
+      if (f.silentWrong === worst) return "Some strokes were silent all the way through. Open the fader as each stroke you should hear starts.";
+      if ((f.stayedShut ?? 0) === worst) return "After closing, the fader stayed shut through the next stroke. Flick it open again as the record changes direction.";
+      return f.label === "Chirps" ? "Close the fader just before the record changes direction, on every stroke, the pushes and the pulls." : "Shut the fader as each push ends, before the record turns back.";
+    },
+    cut: () => (f.cutMs < f.idealCutMs ? "Close the fader a little later, so you hear more of each stroke." : "Close the fader a little sooner, before the record turns, not as it turns."),
+    reopen: () => (f.reopenMs > f.idealReopenMs ? "Open the fader as soon as the record turns: a quick flick, not a slide." : "Wait for the record to turn before you open the fader."),
+    taps: () => {
+      if (!f.moved || f.openShare > Math.max(0.6, f.idealOpenShare * 2.5)) return "Rest the fader shut. The sound should only come through in short taps, on each beat and halfway between.";
+      if (f.extra > f.expected / 4) return `Tap only on the beat and halfway between: there were ${f.extra} taps in between.`;
+      return "Tap the fader open on every beat and every half beat, and straight back shut.";
+    },
+    tapTiming: () => (f.tapMs > 0 ? "Tap a touch sooner: right on the beat." : "Wait for the beat before you tap."),
+    tapLength: () => (f.tapLengthMs > f.idealTapLengthMs ? "Make each tap shorter: open and straight back shut." : "Hold each tap open a touch longer, so it sounds."),
+    flares: () => {
+      if (!f.moved) return "The fader never crossed the point where sound starts. Click it shut once in the middle of each stroke: a quick tap towards the silent end and straight back.";
+      // Shutting at the turns is the chirp habit; it comes first when it is most of the take.
+      if (f.strokes - f.turnsOpen > f.strokes / 2) return "Keep the fader open as the record turns. The click goes in the middle of the stroke, not at the end.";
+      if (f.extraClicks > f.noClick) return "One click per stroke: some strokes had more than one.";
+      return "Click the fader shut once in the middle of every stroke, the pushes and the pulls.";
+    },
+    clickPlace: () => (f.clickPlace < f.idealClickPlace ? "Click a little later, nearer the middle of the stroke." : "Click a little sooner, nearer the middle of the stroke."),
+    turnsOpen: () => "Keep the fader open as the record turns. The click goes in the middle of the stroke, not at the end.",
   };
 
   let focus;
   if (r.pulledBackFirst) focus = "You pulled back first. Start each scratch by pushing the record forward on the click.";
   else if (!inTime) focus = `Only ${r.matched} of ${r.expected} strokes could be lined up with the clicks. Try a slower tempo and count along.`;
   else {
-    // The stat furthest from its target; earlier in this list wins a tie.
-    const worst = ["tempo", "timing", "evenness", "stroke", "return"]
+    // The stat furthest from its target; earlier in this list wins a tie. In a fader lesson the fader comes first.
+    const worst = [...(f ? FADER_STATS[f.style] : []), "tempo", "timing", "evenness", "stroke", "return"]
       .map(stat)
       .filter(Boolean)
       .reduce((a, b) => (b.rating > a.rating ? b : a));

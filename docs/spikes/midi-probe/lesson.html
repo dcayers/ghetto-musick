@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Lesson 1 — Baby scratch</title>
+<title>Scratch lessons</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { color-scheme: dark; --example: #ffd24d; --mine: #5fd0ff; --done: #5fbf6a; }
@@ -68,23 +68,62 @@
   .part.focus { opacity: 1; }
   .part.focus .ink { stroke: #cfd6e6; }
   [data-part$=".platter"] line.ink { display: none; } /* the lesson draws its own markers */
-  [data-part="mixer.crossfader"] rect.solid { display: none; }
+  #deck:not(.deck-mirror) [data-part="mixer.crossfader"] rect.solid { display: none; } /* the lesson draws the live crossfader itself until the mirror is up */
+  #deck { --mirror-live: var(--mine); --mirror-target: var(--example); --mirror-met: var(--done); }
+  .part.hot, .part.wanted, .part.ontarget { opacity: 1; } /* anything touched or wanted shows, lit for the lesson or not */
+  #deck.deck-mirror .part.focus .ink.solid.mover { fill: var(--mine); }
+  .stepStatus { font-size: 13px; white-space: normal; }
+  .stepStatus.met { color: var(--done); }
+  .stepStatus.wanted { color: var(--example); }
+  .stepStatus.unknown { color: #9ab; }
   .marker { stroke-width: 5; stroke-linecap: round; }
   .marker.example { stroke: var(--example); }
   .marker.mine { stroke: var(--mine); stroke-width: 3; }
   .sweep { fill: none; stroke: var(--example); stroke-opacity: 0.45; stroke-width: 6; stroke-linecap: round; }
   .faderNow { fill: var(--mine); }
+  .faderExample { fill: var(--example); }
+  .cutIn { stroke: #fff; stroke-width: 1.2; stroke-dasharray: 3 2; }
+  #lessonPick { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+  #lessonPick button { padding: 4px 12px; font-size: 14px; }
+  #lessonPick button[aria-pressed="true"] { background: #2a3a55; border-color: #6af; color: #fff; }
+  .setup { margin-top: 14px; max-width: 70ch; }
+  .setup h3 { margin: 0 0 4px; font-size: 15px; color: #fff; }
+  .setup p { margin: 4px 0; }
+  .setup summary { cursor: pointer; color: #bbb; }
+  .setup .controls { margin-top: 8px; }
+  .note { color: #9ab; font-size: 13px; }
+  #xfZoom { margin-top: 6px; }
+  #xfZoom svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  #xfZoom .slot { stroke: #8a90a0; stroke-width: 2; }
+  #xfZoom .silent { fill: #2a2d36; }
+  #xfZoom text { fill: #7d8494; font-size: 11px; }
 </style>
 </head>
 <body>
-<div class="kicker">SCRATCH LESSONS · 1 · <a href="./">back to the MIDI probe</a></div>
-<h1>Baby scratch</h1>
-<p class="dim">The first scratch everyone learns: the record goes forward and back in time, and the fader stays open.</p>
-<ol>
-  <li>Leave the crossfader open. The middle is fine.</li>
-  <li>Rest your fingertips lightly on the record, a little in from the edge.</li>
-  <li>Start each push as the click sounds, not before it, and move the record forward about a fifth of a turn. Halfway to the next click, start pulling it back to where it began.</li>
-</ol>
+<div class="kicker">SCRATCH LESSONS · <a href="./">back to the MIDI probe</a></div>
+<nav id="lessonPick" aria-label="Lessons"></nav>
+<h1 id="lessonName">Baby scratch</h1>
+<p class="dim" id="lessonBlurb"></p>
+<ol id="lessonSteps"></ol>
+
+<section id="faderSetup" class="box setup" hidden>
+  <h3>Where the sound starts on the crossfader</h3>
+  <p id="calStatus"></p>
+  <details>
+    <summary>Show the page where your mixer starts the sound (once; needs Serato's sound)</summary>
+    <p class="dim">The crossfader contour knob on the front panel decides how far the fader moves before you hear a deck, and the mixer does not tell this page. If you practise with this page's own scratch sound, you can leave the guess: the page's sound starts at the same point. If you listen to Serato through the mixer, show it once:</p>
+    <ol>
+      <li>Play any track on this deck in Serato, with the channel fader up.</li>
+      <li>Slide the crossfader to the end where the deck goes quiet.</li>
+      <li>Slide it back slowly. As soon as you hear the track, stop and press "Sound starts here".</li>
+    </ol>
+  </details>
+  <div class="controls">
+    <button id="setCut">Sound starts here</button>
+    <button id="guessCut">Go back to the guess</button>
+    <span id="faderLive" class="dim"></span>
+  </div>
+</section>
 
 <div class="controls">
   <label>Deck <select id="deckPick"><option value="1">1 (left)</option><option value="2">2 (right)</option></select></label>
@@ -98,9 +137,12 @@
 <div class="layout">
   <div class="box">
     <div id="deck"></div>
+    <div id="xfZoom" hidden></div>
     <div class="key">
       <span><span class="swatch" style="background: var(--example)"></span>the example</span>
       <span><span class="swatch" style="background: var(--mine)"></span>your record and crossfader, live</span>
+      <span>a yellow tick on a control: where to put it (green once it is there); anything you touch lights up blue</span>
+      <span id="cutInKey" hidden><span class="swatch" style="background: repeating-linear-gradient(90deg, #fff 0 3px, transparent 3px 5px)"></span>where the sound starts</span>
     </div>
   </div>
   <div>
@@ -124,14 +166,14 @@
 </div>
 
 <h2>Your takes</h2>
-<p class="dim" id="takesEmpty">No takes yet. Press "Your turn" and each one will be kept here, so you can see how you are doing.</p>
+<p class="dim" id="takesEmpty">No takes of this lesson yet. Press "Your turn" and each one will be kept here, so you can see how you are doing.</p>
 <table id="takesTable" hidden>
-  <thead><tr><th>Take</th><th>Tempo</th><th>Result</th><th>Strokes in time</th><th>Timing</th><th>Evenness</th><th>Speed</th><th>Stroke size</th><th>Return point</th></tr></thead>
+  <thead><tr id="takesHead"></tr></thead>
   <tbody id="takesBody"></tbody>
 </table>
 <p class="dim small">Pick a take to see it on the graph. Under each number is how it changed from your take before at the same tempo. The faint grey line on the graph is that earlier take. Takes are kept in this browser only.</p>
 <p class="dim small" id="takesNote"></p>
-<button id="forget" hidden>Forget all takes</button>
+<button id="forget" hidden>Forget this lesson’s takes</button>
 
 <script type="module" src="./lesson.js"></script>
 </body>
