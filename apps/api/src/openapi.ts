@@ -8,6 +8,7 @@ import { TrackController } from "./tracks/track.controller.js";
 import { GraphController } from "./graphs/graph.controller.js";
 import { SetController } from "./sets/set.controller.js";
 import { ImportController } from "./imports/import.controller.js";
+import { ExportController } from "./exports/export.controller.js";
 import { HealthController } from "./health/health.controller.js";
 import { restoreNullability } from "./openapi-nullability.js";
 
@@ -42,6 +43,7 @@ export const API_CONTROLLERS = [
   GraphController,
   SetController,
   ImportController,
+  ExportController,
   HealthController,
 ] as const;
 
@@ -73,6 +75,7 @@ export const OPENAPI_CONFIG: SwaggerConfig = {
     { name: "Graphs", description: "Planning canvas: nodes and transitions" },
     { name: "Sets", description: "Running orders over the library" },
     { name: "Imports", description: "Read-only Serato library import" },
+    { name: "Exports", description: "New Serato crates from sets — never overwrites" },
     { name: "Health", description: "Liveness and readiness probes" },
   ],
   securitySchemes: SECURITY_SCHEMES,

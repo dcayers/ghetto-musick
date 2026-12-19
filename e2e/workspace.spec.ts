@@ -1,4 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { readCrate } from "@flowgraph/serato";
 
 import { FIXTURE_TRACKS } from "./fixture-library.js";
 
@@ -280,6 +283,44 @@ test.describe("planning a set from a Serato library", () => {
 
     await page.reload();
     await expect(page.getByText(/^2 tracks ·/)).toBeVisible();
+  });
+
+  test("exporting the set writes a new crate the reader parses back, and never overwrites it", async () => {
+    const root = process.env.FLOWGRAPH_E2E_SERATO_ROOT;
+    expect(root, "global setup exports the fixture library's location").toBeDefined();
+    const subcrates = join(root!, "Subcrates");
+    const crates = () => readdirSync(subcrates).filter((name) => name.endsWith(".crate"));
+    expect(crates()).toEqual([]);
+
+    await page.getByRole("button", { name: "Export set to Serato" }).click();
+    const dialog = page.getByRole("dialog", { name: "Export to Serato" });
+
+    // The preview: both set items listed, the streaming one left out with a
+    // reason, and nothing on disk yet.
+    const contents = dialog.getByRole("list", { name: "Crate contents" });
+    await expect(contents.getByRole("listitem")).toHaveCount(2);
+    await expect(contents.getByText("Streaming — left out")).toBeVisible();
+    expect(crates()).toEqual([]);
+
+    await dialog.getByRole("button", { name: "Write crate" }).click();
+    await expect(dialog.getByRole("status")).toContainText("verified by reading it back");
+
+    // Parsed with the same reader the import uses: the crate holds the local
+    // track's path exactly as Serato stored it, and nothing else.
+    const written = crates();
+    expect(written).toHaveLength(1);
+    const crate = readCrate(join(subcrates, written[0]!));
+    expect(crate.trackPaths).toEqual([`Users/dj/Music/${LOCAL_TRACK.title}.mp3`]);
+    expect(crate.trailingBytes).toBe(0);
+
+    await dialog.getByRole("button", { name: "Done" }).click();
+
+    // A second export under the same name is refused before any write.
+    await page.getByRole("button", { name: "Export set to Serato" }).click();
+    await expect(dialog.getByText(/already exists/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Write crate" })).toBeDisabled();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(crates()).toEqual(written);
   });
 
   test("signing out ends the session and returns to the sign-in form", async () => {

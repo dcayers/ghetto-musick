@@ -200,6 +200,32 @@ from it.
 - **26 tags were seen but not mapped to fields** (`tlen`, `tbit`, `tsiz`, `tadd`, `ulbl`, and a family of `b*` booleans). All are preserved on the entry rather than dropped — the format is undocumented, and discarding a tag we have not learned to read yet would lose user data silently.
 - The read-only invariant is enforced **structurally, not behaviourally**: the parser modules import no filesystem API at all, and a test asserts that no module imports any mutating `fs` call. Verified by adding a `writeFileSync` import and confirming the suite fails.
 
+### S2 implementation notes (2026-12-19)
+
+Crate export shipped as "write a new `.crate` file, nothing else":
+
+- **Encoding** (`crate.ts`) is pure bytes: `vrsn` `1.0/Serato ScratchLive
+  Crate`, one `ovct` column record each for song, artist, bpm, key and length,
+  then one `otrk`/`ptrk` per track. No `osrt` sort record, so Serato keeps the
+  set's running order. Paths are `LocalFile.seratoPath` verbatim.
+- **Writing** lives only in `write/crate-writer.ts`, exported under the explicit
+  `@flowgraph/serato/crate-writer` subpath and not from the package entry. It
+  writes an exclusive-create staging file, reads it back through `parseCrate`,
+  hard-links it to the final name (exclusive copy on volumes without hard
+  links), and reads the final file back again. An existing crate — matched
+  case-insensitively — is refused, never replaced.
+- **The read-only test now fences one exception** rather than none: the
+  writer's `node:fs` imports are pinned to an exact list, `read.ts` is pinned to
+  read primitives, the parsers and encoder import no fs at all, and nothing
+  else may import the writer.
+- **Streaming entries are left out of exported crates.** How a crate references
+  a `<id>.spotify` entry has not been observed, so writing one would be a
+  guess.
+- **Still unvalidated against Serato itself**, for the reason recorded above:
+  the reference library had no crates. The bytes round-trip through this
+  package's reader and match a hand-assembled fixture; whether Serato opens
+  them is the remaining check, and it needs a real library.
+
 ## Consequences
 
 **Positive**

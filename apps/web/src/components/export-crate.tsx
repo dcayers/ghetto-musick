@@ -1,0 +1,319 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Button,
+  Dialog,
+  Heading,
+  Input,
+  Label,
+  Modal,
+  ModalOverlay,
+  TextField,
+} from "react-aria-components";
+import { Download } from "lucide-react";
+import { Pill, type PillTone } from "./ui.js";
+import { ApiError } from "../lib/api.js";
+import {
+  describeExport,
+  exportCrate,
+  previewCrateExport,
+  type CrateEntry,
+  type CrateExport,
+  type CratePreview,
+} from "../lib/export-api.js";
+import { useWorkspace } from "../state/workspace.js";
+
+/**
+ * Export the open set as a new Serato crate — plan §12.3 S2, ADR-0010.
+ *
+ * Two-phase, because PRODUCT.md's third principle is "earn every write to the
+ * user's library": the dialog opens on a preview that has written nothing,
+ * lists every track with what will become of it, and only then offers the
+ * write. The write carries the preview's token, so if the set changed in
+ * between the server refuses and the dialog shows the new preview instead.
+ *
+ * A crate is never overwritten. A taken name is shown before the write, and
+ * the write button stays off until the name is changed.
+ */
+
+export const DEMO_EXPORT_HINT =
+  "The demo workspace is a fixed snapshot — sign in to a workspace of your own to export a crate.";
+
+/** How long typing in the name field settles before the preview is redone. */
+const RENAME_SETTLE_MS = 300;
+
+/**
+ * Every status carries a word, not just a hue — §17 forbids colour-only
+ * meaning. `included` has no pill: the absence of a caveat is the message.
+ */
+const STATUS: Record<CrateEntry["status"], { label: string; tone: PillTone } | null> = {
+  included: null,
+  missing: { label: "File missing — still added", tone: "warn" },
+  streaming: { label: "Streaming — left out", tone: "neutral" },
+  "no-file": { label: "No file — left out", tone: "neutral" },
+  repeat: { label: "Repeat — listed once", tone: "neutral" },
+};
+
+type Phase =
+  | { kind: "loading" }
+  /** `notice` explains why the preview was redone after a refused write. */
+  | { kind: "ready"; preview: CratePreview; notice?: string }
+  | { kind: "writing"; preview: CratePreview }
+  | { kind: "done"; preview: CratePreview; result: CrateExport }
+  | { kind: "failed"; message: string; preview: CratePreview | null };
+
+export function ExportCrateButton({ className }: { className: string }) {
+  const source = useWorkspace((state) => state.source);
+  const setId = useWorkspace((state) => state.setId);
+  const announce = useWorkspace((state) => state.announce);
+  const [isOpen, setIsOpen] = useState(false);
+
+  const available = source === "live" && setId !== null;
+
+  return (
+    <>
+      <Button
+        onPress={() => (available ? setIsOpen(true) : announce(DEMO_EXPORT_HINT))}
+        // Voice control targets the visible word, so it leads (WCAG 2.5.3).
+        aria-label={available ? "Export set to Serato" : `Export. ${DEMO_EXPORT_HINT}`}
+        className={className}
+      >
+        <Download size={14} aria-hidden="true" />
+        Export
+      </Button>
+
+      {isOpen && setId !== null && (
+        <ExportCrateDialog setId={setId} onClose={() => setIsOpen(false)} />
+      )}
+    </>
+  );
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message !== "" ? error.message : fallback;
+}
+
+function ExportCrateDialog({ setId, onClose }: { setId: string; onClose: () => void }) {
+  const initialName = useWorkspace((state) => state.set.name);
+  const announce = useWorkspace((state) => state.announce);
+
+  const [name, setName] = useState(initialName);
+  const [phase, setPhase] = useState<Phase>({ kind: "loading" });
+  // The name the shown preview was made for. Writing is off while the field
+  // says something else, so the crate written is always the one on screen.
+  const [previewedName, setPreviewedName] = useState<string | null>(null);
+  const request = useRef(0);
+  const hasPreviewed = useRef(false);
+
+  const loadPreview = useCallback(
+    async (forName: string) => {
+      const ticket = ++request.current;
+      setPhase((current) =>
+        current.kind === "ready" || current.kind === "failed" ? current : { kind: "loading" },
+      );
+      try {
+        const preview = await previewCrateExport(setId, forName.trim() || undefined);
+        if (ticket !== request.current) return; // a later keystroke won
+        setPreviewedName(forName);
+        setPhase({ kind: "ready", preview });
+      } catch (error) {
+        if (ticket !== request.current) return;
+        setPreviewedName(forName);
+        setPhase({
+          kind: "failed",
+          message: errorMessage(error, "Could not prepare the crate preview."),
+          preview: null,
+        });
+      }
+    },
+    [setId],
+  );
+
+  useEffect(() => {
+    // Immediately on open; after that, once typing settles.
+    const delay = hasPreviewed.current ? RENAME_SETTLE_MS : 0;
+    hasPreviewed.current = true;
+    const timer = setTimeout(() => void loadPreview(name), delay);
+    return () => clearTimeout(timer);
+  }, [name, loadPreview]);
+
+  const preview =
+    phase.kind === "ready" || phase.kind === "writing" || phase.kind === "done"
+      ? phase.preview
+      : phase.kind === "failed"
+        ? phase.preview
+        : null;
+
+  const isCurrent = previewedName === name && phase.kind !== "loading";
+  const canWrite =
+    phase.kind === "ready" &&
+    isCurrent &&
+    !phase.preview.nameTaken &&
+    phase.preview.includedCount > 0;
+
+  const write = async () => {
+    if (phase.kind !== "ready") return;
+    const shown = phase.preview;
+    setPhase({ kind: "writing", preview: shown });
+    try {
+      const result = await exportCrate(shown);
+      setPhase({ kind: "done", preview: shown, result });
+      announce(describeExport(result));
+    } catch (error) {
+      const message = errorMessage(error, "Could not write the crate.");
+      // A stale preview or a name taken a moment ago: show the world as it is
+      // now, with the reason, rather than leaving a write button over a plan
+      // the server has already said it will not accept.
+      if (error instanceof ApiError && error.status === 409) {
+        try {
+          const fresh = await previewCrateExport(setId, name.trim() || undefined);
+          setPreviewedName(name);
+          setPhase({ kind: "ready", preview: fresh, notice: message });
+          return;
+        } catch {
+          // Fall through with the original message.
+        }
+      }
+      setPhase({ kind: "failed", message, preview: shown });
+    }
+  };
+
+  const busy = phase.kind === "writing";
+  const done = phase.kind === "done";
+
+  return (
+    <ModalOverlay
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      isDismissable={!busy}
+      isKeyboardDismissDisabled={busy}
+      className="bg-canvas/70 fixed inset-0 z-[70] grid place-items-center p-4 backdrop-blur-[1px]"
+    >
+      <Modal className="w-full max-w-lg">
+        <Dialog className="border-border bg-surface-overlay rounded-panel flex max-h-[80vh] flex-col border p-4 shadow-2xl outline-none">
+          <Heading slot="title" className="text-ink text-title font-medium">
+            Export to Serato
+          </Heading>
+          <p className="text-ink-muted mt-1 text-body">
+            Writes a new crate. FlowGraph never changes an existing crate, your library
+            database, or your audio files.
+          </p>
+
+          <TextField
+            value={name}
+            onChange={setName}
+            isDisabled={busy || done}
+            className="mt-3 flex flex-col gap-1"
+          >
+            <Label className="text-ink-subtle text-section font-medium uppercase">Crate name</Label>
+            <Input className="border-border bg-surface-raised text-ink focus:border-accent rounded border px-1.5 py-1 text-body outline-none disabled:opacity-60" />
+          </TextField>
+
+          <div className="mt-2 min-h-[1.25rem] text-body" aria-live="polite">
+            {preview && <Destination preview={preview} />}
+          </div>
+
+          {phase.kind === "failed" && (
+            <p role="alert" className="border-danger/50 text-danger mt-2 rounded border px-2 py-1.5 text-body">
+              {phase.message}
+            </p>
+          )}
+          {phase.kind === "ready" && phase.notice !== undefined && (
+            <p role="alert" className="border-warn/40 text-warn mt-2 rounded border px-2 py-1.5 text-body">
+              {phase.notice} The preview below is current.
+            </p>
+          )}
+
+          {done && (
+            <p role="status" className="border-ok/40 text-ok mt-2 rounded border px-2 py-1.5 text-body">
+              {describeExport(phase.result)}
+            </p>
+          )}
+
+          {preview && <EntryList preview={preview} />}
+          {phase.kind === "loading" && (
+            <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
+          )}
+
+          <div className="mt-4 flex items-center justify-end gap-2">
+            <Button
+              onPress={onClose}
+              isDisabled={busy}
+              className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+            >
+              {done ? "Done" : "Cancel"}
+            </Button>
+            {!done && (
+              <Button
+                onPress={() => void write()}
+                isDisabled={!canWrite}
+                className="border-border text-ink hover:border-accent hover:bg-accent-muted rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+              >
+                {busy ? "Writing…" : "Write crate"}
+              </Button>
+            )}
+          </div>
+        </Dialog>
+      </Modal>
+    </ModalOverlay>
+  );
+}
+
+/** Where the crate lands, and anything stopping it from landing there. */
+function Destination({ preview }: { preview: CratePreview }) {
+  if (preview.nameTaken) {
+    return (
+      <p className="text-warn">
+        A crate named “{preview.crateName}” already exists. Choose another name — an
+        existing crate is never overwritten.
+      </p>
+    );
+  }
+  return (
+    <p className="text-ink-muted">
+      Saves as <span className="text-ink font-mono">Subcrates/{preview.fileName}</span>
+      {preview.nameAdjusted && " — the name was adjusted to be a safe filename"}.
+    </p>
+  );
+}
+
+function EntryList({ preview }: { preview: CratePreview }) {
+  const left = preview.skippedCount;
+  const summary = [
+    `${preview.includedCount} track${preview.includedCount === 1 ? "" : "s"} will be written`,
+    preview.missingCount > 0 ? `${preview.missingCount} with a missing file` : null,
+    left > 0 ? `${left} left out` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div className="mt-3 flex min-h-0 flex-col">
+      <p className="text-ink-subtle text-section font-medium uppercase">{summary}</p>
+      {preview.entries.length === 0 ? (
+        <p className="text-ink-muted mt-2 text-body">This set has no tracks yet.</p>
+      ) : (
+        <ol aria-label="Crate contents" className="border-border-quiet mt-2 min-h-0 overflow-y-auto rounded border">
+          {preview.entries.map((entry) => {
+            const status = STATUS[entry.status];
+            return (
+              <li
+                key={`${entry.position}-${entry.trackId}`}
+                className="border-border-quiet flex items-center gap-2 border-b px-2 py-1.5 text-body last:border-b-0"
+              >
+                <span className="text-ink-subtle w-5 shrink-0 text-right font-mono tabular-nums">
+                  {entry.position}
+                </span>
+                <span className={status && status.tone === "neutral" ? "text-ink-muted min-w-0 flex-1 truncate" : "text-ink min-w-0 flex-1 truncate"}>
+                  {entry.title} <span className="text-ink-subtle">— {entry.artist}</span>
+                </span>
+                {status && <Pill tone={status.tone}>{status.label}</Pill>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}

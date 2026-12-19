@@ -54,6 +54,9 @@ async function waitForHealth(url: string, timeoutMs = 90_000): Promise<void> {
 export default async function globalSetup(): Promise<() => Promise<void>> {
   workspace = mkdtempSync(join(tmpdir(), "flowgraph-e2e-"));
   const seratoRoot = writeFixtureLibrary(workspace);
+  // Read by the export step, which checks the crate on disk. Playwright hands
+  // environment set during global setup to its workers.
+  process.env.FLOWGRAPH_E2E_SERATO_ROOT = seratoRoot;
 
   container = await new PostgreSqlContainer("postgres:17-alpine")
     .withDatabase("flowgraph_e2e")

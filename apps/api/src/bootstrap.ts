@@ -23,6 +23,7 @@ import {
   GRAPH_SERVICE,
   SET_SERVICE,
   IMPORT_SERVICE,
+  EXPORT_SERVICE,
 } from "./tokens.js";
 import { TrackRepository } from "./tracks/track.repository.js";
 import { TrackService } from "./tracks/track.service.js";
@@ -33,6 +34,9 @@ import { SetService } from "./sets/set.service.js";
 import { ImportRepository } from "./imports/import.repository.js";
 import { ImportService } from "./imports/import.service.js";
 import { LocalSeratoSource } from "./imports/serato-source.js";
+import { ExportRepository } from "./exports/export.repository.js";
+import { ExportService } from "./exports/export.service.js";
+import { LocalCrateTarget } from "./exports/crate-target.js";
 import { HealthService } from "./health/health.service.js";
 import { API_CONTROLLERS, OPENAPI_CONFIG } from "./openapi.js";
 import { restoreNullability } from "./openapi-nullability.js";
@@ -73,12 +77,16 @@ function registerProviders(prisma: PrismaClient, auth: Auth, env: Env): void {
   container.registerValue(SET_SERVICE, new SetService(new SetRepository(prisma)));
   // The local reader is the only `SeratoSource` today. A desktop bridge
   // (ADR-0006) registers a different one here and nothing else changes.
+  const seratoSource = new LocalSeratoSource(homedir(), env.SERATO_ROOTS);
   container.registerValue(
     IMPORT_SERVICE,
-    new ImportService(
-      new ImportRepository(prisma),
-      new LocalSeratoSource(homedir(), env.SERATO_ROOTS),
-    ),
+    new ImportService(new ImportRepository(prisma), seratoSource),
+  );
+  // Crates go only into libraries the source already found — §12.2's
+  // "restricted to registered roots" — so the two share one source.
+  container.registerValue(
+    EXPORT_SERVICE,
+    new ExportService(new ExportRepository(prisma), new LocalCrateTarget(seratoSource)),
   );
   container.registerValue(WORKSPACE_CONTEXT, new WorkspaceContextService(auth, prisma));
 }
