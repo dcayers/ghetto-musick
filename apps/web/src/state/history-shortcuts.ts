@@ -77,6 +77,8 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 export function useHistoryShortcuts(): void {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      // Only an earlier capture listener can have claimed it by now; none
+      // does today, but one that did would mean it.
       if (event.defaultPrevented) return;
       const direction = historyShortcut(event);
       if (direction === null) return;
@@ -95,7 +97,14 @@ export function useHistoryShortcuts(): void {
       else state.redo();
     }
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    // Capture phase, so no component between the focus and the window can
+    // swallow the chord. React Aria stops propagation of *every* key on any
+    // control given an `onKeyDown` unless the handler opts back in, and the
+    // timeline cards bind Alt+Arrow that way — so with a card focused, a
+    // bubbling listener never heard Cmd-Z at all, in the one panel set edits
+    // are undone from. The text-field check above is what keeps a field's own
+    // undo intact, and it reads the target, which capture already knows.
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, []);
 }
