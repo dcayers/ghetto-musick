@@ -21,7 +21,7 @@ import {
   type OnSelectionChangeFunc,
 } from "@xyflow/react";
 import { Button } from "react-aria-components";
-import { Crosshair, Map as MapIcon, Music4, RotateCcw } from "lucide-react";
+import { Crosshair, Keyboard, Map as MapIcon, Music4, RotateCcw } from "lucide-react";
 import { buildTrackGraph } from "@flowgraph/domain";
 
 import { NODE_HEIGHT, NODE_WIDTH, TrackNode, type TrackNodeData } from "./track-node.js";
@@ -39,6 +39,8 @@ import {
   type NodeRect,
 } from "./edge-label-layout.js";
 import { EdgeMarkerDefs } from "./edge-markers.js";
+import { TechniqueLegend } from "./technique-legend.js";
+import { ShortcutReference, useShortcutReferenceKey } from "../shortcut-reference.js";
 import {
   CanvasToolbar,
   CanvasZoomControls,
@@ -528,6 +530,9 @@ function Canvas() {
    */
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
   const [showMiniMap, setShowMiniMap] = useState(true);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  // One canvas is mounted per document, so this is the one `?` listener.
+  useShortcutReferenceKey(useCallback(() => setShowShortcuts(true), []));
   const [isDropTarget, setIsDropTarget] = useState(false);
   const seratoImport = useSeratoImport();
 
@@ -976,7 +981,10 @@ function Canvas() {
 
   return (
     <div
-      className="bg-canvas relative h-full min-h-px w-full min-w-px"
+      // A size container so the legend can choose its corner by the canvas's
+      // width rather than the window's: the canvas is a third of a wide
+      // display and the whole of a phone.
+      className="bg-canvas @container relative h-full min-h-px w-full min-w-px"
       onDrop={handleDrop}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -1175,7 +1183,30 @@ function Canvas() {
           onPress={() => setShowMiniMap((visible) => !visible)}
           size={14}
         />
+        <IconButton
+          icon={Keyboard}
+          label="Keys and gestures (?)"
+          onPress={() => setShowShortcuts(true)}
+          size={14}
+        />
       </div>
+
+      {/* Beside the minimap on a wide canvas: stacked there, the open key and
+          the map together climbed into the tool rail on a 900px display. On a
+          narrow one there is no room beside it, and a phone's canvas is tall,
+          so the key stacks above the map instead. The offsets are the
+          minimap's own 15px panel margin, its 150x100 box and an 8px gap;
+          with the map hidden the key takes the corner. */}
+      <TechniqueLegend
+        className={cx(
+          "absolute z-10 max-w-[min(16rem,calc(100%-30px))]",
+          showMiniMap
+            ? "bottom-[123px] left-[15px] max-h-[calc(100%-138px)] @[36rem]:bottom-[15px] @[36rem]:left-[173px] @[36rem]:max-h-[calc(100%-30px)] @[36rem]:max-w-[min(16rem,calc(100%-188px))]"
+            : "bottom-[15px] left-[15px] max-h-[calc(100%-30px)]",
+        )}
+      />
+
+      <ShortcutReference isOpen={showShortcuts} onOpenChange={setShowShortcuts} />
 
       {isDropTarget && (
         <div

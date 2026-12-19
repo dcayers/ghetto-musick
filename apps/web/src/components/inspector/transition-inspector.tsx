@@ -30,6 +30,7 @@ import {
 import { CueStatusPill, Field, Pill, Section } from "../ui.js";
 import {
   TECHNIQUES,
+  TECHNIQUE_FAMILY_LABEL,
   bpmDelta,
   formatDuration,
   resolveCue,
@@ -37,7 +38,6 @@ import {
   type WorkspaceTrack,
   type WorkspaceTransition,
   type CueBinding,
-  type TechniqueSpec,
 } from "../../lib/workspace-data.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 
@@ -214,7 +214,7 @@ function TransitionBody({
                 </Select>
               }
             >
-              <span className="text-ink-subtle">{FAMILY_LABEL[spec.family]}</span>
+              <span className="text-ink-subtle">{TECHNIQUE_FAMILY_LABEL[spec.family]}</span>
             </Field>
 
             <Field
@@ -492,15 +492,6 @@ function TransitionBody({
 }
 
 /* -------------------------------------------------------------- fragments -- */
-
-const FAMILY_LABEL: Readonly<Record<TechniqueSpec["family"], string>> = {
-  blend: "Blend",
-  effect: "Effect",
-  filter: "Filter",
-  energy: "Energy",
-  cut: "Cut",
-  unmapped: "Unmapped",
-};
 
 function TransitionEnd({ track, role }: { track: WorkspaceTrack; role: string }) {
   return (

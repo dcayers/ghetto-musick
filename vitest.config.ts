@@ -12,6 +12,10 @@ export default defineConfig({
       "**/generated/**",
       "**/*.integration.test.ts",
     ],
+    // Vitest replaces every stylesheet with an empty string unless told
+    // otherwise. The palette guards in `apps/web/src/styles/theme.test.ts`
+    // read the shipped theme as text, so that one file is let through.
+    css: { include: [/\/apps\/web\/src\/styles\/theme\.css/] },
     coverage: {
       provider: "v8",
       include: ["packages/domain/src/**/*.ts"],
