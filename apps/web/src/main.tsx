@@ -282,7 +282,6 @@ function Workspace({ onSessionExpired }: { onSessionExpired: () => void }) {
 function LiveWorkspace({ graphId }: { graphId: string }) {
   const hydrateLive = useWorkspace((state) => state.hydrateLive);
   const source = useWorkspace((state) => state.source);
-  const announce = useWorkspace((state) => state.announce);
 
   const graph = useQuery({ queryKey: ["graph", graphId], queryFn: () => getGraph(graphId) });
   const tracks = useQuery({ queryKey: ["tracks", "all"], queryFn: listAllTracks });
@@ -315,11 +314,12 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
       graph: adaptGraph(graphData),
       tracks: trackData.items.map(adaptTrack),
       set: setData ? adaptSet(setData) : null,
+      // Said by the library panel for as long as it holds, not announced
+      // once: a toast fades, and every sort and filter after it would still
+      // be over a partial list.
+      libraryTruncated: trackData.truncated,
     });
-    if (trackData.truncated) {
-      announce("Showing the first 2000 tracks — the library is longer than this view loads.");
-    }
-  }, [graphData, trackData, setData, setLoaded, hydrateLive, announce]);
+  }, [graphData, trackData, setData, setLoaded, hydrateLive]);
 
   const error = graph.error ?? tracks.error ?? setQuery.error;
   if (error) {

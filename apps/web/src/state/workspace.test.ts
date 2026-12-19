@@ -61,6 +61,7 @@ function reset(): void {
     graphId: null,
     setId: null,
     tracks: TRACKS,
+    libraryTruncated: false,
     nodes: NODES,
     transitions: TRANSITIONS,
     set: ACTIVE_SET,
@@ -266,7 +267,7 @@ describe("what does and does not enter the history", () => {
     ["announceFailure", () => useWorkspace.getState().announceFailure("nope")],
     ["offerUndo", () => useWorkspace.getState().offerUndo({ message: "m", run: () => {} })],
     ["dismissUndo", () => useWorkspace.getState().dismissUndo()],
-    ["replaceTracks", () => useWorkspace.getState().replaceTracks(TRACKS)],
+    ["replaceTracks", () => useWorkspace.getState().replaceTracks(TRACKS, { truncated: false })],
   ];
 
   for (const [name, action] of inert) {
@@ -299,6 +300,7 @@ describe("what does and does not enter the history", () => {
       },
       tracks: [],
       set: null,
+      libraryTruncated: false,
     });
 
     expect(useWorkspace.getState().past).toEqual([]);
@@ -757,5 +759,30 @@ describe("undo and redo against the server", () => {
 
     expect(useWorkspace.getState().set.items).toEqual(items);
     expect(sets.reorderSetItem).toHaveBeenLastCalledWith("s1", items[0]!.id, 0);
+  });
+});
+
+describe("a library too long to load whole", () => {
+  const emptyGraph = { graphId: "g1", graphVersion: 1, nodes: [], transitions: [], nodeTracks: [] };
+
+  it("is remembered from the first load, so the panel can keep saying so", () => {
+    useWorkspace.getState().hydrateLive({
+      graph: emptyGraph,
+      tracks: TRACKS,
+      set: null,
+      libraryTruncated: true,
+    });
+
+    expect(useWorkspace.getState().libraryTruncated).toBe(true);
+  });
+
+  it("follows the latest read: an import that brings the list back in full clears it", () => {
+    useWorkspace.setState({ libraryTruncated: true });
+    useWorkspace.getState().replaceTracks(TRACKS, { truncated: false });
+    expect(useWorkspace.getState().libraryTruncated).toBe(false);
+
+    // And the reverse — the re-read after an import is a load like any other.
+    useWorkspace.getState().replaceTracks(TRACKS, { truncated: true });
+    expect(useWorkspace.getState().libraryTruncated).toBe(true);
   });
 });
