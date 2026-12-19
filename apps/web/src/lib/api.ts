@@ -148,6 +148,34 @@ export const signIn = (input: SignInInput) =>
 export const signUp = (input: SignInInput & { name: string }) =>
   authRequestJson("/api/auth/sign-up/email", input);
 
+/** Who the session belongs to — only what the account menu shows. */
+export interface SessionUser {
+  name: string;
+  email: string;
+}
+
+/**
+ * Who this browser is signed in as, or `null` when nobody is.
+ *
+ * A GET, so it needs no `Origin` and can never be the request CSRF protection
+ * refuses. better-auth answers a missing session with `200 null` rather than a
+ * 401, which is why absence is a value here and not an error: the demo is
+ * reachable without an account, and "not signed in" is a true thing to say
+ * about it.
+ */
+export async function getSession(): Promise<SessionUser | null> {
+  const response = await fetch("/api/auth/get-session", { credentials: "include" });
+  if (!response.ok) throw new ApiError("Could not read the session.", response.status);
+
+  const body = (await response.json().catch(() => null)) as {
+    user?: { name?: unknown; email?: unknown };
+  } | null;
+  const user = body?.user;
+  if (!user || typeof user.email !== "string") return null;
+
+  return { name: typeof user.name === "string" ? user.name : "", email: user.email };
+}
+
 /**
  * Ends the session.
  *

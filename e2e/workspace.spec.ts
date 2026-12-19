@@ -282,6 +282,36 @@ test.describe("planning a set from a Serato library", () => {
     await expect(page.getByText(/^2 tracks ·/)).toBeVisible();
   });
 
+  test("signing out ends the session and returns to the sign-in form", async () => {
+    // Last, because it ends the account this journey has been building. It
+    // goes through the real browser rather than a request with a hand-set
+    // header, because sign-out is the one auth route here that CSRF protection
+    // guards: the browser's own Origin has to be one AUTH_TRUSTED_ORIGINS
+    // accepts, and only a person-driven click proves that it is.
+    const sessionCookie = async () =>
+      (await page.context().cookies()).find((cookie) =>
+        cookie.name.endsWith("better-auth.session_token"),
+      );
+    expect(await sessionCookie()).toBeDefined();
+
+    await page.getByRole("button", { name: "Account" }).click();
+    // The menu says who is signed in before offering the way out — the
+    // address is what someone at a shared laptop checks first.
+    await expect(page.getByRole("menu", { name: "Account" })).toContainText(ACCOUNT.email);
+    await page.getByRole("menuitem", { name: /sign out/i }).click();
+
+    await page.getByRole("alertdialog").getByRole("button", { name: "Sign out" }).click();
+
+    await expect(page.getByRole("button", { name: /^sign in$/i })).toBeVisible();
+    expect(await sessionCookie()).toBeUndefined();
+
+    // And the server agrees: a reload re-runs the session probe from nothing
+    // the page was holding, and still lands on the form.
+    await page.reload();
+    await expect(page.getByRole("textbox", { name: "Email" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^sign in$/i })).toBeVisible();
+  });
+
   test("the journey produced no unexpected console errors", () => {
     // Collected across every step above. A React key warning or an unhandled
     // rejection is a real defect that no individual assertion would catch —

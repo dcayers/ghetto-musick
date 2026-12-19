@@ -1,10 +1,13 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Button,
   Dialog,
+  Header,
   Heading,
   Menu,
   MenuItem,
+  MenuSection,
   MenuTrigger,
   Modal,
   ModalOverlay,
@@ -16,22 +19,23 @@ import {
 import {
   Check,
   ChevronDown,
+  CircleUser,
   Clock,
   Download,
   List,
+  LogIn,
   LogOut,
   Pause,
   Play,
   Plus,
   Redo2,
-  Settings,
   Share2,
   Undo2,
   Waypoints,
 } from "lucide-react";
 import { Bpm, CamelotKey, cx } from "./primitives.js";
 import { IconButton, Pill } from "./ui.js";
-import { signOut } from "../lib/api.js";
+import { getSession, signOut } from "../lib/api.js";
 import {
   useCanRedo,
   useCanUndo,
@@ -69,6 +73,7 @@ const SAVE_STATE: Record<SaveState, { label: string; tone: "neutral" | "ok" | "w
 
 const NEW_SET_KEY = "__new-set__";
 const SIGN_OUT_KEY = "__sign-out__";
+const SIGN_IN_KEY = "__sign-in__";
 
 function isViewMode(value: string): value is ViewMode {
   return value === "graph" || value === "timeline" || value === "list";
@@ -107,7 +112,7 @@ export function TopNav() {
    * elastic thing on the bar — truncates.
    *
    *   < 640  set name + save state · switcher glyphs only · undo, redo,
-   *          Settings — the three controls that do something, and the last of
+   *          Account — the three controls that do something, and the last of
    *          them holds sign-out, the only way out of the session
    *   ≥ 640  the switcher's words come back
    *   ≥ 768  Play
@@ -294,7 +299,7 @@ export function TopNav() {
               redo();
             }}
           />
-          <SettingsMenu />
+          <AccountMenu />
         </div>
 
         <Button
@@ -341,16 +346,29 @@ export function TopNav() {
 }
 
 /**
- * Settings menu.
+ * Account menu — who is signed in, and the way out.
  *
- * Sign-out is the only setting that exists, and it is the only exit from the
- * session — so the gear keeps its place on the bar at every width while the
- * rest of the right-hand cluster drops away.
+ * This was a gear labelled Settings, holding one item: Sign out. There are no
+ * settings to hold (plan §8.1's integration and Serato settings are not built),
+ * so the gear was a claim about the product that the product could not back,
+ * and the name sent anyone looking for sign-out to a word that does not mean
+ * it. An account glyph says what is actually behind it. When real settings
+ * arrive they will need their own surface, not a seat in this menu.
+ *
+ * It is the only exit from the session, so it keeps its place on the bar at
+ * every width while the rest of the right-hand cluster drops away.
  */
-function SettingsMenu() {
+function AccountMenu() {
   const announceFailure = useWorkspace((state) => state.announceFailure);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
+
+  // Nothing is shown about the account until the server has said who it is:
+  // while this loads, or if it fails, the menu holds sign-out alone rather
+  // than a placeholder name standing in for one it has not been told.
+  const session = useQuery({ queryKey: ["account"], queryFn: getSession });
+  const user = session.data;
+  const isSignedOut = session.isSuccess && user === null;
 
   const confirmSignOut = async () => {
     setIsBusy(true);
@@ -372,42 +390,78 @@ function SettingsMenu() {
      * The cookie is gone, but the store still holds this account's library,
      * graph and set, and nothing outside the session gate resets it — signing
      * in as someone else would render the previous account's tracks for a
-     * frame. Reloading is the only exit that leaves nothing behind.
+     * frame. Reloading is the only exit that leaves nothing behind, and the
+     * gate it lands on is the sign-in form.
      */
     window.location.reload();
   };
+
+  const item =
+    "text-ink-muted data-[focused]:bg-surface-raised data-[focused]:text-ink flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-body outline-none";
 
   return (
     <>
       <MenuTrigger>
         <Button
-          aria-label="Settings"
+          aria-label="Account"
           className="text-ink-muted hover:bg-surface-hover hover:text-ink data-[pressed]:bg-surface-hover data-[pressed]:text-ink rounded-control grid size-7 shrink-0 place-items-center transition-colors"
         >
-          <Settings size={15} aria-hidden="true" />
+          <CircleUser size={15} aria-hidden="true" />
         </Button>
 
         <Popover
           placement="bottom end"
-          className="border-border bg-surface-overlay min-w-[220px] rounded-lg border p-1 shadow-2xl"
+          className="border-border bg-surface-overlay max-w-[280px] min-w-[220px] rounded-lg border p-1 shadow-2xl"
         >
           <Menu
-            aria-label="Settings"
+            aria-label="Account"
             className="outline-none"
             onAction={(key) => {
               if (key === SIGN_OUT_KEY) setIsConfirming(true);
+              // The demo is reachable without an account. Reloading lands on
+              // the session gate, which is the sign-in form — and the demo
+              // keeps nothing, so there is nothing to lose by leaving it.
+              if (key === SIGN_IN_KEY) window.location.reload();
             }}
           >
-            <MenuItem
-              id={SIGN_OUT_KEY}
-              textValue="Sign out"
-              className="text-ink-muted data-[focused]:bg-surface-raised data-[focused]:text-ink flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-body outline-none"
-            >
-              <LogOut size={13} aria-hidden="true" />
-              {/* The ellipsis is the promise that a confirmation follows — the
-                  same promise "New set…" makes in the set menu. */}
-              Sign out…
-            </MenuItem>
+            {/* A section header rather than a disabled item: it is a fact
+                about the menu, not an action, so it is read as the group's
+                label and never lands in the arrow-key order. */}
+            {user && (
+              <MenuSection>
+                <Header className="flex flex-col px-2 pt-1.5 pb-2">
+                  {user.name !== "" && (
+                    <span className="text-ink truncate text-body font-medium">{user.name}</span>
+                  )}
+                  <span className="text-ink-muted truncate text-body">{user.email}</span>
+                </Header>
+                <MenuItem id={SIGN_OUT_KEY} textValue="Sign out" className={item}>
+                  <LogOut size={13} aria-hidden="true" />
+                  {/* The ellipsis is the promise that a confirmation follows —
+                      the same promise "New set…" makes in the set menu. */}
+                  Sign out…
+                </MenuItem>
+              </MenuSection>
+            )}
+
+            {isSignedOut && (
+              <MenuSection>
+                <Header className="text-ink-muted px-2 pt-1.5 pb-2 text-body">
+                  Not signed in
+                </Header>
+                <MenuItem id={SIGN_IN_KEY} textValue="Sign in" className={item}>
+                  <LogIn size={13} aria-hidden="true" />
+                  Sign in…
+                </MenuItem>
+              </MenuSection>
+            )}
+
+            {!user && !isSignedOut && (
+              <MenuItem id={SIGN_OUT_KEY} textValue="Sign out" className={item}>
+                <LogOut size={13} aria-hidden="true" />
+                Sign out…
+              </MenuItem>
+            )}
           </Menu>
         </Popover>
       </MenuTrigger>
