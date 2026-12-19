@@ -1,0 +1,115 @@
+{
+  "device": "Rane ONE",
+  "recordedOn": "2026-12-19",
+  "note": "Verified with the confirm-only mapping pass in docs/spikes/midi-probe. Counts and ranges are what was seen during the recording move.",
+  "platter": {
+    "ticksPerTurn": 3600,
+    "position": "running sum of CC 6 steps, each wrapped into -64..63; forward is positive",
+    "clock": "pitch bend is a timestamp for the tick: about 2,820 units per millisecond, wrapping at 16384",
+    "maxPairsPerSecond": 1000
+  },
+  "ignoredBackground": [
+    "cc ch2 cc72",
+    "cc ch2 cc22"
+  ],
+  "controls": [
+    {
+      "id": "deck1.platter",
+      "label": "Deck 1 platter",
+      "kind": "pitch bend + cc pair",
+      "messages": [
+        {
+          "key": "pitchbend ch1",
+          "type": "pitchbend",
+          "channel": 1,
+          "number": null,
+          "count": 1992,
+          "min": 8,
+          "max": 16376
+        },
+        {
+          "key": "cc ch1 cc6",
+          "type": "cc",
+          "channel": 1,
+          "number": 6,
+          "count": 1992,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "deck2.platter",
+      "label": "Deck 2 platter",
+      "kind": "pitch bend + cc pair",
+      "messages": [
+        {
+          "key": "pitchbend ch2",
+          "type": "pitchbend",
+          "channel": 2,
+          "number": null,
+          "count": 2029,
+          "min": 3,
+          "max": 16383
+        },
+        {
+          "key": "cc ch2 cc6",
+          "type": "cc",
+          "channel": 2,
+          "number": 6,
+          "count": 2029,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "mixer.crossfader",
+      "label": "Crossfader",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch16 cc8",
+          "type": "cc",
+          "channel": 16,
+          "number": 8,
+          "count": 442,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch1.fader",
+      "label": "Channel 1 fader",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc28",
+          "type": "cc",
+          "channel": 1,
+          "number": 28,
+          "count": 752,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch2.fader",
+      "label": "Channel 2 fader",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc28",
+          "type": "cc",
+          "channel": 2,
+          "number": 28,
+          "count": 866,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    }
+  ]
+}
