@@ -80,7 +80,7 @@ packages/
   contracts/        Zod schemas, DI-free ports, shared types
   db/               Prisma schema, client, migrations
   domain/           graph model, Camelot scoring, transition ranking
-  serato/           read-only Serato library and crate parsing
+  serato/           Serato parsing (read-only) and new-crate writing (one module)
   api-client/       typed client generated from openapi.json
 infra/docker/       local Postgres, Redis, MinIO
 docs/               plan and ADRs
@@ -94,10 +94,12 @@ pnpm --filter @flowgraph/serato run scan          # default macOS locations
 pnpm --filter @flowgraph/serato run scan <path>   # explicit _Serato_ root
 ```
 
-**Safe to run against a real library — the package cannot write.** The parser
-modules import no filesystem API at all, and the one module that does
-(`read.ts`) imports read primitives only. A test asserts this, so an edit
-adding a write import fails the build.
+**Safe to run against a real library — the scan cannot write.** The parser
+modules import no filesystem API at all, and the reader (`read.ts`) imports
+read primitives only. The package's one writing module,
+`write/crate-writer.ts`, creates new `.crate` files and nothing else, and is
+not reachable from the package entry point the scan uses. A test asserts all
+of this, so an edit adding a write import anywhere else fails the build.
 
 The scan checksums every file before and after parsing and reports byte-for-byte
 verification. Findings from the first real run are in
@@ -121,6 +123,30 @@ service cannot reach a DJ's local files — but deployment is local-only for now
 (decision 18), so the API reads the library directly as the user who started
 it. `SeratoSource` in `apps/api/src/imports/` is the seam: a bridge implements
 that interface and posts the same manifests, and nothing downstream changes.
+
+## Exporting a set as a Serato crate
+
+Press **Export** in the top bar (desk width). The dialog opens on a preview
+that has written nothing: every track in the set, whether it goes into the
+crate, and why not if it does not — streaming tracks and tracks with no file
+are left out, a track played twice is listed once, and a track whose file is
+not there right now is still added and marked missing. Then **Write crate**.
+
+```bash
+curl -s -b cookies.txt -X POST http://127.0.0.1:4000/v1/exports/serato-crate/preview \
+  -H "content-type: application/json" -H "Origin: http://localhost:3000" \
+  -d '{"setId":"<set id>"}'
+# then POST /v1/exports/serato-crate with the preview's crateName and previewToken
+```
+
+**It only ever creates a new file.** `Subcrates/<name>.crate` is written to a
+staging file, read back and parsed, then linked into place with an exclusive
+create — an existing crate of that name (any case) is refused, never replaced,
+and the final file is read back again before success is reported. The export
+is refused if the set, its file paths, or the name changed since the preview.
+It never touches `database V2` or an audio file (ADR-0010). Crates go only into
+libraries this machine already found (the standard locations and
+`SERATO_ROOTS`), never a path from the request.
 
 ## Checks
 

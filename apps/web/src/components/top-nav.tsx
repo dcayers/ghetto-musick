@@ -17,7 +17,6 @@ import {
   Check,
   ChevronDown,
   Clock,
-  Download,
   List,
   LogOut,
   Pause,
@@ -31,6 +30,7 @@ import {
 } from "lucide-react";
 import { Bpm, CamelotKey, cx } from "./primitives.js";
 import { IconButton, Pill } from "./ui.js";
+import { ExportCrateButton } from "./export-crate.js";
 import { signOut } from "../lib/api.js";
 import {
   useCanRedo,
@@ -236,7 +236,8 @@ export function TopNav() {
             At 390px it cannot hold them, and a readout clipped to "KEY" with
             no value reads as broken — §16 says adapt rather than squeeze. All
             of them survive elsewhere: the set's tempo and key are on every
-            node and card, and Export and Play are both still unavailable. */}
+            node and card, Play is still unavailable, and Export is a desk-width
+            action for now. */}
         <dl className="hidden items-center gap-3 xl:flex">
           <div className="flex items-center gap-1.5">
             <dt className="text-ink-subtle text-section font-medium uppercase">
@@ -297,13 +298,7 @@ export function TopNav() {
           <SettingsMenu />
         </div>
 
-        <Button
-          onPress={() => announce("Export is not available yet")}
-          className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors xl:flex"
-        >
-          <Download size={14} aria-hidden="true" />
-          Export
-        </Button>
+        <ExportCrateButton className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors xl:flex" />
 
         <Button
           onPress={() => {
