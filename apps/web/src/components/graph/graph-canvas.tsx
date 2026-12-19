@@ -817,8 +817,7 @@ function Canvas() {
   );
 
   /**
-   * Cmd-Z steps the edit history; Escape cancels an armed connection;
-   * Backspace removes the selected track.
+   * Escape cancels an armed connection; Backspace removes the selected track.
    *
    * Bound to the canvas wrapper rather than to `window` so it only fires while
    * focus is inside the graph — the tool rail's own accelerators are global,
@@ -827,24 +826,8 @@ function Canvas() {
    */
   const handleCanvasKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      /*
-       * Undo and redo.
-       *
-       * Scoped to the canvas for the same reason as Backspace below: the top
-       * bar owns the visible controls, and a global listener taking the chord
-       * would eat it inside every text field in the app. The store announces
-       * its own refusal, so the string it hands back is deliberately dropped —
-       * two voices for one refusal is how a live region starts repeating
-       * itself.
-       */
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
-        if (isTypingTarget(event.target)) return;
-        event.preventDefault();
-        const state = useWorkspace.getState();
-        if (event.shiftKey) state.redo();
-        else state.undo();
-        return;
-      }
+      // Cmd-Z is not handled here: `useHistoryShortcuts` binds it for the
+      // whole workspace, so the timeline gets it too.
 
       /*
        * The second half of the keyboard connect route.

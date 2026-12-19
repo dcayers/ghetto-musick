@@ -45,6 +45,7 @@ import {
   type SaveState,
   type ViewMode,
 } from "../state/workspace.js";
+import { useHistoryShortcuts } from "../state/history-shortcuts.js";
 
 /**
  * Application top navigation.
@@ -92,6 +93,9 @@ export function TopNav() {
   const canRedo = useCanRedo();
   const undoLabel = useUndoLabel();
   const redoLabel = useRedoLabel();
+  // Bound here because the bar owns the controls the chords stand for, and is
+  // mounted exactly once for the life of the workspace.
+  useHistoryShortcuts();
 
   // No audio engine behind this yet, so the transport flag is local. It still
   // announces, because a button that changes only its own glyph gives a

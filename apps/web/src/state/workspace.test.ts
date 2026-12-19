@@ -1,5 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "../lib/api.js";
+import * as graphApi from "../lib/graph-api.js";
+import * as setApi from "../lib/set-api.js";
 import {
   ACTIVE_SET,
   NODES,
@@ -9,10 +12,33 @@ import {
 import {
   HISTORY_LIMIT,
   MESSAGE_CAP,
+  historySettled,
   useWorkspace,
   type EditKind,
   type HistoryEntry,
 } from "./workspace.js";
+
+/*
+ * The request functions are replaced, the error classes are not: the store
+ * branches on `instanceof GraphConflictError`, so the test has to throw the
+ * real one.
+ */
+vi.mock("../lib/graph-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof graphApi>()),
+  addNode: vi.fn(),
+  removeNode: vi.fn(),
+  saveLayout: vi.fn(),
+  getGraph: vi.fn(),
+  createTransition: vi.fn(),
+  deleteTransition: vi.fn(),
+  updateTransition: vi.fn(),
+}));
+vi.mock("../lib/set-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof setApi>()),
+  addSetItem: vi.fn(),
+  removeSetItem: vi.fn(),
+  reorderSetItem: vi.fn(),
+}));
 
 /**
  * The store, asserted directly.
@@ -486,5 +512,250 @@ describe("refinement coalescing", () => {
     updateTransition("tx-glue-losing-it", { bars: 16 });
 
     expect(useWorkspace.getState().past).toHaveLength(2);
+  });
+});
+
+describe("the history and the message channel", () => {
+  it("survives any amount of status traffic", () => {
+    const { removeNode, moveNode } = useWorkspace.getState();
+    removeNode("node-opus", "Opus");
+    moveNode("node-glue", 5, 5);
+    const { past, undoOffer } = useWorkspace.getState();
+
+    const { announce, announceFailure, dismissMessage } = useWorkspace.getState();
+    for (let i = 0; i < MESSAGE_CAP * 3; i += 1) announce(`chatter ${i}`);
+    announceFailure("something unrelated failed");
+    announce(null);
+    for (const message of useWorkspace.getState().messages) dismissMessage(message.id);
+
+    // The critique's bug: a "Grid shown" toast used to destroy the only undo.
+    expect(useWorkspace.getState().past).toBe(past);
+    expect(useWorkspace.getState().undoOffer).toBe(undoOffer);
+    expect(useWorkspace.getState().undo()).toBeNull();
+    expect(useWorkspace.getState().nodes.find((node) => node.id === "node-glue")).toMatchObject({
+      x: NODES.find((node) => node.id === "node-glue")!.x,
+    });
+  });
+
+  it("walks back several steps across graph and set edits, then forward again", () => {
+    const start = useWorkspace.getState();
+    const { removeNode, removeTransition, reorderSet, addTrackToSet } = useWorkspace.getState();
+    removeNode("node-opus", "Opus");
+    removeTransition("tx-awake-afterglow");
+    reorderSet(0, 2);
+    addTrackToSet("trk-the-less-i-know");
+    const end = useWorkspace.getState();
+    expect(end.past).toHaveLength(4);
+
+    for (let i = 0; i < 4; i += 1) useWorkspace.getState().undo();
+    expect(useWorkspace.getState().nodes).toEqual(start.nodes);
+    expect(useWorkspace.getState().transitions).toEqual(start.transitions);
+    expect(useWorkspace.getState().set).toEqual(start.set);
+
+    for (let i = 0; i < 4; i += 1) useWorkspace.getState().redo();
+    expect(useWorkspace.getState().nodes).toEqual(end.nodes);
+    expect(useWorkspace.getState().transitions).toEqual(end.transitions);
+    expect(useWorkspace.getState().set).toEqual(end.set);
+  });
+});
+
+/* ------------------------------------------------------------- live mode -- */
+
+/**
+ * Undo against a server.
+ *
+ * The server is the source of truth, so every step here is a request, and
+ * these assert the three things that can go wrong between a keypress and its
+ * response: two steps racing on ids the server has not issued yet, a refusal
+ * that must leave the workspace and the stacks as they were, and a conflict
+ * that means the stacks no longer describe anything real.
+ */
+describe("undo and redo against the server", () => {
+  const api = vi.mocked(graphApi);
+  const sets = vi.mocked(setApi);
+
+  /** A promise the test resolves by hand, to hold a request open. */
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function nodeDto(id: string, trackId: string, x: number, y: number) {
+    return { id, trackId, x, y } as unknown as Awaited<ReturnType<typeof graphApi.addNode>>;
+  }
+
+  function transitionDto(id: string, fromTrackId: string, toTrackId: string, technique: string) {
+    return {
+      id,
+      fromTrackId,
+      toTrackId,
+      technique,
+      tags: [],
+      notes: null,
+      score: 0.5,
+      bars: null,
+    } as unknown as Awaited<ReturnType<typeof graphApi.createTransition>>;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    api.removeNode.mockResolvedValue(undefined);
+    api.deleteTransition.mockResolvedValue(undefined);
+    api.saveLayout.mockImplementation(async () => useWorkspace.getState().graphVersion + 1);
+    sets.reorderSetItem.mockResolvedValue({} as never);
+    useWorkspace.setState({ source: "live", graphId: "g1", graphVersion: 1, setId: "s1" });
+  });
+
+  afterEach(async () => {
+    await historySettled();
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+  });
+
+  it("stages a re-placed node under a pending id until the server names it", async () => {
+    useWorkspace.getState().removeNode("node-opus", "Opus");
+    await vi.runAllTimersAsync();
+
+    const post = deferred<Awaited<ReturnType<typeof graphApi.addNode>>>();
+    api.addNode.mockReturnValueOnce(post.promise);
+    useWorkspace.getState().undo();
+
+    // The snapshot's id is the one the DELETE just retired. Showing it would
+    // let a drag during the round trip write to a row that does not exist.
+    const pending = useWorkspace.getState().nodes.find((node) => node.trackId === "trk-opus");
+    expect(pending?.id.startsWith("pending-")).toBe(true);
+
+    post.resolve(nodeDto("node-opus-2", "trk-opus", 700, -20));
+    await historySettled();
+    const placed = useWorkspace.getState().nodes.find((node) => node.trackId === "trk-opus");
+    expect(placed?.id).toBe("node-opus-2");
+    // And the stack moved with it, so a redo deletes the new row, not the old.
+    useWorkspace.getState().redo();
+    await historySettled();
+    expect(api.removeNode).toHaveBeenLastCalledWith("g1", "node-opus-2");
+  });
+
+  it("runs quick steps one after another, each against the ids the last one left", async () => {
+    const { moveNode, removeNode } = useWorkspace.getState();
+    moveNode("node-opus", 10, 10);
+    removeNode("node-opus", "Opus");
+    await vi.runAllTimersAsync();
+    api.saveLayout.mockClear();
+
+    const post = deferred<Awaited<ReturnType<typeof graphApi.addNode>>>();
+    api.addNode.mockReturnValueOnce(post.promise);
+    // Two presses before the first response.
+    useWorkspace.getState().undo();
+    useWorkspace.getState().undo();
+    // The second is waiting, not running against the pending id.
+    expect(useWorkspace.getState().past).toHaveLength(1);
+
+    post.resolve(nodeDto("node-opus-2", "trk-opus", 10, 10));
+    await historySettled();
+    await vi.runAllTimersAsync();
+
+    expect(useWorkspace.getState().past).toHaveLength(0);
+    expect(useWorkspace.getState().future).toHaveLength(2);
+    expect(api.addNode).toHaveBeenCalledWith("g1", { trackId: "trk-opus", x: 10, y: 10 });
+    // The move back was written against the server's new id.
+    const positions = api.saveLayout.mock.calls.flatMap(([, , batch]) => [...batch]);
+    expect(positions).toContainEqual({ id: "node-opus-2", x: 700, y: -20 });
+    expect(positions.some((position) => position.id === "node-opus")).toBe(false);
+  });
+
+  it("rolls a refused undo back, keeps it on the stack, and says so until dismissed", async () => {
+    const transitions = useWorkspace.getState().transitions;
+    useWorkspace.getState().removeTransition("tx-awake-afterglow");
+    await vi.runAllTimersAsync();
+    const afterRemoval = useWorkspace.getState().transitions;
+
+    api.createTransition.mockRejectedValueOnce(new ApiError("Failed to create transition", 500));
+    useWorkspace.getState().undo();
+    await historySettled();
+
+    // Nothing the server refused is left on screen…
+    expect(useWorkspace.getState().transitions).toEqual(afterRemoval);
+    // …and the step is still there to take again.
+    expect(useWorkspace.getState().past).toHaveLength(1);
+    expect(useWorkspace.getState().future).toHaveLength(0);
+    const failure = useWorkspace.getState().messages.at(-1);
+    expect(failure).toMatchObject({ tone: "failure", transient: false });
+    expect(failure?.message).toContain("Could not undo Remove");
+    expect(failure?.message).toContain("Undo will try it again");
+
+    // Recoverable: the same press works once the server does.
+    api.createTransition.mockResolvedValueOnce(
+      transitionDto("tx-new", "trk-awake", "trk-afterglow", "long-blend"),
+    );
+    api.updateTransition.mockResolvedValueOnce(
+      transitionDto("tx-new", "trk-awake", "trk-afterglow", "long-blend"),
+    );
+    useWorkspace.getState().undo();
+    await historySettled();
+    const restored = useWorkspace.getState().transitions.find((tx) => tx.id === "tx-new");
+    // The fields the API has no column for come back from the snapshot.
+    const original = transitions.find((tx) => tx.id === "tx-awake-afterglow")!;
+    expect(restored).toMatchObject({ bars: 32, fx: original.fx, notes: original.notes });
+    expect(api.updateTransition).toHaveBeenCalledWith("tx-new", { bars: 32 });
+  });
+
+  it("drops the steps queued behind one the server refused", async () => {
+    const { moveNode, removeNode } = useWorkspace.getState();
+    moveNode("node-glue", 1, 1);
+    removeNode("node-opus", "Opus");
+    await vi.runAllTimersAsync();
+
+    api.addNode.mockRejectedValueOnce(new ApiError("Failed to place track", 500));
+    useWorkspace.getState().undo();
+    useWorkspace.getState().undo();
+    await historySettled();
+
+    // The move was pressed on the assumption the removal would come back
+    // first. It did not, so neither ran.
+    expect(useWorkspace.getState().past).toHaveLength(2);
+    expect(useWorkspace.getState().nodes.find((node) => node.id === "node-glue")).toMatchObject({
+      x: 1,
+      y: 1,
+    });
+  });
+
+  it("reloads on a graph conflict, and says the history went with it", async () => {
+    useWorkspace.getState().removeNode("node-opus", "Opus");
+    await vi.runAllTimersAsync();
+
+    api.addNode.mockRejectedValueOnce(new graphApi.GraphConflictError());
+    api.getGraph.mockResolvedValueOnce({
+      graph: { id: "g1", version: 9 },
+      nodes: [],
+      transitions: [],
+    } as never);
+    useWorkspace.getState().undo();
+    await historySettled();
+
+    const state = useWorkspace.getState();
+    expect(state.graphVersion).toBe(9);
+    expect(state.past).toEqual([]);
+    expect(state.future).toEqual([]);
+    // Losing the history is a failure the DJ has to read, not chatter.
+    expect(state.messages.at(-1)).toMatchObject({ tone: "failure" });
+    expect(state.messages.at(-1)?.message).toContain("Undo history was cleared");
+  });
+
+  it("undoes a set reorder with a write, not just a local swap", async () => {
+    const items = useWorkspace.getState().set.items;
+    useWorkspace.getState().reorderSet(0, 2);
+    await vi.runAllTimersAsync();
+
+    useWorkspace.getState().undo();
+    await historySettled();
+
+    expect(useWorkspace.getState().set.items).toEqual(items);
+    expect(sets.reorderSetItem).toHaveBeenLastCalledWith("s1", items[0]!.id, 0);
   });
 });
