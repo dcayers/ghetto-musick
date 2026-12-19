@@ -1,21 +1,82 @@
 {
   "device": "Rane ONE",
   "recordedOn": "2026-12-19",
-  "note": "Verified with the confirm-only mapping pass in docs/spikes/midi-probe. Counts and ranges are what was seen during the recording move.",
+  "note": "Every control was moved on the real unit and confirmed by hand in the labelled mapping pass in docs/spikes/midi-probe, with Serato DJ Pro 3.3.5 running. Counts and ranges are what was seen during the recording move. Channels are numbered 1 to 16.",
+  "channels": {
+    "1": "deck 1: transport, tempo, platter, and the channel 1 mixer strip",
+    "2": "deck 2: the same",
+    "5": "deck 1: pads, pad modes, loop, parameter and Slip buttons",
+    "6": "deck 2: the same",
+    "9": "effects 1 to 3 and the channel 1 FX paddle",
+    "10": "effects 4 to 6 and the channel 2 FX paddle",
+    "15": "master section: main, booth, headphones, microphones",
+    "16": "mixer: crossfader, effects knobs, Shift, contour, reverse and input switches"
+  },
   "platter": {
     "ticksPerTurn": 3600,
     "position": "running sum of CC 6 steps, each wrapped into -64..63; forward is positive",
-    "clock": "pitch bend is a timestamp for the tick: about 2,820 units per millisecond, wrapping at 16384",
+    "clock": "pitch bend is a timestamp for the tick: 2,822,400 units per second (64 x 44.1 kHz, measured within 0.01%), wrapping at 16384",
+    "clockUnitsPerSecond": 2822400,
     "maxPairsPerSecond": 1000
   },
-  "ignoredBackground": [
-    "cc ch2 cc72",
-    "cc ch2 cc22"
+  "fxStatusBurst": {
+    "when": "each time an FX paddle switches the effects on or off",
+    "messages": [
+      "note ch9 n0",
+      "note ch9 n1",
+      "note ch9 n2",
+      "note ch10 n3",
+      "note ch10 n4",
+      "note ch10 n5"
+    ],
+    "meaning": "one note per FX button, in order FX 1 to FX 6: 127 if that button is lit and the paddle has just switched on, otherwise 0",
+    "order": "switching on: CC 4 ch16 (FX Depth), the six notes, then the paddle's note 16 at 127. Switching off: note 16 at 0, then the six notes at 0."
+  },
+  "twitchesAtRest": [
+    {
+      "key": "cc ch1 cc28",
+      "control": "ch1.fader",
+      "seen": "72/73 pairs every few seconds"
+    },
+    {
+      "key": "cc ch2 cc22",
+      "control": "ch2.level",
+      "seen": "one step either way"
+    },
+    {
+      "key": "cc ch2 cc72",
+      "control": "deck2.stopTime",
+      "seen": "one step either way"
+    },
+    {
+      "key": "cc ch16 cc29",
+      "control": "front.deckContour",
+      "seen": "one to three steps"
+    },
+    {
+      "key": "cc ch16 cc30",
+      "control": "front.xfContour",
+      "seen": "one step either way"
+    }
+  ],
+  "ignoredBackground": [],
+  "unidentified": [
+    {
+      "key": "note ch16 n65",
+      "seen": "three presses (127 then 0) before the pass began",
+      "note": "No control in the list sends it."
+    }
+  ],
+  "notTested": [
+    "anything with Shift held",
+    "the pads in any mode other than Hot Cue",
+    "which way round the relative encoders and the three-position switches count"
   ],
   "controls": [
     {
       "id": "deck1.platter",
       "label": "Deck 1 platter",
+      "section": "Scratch essentials",
       "kind": "pitch bend + cc pair",
       "messages": [
         {
@@ -41,6 +102,7 @@
     {
       "id": "deck2.platter",
       "label": "Deck 2 platter",
+      "section": "Scratch essentials",
       "kind": "pitch bend + cc pair",
       "messages": [
         {
@@ -66,6 +128,7 @@
     {
       "id": "mixer.crossfader",
       "label": "Crossfader",
+      "section": "Scratch essentials",
       "kind": "7-bit cc",
       "messages": [
         {
@@ -82,6 +145,7 @@
     {
       "id": "ch1.fader",
       "label": "Channel 1 fader",
+      "section": "Scratch essentials",
       "kind": "7-bit cc",
       "messages": [
         {
@@ -98,6 +162,7 @@
     {
       "id": "ch2.fader",
       "label": "Channel 2 fader",
+      "section": "Scratch essentials",
       "kind": "7-bit cc",
       "messages": [
         {
@@ -110,6 +175,2289 @@
           "max": 127
         }
       ]
+    },
+    {
+      "id": "ch1.level",
+      "label": "Channel 1 level",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc22",
+          "type": "cc",
+          "channel": 1,
+          "number": 22,
+          "count": 254,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch1.high",
+      "label": "Channel 1 EQ high",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc23",
+          "type": "cc",
+          "channel": 1,
+          "number": 23,
+          "count": 253,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch1.mid",
+      "label": "Channel 1 EQ mid",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc24",
+          "type": "cc",
+          "channel": 1,
+          "number": 24,
+          "count": 251,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch1.low",
+      "label": "Channel 1 EQ low",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc25",
+          "type": "cc",
+          "channel": 1,
+          "number": 25,
+          "count": 253,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch1.filter",
+      "label": "Channel 1 filter (LP/HP)",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc26",
+          "type": "cc",
+          "channel": 1,
+          "number": 26,
+          "count": 250,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch1.pfl",
+      "label": "Channel 1 headphone cue",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n27",
+          "type": "note",
+          "channel": 1,
+          "number": 27,
+          "count": 5,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch1.paddleLock",
+      "label": "Channel 1 FX paddle — up (lock)",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch9 n16",
+          "type": "note",
+          "channel": 9,
+          "number": 16,
+          "count": 2,
+          "min": 0,
+          "max": 127
+        }
+      ],
+      "note": "127 when the paddle switches the effects on, 0 when it switches them off. Up (lock) and down (hold) send the same note. Each change comes with the FX status burst.",
+      "sentWith": "fxStatusBurst"
+    },
+    {
+      "id": "ch1.paddleHold",
+      "label": "Channel 1 FX paddle — down (hold)",
+      "section": "Mixer — channel 1 (left column)",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch9 n16",
+          "type": "note",
+          "channel": 9,
+          "number": 16,
+          "count": 2,
+          "min": 0,
+          "max": 127
+        }
+      ],
+      "sharedWith": [
+        "ch1.paddleLock"
+      ],
+      "note": "127 when the paddle switches the effects on, 0 when it switches them off. Up (lock) and down (hold) send the same note. Each change comes with the FX status burst.",
+      "sentWith": "fxStatusBurst"
+    },
+    {
+      "id": "ch2.level",
+      "label": "Channel 2 level",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc22",
+          "type": "cc",
+          "channel": 2,
+          "number": 22,
+          "count": 254,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch2.high",
+      "label": "Channel 2 EQ high",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc23",
+          "type": "cc",
+          "channel": 2,
+          "number": 23,
+          "count": 248,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch2.mid",
+      "label": "Channel 2 EQ mid",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc24",
+          "type": "cc",
+          "channel": 2,
+          "number": 24,
+          "count": 252,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch2.low",
+      "label": "Channel 2 EQ low",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc25",
+          "type": "cc",
+          "channel": 2,
+          "number": 25,
+          "count": 251,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch2.filter",
+      "label": "Channel 2 filter (LP/HP)",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc26",
+          "type": "cc",
+          "channel": 2,
+          "number": 26,
+          "count": 253,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch2.pfl",
+      "label": "Channel 2 headphone cue",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n27",
+          "type": "note",
+          "channel": 2,
+          "number": 27,
+          "count": 3,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "ch2.paddleLock",
+      "label": "Channel 2 FX paddle — up (lock)",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch10 n16",
+          "type": "note",
+          "channel": 10,
+          "number": 16,
+          "count": 2,
+          "min": 0,
+          "max": 127
+        }
+      ],
+      "note": "127 when the paddle switches the effects on, 0 when it switches them off. Up (lock) and down (hold) send the same note. Each change comes with the FX status burst.",
+      "sentWith": "fxStatusBurst"
+    },
+    {
+      "id": "ch2.paddleHold",
+      "label": "Channel 2 FX paddle — down (hold)",
+      "section": "Mixer — channel 2 (right column)",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch10 n16",
+          "type": "note",
+          "channel": 10,
+          "number": 16,
+          "count": 2,
+          "min": 0,
+          "max": 127
+        }
+      ],
+      "sharedWith": [
+        "ch2.paddleLock"
+      ],
+      "note": "127 when the paddle switches the effects on, 0 when it switches them off. Up (lock) and down (hold) send the same note. Each change comes with the FX status burst.",
+      "sentWith": "fxStatusBurst"
+    },
+    {
+      "id": "fx.depth",
+      "label": "FX Depth",
+      "section": "Mixer — effects",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch16 cc4",
+          "type": "cc",
+          "channel": 16,
+          "number": 4,
+          "count": 254,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "fx.beat",
+      "label": "FX Beat",
+      "section": "Mixer — effects",
+      "kind": "relative encoder",
+      "messages": [
+        {
+          "key": "cc ch16 cc3",
+          "type": "cc",
+          "channel": 16,
+          "number": 3,
+          "count": 31,
+          "min": 63,
+          "max": 65
+        }
+      ],
+      "note": "Sends 63 for a click one way and 65 for a click the other way. Which is which was not recorded."
+    },
+    {
+      "id": "fx.tap",
+      "label": "FX Tap",
+      "section": "Mixer — effects",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch16 n4",
+          "type": "note",
+          "channel": 16,
+          "number": 4,
+          "count": 2,
+          "min": 0,
+          "max": 127
+        }
+      ]
+    },
+    {
+      "id": "fx.1",
+      "label": "FX 1",
+      "section": "Mixer — effects",
+      "kind": "button state (note), reported with the FX paddle",
+      "messages": [
+        {
+          "key": "note ch9 n0",
+          "type": "note",
+          "channel": 9,
+          "number": 0,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ],
+      "note": "Pressing the button sends nothing. Its state goes out in the FX status burst each time an FX paddle switches on: 127 if the button is lit, otherwise 0.",
+      "reportedIn": "fxStatusBurst"
+    },
+    {
+      "id": "fx.2",
+      "label": "FX 2",
+      "section": "Mixer — effects",
+      "kind": "button state (note), reported with the FX paddle",
+      "messages": [
+        {
+          "key": "note ch9 n1",
+          "type": "note",
+          "channel": 9,
+          "number": 1,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ],
+      "note": "Pressing the button sends nothing. Its state goes out in the FX status burst each time an FX paddle switches on: 127 if the button is lit, otherwise 0.",
+      "reportedIn": "fxStatusBurst"
+    },
+    {
+      "id": "fx.3",
+      "label": "FX 3",
+      "section": "Mixer — effects",
+      "kind": "button state (note), reported with the FX paddle",
+      "messages": [
+        {
+          "key": "note ch9 n2",
+          "type": "note",
+          "channel": 9,
+          "number": 2,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ],
+      "note": "Pressing the button sends nothing. Its state goes out in the FX status burst each time an FX paddle switches on: 127 if the button is lit, otherwise 0.",
+      "reportedIn": "fxStatusBurst"
+    },
+    {
+      "id": "fx.4",
+      "label": "FX 4",
+      "section": "Mixer — effects",
+      "kind": "button state (note), reported with the FX paddle",
+      "messages": [
+        {
+          "key": "note ch10 n3",
+          "type": "note",
+          "channel": 10,
+          "number": 3,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ],
+      "note": "Pressing the button sends nothing. Its state goes out in the FX status burst each time an FX paddle switches on: 127 if the button is lit, otherwise 0.",
+      "reportedIn": "fxStatusBurst"
+    },
+    {
+      "id": "fx.5",
+      "label": "FX 5",
+      "section": "Mixer — effects",
+      "kind": "button state (note), reported with the FX paddle",
+      "messages": [
+        {
+          "key": "note ch10 n4",
+          "type": "note",
+          "channel": 10,
+          "number": 4,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ],
+      "note": "Pressing the button sends nothing. Its state goes out in the FX status burst each time an FX paddle switches on: 127 if the button is lit, otherwise 0.",
+      "reportedIn": "fxStatusBurst"
+    },
+    {
+      "id": "fx.6",
+      "label": "FX 6",
+      "section": "Mixer — effects",
+      "kind": "button state (note), reported with the FX paddle",
+      "messages": [
+        {
+          "key": "note ch10 n5",
+          "type": "note",
+          "channel": 10,
+          "number": 5,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ],
+      "note": "Pressing the button sends nothing. Its state goes out in the FX status burst each time an FX paddle switches on: 127 if the button is lit, otherwise 0.",
+      "reportedIn": "fxStatusBurst"
+    },
+    {
+      "id": "deck1.startStop",
+      "label": "Deck 1 Start/Stop",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n0",
+          "type": "note",
+          "channel": 1,
+          "number": 0,
+          "count": 4,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.cue",
+      "label": "Deck 1 Cue",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n1",
+          "type": "note",
+          "channel": 1,
+          "number": 1,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.sync",
+      "label": "Deck 1 Sync",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n2",
+          "type": "note",
+          "channel": 1,
+          "number": 2,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.shift",
+      "label": "Deck 1 Shift",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch16 n50",
+          "type": "note",
+          "channel": 16,
+          "number": 50,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.scrollTurn",
+      "label": "Deck 1 Scroll/Load knob — turn",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "relative encoder",
+      "messages": [
+        {
+          "key": "cc ch1 cc0",
+          "type": "cc",
+          "channel": 1,
+          "number": 0,
+          "count": 12,
+          "min": 63,
+          "max": 65,
+          "values": [
+            63,
+            65
+          ]
+        }
+      ],
+      "note": "Sends 63 for a click one way and 65 for a click the other way. Which is which was not recorded."
+    },
+    {
+      "id": "deck1.back",
+      "label": "Deck 1 Back",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n7",
+          "type": "note",
+          "channel": 1,
+          "number": 7,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.search",
+      "label": "Deck 1 needle search strip",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "14-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc43",
+          "type": "cc",
+          "channel": 1,
+          "number": 43,
+          "count": 77,
+          "min": 0,
+          "max": 84
+        },
+        {
+          "key": "cc ch1 cc75",
+          "type": "cc",
+          "channel": 1,
+          "number": 75,
+          "count": 77,
+          "min": 0,
+          "max": 126
+        }
+      ],
+      "note": "Coarse byte first, fine byte second (controller number + 32). Value = coarse × 128 + fine."
+    },
+    {
+      "id": "deck1.slip",
+      "label": "Deck 1 Slip",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n9",
+          "type": "note",
+          "channel": 5,
+          "number": 9,
+          "count": 4,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.censor",
+      "label": "Deck 1 Censor",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n16",
+          "type": "note",
+          "channel": 1,
+          "number": 16,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.tempo",
+      "label": "Deck 1 tempo slider",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "14-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc9",
+          "type": "cc",
+          "channel": 1,
+          "number": 9,
+          "count": 653,
+          "min": 0,
+          "max": 127
+        },
+        {
+          "key": "cc ch1 cc41",
+          "type": "cc",
+          "channel": 1,
+          "number": 41,
+          "count": 653,
+          "min": 0,
+          "max": 127
+        }
+      ],
+      "note": "Coarse byte first, fine byte second (controller number + 32). Value = coarse × 128 + fine. Centre is coarse 64, fine 0."
+    },
+    {
+      "id": "deck1.range",
+      "label": "Deck 1 tempo Range",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n43",
+          "type": "note",
+          "channel": 1,
+          "number": 43,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.bendMinus",
+      "label": "Deck 1 pitch bend −",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n12",
+          "type": "note",
+          "channel": 1,
+          "number": 12,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.bendPlus",
+      "label": "Deck 1 pitch bend +",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n11",
+          "type": "note",
+          "channel": 1,
+          "number": 11,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.paramLeft",
+      "label": "Deck 1 parameter ◂",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n40",
+          "type": "note",
+          "channel": 5,
+          "number": 40,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.paramRight",
+      "label": "Deck 1 parameter ▸",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n41",
+          "type": "note",
+          "channel": 5,
+          "number": 41,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.loop",
+      "label": "Deck 1 Loop On/Off",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n63",
+          "type": "note",
+          "channel": 5,
+          "number": 63,
+          "count": 4,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.loopHalve",
+      "label": "Deck 1 loop x1/2",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n52",
+          "type": "note",
+          "channel": 5,
+          "number": 52,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.loopDouble",
+      "label": "Deck 1 loop x2",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n53",
+          "type": "note",
+          "channel": 5,
+          "number": 53,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.modeHotCue",
+      "label": "Deck 1 pad mode: Hot Cue",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n0",
+          "type": "note",
+          "channel": 5,
+          "number": 0,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.modeSavedLoop",
+      "label": "Deck 1 pad mode: Saved Loop",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n13",
+          "type": "note",
+          "channel": 5,
+          "number": 13,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.modeRoll",
+      "label": "Deck 1 pad mode: Roll",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n7",
+          "type": "note",
+          "channel": 5,
+          "number": 7,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.modeSampler",
+      "label": "Deck 1 pad mode: Sampler",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n11",
+          "type": "note",
+          "channel": 5,
+          "number": 11,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.modeSlicer",
+      "label": "Deck 1 pad mode: Slicer",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n12",
+          "type": "note",
+          "channel": 5,
+          "number": 12,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad1",
+      "label": "Deck 1 pad 1",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n20",
+          "type": "note",
+          "channel": 5,
+          "number": 20,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad2",
+      "label": "Deck 1 pad 2",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n21",
+          "type": "note",
+          "channel": 5,
+          "number": 21,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad3",
+      "label": "Deck 1 pad 3",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n22",
+          "type": "note",
+          "channel": 5,
+          "number": 22,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad4",
+      "label": "Deck 1 pad 4",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n23",
+          "type": "note",
+          "channel": 5,
+          "number": 23,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad5",
+      "label": "Deck 1 pad 5",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n24",
+          "type": "note",
+          "channel": 5,
+          "number": 24,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad6",
+      "label": "Deck 1 pad 6",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n25",
+          "type": "note",
+          "channel": 5,
+          "number": 25,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad7",
+      "label": "Deck 1 pad 7",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n26",
+          "type": "note",
+          "channel": 5,
+          "number": 26,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.pad8",
+      "label": "Deck 1 pad 8",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch5 n27",
+          "type": "note",
+          "channel": 5,
+          "number": 27,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck1.scrollPress",
+      "label": "Deck 1 Scroll/Load knob — press",
+      "section": "Deck 1 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch1 n6",
+          "type": "note",
+          "channel": 1,
+          "number": 6,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.startStop",
+      "label": "Deck 2 Start/Stop",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n0",
+          "type": "note",
+          "channel": 2,
+          "number": 0,
+          "count": 4,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.cue",
+      "label": "Deck 2 Cue",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n1",
+          "type": "note",
+          "channel": 2,
+          "number": 1,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.sync",
+      "label": "Deck 2 Sync",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n2",
+          "type": "note",
+          "channel": 2,
+          "number": 2,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.shift",
+      "label": "Deck 2 Shift",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch16 n50",
+          "type": "note",
+          "channel": 16,
+          "number": 50,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ],
+      "sharedWith": [
+        "deck1.shift"
+      ],
+      "note": "Both Shift buttons send the same note, so MIDI cannot tell which deck's Shift is held."
+    },
+    {
+      "id": "deck2.scrollTurn",
+      "label": "Deck 2 Scroll/Load knob — turn",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "relative encoder",
+      "messages": [
+        {
+          "key": "cc ch2 cc0",
+          "type": "cc",
+          "channel": 2,
+          "number": 0,
+          "count": 9,
+          "min": 63,
+          "max": 65,
+          "values": [
+            63,
+            65
+          ]
+        }
+      ],
+      "note": "Sends 63 for a click one way and 65 for a click the other way. Which is which was not recorded."
+    },
+    {
+      "id": "deck2.back",
+      "label": "Deck 2 Back",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n7",
+          "type": "note",
+          "channel": 2,
+          "number": 7,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.search",
+      "label": "Deck 2 needle search strip",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "14-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc43",
+          "type": "cc",
+          "channel": 2,
+          "number": 43,
+          "count": 15,
+          "min": 12,
+          "max": 78,
+          "values": [
+            12,
+            14,
+            15,
+            49,
+            78
+          ]
+        },
+        {
+          "key": "cc ch2 cc75",
+          "type": "cc",
+          "channel": 2,
+          "number": 75,
+          "count": 15,
+          "min": 8,
+          "max": 117
+        }
+      ],
+      "note": "Coarse byte first, fine byte second (controller number + 32). Value = coarse × 128 + fine."
+    },
+    {
+      "id": "deck2.slip",
+      "label": "Deck 2 Slip",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n9",
+          "type": "note",
+          "channel": 6,
+          "number": 9,
+          "count": 4,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.censor",
+      "label": "Deck 2 Censor",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n16",
+          "type": "note",
+          "channel": 2,
+          "number": 16,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.tempo",
+      "label": "Deck 2 tempo slider",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "14-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc9",
+          "type": "cc",
+          "channel": 2,
+          "number": 9,
+          "count": 873,
+          "min": 0,
+          "max": 127
+        },
+        {
+          "key": "cc ch2 cc41",
+          "type": "cc",
+          "channel": 2,
+          "number": 41,
+          "count": 873,
+          "min": 0,
+          "max": 127
+        }
+      ],
+      "note": "Coarse byte first, fine byte second (controller number + 32). Value = coarse × 128 + fine. Centre is coarse 64, fine 0."
+    },
+    {
+      "id": "deck2.range",
+      "label": "Deck 2 tempo Range",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n43",
+          "type": "note",
+          "channel": 2,
+          "number": 43,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.bendMinus",
+      "label": "Deck 2 pitch bend −",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n12",
+          "type": "note",
+          "channel": 2,
+          "number": 12,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.bendPlus",
+      "label": "Deck 2 pitch bend +",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n11",
+          "type": "note",
+          "channel": 2,
+          "number": 11,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.paramLeft",
+      "label": "Deck 2 parameter ◂",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n40",
+          "type": "note",
+          "channel": 6,
+          "number": 40,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.paramRight",
+      "label": "Deck 2 parameter ▸",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n41",
+          "type": "note",
+          "channel": 6,
+          "number": 41,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.loop",
+      "label": "Deck 2 Loop On/Off",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n63",
+          "type": "note",
+          "channel": 6,
+          "number": 63,
+          "count": 4,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.loopHalve",
+      "label": "Deck 2 loop x1/2",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n52",
+          "type": "note",
+          "channel": 6,
+          "number": 52,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.loopDouble",
+      "label": "Deck 2 loop x2",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n53",
+          "type": "note",
+          "channel": 6,
+          "number": 53,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.modeHotCue",
+      "label": "Deck 2 pad mode: Hot Cue",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n0",
+          "type": "note",
+          "channel": 6,
+          "number": 0,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.modeSavedLoop",
+      "label": "Deck 2 pad mode: Saved Loop",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n13",
+          "type": "note",
+          "channel": 6,
+          "number": 13,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.modeRoll",
+      "label": "Deck 2 pad mode: Roll",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n7",
+          "type": "note",
+          "channel": 6,
+          "number": 7,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.modeSampler",
+      "label": "Deck 2 pad mode: Sampler",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n11",
+          "type": "note",
+          "channel": 6,
+          "number": 11,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.modeSlicer",
+      "label": "Deck 2 pad mode: Slicer",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n12",
+          "type": "note",
+          "channel": 6,
+          "number": 12,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad1",
+      "label": "Deck 2 pad 1",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n20",
+          "type": "note",
+          "channel": 6,
+          "number": 20,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad2",
+      "label": "Deck 2 pad 2",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n21",
+          "type": "note",
+          "channel": 6,
+          "number": 21,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad3",
+      "label": "Deck 2 pad 3",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n22",
+          "type": "note",
+          "channel": 6,
+          "number": 22,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad4",
+      "label": "Deck 2 pad 4",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n23",
+          "type": "note",
+          "channel": 6,
+          "number": 23,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad5",
+      "label": "Deck 2 pad 5",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n24",
+          "type": "note",
+          "channel": 6,
+          "number": 24,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad6",
+      "label": "Deck 2 pad 6",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n25",
+          "type": "note",
+          "channel": 6,
+          "number": 25,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad7",
+      "label": "Deck 2 pad 7",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n26",
+          "type": "note",
+          "channel": 6,
+          "number": 26,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.pad8",
+      "label": "Deck 2 pad 8",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch6 n27",
+          "type": "note",
+          "channel": 6,
+          "number": 27,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deck2.scrollPress",
+      "label": "Deck 2 Scroll/Load knob — press",
+      "section": "Deck 2 — buttons, tempo and pads",
+      "kind": "button (note)",
+      "messages": [
+        {
+          "key": "note ch2 n6",
+          "type": "note",
+          "channel": 2,
+          "number": 6,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mixer.main",
+      "label": "Main level",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc35",
+          "type": "cc",
+          "channel": 15,
+          "number": 35,
+          "count": 62,
+          "min": 0,
+          "max": 31
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "mixer.booth",
+      "label": "Booth level",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc36",
+          "type": "cc",
+          "channel": 15,
+          "number": 36,
+          "count": 60,
+          "min": 0,
+          "max": 30
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "ch1.input",
+      "label": "Deck 1 input select",
+      "section": "Master section and front panel",
+      "kind": "switch (cc, 3 positions)",
+      "messages": [
+        {
+          "key": "cc ch16 cc87",
+          "type": "cc",
+          "channel": 16,
+          "number": 87,
+          "count": 4,
+          "min": 0,
+          "max": 2,
+          "values": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "note": "One value per position: 0, 1, 2. Which position sends which was not recorded."
+    },
+    {
+      "id": "ch2.input",
+      "label": "Deck 2 input select",
+      "section": "Master section and front panel",
+      "kind": "switch (cc, 3 positions)",
+      "messages": [
+        {
+          "key": "cc ch16 cc96",
+          "type": "cc",
+          "channel": 16,
+          "number": 96,
+          "count": 4,
+          "min": 0,
+          "max": 2,
+          "values": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "note": "One value per position: 0, 1, 2. Which position sends which was not recorded."
+    },
+    {
+      "id": "deck1.stopTime",
+      "label": "Deck 1 Stop Time",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch1 cc72",
+          "type": "cc",
+          "channel": 1,
+          "number": 72,
+          "count": 86,
+          "min": 0,
+          "max": 43
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "deck2.stopTime",
+      "label": "Deck 2 Stop Time",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch2 cc72",
+          "type": "cc",
+          "channel": 2,
+          "number": 72,
+          "count": 118,
+          "min": 0,
+          "max": 59
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.deckContour",
+      "label": "Deck (channel fader) contour",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch16 cc29",
+          "type": "cc",
+          "channel": 16,
+          "number": 29,
+          "count": 135,
+          "min": 52,
+          "max": 127
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.deck1Reverse",
+      "label": "Deck 1 fader reverse",
+      "section": "Master section and front panel",
+      "kind": "switch (cc 0/127)",
+      "messages": [
+        {
+          "key": "cc ch16 cc72",
+          "type": "cc",
+          "channel": 16,
+          "number": 72,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front.deck2Reverse",
+      "label": "Deck 2 fader reverse",
+      "section": "Master section and front panel",
+      "kind": "switch (cc 0/127)",
+      "messages": [
+        {
+          "key": "cc ch16 cc73",
+          "type": "cc",
+          "channel": 16,
+          "number": 73,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front.xfContour",
+      "label": "Crossfader contour",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch16 cc30",
+          "type": "cc",
+          "channel": 16,
+          "number": 30,
+          "count": 111,
+          "min": 45,
+          "max": 102
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.xfReverse",
+      "label": "Crossfader reverse",
+      "section": "Master section and front panel",
+      "kind": "switch (cc 0/127)",
+      "messages": [
+        {
+          "key": "cc ch16 cc74",
+          "type": "cc",
+          "channel": 16,
+          "number": 74,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front.cueMix",
+      "label": "Headphone cue mix",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc45",
+          "type": "cc",
+          "channel": 15,
+          "number": 45,
+          "count": 130,
+          "min": 5,
+          "max": 71
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.splitCue",
+      "label": "Split cue",
+      "section": "Master section and front panel",
+      "kind": "switch (cc 0/127)",
+      "messages": [
+        {
+          "key": "cc ch16 cc45",
+          "type": "cc",
+          "channel": 16,
+          "number": 45,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front.cueLevel",
+      "label": "Headphone cue level",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc47",
+          "type": "cc",
+          "channel": 15,
+          "number": 47,
+          "count": 84,
+          "min": 65,
+          "max": 107
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.mic1Level",
+      "label": "Mic 1 level",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc75",
+          "type": "cc",
+          "channel": 15,
+          "number": 75,
+          "count": 130,
+          "min": 0,
+          "max": 65
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.mic2Level",
+      "label": "Mic 2 / Aux level",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc91",
+          "type": "cc",
+          "channel": 15,
+          "number": 91,
+          "count": 130,
+          "min": 0,
+          "max": 65
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.mic1On",
+      "label": "Mic 1 on/off",
+      "section": "Master section and front panel",
+      "kind": "switch (cc 0/127)",
+      "messages": [
+        {
+          "key": "cc ch15 cc74",
+          "type": "cc",
+          "channel": 15,
+          "number": 74,
+          "count": 2,
+          "min": 0,
+          "max": 127,
+          "values": [
+            0,
+            127
+          ]
+        }
+      ]
+    },
+    {
+      "id": "front.mic1Low",
+      "label": "Mic 1 EQ low",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc76",
+          "type": "cc",
+          "channel": 15,
+          "number": 76,
+          "count": 78,
+          "min": 64,
+          "max": 103
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.mic1High",
+      "label": "Mic 1 EQ high",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc77",
+          "type": "cc",
+          "channel": 15,
+          "number": 77,
+          "count": 64,
+          "min": 64,
+          "max": 96
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.mic2On",
+      "label": "Aux / Mic 2 switch",
+      "section": "Master section and front panel",
+      "kind": "switch (cc, 3 positions)",
+      "messages": [
+        {
+          "key": "cc ch15 cc90",
+          "type": "cc",
+          "channel": 15,
+          "number": 90,
+          "count": 4,
+          "min": 0,
+          "max": 2,
+          "values": [
+            0,
+            1,
+            2
+          ]
+        }
+      ],
+      "note": "One value per position: 0, 1, 2. Which position sends which was not recorded."
+    },
+    {
+      "id": "front.mic2Low",
+      "label": "Mic 2 EQ low",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc92",
+          "type": "cc",
+          "channel": 15,
+          "number": 92,
+          "count": 64,
+          "min": 64,
+          "max": 96
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
+    },
+    {
+      "id": "front.mic2High",
+      "label": "Mic 2 EQ high",
+      "section": "Master section and front panel",
+      "kind": "7-bit cc",
+      "messages": [
+        {
+          "key": "cc ch15 cc93",
+          "type": "cc",
+          "channel": 15,
+          "number": 93,
+          "count": 66,
+          "min": 81,
+          "max": 114
+        }
+      ],
+      "note": "The range is what the move covered, not the limits of the control."
     }
   ]
 }

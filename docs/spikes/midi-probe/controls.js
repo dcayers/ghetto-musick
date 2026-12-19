@@ -14,6 +14,9 @@
  *   raw       keep every message with its timestamp, for studying the encoding
  *   timedMs   stop listening this long after the first message (for things
  *             that never go quiet); the step still waits to be confirmed
+ *   via       the step works this other part on purpose (an FX button only
+ *             shows up when a paddle is moved), so that part's own messages
+ *             are not taken as evidence about this control
  */
 
 const PRESS = "Press it once and let go.";
@@ -34,7 +37,6 @@ function deck(n) {
       c("sync", "Sync", "Small button just above Start/Stop, on the right.", PRESS),
       c("shift", "Shift", "Square button above Cue and Sync.", PRESS),
       c("scrollTurn", "Scroll/Load knob — turn", `Small knob at the top-left corner of the ${side} deck.`, "Turn it a few clicks each way.", "scroll"),
-      c("scrollPress", "Scroll/Load knob — press", `Small knob at the top-left corner of the ${side} deck.`, "Push it down once like a button. This loads the highlighted track.", "scroll"),
       c("back", "Back", "Small button directly below the Scroll/Load knob.", PRESS),
       c("search", "needle search strip", "The long touch strip above the platter, top right.", "Slide a finger along it. This moves through the loaded track."),
       c("slip", "Slip", "Upper of the two square buttons to the right of the platter.", TOGGLE),
@@ -56,6 +58,8 @@ function deck(n) {
       ...Array.from({ length: 8 }, (_, i) =>
         c(`pad${i + 1}`, `pad ${i + 1}`, `${i < 4 ? "Top" : "Bottom"} row of pads, number ${(i % 4) + 1} from the left.`, "Tap it once, in Hot Cue mode."),
       ),
+      // Last, because it loads a track: with the deck empty until now, the pads and Cue above changed nothing in the library.
+      c("scrollPress", "Scroll/Load knob — press", `Small knob at the top-left corner of the ${side} deck.`, "Push it down once like a button. This loads whichever track is highlighted in Serato onto the deck; eject it afterwards if you like.", "scroll"),
     ],
   };
 }
@@ -145,7 +149,10 @@ export const SECTIONS = [
         part: `fx.${i + 1}`,
         label: `FX ${i + 1}`,
         where: `${i < 3 ? "Top" : "Bottom"} row of the six effect buttons, number ${(i % 3) + 1} from the left.`,
-        hint: TOGGLE,
+        // Pressed by itself an FX button sends nothing. The unit reports which
+        // effects are switched on only when a paddle is worked.
+        hint: "Three moves. 1: press it so it lights. 2: pull the left FX paddle toward you and let it spring back. 3: press the button again so it goes dark.",
+        via: "ch1.paddle",
       })),
     ],
   },
@@ -153,8 +160,8 @@ export const SECTIONS = [
   deck(2),
   {
     id: "hardware",
-    title: "Probably hardware-only",
-    note: "These likely send nothing, which is worth knowing. Skip freely.",
+    title: "Master section and front panel",
+    note: "Expected to be hardware-only, but every one of these sends MIDI.",
     controls: [
       hw("mixer.main", "mixer.main", "Main level", "Upper knob in the very centre of the mixer, top."),
       hw("mixer.booth", "mixer.booth", "Booth level", "Lower knob in the very centre of the mixer, top."),
@@ -172,6 +179,12 @@ export const SECTIONS = [
       hw("front.cueLevel", "front.cueLevel", "Headphone cue level", "Front panel, right side, second knob of the headphone group."),
       hw("front.mic1Level", "front.mic1Level", "Mic 1 level", "Front panel, far left group."),
       hw("front.mic2Level", "front.mic2Level", "Mic 2 / Aux level", "Front panel, second group from the left."),
+      hw("front.mic1On", "front.mic1On", "Mic 1 on/off", "Front panel, far left: the small switch before the Mic 1 knobs.", "Flick it and flick it back."),
+      hw("front.mic1Low", "front.mic1Low", "Mic 1 EQ low", "Front panel, far left group, middle knob."),
+      hw("front.mic1High", "front.mic1High", "Mic 1 EQ high", "Front panel, far left group, right-hand knob."),
+      hw("front.mic2On", "front.mic2On", "Aux / Mic 2 switch", "Front panel, second group from the left: the small switch before its knobs.", "Flick it and flick it back."),
+      hw("front.mic2Low", "front.mic2Low", "Mic 2 EQ low", "Front panel, second group from the left, middle knob."),
+      hw("front.mic2High", "front.mic2High", "Mic 2 EQ high", "Front panel, second group from the left, right-hand knob."),
     ],
   },
 ];

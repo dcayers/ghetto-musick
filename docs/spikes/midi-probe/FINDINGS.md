@@ -18,7 +18,9 @@ Yes, in Chrome.
   the origin.
 - The Claude desktop app's built-in browser pane refuses Web MIDI
   (`NotAllowedError`), so the probe has to run in Chrome.
-- The controller sends nothing while idle.
+- The controller sends almost nothing while idle: only the odd one-step
+  twitch from a fader or knob resting near a tipping point (see "The
+  complete map").
 
 ## What came through
 
@@ -42,6 +44,8 @@ raw figures were divided by four. The page now makes one request only.
 
 The CC pairs follow the MIDI convention that the fine byte is the coarse
 controller number plus 32.
+
+Everything in this table has since been identified; see "The complete map".
 
 ## What the first guided run showed
 
@@ -73,8 +77,9 @@ study recordings (kept in the browser under `rane-one-raw-v1`):
 
 ## Verified on the hardware
 
-Recorded with the confirm-only pass on 2026-12-19, tempo slider centred for the
-motor recording. Also saved as `rane-one-map.json`.
+The first five controls, recorded with the confirm-only pass on 2026-12-19,
+tempo slider centred for the motor recording. The rest of the unit is under
+"The complete map" below.
 
 | Control | Message | Kind | Range |
 |---|---|---|---|
@@ -84,7 +89,8 @@ motor recording. Also saved as `rane-one-map.json`.
 | Channel 1 fader | CC 28 ch1 | 7-bit | 0–127 |
 | Channel 2 fader | CC 28 ch2 | 7-bit | 0–127 |
 
-Background flicker seen with nothing touched: `cc ch2 cc72` and `cc ch2 cc22`.
+Background flicker seen with nothing touched: `cc ch2 cc72` and `cc ch2 cc22`
+(later identified as the deck 2 Stop Time knob and the channel 2 level knob).
 
 ### Platter decoding
 
@@ -98,21 +104,163 @@ Background flicker seen with nothing touched: `cc ch2 cc72` and `cc ch2 cc22`.
 - **Rate.** About 1,000 message pairs a second at most, so at playing speed
   each pair carries two ticks.
 - **Clock.** The pitch bend value is a timestamp for the tick, not a position.
-  It advances about 2,820 units per millisecond and wraps every 5.8 ms. At
-  playing speed it moved a median 1,413 units per tick, and a tick lasts half
-  a millisecond. Speed is ticks divided by the clock difference, which is far
-  steadier than timing the messages as they arrive in the browser.
-- **One oddity.** The step labelled "one turn backward" counted +3,804, the
-  same direction as the forward turn. Either it was turned clockwise again, or
-  the sign needs another look. An earlier backward recording did count down.
+  It runs at 2,822,400 units a second (64 × 44.1 kHz) and wraps every 5.8 ms.
+  Speed is ticks divided by the clock difference, which is far steadier than
+  timing the messages as they arrive in the browser.
+  Measured on the motor recording over the 1.5 seconds where the platter held
+  speed: 2.00002 ticks per millisecond by the browser's clock, 1,411.27 clock
+  units per tick (1,411.2 expected), 2,822.57 units per millisecond by the
+  browser's clock. All three are within 0.01% of the round figure, which is
+  about what two independent crystals differ by.
+- **Backward counts down.** The step labelled "one turn backward" counted
+  +3,805 with not one tick downward, so the record was turned clockwise
+  again. The counter does run down: the forward-turn recording has 60 ticks
+  of it where the hand settled, and every baby scratch take returns to its
+  starting point. No further recording is needed.
+
+## The complete map
+
+The whole pass was run on the hardware on 2026-12-19: 116 controls, each
+moved and confirmed by hand. **Every one of them sends MIDI**, including the
+master section and the front panel, which were expected to be hardware-only.
+No two controls send the same message except where noted. The full record,
+with counts and ranges, is `rane-one-map.json`.
+
+Channels are numbered 1 to 16. The unit uses them like this:
+
+| Channel | Carries |
+|---|---|
+| 1, 2 | deck 1, deck 2: transport, tempo, platter, and that side's mixer strip |
+| 5, 6 | deck 1, deck 2: pads, pad modes, loop, parameter and Slip buttons |
+| 9, 10 | effects 1–3 and the channel 1 paddle, effects 4–6 and the channel 2 paddle |
+| 15 | master section: main, booth, headphones, microphones |
+| 16 | mixer: crossfader, effects knobs, Shift, contour, reverse and input switches |
+
+### Decks
+
+Deck 1 is on channels 1 and 5, deck 2 on channels 2 and 6, with the same
+numbers. The two decks matched on every control.
+
+| Control | Message (deck 1 / deck 2) | Kind |
+|---|---|---|
+| Platter | pitch bend + CC 6, ch1 / ch2 | tick counter + clock |
+| Start/Stop | note 0, ch1 / ch2 | button |
+| Cue | note 1, ch1 / ch2 | button |
+| Sync | note 2, ch1 / ch2 | button |
+| Scroll/Load press | note 6, ch1 / ch2 | button |
+| Scroll/Load turn | CC 0, ch1 / ch2 | relative encoder, 63 and 65 |
+| Back | note 7, ch1 / ch2 | button |
+| Pitch bend + | note 11, ch1 / ch2 | button |
+| Pitch bend − | note 12, ch1 / ch2 | button |
+| Censor | note 16, ch1 / ch2 | button |
+| Tempo Range | note 43, ch1 / ch2 | button |
+| Tempo slider | CC 9 + CC 41, ch1 / ch2 | 14-bit, centre 64/0 |
+| Needle search strip | CC 43 + CC 75, ch1 / ch2 | 14-bit |
+| Stop Time | CC 72, ch1 / ch2 | 7-bit |
+| Shift | note 50, ch16 (both decks) | button |
+| Pad mode Hot Cue | note 0, ch5 / ch6 | button |
+| Pad mode Roll | note 7, ch5 / ch6 | button |
+| Slip | note 9, ch5 / ch6 | button |
+| Pad mode Sampler | note 11, ch5 / ch6 | button |
+| Pad mode Slicer | note 12, ch5 / ch6 | button |
+| Pad mode Saved Loop | note 13, ch5 / ch6 | button |
+| Pads 1–8 (Hot Cue mode) | notes 20–27, ch5 / ch6 | button |
+| Parameter ◂ / ▸ | notes 40 / 41, ch5 / ch6 | button |
+| Loop x1/2, x2 | notes 52 / 53, ch5 / ch6 | button |
+| Loop On/Off | note 63, ch5 / ch6 | button |
+
+Buttons send 127 when pressed and 0 when let go.
+
+### Mixer
+
+| Control | Message (channel 1 / channel 2) | Kind |
+|---|---|---|
+| Channel fader | CC 28, ch1 / ch2 | 7-bit |
+| Level | CC 22, ch1 / ch2 | 7-bit |
+| EQ high, mid, low | CC 23, 24, 25, ch1 / ch2 | 7-bit |
+| Filter | CC 26, ch1 / ch2 | 7-bit |
+| Headphone cue | note 27, ch1 / ch2 | button |
+| FX paddle, up or down | note 16, ch9 / ch10 | 127 on, 0 off |
+| Input select | CC 87 / CC 96, ch16 | switch, values 0, 1, 2 |
+| Fader reverse | CC 72 / CC 73, ch16 | switch, 0 or 127 |
+
+| Control | Message | Kind |
+|---|---|---|
+| Crossfader | CC 8 ch16 | 7-bit |
+| Crossfader reverse | CC 74 ch16 | switch, 0 or 127 |
+| Crossfader contour | CC 30 ch16 | 7-bit |
+| Channel fader contour | CC 29 ch16 | 7-bit |
+| FX Depth | CC 4 ch16 | 7-bit |
+| FX Beat | CC 3 ch16 | relative encoder, 63 and 65 |
+| FX Tap | note 4 ch16 | button |
+| FX 1, 2, 3 | notes 0, 1, 2 ch9 | state, sent with the paddle |
+| FX 4, 5, 6 | notes 3, 4, 5 ch10 | state, sent with the paddle |
+| Split cue | CC 45 ch16 | switch, 0 or 127 |
+| Main level | CC 35 ch15 | 7-bit |
+| Booth level | CC 36 ch15 | 7-bit |
+| Headphone cue mix | CC 45 ch15 | 7-bit |
+| Headphone cue level | CC 47 ch15 | 7-bit |
+| Mic 1 on/off, level, EQ low, EQ high | CC 74, 75, 76, 77 ch15 | switch 0 or 127, then 7-bit |
+| Aux / Mic 2 switch, level, EQ low, EQ high | CC 90, 91, 92, 93 ch15 | switch 0, 1, 2, then 7-bit |
+
+### What the pass turned up
+
+- **The paddle sends a burst.** Each time a paddle switches the effects on,
+  the unit sends CC 4 ch16 (the FX Depth value), then six notes (0, 1, 2 on
+  channel 9 and 3, 4, 5 on channel 10), then the paddle's own note 16 at 127.
+  When it switches off it sends note 16 at 0 and the six notes at 0. This is
+  the "status burst" of the first unlabelled pass. Up (lock) and down (hold)
+  send the same note, so MIDI cannot tell them apart.
+- **An FX button pressed by itself sends nothing.** The six burst notes are
+  the six FX buttons: a button that is lit reads 127 in the burst when a
+  paddle switches on, and 0 otherwise. Each was recorded by lighting it,
+  pulling the left paddle, and putting it out again; each time exactly one
+  note read 127, in order FX 1 to FX 6.
+- **Both Shift buttons send the same note** (note 50 on channel 16), so MIDI
+  cannot tell which deck's Shift is held.
+- **The pads** are notes 20–27, on channel 5 for deck 1 and channel 6 for
+  deck 2, as the first unlabelled pass suggested.
+- **Resting controls twitch.** The channel 1 fader sat at 72 and sent 72/73
+  pairs every few seconds for the whole session. The channel 2 level knob,
+  the deck 2 Stop Time knob and both contour knobs did the same now and then.
+  The two "background" messages of the first run, `cc ch2 cc22` and
+  `cc ch2 cc72`, are the channel 2 level and the deck 2 Stop Time. Anything
+  that reads these controls should ignore a change of a step or two.
+- **Everything from the first unlabelled pass is now identified**: CC 43 + 75
+  is the needle search strip, CC 9 + 41 the tempo slider, CC 26 the filter,
+  CC 28 the channel fader, CC 8 ch16 the crossfader, CC 0 the Scroll/Load
+  knob, CC 4 ch16 the FX Depth value sent with the burst, note 0 ch1
+  Start/Stop.
+
+### Where the page got it wrong, and what was done
+
+- **Paddles.** The page took the first note of the burst as the paddle's own
+  message, so the four paddle steps claimed burst notes 0 to 3. The
+  recordings held the right answer (the only note that switched on), so the
+  four results were corrected from what was recorded and are marked
+  `reclassified`. The classifier now ranks a message that changed above one
+  that stayed at 0, and will not record a step that heard only "off" reports.
+- **Three-position switches.** The two input selects and the Aux / Mic 2
+  switch send 0, 1 and 2, which the page labelled a flicker. They were
+  relabelled in the saved results, and the classifier now recognises a small
+  run of values that starts at 0 and visits every value.
+
+Nothing had to be recorded twice on the hardware for either.
 
 ## Not yet known
 
-- Whether the clock is exactly 2,822,400 units a second (64 × 44.1 kHz). The
-  measurements fit, but that is a guess at the cause.
+- **Note 65 on channel 16.** Three presses of something were heard before the
+  pass began. No control in the list sends it.
+- **Shift layers.** Nothing was recorded with Shift held.
+- **The pads in other modes.** They were tapped in Hot Cue mode only. Whether
+  Saved Loop, Roll, Sampler or Slicer mode changes the notes is not known.
+- **Which way round** the relative encoders count (63 against 65) and which
+  position of a three-position switch sends which value.
+- The full range of the master and front-panel knobs: they were only moved a
+  little, so the ranges on record are what the move covered.
 - The crossfader's cut-in point: how far from the end the sound opens. That is
-  set by the contour knob and happens in the mixer, not in MIDI.
-- Every other control. The remaining sections of the pass have not been run.
+  set by the contour knob and happens in the mixer, not in MIDI. The contour
+  knob's position is now readable (CC 30 ch16), which may help.
 
 ## The labelled mapping pass
 
@@ -126,22 +274,51 @@ is open the page shows what it has heard and what kind of control it looks
 like (button, 7-bit, 14-bit pair, relative encoder, platter pair), and says so
 when all it has heard is a flicker.
 
-- Each run starts with a two-second hands-off check. Whatever arrives then can
-  be ignored from that point on. `B` repeats the check at any time.
-- Messages that belong to a control already recorded are ignored, and the page
-  says which control that was.
+- Each run starts with a two-second hands-off check. Whatever arrives then
+  goes on an ignore list. `B` repeats the check at any time.
+- The ignore list only hides twitching (values within 3 steps of each
+  other). The messages on it belong to real controls resting near a tipping
+  point, so once one of them moves properly it counts again. Before this,
+  the knob that owns `cc ch2 cc22` would have been heard as silent on its
+  own step.
+- A twitch is recognised by its small range, however often it repeats, and
+  never outranks a button's two messages. Neither does a note that stayed
+  at 0: a step that heard only "off" reports cannot be confirmed.
+- A step can name another part it works on purpose (`via`). The FX buttons
+  do: each is lit, the left paddle is pulled, and the button is put out.
+- "It sends nothing" keeps whatever did arrive during the step, so the
+  verdict can be checked afterwards.
+- Messages that belong to a control already recorded are set aside, and the
+  page says which control that was. If they are all a step hears, Space
+  records the ringed control as sharing that message (`sharedWith`), with its
+  own values, so two buttons on one controller number can be told apart
+  later. Platter messages never count this way, because a running motor sends
+  them by itself.
+- Every result keeps the first and last value of each message, the distinct
+  values when there are eight or fewer, and the first 40 and last 24 raw
+  messages of the step with their timing, so questions that come up later
+  can be answered without touching the control again.
 - Clicking a control in the picture records just that one.
-- Progress is saved in the browser under `rane-one-map-v2`. "Download JSON"
-  exports the map.
+- Progress and the ignore list are saved in the browser under
+  `rane-one-map-v2`. "Download JSON" exports everything as
+  `rane-one-pass.json`. "Every control as plain text" under the table lists
+  each control on one line. A second tab of the page follows along as the
+  first one records.
+- In each deck section the Scroll/Load press comes last, because it loads a
+  track. With both decks empty until then, the pads, Cue and loop buttons
+  change nothing in the Serato library.
 
 To run it: start the `midi-probe` preview entry (or
 `python3 docs/spikes/midi-probe/serve.py`)
 and open `http://localhost:4173/` in Chrome with Serato running.
 
-The logic was checked with injected messages (`window.__probe.inject`), and the
-confirm-only flow has now recorded "Scratch essentials" and "Platter study" on
-the real controller. The platter study's raw recordings live only in the
-browser, under `rane-one-raw-v1`.
+The logic was checked with injected messages (`window.__probe.inject`)
+before each change reached the hardware, and the whole pass has now been run
+on the real controller: 116 controls in eight sections, plus the three
+platter study steps. The platter study's raw recordings live only in the
+browser, under `rane-one-raw-v1`; the saved results are under
+`rane-one-map-v2`, with a copy from before the paddle correction under
+`rane-one-map-v2-backup-before-paddle-fix`.
 
 ## Lesson 1: baby scratch
 
