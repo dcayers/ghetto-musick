@@ -172,6 +172,8 @@ export interface LiveGraphPayload {
    * graph and no running order, and the timeline says so.
    */
   readonly set: AdaptedSet | null;
+  /** The library load stopped at `MAX_LIBRARY_TRACKS` with tracks still unread. */
+  readonly libraryTruncated: boolean;
 }
 
 /**
@@ -333,6 +335,12 @@ interface WorkspaceState {
   /** The set being edited, or null in demo mode and before one exists. */
   setId: string | null;
   tracks: readonly WorkspaceTrack[];
+  /**
+   * True when `tracks` is not the whole library: the load stopped at
+   * `MAX_LIBRARY_TRACKS`. Sorting and filtering run over `tracks`, so the
+   * library panel says this for as long as it holds.
+   */
+  libraryTruncated: boolean;
   nodes: readonly WorkspaceGraphNode[];
   transitions: readonly WorkspaceTransition[];
   set: WorkspaceSet;
@@ -375,8 +383,8 @@ interface WorkspaceState {
   /* Actions */
   /** Replaces the demo snapshot with a live graph and library page. */
   hydrateLive: (payload: LiveGraphPayload) => void;
-  /** Folds a freshly-read library page in, leaving the rest of the workspace alone. */
-  replaceTracks: (tracks: readonly WorkspaceTrack[]) => void;
+  /** Folds a freshly-read library in, leaving the rest of the workspace alone. */
+  replaceTracks: (tracks: readonly WorkspaceTrack[], load: { truncated: boolean }) => void;
   selectTrack: (trackId: string | null) => void;
   selectTransition: (transitionId: string | null) => void;
   setMultiSelection: (trackIds: readonly string[]) => void;
@@ -1761,6 +1769,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   graphVersion: 0,
   setId: null,
   tracks: TRACKS,
+  libraryTruncated: false,
   nodes: NODES,
   transitions: TRANSITIONS,
   set: ACTIVE_SET,
@@ -1782,7 +1791,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   past: [],
   future: [],
 
-  hydrateLive: ({ graph, tracks, set: liveSet }) => {
+  hydrateLive: ({ graph, tracks, set: liveSet, libraryTruncated }) => {
     pendingPositions.clear();
     queuedSteps.length = 0;
     set({
@@ -1798,6 +1807,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         mergeTracks(graph.nodeTracks, liveSet?.itemTracks ?? []),
         tracks,
       ),
+      libraryTruncated,
       set: liveSet?.set ?? EMPTY_SET,
       selectedTrackId: graph.nodes[0]?.trackId ?? null,
       selectedTransitionId: null,
@@ -1811,8 +1821,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     });
   },
 
-  replaceTracks: (tracks) =>
+  replaceTracks: (tracks, { truncated }) =>
     set((state) => ({
+      libraryTruncated: truncated,
       // The new page first, so refreshed metadata wins: an import that
       // re-read a tempo must show the new one. Existing entries follow, which
       // keeps a graph node's inline track present even when the page it came

@@ -52,6 +52,7 @@ import {
   type LibraryFilters,
 } from "../../state/workspace.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
+import { MAX_LIBRARY_TRACKS } from "../../lib/track-paging.js";
 import type { WorkspaceGraphNode, WorkspaceTrack } from "../../lib/workspace-data.js";
 import { DEMO_IMPORT_HINT, useSeratoImport } from "../../state/use-serato-import.js";
 import { useLibrarySort } from "../../state/use-library-sort.js";
@@ -309,6 +310,7 @@ function BpmField({
 
 export function LibraryPanel() {
   const tracks = useWorkspace((state) => state.tracks);
+  const libraryTruncated = useWorkspace((state) => state.libraryTruncated);
   const nodes = useWorkspace((state) => state.nodes);
   const filters = useWorkspace((state) => state.filters);
   const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
@@ -623,6 +625,16 @@ export function LibraryPanel() {
         />
       </div>
 
+      {/* Standing, not a toast: every sort and filter below is over this
+          partial list, and a notice that faded would leave them looking like
+          answers about the whole library. */}
+      {libraryTruncated && (
+        <p className="border-border-quiet text-warn shrink-0 border-b px-2 py-1.5 text-meta">
+          Showing the first {MAX_LIBRARY_TRACKS.toLocaleString("en-US")} tracks. The library is
+          longer, and sorting and filtering cover only these.
+        </p>
+      )}
+
       {drawerOpen && (
         <div className="border-border-quiet bg-surface-raised/40 shrink-0 space-y-2 border-b p-2">
           <div className="grid grid-cols-2 gap-2">
@@ -681,6 +693,7 @@ export function LibraryPanel() {
           and says nothing on its own. */}
       <span role="status" aria-live="polite" className="sr-only">
         {total} tracks shown, sorted by {describeSort(sort)}
+        {libraryTruncated && ", from a library too long to load in full"}
       </span>
 
       {total === 0 ? (

@@ -24,6 +24,7 @@
     "api-client:generate": "pnpm --filter @flowgraph/api-client run generate",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "perf": "pnpm --filter @flowgraph/web run perf",
+    "perf:library": "tsx e2e/library-load.ts",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

@@ -55,8 +55,8 @@ export function useSeratoImport(): SeratoImport {
         // Re-read rather than trusting the summary: it counts rows, and the
         // library needs the rows. The import is idempotent, so a second press
         // is safe by design.
-        const page = await listAllTracks();
-        replaceTracks(page.items.map(adaptTrack));
+        const library = await listAllTracks();
+        replaceTracks(library.items.map(adaptTrack), { truncated: library.truncated });
         announce(describeRun(result));
       } catch (error) {
         // A failed read of the DJ's own library is a failure, not news. On the
