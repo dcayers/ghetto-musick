@@ -408,6 +408,7 @@ Scrollbars are chrome, not content: 10px, thumb in `Hairline Strong` with a 3px 
 
 - **Top bar:** 56px, Panel Black, bottom hairline. The wordmark sits left at 20px semibold with a violet `Waypoints` glyph and a right border separator. Left and right regions both take `flex-1 basis-0` so the centre view switcher lands on the true centre of the bar rather than drifting as the set name grows.
 - **View switcher:** a segmented `ToggleButtonGroup` in a Raised Black well with a 1px border and 2px inset. Every option shows its label, so the label cannot be what distinguishes the active one — the active option gets Violet Shadow fill, Accent text, semibold, *and* a ring.
+- **Set switcher:** the set name beside the save state is a menu trigger (`set-switcher.tsx`). It lists every set in the workspace with its track count in Numeric, the open one a `menuitemradio` with `aria-checked` and an Accent tick, because the open set is a selection. "New set…" and "Rename set…" follow under a quiet rule and open a one-field dialog. While a switch waits for the previous set's writes, the trigger reads "Opening <name>…" rather than going quiet. Which set is open belongs to the store (`switchSet`), so any other surface that switches sets stays in step with the bar.
 - **Save state:** a Pill carrying a **word** — "Saved", "Saving…", "Unsaved" — inside a `role="status" aria-live="polite"` region. Never a bare colored dot.
 
 ### Transition Edge (signature component)

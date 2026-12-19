@@ -18,7 +18,8 @@ import {
   ApiError,
 } from "./lib/api.js";
 import { createGraph, getGraph, listGraphs } from "./lib/graph-api.js";
-import { createSet, getSet, listSets } from "./lib/set-api.js";
+import { createSet } from "./lib/set-api.js";
+import { loadInitialSet } from "./lib/active-set.js";
 import { adaptGraph, adaptSet, adaptTrack } from "./lib/adapt.js";
 import { SignIn } from "./components/sign-in.js";
 import { WorkspaceLayout } from "./components/workspace-layout.js";
@@ -287,20 +288,19 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
   const tracks = useQuery({ queryKey: ["tracks", "all"], queryFn: listAllTracks });
 
   /**
-   * The set, resolved in one query.
+   * The set to open, resolved in one query.
    *
    * A workspace may legitimately have no set, and that is a value rather than
-   * an error — `null` flows through to an empty timeline that says so. Only
-   * the first set is opened; a set switcher is a separate piece of work, and
-   * the top bar already has the control for it disabled.
+   * an error — `null` flows through to an empty timeline that says so. The
+   * set opened is the one the DJ last had open, or the newest; after that the
+   * store owns which set is open (`switchSet`), so this never refetches on its
+   * own — a background refetch would re-hydrate the workspace and wipe the
+   * undo history to show the same set again.
    */
   const setQuery = useQuery({
     queryKey: ["set", "active"],
-    queryFn: async () => {
-      const sets = await listSets();
-      const first = sets[0];
-      return first ? await getSet(first.id) : null;
-    },
+    queryFn: loadInitialSet,
+    staleTime: Infinity,
   });
 
   const graphData = graph.data;

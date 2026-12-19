@@ -1,0 +1,349 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "../lib/api.js";
+import { ACTIVE_SET_KEY } from "../lib/active-set.js";
+import * as graphApi from "../lib/graph-api.js";
+import * as setApi from "../lib/set-api.js";
+import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
+import { historySettled, setWritesSettled, useWorkspace } from "./workspace.js";
+
+vi.mock("../lib/graph-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof graphApi>()),
+  addNode: vi.fn(),
+  removeNode: vi.fn(),
+  saveLayout: vi.fn(),
+  getGraph: vi.fn(),
+  createTransition: vi.fn(),
+  deleteTransition: vi.fn(),
+  updateTransition: vi.fn(),
+}));
+vi.mock("../lib/set-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof setApi>()),
+  addSetItem: vi.fn(),
+  removeSetItem: vi.fn(),
+  reorderSetItem: vi.fn(),
+  getSet: vi.fn(),
+  createSet: vi.fn(),
+  renameSet: vi.fn(),
+}));
+
+/**
+ * Switching sets in a live workspace.
+ *
+ * The switch is where a set's in-flight writes, the undo stacks and a
+ * remembered id all meet, and each one can silently put the wrong set's data
+ * on screen: a rollback landing on the new timeline, an undo replaying the old
+ * set's order, a reload opening a set the DJ left. None of it is reachable
+ * from E2E without racing a real server, so it is held open by hand here.
+ */
+
+const api = vi.mocked(graphApi);
+const sets = vi.mocked(setApi);
+
+const OLD_SET = { ...ACTIVE_SET, id: "s1" };
+
+/** A promise the test resolves by hand, to hold a request open. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+type SetDetail = Awaited<ReturnType<typeof setApi.getSet>>;
+type SetRecord = Awaited<ReturnType<typeof setApi.createSet>>;
+
+function setRecord(id: string, name: string): SetRecord {
+  return {
+    id,
+    workspaceId: "w1",
+    name,
+    targetBpm: null,
+    targetKey: null,
+    version: 1,
+    createdAt: "2026-12-19T00:00:00.000Z",
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  };
+}
+
+/** An empty set. Items carry full track DTOs, which none of these need. */
+function emptySet(id: string, name: string): SetDetail {
+  return { set: setRecord(id, name), items: [] };
+}
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() {
+      return values.size;
+    },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => void values.delete(key),
+    setItem: (key, value) => void values.set(key, String(value)),
+  };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  vi.stubGlobal("localStorage", memoryStorage());
+  api.saveLayout.mockImplementation(async () => useWorkspace.getState().graphVersion + 1);
+  sets.reorderSetItem.mockResolvedValue({} as never);
+  useWorkspace.setState({
+    source: "live",
+    graphId: "g1",
+    graphVersion: 1,
+    setId: "s1",
+    switchingSetId: null,
+    tracks: TRACKS,
+    nodes: NODES,
+    transitions: TRANSITIONS,
+    set: OLD_SET,
+    saveState: "saved",
+    boothOpen: false,
+    messages: [],
+    undoOffer: null,
+    past: [],
+    future: [],
+  });
+});
+
+afterEach(async () => {
+  await setWritesSettled();
+  await historySettled();
+  await vi.runAllTimersAsync();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("switchSet", () => {
+  it("opens the set, remembers it for the next reload, and says so", async () => {
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+
+    const opened = await useWorkspace.getState().switchSet("s2");
+
+    const state = useWorkspace.getState();
+    expect(opened).toBe(true);
+    expect(sets.getSet).toHaveBeenCalledWith("s2");
+    expect(state.setId).toBe("s2");
+    expect(state.set).toMatchObject({ id: "s2", name: "Warehouse", items: [] });
+    expect(state.switchingSetId).toBeNull();
+    expect(localStorage.getItem(ACTIVE_SET_KEY)).toBe("s2");
+    expect(state.messages.at(-1)?.message).toBe("Opened Warehouse.");
+  });
+
+  it("does nothing when the set asked for is already open", async () => {
+    expect(await useWorkspace.getState().switchSet("s1")).toBe(true);
+    expect(sets.getSet).not.toHaveBeenCalled();
+  });
+
+  it("refuses in the demo, which has one set and no API", async () => {
+    useWorkspace.setState({ source: "demo", setId: null });
+
+    expect(await useWorkspace.getState().switchSet("s2")).toBe(false);
+    expect(sets.getSet).not.toHaveBeenCalled();
+    expect(useWorkspace.getState().messages.at(-1)?.message).toContain("The demo has one set");
+  });
+
+  it("waits for a set write still in flight, so its rollback lands on the set it was made to", async () => {
+    // A reorder of the old set, held open.
+    const reorder = deferred<Awaited<ReturnType<typeof setApi.reorderSetItem>>>();
+    sets.reorderSetItem.mockReturnValueOnce(reorder.promise);
+    useWorkspace.getState().reorderSet(0, 2);
+    const reordered = useWorkspace.getState().set.items;
+
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+    const switching = useWorkspace.getState().switchSet("s2");
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Still on the old set: the switch is waiting, and says it is.
+    expect(useWorkspace.getState().setId).toBe("s1");
+    expect(useWorkspace.getState().set.items).toBe(reordered);
+    expect(useWorkspace.getState().switchingSetId).toBe("s2");
+
+    // The server refuses the reorder. The rollback restores the OLD set's
+    // order on the old set — it must not be written into Warehouse.
+    reorder.reject(new ApiError("Failed to reorder the set", 500));
+    expect(await switching).toBe(true);
+
+    const state = useWorkspace.getState();
+    expect(state.setId).toBe("s2");
+    expect(state.set.items).toEqual([]);
+    expect(state.messages.some((message) => message.message === "Failed to reorder the set")).toBe(
+      true,
+    );
+  });
+
+  it("drops a slow switch that a later one overtook", async () => {
+    const slow = deferred<SetDetail>();
+    sets.getSet.mockReturnValueOnce(slow.promise);
+    sets.getSet.mockResolvedValueOnce(emptySet("s3", "Closing"));
+
+    const first = useWorkspace.getState().switchSet("s2");
+    const second = useWorkspace.getState().switchSet("s3");
+    expect(await second).toBe(true);
+
+    slow.resolve(emptySet("s2", "Warehouse"));
+    expect(await first).toBe(false);
+    expect(useWorkspace.getState().setId).toBe("s3");
+    expect(localStorage.getItem(ACTIVE_SET_KEY)).toBe("s3");
+  });
+
+  it("is called off by choosing the open set again", async () => {
+    const slow = deferred<SetDetail>();
+    sets.getSet.mockReturnValueOnce(slow.promise);
+
+    const pending = useWorkspace.getState().switchSet("s2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useWorkspace.getState().switchingSetId).toBe("s2");
+
+    expect(await useWorkspace.getState().switchSet("s1")).toBe(true);
+    expect(useWorkspace.getState().switchingSetId).toBeNull();
+
+    slow.resolve(emptySet("s2", "Warehouse"));
+    expect(await pending).toBe(false);
+    expect(useWorkspace.getState().setId).toBe("s1");
+  });
+
+  it("says a deleted set is gone and stays on the open one", async () => {
+    sets.getSet.mockRejectedValueOnce(new ApiError("Set not found", 404));
+
+    expect(await useWorkspace.getState().switchSet("gone")).toBe(false);
+
+    const state = useWorkspace.getState();
+    expect(state.setId).toBe("s1");
+    expect(state.set).toBe(OLD_SET);
+    expect(state.switchingSetId).toBeNull();
+    expect(state.messages.at(-1)).toMatchObject({
+      tone: "failure",
+      message: "That set no longer exists — it may have been deleted in another window.",
+    });
+  });
+
+  it("keeps graph edits made after the last set edit undoable, and drops the rest", async () => {
+    const { moveNode, reorderSet } = useWorkspace.getState();
+    moveNode("node-opus", 10, 10); // graph — below the set edit, dropped
+    reorderSet(0, 1); // set — dropped
+    moveNode("node-opus", 20, 20); // graph — kept
+    await vi.runAllTimersAsync();
+    expect(useWorkspace.getState().past).toHaveLength(3);
+
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+    await useWorkspace.getState().switchSet("s2");
+
+    const state = useWorkspace.getState();
+    expect(state.past.map((entry) => entry.kind)).toEqual(["move-track"]);
+    expect(state.messages.at(-1)?.message).toBe(
+      "Opened Warehouse. Undo no longer reaches edits to the previous set.",
+    );
+
+    // Stepping over the kept move leaves the new set exactly as it is.
+    useWorkspace.getState().undo();
+    await historySettled();
+    expect(useWorkspace.getState().set).toMatchObject({ id: "s2", items: [] });
+    expect(useWorkspace.getState().nodes.find((node) => node.id === "node-opus")).toMatchObject({
+      x: 10,
+      y: 10,
+    });
+    expect(sets.reorderSetItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps all history when no edit touched the set", async () => {
+    useWorkspace.getState().moveNode("node-opus", 10, 10);
+    await vi.runAllTimersAsync();
+
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+    await useWorkspace.getState().switchSet("s2");
+
+    expect(useWorkspace.getState().past).toHaveLength(1);
+    expect(useWorkspace.getState().messages.at(-1)?.message).toBe("Opened Warehouse.");
+  });
+
+  it("closes the booth, whose position counted the old running order", async () => {
+    useWorkspace.setState({ boothOpen: true });
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+
+    await useWorkspace.getState().switchSet("s2");
+
+    expect(useWorkspace.getState().boothOpen).toBe(false);
+  });
+});
+
+describe("createSet", () => {
+  it("creates an empty set and opens it without a second read", async () => {
+    sets.createSet.mockResolvedValueOnce(setRecord("s2", "Saturday"));
+
+    const id = await useWorkspace.getState().createSet("  Saturday  ");
+
+    expect(id).toBe("s2");
+    expect(sets.createSet).toHaveBeenCalledWith({ name: "Saturday" });
+    expect(sets.getSet).not.toHaveBeenCalled();
+    const state = useWorkspace.getState();
+    expect(state.setId).toBe("s2");
+    expect(state.set).toMatchObject({ id: "s2", name: "Saturday", items: [] });
+    expect(localStorage.getItem(ACTIVE_SET_KEY)).toBe("s2");
+    expect(state.messages.at(-1)?.message).toBe("Created Saturday.");
+  });
+
+  it("is the way out of a workspace with no set", async () => {
+    useWorkspace.setState({ setId: null, set: { ...OLD_SET, id: "", name: "No set", items: [] } });
+    sets.createSet.mockResolvedValueOnce(setRecord("s2", "First"));
+
+    await useWorkspace.getState().createSet("First");
+
+    expect(useWorkspace.getState().setId).toBe("s2");
+  });
+
+  it("reports a refused create and leaves the open set alone", async () => {
+    sets.createSet.mockRejectedValueOnce(new ApiError("Failed to create set", 500));
+
+    expect(await useWorkspace.getState().createSet("Saturday")).toBeNull();
+    expect(useWorkspace.getState().setId).toBe("s1");
+    expect(useWorkspace.getState().messages.at(-1)).toMatchObject({
+      tone: "failure",
+      message: "Failed to create set",
+    });
+  });
+
+  it("refuses a blank name before asking the server", async () => {
+    expect(await useWorkspace.getState().createSet("   ")).toBeNull();
+    expect(sets.createSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("renameSet", () => {
+  it("renames the open set once the server agrees", async () => {
+    sets.renameSet.mockResolvedValueOnce(setRecord("s1", "Rooftop, extended"));
+
+    expect(await useWorkspace.getState().renameSet("Rooftop, extended")).toBe(true);
+
+    expect(sets.renameSet).toHaveBeenCalledWith("s1", "Rooftop, extended");
+    expect(useWorkspace.getState().set.name).toBe("Rooftop, extended");
+  });
+
+  it("keeps the new name when an undo restores an older snapshot of the set", async () => {
+    useWorkspace.getState().reorderSet(0, 1);
+    await vi.runAllTimersAsync();
+    sets.renameSet.mockResolvedValueOnce(setRecord("s1", "Renamed"));
+    await useWorkspace.getState().renameSet("Renamed");
+
+    useWorkspace.getState().undo();
+    await historySettled();
+
+    expect(useWorkspace.getState().set.name).toBe("Renamed");
+    expect(useWorkspace.getState().set.items).toEqual(OLD_SET.items);
+  });
+
+  it("leaves the name alone when the server refuses", async () => {
+    sets.renameSet.mockRejectedValueOnce(new ApiError("Failed to rename the set", 500));
+
+    expect(await useWorkspace.getState().renameSet("Nope")).toBe(false);
+    expect(useWorkspace.getState().set.name).toBe(OLD_SET.name);
+    expect(useWorkspace.getState().messages.at(-1)?.tone).toBe("failure");
+  });
+});

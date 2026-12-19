@@ -15,6 +15,7 @@ import {
 import {
   adaptGraph,
   adaptNode,
+  adaptSet,
   adaptSetItem,
   adaptTransition,
   mergeTracks,
@@ -23,9 +24,14 @@ import {
 } from "../lib/adapt.js";
 import {
   addSetItem as addSetItemRequest,
+  createSet as createSetRequest,
+  getSet,
   removeSetItem as removeSetItemRequest,
+  renameSet as renameSetRequest,
   reorderSetItem as reorderSetItemRequest,
 } from "../lib/set-api.js";
+import { ApiError } from "../lib/api.js";
+import { rememberActiveSet } from "../lib/active-set.js";
 import {
   GraphConflictError,
   addNode as addNodeRequest,
@@ -334,6 +340,15 @@ interface WorkspaceState {
   graphVersion: number;
   /** The set being edited, or null in demo mode and before one exists. */
   setId: string | null;
+  /**
+   * The set a switch is opening, or null when none is.
+   *
+   * Non-null from the moment a switch is asked for until the new set is on
+   * screen — which includes waiting for the previous set's writes to land, so
+   * the switcher can say "Opening…" instead of looking like it ignored the
+   * press.
+   */
+  switchingSetId: string | null;
   tracks: readonly WorkspaceTrack[];
   /**
    * True when `tracks` is not the whole library: the load stopped at
@@ -475,6 +490,29 @@ interface WorkspaceState {
   /** Removes one message by id. The only way a failure leaves the screen. */
   dismissMessage: (id: number) => void;
   setBoothOpen: (open: boolean) => void;
+  /**
+   * Opens another set of this workspace.
+   *
+   * A plain action so any surface can call it — the switcher today, a command
+   * palette later. Resolves true once that set is on screen, false when it was
+   * refused, failed (the store has said why), or was superseded by a later
+   * switch. Waits for the current set's writes and any undo or redo still in
+   * flight first, because their responses would otherwise land on the wrong
+   * set's timeline.
+   */
+  switchSet: (setId: string) => Promise<boolean>;
+  /**
+   * Creates an empty set and opens it. Resolves the new set's id, or null when
+   * it could not be created. The id is returned even if a later switch
+   * overtook the open — the set exists either way.
+   */
+  createSet: (name: string) => Promise<string | null>;
+  /**
+   * Renames the open set. Applied once the server agrees, not optimistically:
+   * the name is what the DJ reads to know which set they are editing, so it
+   * never shows one the server does not have.
+   */
+  renameSet: (name: string) => Promise<boolean>;
 }
 
 /* ------------------------------------------------------------ persistence -- */
@@ -1751,6 +1789,197 @@ function stepHistory(direction: "undo" | "redo"): string | null {
   return null;
 }
 
+/* ----------------------------------------------------------- set switching -- */
+
+/**
+ * Set writes still open.
+ *
+ * Each add, remove and reorder captures the set id it was made against, so
+ * the request itself always reaches the right set. Its *response* does not
+ * know that: a rollback puts items back into whatever `state.set` is when it
+ * returns. A switch therefore waits for these, and for any undo or redo in
+ * flight, before it swaps the set — otherwise a failed reorder of the old set
+ * would write the old set's order into the new one.
+ *
+ * Module scope for the same reason the layout queue is: transport state that
+ * nothing renders.
+ */
+const setWritesInFlight = new Set<Promise<void>>();
+
+function trackSetWrite(write: Promise<void>): void {
+  setWritesInFlight.add(write);
+  void write.finally(() => setWritesInFlight.delete(write));
+}
+
+/** Resolves once no set write, undo or redo is open or queued. */
+export async function setWritesSettled(): Promise<void> {
+  while (setWritesInFlight.size > 0 || stepInFlight !== null) {
+    await Promise.allSettled([...setWritesInFlight]);
+    await historySettled();
+  }
+}
+
+/**
+ * Bumped by every switch, so a slow one that a later one overtook drops its
+ * result instead of opening the set the DJ has already moved past.
+ */
+let switchTicket = 0;
+
+/**
+ * Switches to a set once the workspace is quiet enough to do it safely.
+ *
+ * Waits twice: once before the read, and again after it, because an edit
+ * made to the old set while the read was open is a write the swap must not
+ * overtake. The second wait is followed by the swap with no await between
+ * them, so nothing can start in the gap.
+ */
+async function switchTo(
+  setId: string,
+  load: () => Promise<AdaptedSet>,
+  verb: "Opened" | "Created",
+): Promise<boolean> {
+  switchTicket += 1;
+  const ticket = switchTicket;
+  useWorkspace.setState({ switchingSetId: setId });
+
+  try {
+    await setWritesSettled();
+    const adapted = await load();
+    if (ticket !== switchTicket) return false;
+    await setWritesSettled();
+    if (ticket !== switchTicket) return false;
+    openSet(adapted, verb);
+    return true;
+  } catch (error) {
+    if (ticket !== switchTicket) return false;
+    useWorkspace.setState({ switchingSetId: null });
+    useWorkspace
+      .getState()
+      .announceFailure(
+        error instanceof ApiError && error.status === 404
+          ? "That set no longer exists — it may have been deleted in another window."
+          : error instanceof Error
+            ? error.message
+            : "Could not open that set.",
+      );
+    return false;
+  }
+}
+
+const SET_OPS: ReadonlySet<EditOp["op"]> = new Set(["addSetItem", "removeSetItem", "reorderSetItem"]);
+
+/**
+ * Same running order, compared by what the DJ planned rather than by row id.
+ *
+ * Ids are not enough to compare on: a rekey rewrites a temporary item id in
+ * `before` and `after` separately, so two slices can hold the same order
+ * under different object identities.
+ */
+function sameRunningOrder(a: WorkspaceSet, b: WorkspaceSet): boolean {
+  if (a === b) return true;
+  if (a.id !== b.id || a.items.length !== b.items.length) return false;
+  return a.items.every((item, index) => {
+    const other = b.items[index];
+    return other !== undefined && other.trackId === item.trackId && other.notes === item.notes;
+  });
+}
+
+function touchesSet(entry: HistoryEntry): boolean {
+  return (
+    entry.revert.some((op) => SET_OPS.has(op.op)) ||
+    entry.reapply.some((op) => SET_OPS.has(op.op)) ||
+    !sameRunningOrder(entry.before.set, entry.after.set)
+  );
+}
+
+/**
+ * What of one stack survives opening another set.
+ *
+ * An entry that edited the old set cannot be stepped over any more: its ops
+ * would run against the new set, and its snapshot would paint the old set's
+ * order onto the new one. Dropping only those would leave graph entries
+ * either side of the gap, and undoing past the gap would then restore a
+ * canvas that silently skips an edit the server still has. So the stack is
+ * cut at the newest such entry, and what is kept — graph edits made since —
+ * carries the new set in its snapshots, so stepping over it leaves the set
+ * alone. Both stacks are oldest first with the next step last, so the same
+ * cut works for each.
+ */
+function historyForSet(
+  entries: readonly HistoryEntry[],
+  next: WorkspaceSet,
+): { kept: readonly HistoryEntry[]; dropped: number } {
+  let cut = -1;
+  entries.forEach((entry, index) => {
+    if (touchesSet(entry)) cut = index;
+  });
+  const kept = entries.slice(cut + 1).map((entry) => ({
+    ...entry,
+    before: { ...entry.before, set: next },
+    after: { ...entry.after, set: next },
+  }));
+  return { kept, dropped: cut + 1 };
+}
+
+/** Puts a loaded set on screen. Synchronous, so nothing can interleave. */
+function openSet(adapted: AdaptedSet, verb: "Opened" | "Created"): void {
+  const current = useWorkspace.getState();
+  const past = historyForSet(current.past, adapted.set);
+  const future = historyForSet(current.future, adapted.set);
+
+  useWorkspace.setState({
+    setId: adapted.set.id,
+    set: adapted.set,
+    switchingSetId: null,
+    // Inline first, as in `hydrateLive`: an item whose track is not in the
+    // library page would otherwise render as a gap in the timeline.
+    tracks: mergeTracks(adapted.itemTracks, current.tracks),
+    past: past.kept,
+    future: future.kept,
+    // An offer describes the workspace before the switch; taking it now
+    // could act on the set that is no longer open.
+    undoOffer: null,
+    // The booth counts positions in the open set's running order.
+    boothOpen: false,
+  });
+  rememberActiveSet(adapted.set.id);
+
+  const lost = past.dropped + future.dropped;
+  useWorkspace
+    .getState()
+    .announce(
+      lost > 0
+        ? `${verb} ${adapted.set.name}. Undo no longer reaches edits to the previous set.`
+        : `${verb} ${adapted.set.name}.`,
+    );
+}
+
+/**
+ * Writes a set's new name into the open set and into every snapshot of it.
+ *
+ * The snapshots matter: an undo restores `set` wholesale, so a snapshot still
+ * holding the old name would quietly rename the set back on screen while the
+ * server kept the new one.
+ */
+function applySetName(setId: string, name: string): void {
+  const rename = (slices: EditableSlices): EditableSlices =>
+    slices.set.id === setId && slices.set.name !== name
+      ? { ...slices, set: { ...slices.set, name } }
+      : slices;
+  const walk = (entries: readonly HistoryEntry[]) =>
+    entries.map((entry) => {
+      const before = rename(entry.before);
+      const after = rename(entry.after);
+      return before === entry.before && after === entry.after ? entry : { ...entry, before, after };
+    });
+
+  useWorkspace.setState((state) => ({
+    set: state.set.id === setId ? { ...state.set, name } : state.set,
+    past: walk(state.past),
+    future: walk(state.future),
+  }));
+}
+
 /* ------------------------------------------------------------------ store -- */
 
 const initial = loadPersisted();
@@ -1768,6 +1997,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   graphId: null,
   graphVersion: 0,
   setId: null,
+  switchingSetId: null,
   tracks: TRACKS,
   libraryTruncated: false,
   nodes: NODES,
@@ -1794,11 +2024,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   hydrateLive: ({ graph, tracks, set: liveSet, libraryTruncated }) => {
     pendingPositions.clear();
     queuedSteps.length = 0;
+    // A switch still loading would otherwise land over the workspace this
+    // hydrate just replaced.
+    switchTicket += 1;
+    if (liveSet) rememberActiveSet(liveSet.set.id);
     set({
       source: "live",
       graphId: graph.graphId,
       graphVersion: graph.graphVersion,
       setId: liveSet?.set.id ?? null,
+      switchingSetId: null,
       nodes: graph.nodes,
       transitions: graph.transitions,
       // Inline tracks first: a node or item whose track is absent renders as
@@ -1955,7 +2190,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const setId = before.setId;
     if (before.source !== "live" || setId === null) return;
 
-    void (async () => {
+    trackSetWrite((async () => {
       try {
         // One row: the server computes a rank between the item's new
         // neighbours and leaves the rest of the set alone (plan §7.4).
@@ -1970,7 +2205,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           error instanceof Error ? error.message : "Could not reorder the set.",
         );
       }
-    })();
+    })());
   },
 
   addTrackToSet: (trackId, position) => {
@@ -2005,7 +2240,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     const setId = before.setId;
     if (setId === null) {
-      get().announce("This workspace has no set yet.");
+      get().announce("This workspace has no set yet. Create one from the set menu in the top bar.");
       return;
     }
 
@@ -2020,7 +2255,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     });
     recordAdd();
 
-    void (async () => {
+    trackSetWrite((async () => {
       try {
         const created = adaptSetItem(await addSetItemRequest(setId, { trackId, position: at }));
         set((state) => ({
@@ -2044,7 +2279,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           error instanceof Error ? error.message : "Could not add that track to the set.",
         );
       }
-    })();
+    })());
   },
 
   removeSetItem: (itemId) => {
@@ -2080,7 +2315,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const setId = before.setId;
     if (before.source !== "live" || setId === null) return;
 
-    void (async () => {
+    trackSetWrite((async () => {
       try {
         await removeSetItemRequest(setId, itemId);
         set({ saveState: "saved" });
@@ -2096,7 +2331,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           error instanceof Error ? error.message : "Could not remove that track.",
         );
       }
-    })();
+    })());
   },
 
   addTrackToGraph: (trackId, x, y) => {
@@ -2620,6 +2855,89 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   setBoothOpen: (boothOpen) => set({ boothOpen }),
+
+  switchSet: async (setId) => {
+    const state = get();
+    if (state.source !== "live") {
+      get().announce("The demo has one set. Sign in to plan more than one.");
+      return false;
+    }
+    if (setId === state.setId) {
+      // Choosing the open set again is also how a slow switch is called off.
+      if (state.switchingSetId !== null) {
+        switchTicket += 1;
+        set({ switchingSetId: null });
+      }
+      return true;
+    }
+    return switchTo(setId, async () => adaptSet(await getSet(setId)), "Opened");
+  },
+
+  createSet: async (name) => {
+    const state = get();
+    if (state.source !== "live") {
+      get().announce("The demo has one set, and nothing in it is saved. Sign in to create sets.");
+      return null;
+    }
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      get().announceFailure("A set needs a name.");
+      return null;
+    }
+
+    let created: Awaited<ReturnType<typeof createSetRequest>>;
+    try {
+      created = await createSetRequest({ name: trimmed });
+    } catch (error) {
+      get().announceFailure(error instanceof Error ? error.message : "Could not create the set.");
+      return null;
+    }
+
+    // A set that was created a moment ago has no items, so opening it needs
+    // no second read — but it still waits for the old set's writes.
+    await switchTo(
+      created.id,
+      async () => ({
+        set: {
+          id: created.id,
+          name: created.name,
+          items: [],
+          targetBpm: created.targetBpm,
+          targetKey: created.targetKey,
+        },
+        itemTracks: [],
+      }),
+      "Created",
+    );
+    return created.id;
+  },
+
+  renameSet: async (name) => {
+    const state = get();
+    const setId = state.setId;
+    if (state.source !== "live" || setId === null) {
+      get().announce(
+        state.source === "live" ? "There is no set to rename yet." : "The demo's set cannot be renamed.",
+      );
+      return false;
+    }
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      get().announceFailure("A set needs a name.");
+      return false;
+    }
+    if (trimmed === state.set.name) return true;
+
+    try {
+      const updated = await renameSetRequest(setId, trimmed);
+      applySetName(setId, updated.name);
+      get().announce(`Renamed the set to ${updated.name}.`);
+      return true;
+    } catch (error) {
+      get().announceFailure(error instanceof Error ? error.message : "Could not rename the set.");
+      return false;
+    }
+  },
 
   announce: (message) =>
     set((state) => ({
