@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import { useBooth } from "./booth.js";
 import { useWorkspace } from "./workspace.js";
 
 /**
@@ -68,6 +69,27 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 }
 
 /**
+ * Steps whichever history the visible surface owns.
+ *
+ * The booth is a performance view over an inert workspace. Rewriting a plan
+ * nobody can see from a keypress made mid-set is the one place an undo would
+ * do harm, so there the chord steps the booth's own history — "Played it" —
+ * and never the plan's. A mis-tap in a dark booth is exactly when the DJ
+ * reaches for Cmd-Z, so the chord must not go dead there either.
+ */
+export function runHistoryShortcut(direction: HistoryDirection): void {
+  const state = useWorkspace.getState();
+  if (state.boothOpen) {
+    const booth = useBooth.getState();
+    if (direction === "undo") booth.undo();
+    else booth.redo();
+    return;
+  }
+  if (direction === "undo") state.undo();
+  else state.redo();
+}
+
+/**
  * Binds the chords once for the app's lifetime.
  *
  * Mount it exactly once: two listeners would step the history twice per
@@ -83,18 +105,12 @@ export function useHistoryShortcuts(): void {
       const direction = historyShortcut(event);
       if (direction === null) return;
       if (isTextEntryTarget(event.target) || isTextEntryTarget(document.activeElement)) return;
-      // The booth is a performance view over an inert workspace. Rewriting a
-      // plan nobody can see from a keypress made mid-set is the one place an
-      // undo would do harm.
-      if (useWorkspace.getState().boothOpen) return;
 
       // Prevented even when the stack turns out to be empty: the browser's
       // own Cmd-Z on a page with no field focused does nothing useful, and
       // the store says "nothing to undo" in words.
       event.preventDefault();
-      const state = useWorkspace.getState();
-      if (direction === "undo") state.undo();
-      else state.redo();
+      runHistoryShortcut(direction);
     }
 
     // Capture phase, so no component between the focus and the window can

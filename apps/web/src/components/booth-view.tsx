@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "react-aria-components";
-import { AlertTriangle, ArrowRight, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Undo2, X } from "lucide-react";
 import {
   Artwork,
   Bpm,
@@ -13,6 +13,7 @@ import {
 import { Pill } from "./ui.js";
 import { barsText, setTrackIds, techniqueSpec } from "../lib/workspace-data.js";
 import type { WorkspaceTrack, WorkspaceTransition } from "../lib/workspace-data.js";
+import { useBooth, useBoothUndoStep } from "../state/booth.js";
 import { useWorkspace } from "../state/workspace.js";
 
 /**
@@ -37,7 +38,10 @@ import { useWorkspace } from "../state/workspace.js";
  * middle of a 1920px screen.
  *
  * Position is session-local. There is no `played` column in the schema, and
- * inventing one here would put a fact in the UI that nothing can persist.
+ * inventing one here would put a fact in the UI that nothing can persist. It
+ * lives in `state/booth.ts` rather than in this component so that "Played it"
+ * is a step with an undo: a mis-tap in a dark room is exactly when the DJ
+ * needs one. Leaving the booth resets it, as unmounting this component did.
  */
 
 /**
@@ -58,19 +62,11 @@ export function BoothView({ onExit }: { onExit: () => void }) {
   const announce = useWorkspace((state) => state.announce);
 
   const order = setTrackIds(set);
-  const [index, setIndex] = useState(0);
-  /**
-   * The track playing when it is not the one at `index`.
-   *
-   * Transitions are workspace-level, so an authored route routinely points at
-   * a track that is not in the running order. Taking one of those means the
-   * set no longer describes what is happening, and the honest representation
-   * is to name the track directly rather than keep pointing at a position
-   * that has stopped being true.
-   */
-  const [offPlanId, setOffPlanId] = useState<string | null>(null);
-  /** A route the DJ chose instead of the planned one, by transition id. */
-  const [tookInstead, setTookInstead] = useState<string | null>(null);
+  const { index, offPlanId, tookInstead } = useBooth((state) => state.position);
+  const chooseRoute = useBooth((state) => state.chooseRoute);
+  const play = useBooth((state) => state.play);
+  const undoPlay = useBooth((state) => state.undo);
+  const undoStep = useBoothUndoStep();
   /** Whether the alternates row is folded out past `ALTERNATES_SHOWN`. */
   const [showAllRoutes, setShowAllRoutes] = useState(false);
 
@@ -86,6 +82,14 @@ export function BoothView({ onExit }: { onExit: () => void }) {
     document.documentElement.setAttribute("data-density", "booth");
     return () => document.documentElement.removeAttribute("data-density");
   }, []);
+
+  /*
+   * Every visit starts at the top of the set with nothing to undo — the
+   * behaviour the position had when it was this component's own state. Reset
+   * on the way out rather than the way in, so the first frame of the next
+   * visit never shows where the last one left off.
+   */
+  useEffect(() => () => useBooth.getState().reset(), []);
 
   /*
    * Focus moves in. Putting it back is the shell's job, not this component's.
@@ -129,6 +133,9 @@ export function BoothView({ onExit }: { onExit: () => void }) {
   const hiddenRoutes = Math.max(0, alternates.length - ALTERNATES_SHOWN);
   const shownAlternates = showAllRoutes ? alternates : alternates.slice(0, ALTERNATES_SHOWN);
 
+  const titleOf = (trackId: string | undefined) =>
+    (trackId === undefined ? undefined : trackById.get(trackId)?.title) ?? "the next track";
+
   const advance = () => {
     // A chosen route always wins, whether or not its target sits in the set.
     // The previous version only handled the in-set case and fell through to
@@ -136,15 +143,14 @@ export function BoothView({ onExit }: { onExit: () => void }) {
     if (route !== null && tookInstead !== null) {
       const taken = route.targetTrackId;
       const moved = order.indexOf(taken);
-      setTookInstead(null);
       setShowAllRoutes(false);
-      if (moved === -1) {
-        setOffPlanId(taken);
-      } else {
-        setOffPlanId(null);
-        setIndex(moved);
-      }
-      announce(`Now playing ${trackById.get(taken)?.title ?? "the next track"}.`);
+      play(
+        moved === -1
+          ? { index, offPlanId: taken, tookInstead: null }
+          : { index: moved, offPlanId: null, tookInstead: null },
+        { from: titleOf(currentId), to: titleOf(taken) },
+      );
+      announce(`Now playing ${titleOf(taken)}.`);
       return;
     }
 
@@ -159,9 +165,20 @@ export function BoothView({ onExit }: { onExit: () => void }) {
       announce("That was the last track in the set.");
       return;
     }
-    setIndex(index + 1);
     setShowAllRoutes(false);
-    announce(`Now playing ${trackById.get(order[index + 1]!)?.title ?? "the next track"}.`);
+    play(
+      { index: index + 1, offPlanId: null, tookInstead: null },
+      { from: titleOf(currentId), to: titleOf(order[index + 1]) },
+    );
+    announce(`Now playing ${titleOf(order[index + 1])}.`);
+  };
+
+  const undo = () => {
+    setShowAllRoutes(false);
+    undoPlay();
+    // The control is about to unmount when that was the only step, so focus
+    // goes to the action the DJ will want next rather than dropping to body.
+    advanceRef.current?.focus();
   };
 
   return (
@@ -224,7 +241,42 @@ export function BoothView({ onExit }: { onExit: () => void }) {
                 </>
               )}
 
-              <div className="flex justify-center">
+              {/*
+               * "Played it" sits in the middle column, the way back from it
+               * in the left one.
+               *
+               * Beside, never below. The card above changes height from track
+               * to track — a warning line, an alternates row — so the column
+               * re-centres after every press, and an Undo placed under "Played
+               * it" ended up exactly where the button had been: a quick second
+               * press undid the first. Out to the side, nothing that appears
+               * after a press can land under the finger that made it. The
+               * empty right column is what keeps "Played it" centred whether
+               * or not the Undo is showing.
+               */}
+              <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-cluster">
+                <div className="flex min-w-0 justify-end">
+                  {undoStep !== null && (
+                    <Button
+                      onPress={undo}
+                      // Names where it goes as well as what it does: "back to
+                      // <track>" is the fact the DJ checks against what they
+                      // hear. The visible word leads, for voice control.
+                      aria-label={`Undo, back to ${undoStep.from}`}
+                      // Outlined, not filled: one filled action per card.
+                      className="text-ink border-border hover:border-border-strong hover:bg-surface-hover rounded-control flex min-h-target max-w-full min-w-0 items-center gap-2 border-(length:--border-width-control) px-4 py-2 text-left transition-colors"
+                    >
+                      <Undo2 size={22} aria-hidden="true" className="shrink-0" />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="text-body font-medium">Undo</span>
+                        <Truncate className="text-ink-muted text-label">
+                          {`back to ${undoStep.from}`}
+                        </Truncate>
+                      </span>
+                    </Button>
+                  )}
+                </div>
+
                 {/* One control, sized to be hit without looking. */}
                 <Button
                   ref={advanceRef}
@@ -234,6 +286,8 @@ export function BoothView({ onExit }: { onExit: () => void }) {
                   Played it
                   <ArrowRight size={26} aria-hidden="true" />
                 </Button>
+
+                <div aria-hidden="true" />
               </div>
 
               {alternates.length > 0 && (
@@ -255,7 +309,7 @@ export function BoothView({ onExit }: { onExit: () => void }) {
                         <Button
                           key={tx.id}
                           onPress={() => {
-                            setTookInstead(tx.id);
+                            chooseRoute(tx.id);
                             setShowAllRoutes(false);
                             announce(`Next up ${to.title}, via ${spec.label}.`);
                             // This button is about to be re-rendered as the
