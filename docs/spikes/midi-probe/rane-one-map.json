@@ -86,6 +86,7 @@
     {
       "id": "deck1.platter",
       "label": "Deck 1 platter",
+      "part": "deck1.platter",
       "section": "Scratch essentials",
       "kind": "pitch bend + cc pair",
       "messages": [
@@ -112,6 +113,7 @@
     {
       "id": "deck2.platter",
       "label": "Deck 2 platter",
+      "part": "deck2.platter",
       "section": "Scratch essentials",
       "kind": "pitch bend + cc pair",
       "messages": [
@@ -138,6 +140,7 @@
     {
       "id": "mixer.crossfader",
       "label": "Crossfader",
+      "part": "mixer.crossfader",
       "section": "Scratch essentials",
       "kind": "7-bit cc",
       "messages": [
@@ -155,6 +158,7 @@
     {
       "id": "ch1.fader",
       "label": "Channel 1 fader",
+      "part": "ch1.fader",
       "section": "Scratch essentials",
       "kind": "7-bit cc",
       "messages": [
@@ -172,6 +176,7 @@
     {
       "id": "ch2.fader",
       "label": "Channel 2 fader",
+      "part": "ch2.fader",
       "section": "Scratch essentials",
       "kind": "7-bit cc",
       "messages": [
@@ -189,6 +194,7 @@
     {
       "id": "ch1.level",
       "label": "Channel 1 level",
+      "part": "ch1.level",
       "section": "Mixer — channel 1 (left column)",
       "kind": "7-bit cc",
       "messages": [
@@ -206,6 +212,7 @@
     {
       "id": "ch1.high",
       "label": "Channel 1 EQ high",
+      "part": "ch1.high",
       "section": "Mixer — channel 1 (left column)",
       "kind": "7-bit cc",
       "messages": [
@@ -224,6 +231,7 @@
     {
       "id": "ch1.mid",
       "label": "Channel 1 EQ mid",
+      "part": "ch1.mid",
       "section": "Mixer — channel 1 (left column)",
       "kind": "7-bit cc",
       "messages": [
@@ -242,6 +250,7 @@
     {
       "id": "ch1.low",
       "label": "Channel 1 EQ low",
+      "part": "ch1.low",
       "section": "Mixer — channel 1 (left column)",
       "kind": "7-bit cc",
       "messages": [
@@ -260,6 +269,7 @@
     {
       "id": "ch1.filter",
       "label": "Channel 1 filter (LP/HP)",
+      "part": "ch1.filter",
       "section": "Mixer — channel 1 (left column)",
       "kind": "7-bit cc",
       "messages": [
@@ -278,6 +288,7 @@
     {
       "id": "ch1.pfl",
       "label": "Channel 1 headphone cue",
+      "part": "ch1.pfl",
       "section": "Mixer — channel 1 (left column)",
       "kind": "button (note)",
       "messages": [
@@ -295,6 +306,7 @@
     {
       "id": "ch1.paddleLock",
       "label": "Channel 1 FX paddle — up (lock)",
+      "part": "ch1.paddle",
       "section": "Mixer — channel 1 (left column)",
       "kind": "button (note)",
       "messages": [
@@ -314,6 +326,7 @@
     {
       "id": "ch1.paddleHold",
       "label": "Channel 1 FX paddle — down (hold)",
+      "part": "ch1.paddle",
       "section": "Mixer — channel 1 (left column)",
       "kind": "button (note)",
       "messages": [
@@ -336,6 +349,7 @@
     {
       "id": "ch2.level",
       "label": "Channel 2 level",
+      "part": "ch2.level",
       "section": "Mixer — channel 2 (right column)",
       "kind": "7-bit cc",
       "messages": [
@@ -353,6 +367,7 @@
     {
       "id": "ch2.high",
       "label": "Channel 2 EQ high",
+      "part": "ch2.high",
       "section": "Mixer — channel 2 (right column)",
       "kind": "7-bit cc",
       "messages": [
@@ -371,6 +386,7 @@
     {
       "id": "ch2.mid",
       "label": "Channel 2 EQ mid",
+      "part": "ch2.mid",
       "section": "Mixer — channel 2 (right column)",
       "kind": "7-bit cc",
       "messages": [
@@ -389,6 +405,7 @@
     {
       "id": "ch2.low",
       "label": "Channel 2 EQ low",
+      "part": "ch2.low",
       "section": "Mixer — channel 2 (right column)",
       "kind": "7-bit cc",
       "messages": [
@@ -407,6 +424,7 @@
     {
       "id": "ch2.filter",
       "label": "Channel 2 filter (LP/HP)",
+      "part": "ch2.filter",
       "section": "Mixer — channel 2 (right column)",
       "kind": "7-bit cc",
       "messages": [
@@ -425,6 +443,7 @@
     {
       "id": "ch2.pfl",
       "label": "Channel 2 headphone cue",
+      "part": "ch2.pfl",
       "section": "Mixer — channel 2 (right column)",
       "kind": "button (note)",
       "messages": [
@@ -442,6 +461,7 @@
     {
       "id": "ch2.paddleLock",
       "label": "Channel 2 FX paddle — up (lock)",
+      "part": "ch2.paddle",
       "section": "Mixer — channel 2 (right column)",
       "kind": "button (note)",
       "messages": [
@@ -461,6 +481,7 @@
     {
       "id": "ch2.paddleHold",
       "label": "Channel 2 FX paddle — down (hold)",
+      "part": "ch2.paddle",
       "section": "Mixer — channel 2 (right column)",
       "kind": "button (note)",
       "messages": [
@@ -483,6 +504,7 @@
     {
       "id": "fx.depth",
       "label": "FX Depth",
+      "part": "fx.depth",
       "section": "Mixer — effects",
       "kind": "7-bit cc",
       "messages": [
@@ -500,6 +522,7 @@
     {
       "id": "fx.beat",
       "label": "FX Beat",
+      "part": "fx.beat",
       "section": "Mixer — effects",
       "kind": "relative encoder",
       "messages": [
@@ -518,6 +541,7 @@
     {
       "id": "fx.tap",
       "label": "FX Tap",
+      "part": "fx.tap",
       "section": "Mixer — effects",
       "kind": "button (note)",
       "messages": [
@@ -535,6 +559,7 @@
     {
       "id": "fx.1",
       "label": "FX 1",
+      "part": "fx.1",
       "section": "Mixer — effects",
       "kind": "button state (note), reported with the FX paddle",
       "messages": [
@@ -558,6 +583,7 @@
     {
       "id": "fx.2",
       "label": "FX 2",
+      "part": "fx.2",
       "section": "Mixer — effects",
       "kind": "button state (note), reported with the FX paddle",
       "messages": [
@@ -581,6 +607,7 @@
     {
       "id": "fx.3",
       "label": "FX 3",
+      "part": "fx.3",
       "section": "Mixer — effects",
       "kind": "button state (note), reported with the FX paddle",
       "messages": [
@@ -604,6 +631,7 @@
     {
       "id": "fx.4",
       "label": "FX 4",
+      "part": "fx.4",
       "section": "Mixer — effects",
       "kind": "button state (note), reported with the FX paddle",
       "messages": [
@@ -627,6 +655,7 @@
     {
       "id": "fx.5",
       "label": "FX 5",
+      "part": "fx.5",
       "section": "Mixer — effects",
       "kind": "button state (note), reported with the FX paddle",
       "messages": [
@@ -650,6 +679,7 @@
     {
       "id": "fx.6",
       "label": "FX 6",
+      "part": "fx.6",
       "section": "Mixer — effects",
       "kind": "button state (note), reported with the FX paddle",
       "messages": [
@@ -673,6 +703,7 @@
     {
       "id": "deck1.startStop",
       "label": "Deck 1 Start/Stop",
+      "part": "deck1.startStop",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -694,6 +725,7 @@
     {
       "id": "deck1.cue",
       "label": "Deck 1 Cue",
+      "part": "deck1.cue",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -715,6 +747,7 @@
     {
       "id": "deck1.sync",
       "label": "Deck 1 Sync",
+      "part": "deck1.sync",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -736,6 +769,7 @@
     {
       "id": "deck1.shift",
       "label": "Deck 1 Shift",
+      "part": "deck1.shift",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -757,6 +791,7 @@
     {
       "id": "deck1.scrollTurn",
       "label": "Deck 1 Scroll/Load knob — turn",
+      "part": "deck1.scroll",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "relative encoder",
       "messages": [
@@ -779,6 +814,7 @@
     {
       "id": "deck1.back",
       "label": "Deck 1 Back",
+      "part": "deck1.back",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -800,6 +836,7 @@
     {
       "id": "deck1.search",
       "label": "Deck 1 needle search strip",
+      "part": "deck1.search",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "14-bit cc",
       "messages": [
@@ -827,6 +864,7 @@
     {
       "id": "deck1.slip",
       "label": "Deck 1 Slip",
+      "part": "deck1.slip",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -848,6 +886,7 @@
     {
       "id": "deck1.censor",
       "label": "Deck 1 Censor",
+      "part": "deck1.censor",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -869,6 +908,7 @@
     {
       "id": "deck1.tempo",
       "label": "Deck 1 tempo slider",
+      "part": "deck1.tempo",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "14-bit cc",
       "messages": [
@@ -897,6 +937,7 @@
     {
       "id": "deck1.range",
       "label": "Deck 1 tempo Range",
+      "part": "deck1.range",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -918,6 +959,7 @@
     {
       "id": "deck1.bendMinus",
       "label": "Deck 1 pitch bend −",
+      "part": "deck1.bendMinus",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -939,6 +981,7 @@
     {
       "id": "deck1.bendPlus",
       "label": "Deck 1 pitch bend +",
+      "part": "deck1.bendPlus",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -960,6 +1003,7 @@
     {
       "id": "deck1.paramLeft",
       "label": "Deck 1 parameter ◂",
+      "part": "deck1.paramLeft",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -981,6 +1025,7 @@
     {
       "id": "deck1.paramRight",
       "label": "Deck 1 parameter ▸",
+      "part": "deck1.paramRight",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1002,6 +1047,7 @@
     {
       "id": "deck1.loop",
       "label": "Deck 1 Loop On/Off",
+      "part": "deck1.loop",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1023,6 +1069,7 @@
     {
       "id": "deck1.loopHalve",
       "label": "Deck 1 loop x1/2",
+      "part": "deck1.loopHalve",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1044,6 +1091,7 @@
     {
       "id": "deck1.loopDouble",
       "label": "Deck 1 loop x2",
+      "part": "deck1.loopDouble",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1065,6 +1113,7 @@
     {
       "id": "deck1.modeHotCue",
       "label": "Deck 1 pad mode: Hot Cue",
+      "part": "deck1.modeHotCue",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1086,6 +1135,7 @@
     {
       "id": "deck1.modeSavedLoop",
       "label": "Deck 1 pad mode: Saved Loop",
+      "part": "deck1.modeSavedLoop",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1107,6 +1157,7 @@
     {
       "id": "deck1.modeRoll",
       "label": "Deck 1 pad mode: Roll",
+      "part": "deck1.modeRoll",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1128,6 +1179,7 @@
     {
       "id": "deck1.modeSampler",
       "label": "Deck 1 pad mode: Sampler",
+      "part": "deck1.modeSampler",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1149,6 +1201,7 @@
     {
       "id": "deck1.modeSlicer",
       "label": "Deck 1 pad mode: Slicer",
+      "part": "deck1.modeSlicer",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1170,6 +1223,7 @@
     {
       "id": "deck1.pad1",
       "label": "Deck 1 pad 1",
+      "part": "deck1.pad1",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1191,6 +1245,7 @@
     {
       "id": "deck1.pad2",
       "label": "Deck 1 pad 2",
+      "part": "deck1.pad2",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1212,6 +1267,7 @@
     {
       "id": "deck1.pad3",
       "label": "Deck 1 pad 3",
+      "part": "deck1.pad3",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1233,6 +1289,7 @@
     {
       "id": "deck1.pad4",
       "label": "Deck 1 pad 4",
+      "part": "deck1.pad4",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1254,6 +1311,7 @@
     {
       "id": "deck1.pad5",
       "label": "Deck 1 pad 5",
+      "part": "deck1.pad5",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1275,6 +1333,7 @@
     {
       "id": "deck1.pad6",
       "label": "Deck 1 pad 6",
+      "part": "deck1.pad6",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1296,6 +1355,7 @@
     {
       "id": "deck1.pad7",
       "label": "Deck 1 pad 7",
+      "part": "deck1.pad7",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1317,6 +1377,7 @@
     {
       "id": "deck1.pad8",
       "label": "Deck 1 pad 8",
+      "part": "deck1.pad8",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1338,6 +1399,7 @@
     {
       "id": "deck1.scrollPress",
       "label": "Deck 1 Scroll/Load knob — press",
+      "part": "deck1.scroll",
       "section": "Deck 1 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1359,6 +1421,7 @@
     {
       "id": "deck2.startStop",
       "label": "Deck 2 Start/Stop",
+      "part": "deck2.startStop",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1380,6 +1443,7 @@
     {
       "id": "deck2.cue",
       "label": "Deck 2 Cue",
+      "part": "deck2.cue",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1401,6 +1465,7 @@
     {
       "id": "deck2.sync",
       "label": "Deck 2 Sync",
+      "part": "deck2.sync",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1422,6 +1487,7 @@
     {
       "id": "deck2.shift",
       "label": "Deck 2 Shift",
+      "part": "deck2.shift",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1447,6 +1513,7 @@
     {
       "id": "deck2.scrollTurn",
       "label": "Deck 2 Scroll/Load knob — turn",
+      "part": "deck2.scroll",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "relative encoder",
       "messages": [
@@ -1469,6 +1536,7 @@
     {
       "id": "deck2.back",
       "label": "Deck 2 Back",
+      "part": "deck2.back",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1490,6 +1558,7 @@
     {
       "id": "deck2.search",
       "label": "Deck 2 needle search strip",
+      "part": "deck2.search",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "14-bit cc",
       "messages": [
@@ -1524,6 +1593,7 @@
     {
       "id": "deck2.slip",
       "label": "Deck 2 Slip",
+      "part": "deck2.slip",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1545,6 +1615,7 @@
     {
       "id": "deck2.censor",
       "label": "Deck 2 Censor",
+      "part": "deck2.censor",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1566,6 +1637,7 @@
     {
       "id": "deck2.tempo",
       "label": "Deck 2 tempo slider",
+      "part": "deck2.tempo",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "14-bit cc",
       "messages": [
@@ -1594,6 +1666,7 @@
     {
       "id": "deck2.range",
       "label": "Deck 2 tempo Range",
+      "part": "deck2.range",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1615,6 +1688,7 @@
     {
       "id": "deck2.bendMinus",
       "label": "Deck 2 pitch bend −",
+      "part": "deck2.bendMinus",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1636,6 +1710,7 @@
     {
       "id": "deck2.bendPlus",
       "label": "Deck 2 pitch bend +",
+      "part": "deck2.bendPlus",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1657,6 +1732,7 @@
     {
       "id": "deck2.paramLeft",
       "label": "Deck 2 parameter ◂",
+      "part": "deck2.paramLeft",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1678,6 +1754,7 @@
     {
       "id": "deck2.paramRight",
       "label": "Deck 2 parameter ▸",
+      "part": "deck2.paramRight",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1699,6 +1776,7 @@
     {
       "id": "deck2.loop",
       "label": "Deck 2 Loop On/Off",
+      "part": "deck2.loop",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1720,6 +1798,7 @@
     {
       "id": "deck2.loopHalve",
       "label": "Deck 2 loop x1/2",
+      "part": "deck2.loopHalve",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1741,6 +1820,7 @@
     {
       "id": "deck2.loopDouble",
       "label": "Deck 2 loop x2",
+      "part": "deck2.loopDouble",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1762,6 +1842,7 @@
     {
       "id": "deck2.modeHotCue",
       "label": "Deck 2 pad mode: Hot Cue",
+      "part": "deck2.modeHotCue",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1783,6 +1864,7 @@
     {
       "id": "deck2.modeSavedLoop",
       "label": "Deck 2 pad mode: Saved Loop",
+      "part": "deck2.modeSavedLoop",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1804,6 +1886,7 @@
     {
       "id": "deck2.modeRoll",
       "label": "Deck 2 pad mode: Roll",
+      "part": "deck2.modeRoll",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1825,6 +1908,7 @@
     {
       "id": "deck2.modeSampler",
       "label": "Deck 2 pad mode: Sampler",
+      "part": "deck2.modeSampler",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1846,6 +1930,7 @@
     {
       "id": "deck2.modeSlicer",
       "label": "Deck 2 pad mode: Slicer",
+      "part": "deck2.modeSlicer",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1867,6 +1952,7 @@
     {
       "id": "deck2.pad1",
       "label": "Deck 2 pad 1",
+      "part": "deck2.pad1",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1888,6 +1974,7 @@
     {
       "id": "deck2.pad2",
       "label": "Deck 2 pad 2",
+      "part": "deck2.pad2",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1909,6 +1996,7 @@
     {
       "id": "deck2.pad3",
       "label": "Deck 2 pad 3",
+      "part": "deck2.pad3",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1930,6 +2018,7 @@
     {
       "id": "deck2.pad4",
       "label": "Deck 2 pad 4",
+      "part": "deck2.pad4",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1951,6 +2040,7 @@
     {
       "id": "deck2.pad5",
       "label": "Deck 2 pad 5",
+      "part": "deck2.pad5",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1972,6 +2062,7 @@
     {
       "id": "deck2.pad6",
       "label": "Deck 2 pad 6",
+      "part": "deck2.pad6",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -1993,6 +2084,7 @@
     {
       "id": "deck2.pad7",
       "label": "Deck 2 pad 7",
+      "part": "deck2.pad7",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -2014,6 +2106,7 @@
     {
       "id": "deck2.pad8",
       "label": "Deck 2 pad 8",
+      "part": "deck2.pad8",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -2035,6 +2128,7 @@
     {
       "id": "deck2.scrollPress",
       "label": "Deck 2 Scroll/Load knob — press",
+      "part": "deck2.scroll",
       "section": "Deck 2 — buttons, tempo and pads",
       "kind": "button (note)",
       "messages": [
@@ -2056,6 +2150,7 @@
     {
       "id": "mixer.main",
       "label": "Main level",
+      "part": "mixer.main",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2073,6 +2168,7 @@
     {
       "id": "mixer.booth",
       "label": "Booth level",
+      "part": "mixer.booth",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2091,6 +2187,7 @@
     {
       "id": "ch1.input",
       "label": "Deck 1 input select",
+      "part": "ch1.input",
       "section": "Master section and front panel",
       "kind": "switch (cc, 3 positions)",
       "messages": [
@@ -2114,6 +2211,7 @@
     {
       "id": "ch2.input",
       "label": "Deck 2 input select",
+      "part": "ch2.input",
       "section": "Master section and front panel",
       "kind": "switch (cc, 3 positions)",
       "messages": [
@@ -2137,6 +2235,7 @@
     {
       "id": "deck1.stopTime",
       "label": "Deck 1 Stop Time",
+      "part": "deck1.stopTime",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2155,6 +2254,7 @@
     {
       "id": "deck2.stopTime",
       "label": "Deck 2 Stop Time",
+      "part": "deck2.stopTime",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2173,6 +2273,7 @@
     {
       "id": "front.deckContour",
       "label": "Deck (channel fader) contour",
+      "part": "front.deckContour",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2191,6 +2292,7 @@
     {
       "id": "front.deck1Reverse",
       "label": "Deck 1 fader reverse",
+      "part": "front.deck1Reverse",
       "section": "Master section and front panel",
       "kind": "switch (cc 0/127)",
       "messages": [
@@ -2212,6 +2314,7 @@
     {
       "id": "front.deck2Reverse",
       "label": "Deck 2 fader reverse",
+      "part": "front.deck2Reverse",
       "section": "Master section and front panel",
       "kind": "switch (cc 0/127)",
       "messages": [
@@ -2233,6 +2336,7 @@
     {
       "id": "front.xfContour",
       "label": "Crossfader contour",
+      "part": "front.xfContour",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2251,6 +2355,7 @@
     {
       "id": "front.xfReverse",
       "label": "Crossfader reverse",
+      "part": "front.xfReverse",
       "section": "Master section and front panel",
       "kind": "switch (cc 0/127)",
       "messages": [
@@ -2272,6 +2377,7 @@
     {
       "id": "front.cueMix",
       "label": "Headphone cue mix",
+      "part": "front.cueMix",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2290,6 +2396,7 @@
     {
       "id": "front.splitCue",
       "label": "Split cue",
+      "part": "front.splitCue",
       "section": "Master section and front panel",
       "kind": "switch (cc 0/127)",
       "messages": [
@@ -2311,6 +2418,7 @@
     {
       "id": "front.cueLevel",
       "label": "Headphone cue level",
+      "part": "front.cueLevel",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2329,6 +2437,7 @@
     {
       "id": "front.mic1Level",
       "label": "Mic 1 level",
+      "part": "front.mic1Level",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2347,6 +2456,7 @@
     {
       "id": "front.mic2Level",
       "label": "Mic 2 / Aux level",
+      "part": "front.mic2Level",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2365,6 +2475,7 @@
     {
       "id": "front.mic1On",
       "label": "Mic 1 on/off",
+      "part": "front.mic1On",
       "section": "Master section and front panel",
       "kind": "switch (cc 0/127)",
       "messages": [
@@ -2386,6 +2497,7 @@
     {
       "id": "front.mic1Low",
       "label": "Mic 1 EQ low",
+      "part": "front.mic1Low",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2404,6 +2516,7 @@
     {
       "id": "front.mic1High",
       "label": "Mic 1 EQ high",
+      "part": "front.mic1High",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2422,6 +2535,7 @@
     {
       "id": "front.mic2On",
       "label": "Aux / Mic 2 switch",
+      "part": "front.mic2On",
       "section": "Master section and front panel",
       "kind": "switch (cc, 3 positions)",
       "messages": [
@@ -2445,6 +2559,7 @@
     {
       "id": "front.mic2Low",
       "label": "Mic 2 EQ low",
+      "part": "front.mic2Low",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [
@@ -2463,6 +2578,7 @@
     {
       "id": "front.mic2High",
       "label": "Mic 2 EQ high",
+      "part": "front.mic2High",
       "section": "Master section and front panel",
       "kind": "7-bit cc",
       "messages": [

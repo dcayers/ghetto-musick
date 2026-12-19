@@ -377,13 +377,41 @@ turn with the records, and anything held or lit is yellow.
 
 It is in two modules a lesson can use without the mapping page:
 
-- `deck-state.js`: `createDeckState(map, partOf)` gives an object whose
+- `deck-state.js`: `createDeckState(map)` gives an object whose
   `handle(msg, now)` takes each message and whose `controls` hold, per
   control, `held`, `now`, `lo`, `hi`, `pos` (platter ticks, encoder clicks)
   and `seen`. `messageOf(bytes)` turns raw MIDI bytes into that message
   shape, and `place(control)` gives 0 to 1 along the scale, or null. No DOM.
-- `deck-mirror.js`: `mountMirror(element, state, flipped)` draws the
-  picture and returns `draw(isHot)`, to be called on a timer or each frame.
+  Each control in `rane-one-map.json` now names the `part` of the picture
+  it is drawn on, so the state needs nothing but the map.
+- `deck-mirror.js`: `mountMirror(element, state, { flipped, platterMarks })`
+  draws the picture and returns `draw(isHot)`, to be called on a timer or
+  each frame. It brings its own styles; a page sets the colours with
+  `--mirror-live`, `--mirror-target` and `--mirror-met`. `platterMarks:
+  false` leaves the platters to the page, for a lesson that draws its own
+  markers.
+
+### Targets
+
+A lesson can say what the player should do, and the picture shows it:
+
+    mirror.setTargets([
+      { part: "ch1.fader", at: 1 },          // fader fully up
+      { part: "ch1.mid", at: 0.5 },          // knob at centre
+      { part: "deck1.startStop" },            // press it once
+      { part: "deck1.shift", hold: true },    // keep it held
+    ], performance.now());
+    mirror.check();  // [{ part, known, met, ... }]
+
+- `at` is the value over the control's top value, so it does not depend on
+  which way the control is drawn. `within` (default 0.04) says how close is
+  close enough.
+- A knob or slider gets a tick where it should be; a button gets an outline
+  that pulses. Both turn green when met.
+- `known` is false while a control has not moved in this visit. A
+  remembered place does not count: it may be stale. A step that needs a
+  control somewhere should ask for it to be moved if it is not known.
+- A press counts only if it came after the time passed to `setTargets`.
 
 First seen against the hardware on 2026-12-19: close, with the tempo
 sliders upside down, since corrected.

@@ -61,11 +61,8 @@ function fresh(c) {
   Object.assign(c, { pos: 0, lastCc: null, coarse: null, fine: null, firstRole: null, lastRole: null });
 }
 
-/**
- * @param doc     rane-one-map.json, parsed
- * @param partOf  optional Map of control id to the part of the picture it is drawn on
- */
-export function createDeckState(doc, partOf = new Map()) {
+/** @param doc  rane-one-map.json, parsed. Each control's `part` says where it is drawn (layout.js). */
+export function createDeckState(doc) {
   const state = {
     controls: [],
     byId: new Map(),
@@ -79,7 +76,7 @@ export function createDeckState(doc, partOf = new Map()) {
   for (const entry of doc.controls) {
     const cat = category(entry.kind);
     const top = cat === "slider14" ? 16383 : cat === "switch" && entry.kind.includes("3 positions") ? 2 : 127;
-    const c = { id: entry.id, label: entry.label, part: partOf.get(entry.id) ?? null, cat, keys: entry.messages.map((m) => m.key), top };
+    const c = { id: entry.id, label: entry.label, part: entry.part ?? null, cat, keys: entry.messages.map((m) => m.key), top };
     if (cat === "slider14") c.coarseNumber = entry.messages[0].number;
     if (entry.zeroAt) c.zeroAt = entry.zeroAt; // which end of its travel sends 0, where the map says
     fresh(c);

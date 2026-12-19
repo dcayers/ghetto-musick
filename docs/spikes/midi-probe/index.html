@@ -77,20 +77,13 @@
   #liveWrap { border: 1px solid #446; border-top: 0; border-radius: 0 0 8px 8px; background: #0d0e11; padding: 10px 12px 8px; }
   #liveDeck svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
   #liveDeck .part { cursor: default; }
-  #liveDeck .part.seen .ink { stroke: var(--done); }
-  #liveDeck .part.seen .ink.solid { fill: var(--done); }
-  #liveDeck .part.some .ink { stroke: #b9c26a; }
-  #liveDeck .part.full .ink { stroke: #6af; }
-  #liveDeck .part.full .ink.solid { fill: #6af; }
-  #liveDeck .part.hot .ink { stroke: var(--now); stroke-width: 2.4; fill: rgba(255, 210, 77, 0.28); }
-  #liveDeck .part.hot .ink.thin { fill: none; }
-  #liveDeck .part.hot .ink.solid { fill: var(--now); }
-  #liveDeck .part.hot .lbl { fill: var(--now); }
-  #liveDeck .liveMark { stroke: var(--now); stroke-width: 3; stroke-linecap: round; }
+  #liveDeck .part.seen:not(.hot) .ink { stroke: var(--done); }
+  #liveDeck .part.seen:not(.hot) .ink.solid { fill: var(--done); }
+  #liveDeck .part.some:not(.hot) .ink { stroke: #b9c26a; }
+  #liveDeck .part.full:not(.hot) .ink { stroke: #6af; }
+  #liveDeck .part.full:not(.hot) .ink.solid { fill: #6af; }
+  #liveDeck { --mirror-live: var(--now); --mirror-met: var(--done); } /* the rest of the mirror's look comes from deck-mirror.js */
   #liveDeck .part.flippable { cursor: pointer; }
-  #liveDeck .mark { stroke-width: 3; stroke-linecap: round; }
-  #liveDeck .part.unplaced .mover { opacity: 0.22; }
-  #liveDeck .part.recalled .mover { opacity: 0.55; stroke-dasharray: 2 2; }
 
   .section { display: grid; grid-template-columns: 96px 40ch 9ch 1fr; gap: 8px; align-items: baseline; padding: 4px 0; }
   .section button { margin: 0; }

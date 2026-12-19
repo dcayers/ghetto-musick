@@ -1,5 +1,4 @@
 /* global window, document, fetch, localStorage, setInterval, performance */
-import { SECTIONS } from "./controls.js";
 import { bothEnds, createDeckState, isSlider } from "./deck-state.js";
 import { mountMirror } from "./deck-mirror.js";
 
@@ -34,7 +33,6 @@ const read = (key) => {
 };
 
 const probe = window.__probe;
-const partOf = new Map(SECTIONS.flatMap((s) => s.controls).map((c) => [c.id, c.part]));
 const flipped = new Set(read(FLIP_KEY) ?? []);
 const live = (window.__live = { ready: false, error: null, state: null, mirror: null, flipped, drawn: -1 });
 
@@ -146,9 +144,9 @@ window.addEventListener("storage", (e) => {
 });
 
 try {
-  live.state = createDeckState(await (await fetch("./rane-one-map.json")).json(), partOf);
+  live.state = createDeckState(await (await fetch("./rane-one-map.json")).json());
   live.state.restore(read(STORE_KEY));
-  live.mirror = mountMirror($("liveDeck"), live.state, flipped);
+  live.mirror = mountMirror($("liveDeck"), live.state, { flipped });
   live.ready = true;
   probe.listeners.push((msg, now) => live.state.handle(msg, now));
 } catch (err) {
