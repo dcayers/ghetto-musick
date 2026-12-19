@@ -373,6 +373,58 @@ test.describe("planning a set from a Serato library", () => {
     await expect(dialog).toHaveCount(0);
   });
 
+  test("a published version exports its frozen order, not the live set's", async () => {
+    // Version 1 still holds the local track the live set has since dropped,
+    // so a crate with that track in it can only have come from the snapshot.
+    const subcrates = join(process.env.FLOWGRAPH_E2E_SERATO_ROOT!, "Subcrates");
+    const crates = () => readdirSync(subcrates).filter((name) => name.endsWith(".crate"));
+    const before = crates();
+    expect(before).toHaveLength(1); // the live export from the earlier step
+
+    // The top bar opens on the latest version by default. Version 2 has only
+    // the streaming track, so there is nothing it could write.
+    await page.getByRole("button", { name: "Export set to Serato" }).click();
+    const exportDialog = page.getByRole("dialog", { name: "Export to Serato" });
+    await expect(exportDialog.getByRole("button", { name: /export from/i })).toContainText(
+      "Version 2 (latest)",
+    );
+    await expect(exportDialog.getByText(/edits made since are not included/i)).toBeVisible();
+    await expect(exportDialog.getByRole("button", { name: "Write crate" })).toBeDisabled();
+    await exportDialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(exportDialog).toHaveCount(0);
+
+    // From the history: read version 1, export it from there.
+    await page.getByRole("button", { name: /^published versions — 2/i }).click();
+    const history = page.getByRole("dialog");
+    await history.getByRole("button", { name: /^version 1,/i }).click();
+    await history.getByRole("button", { name: "Export to Serato: version 1" }).click();
+
+    await expect(exportDialog.getByRole("button", { name: /export from/i })).toContainText(
+      "Version 1",
+    );
+    // Named for the version, so it does not collide with the live set's crate.
+    await expect(exportDialog.getByText(/v1\.crate/)).toBeVisible();
+    const contents = exportDialog.getByRole("list", { name: "Crate contents" });
+    await expect(contents.getByRole("listitem")).toHaveCount(2);
+    await expect(contents.getByText("Streaming — left out")).toBeVisible();
+    expect(crates()).toEqual(before);
+
+    await exportDialog.getByRole("button", { name: "Write crate" }).click();
+    await expect(exportDialog.getByRole("status")).toContainText(
+      /from version 1 .*verified by reading it back/,
+    );
+
+    const added = crates().filter((name) => !before.includes(name));
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatch(/ v1\.crate$/);
+    const crate = readCrate(join(subcrates, added[0]!));
+    expect(crate.trackPaths).toEqual([`Users/dj/Music/${LOCAL_TRACK.title}.mp3`]);
+    expect(crate.trailingBytes).toBe(0);
+
+    await exportDialog.getByRole("button", { name: "Done" }).click();
+    await expect(exportDialog).toHaveCount(0);
+  });
+
   test("signing out ends the session and returns to the sign-in form", async () => {
     // Last, because it ends the account this journey has been building. It
     // goes through the real browser rather than a request with a hand-set

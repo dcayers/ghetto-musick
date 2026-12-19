@@ -1,15 +1,17 @@
 import { useState } from "react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { History, Stamp, X } from "lucide-react";
+import { Download, History, Stamp, X } from "lucide-react";
 
 import { Bpm, CamelotKey, SourceDot, TechniqueMark, Truncate, cx } from "./primitives.js";
+import { ExportCrateDialog } from "./export-crate.js";
 import { IconButton, Pill } from "./ui.js";
 import {
   getSetVersion,
   isUnchangedSincePublish,
   listSetVersions,
   publishSet,
+  setVersionsQueryKey,
   type SetValidationIssue,
   type SetVersionDetail,
   type SetVersionSummary,
@@ -27,10 +29,14 @@ import { useWorkspace } from "../state/workspace.js";
  * techniques — rather than by loading an old version into the live timeline,
  * where it would look editable and its edits would land on the live set.
  *
+ * A version can be exported to Serato from here, straight from the version
+ * being read: it is the plan a DJ takes into the booth, so the crate should be
+ * one action away from it.
+ *
  * Lives in its own module so the timeline gains two controls and nothing else.
  */
 
-const versionsKey = (setId: string | null) => ["set-versions", setId] as const;
+const versionsKey = setVersionsQueryKey;
 const versionKey = (setId: string | null, number: number | null) =>
   ["set-version", setId, number] as const;
 
@@ -73,6 +79,9 @@ export function SetPublishControls() {
   const latest = versions.data?.[0] ?? null;
 
   const [viewing, setViewing] = useState<number | null>(null);
+  // The version being exported. The history closes first: one modal at a
+  // time, and the export dialog is its own two-phase flow.
+  const [exporting, setExporting] = useState<number | null>(null);
 
   const publish = useMutation({
     mutationFn: () => publishSet(setId!),
@@ -148,8 +157,20 @@ export function SetPublishControls() {
         versions={versions.data ?? []}
         viewing={viewing}
         onView={setViewing}
+        onExport={(number) => {
+          setViewing(null);
+          setExporting(number);
+        }}
         onClose={() => setViewing(null)}
       />
+
+      {exporting !== null && setId !== null && (
+        <ExportCrateDialog
+          setId={setId}
+          initialSource={exporting}
+          onClose={() => setExporting(null)}
+        />
+      )}
     </>
   );
 }
@@ -160,6 +181,7 @@ function SetVersionsDialog({
   versions,
   viewing,
   onView,
+  onExport,
   onClose,
 }: {
   setId: string | null;
@@ -167,6 +189,7 @@ function SetVersionsDialog({
   versions: readonly SetVersionSummary[];
   viewing: number | null;
   onView: (number: number) => void;
+  onExport: (number: number) => void;
   onClose: () => void;
 }) {
   const detail = useQuery({
@@ -233,7 +256,7 @@ function SetVersionsDialog({
 
             <div className="min-w-0 flex-1 overflow-y-auto p-4">
               {detail.data ? (
-                <VersionDetail detail={detail.data} />
+                <VersionDetail detail={detail.data} onExport={onExport} />
               ) : detail.isError ? (
                 <p className="text-danger text-body">
                   {detail.error instanceof Error ? detail.error.message : "Could not load this version."}
@@ -249,7 +272,13 @@ function SetVersionsDialog({
   );
 }
 
-function VersionDetail({ detail }: { detail: SetVersionDetail }) {
+function VersionDetail({
+  detail,
+  onExport,
+}: {
+  detail: SetVersionDetail;
+  onExport: (number: number) => void;
+}) {
   const { version, items, transitions, validation } = detail;
   const byFrom = new Map<number, SetVersionTransition>(
     transitions.map((transition) => [transition.fromPosition, transition]),
@@ -259,9 +288,20 @@ function VersionDetail({ detail }: { detail: SetVersionDetail }) {
   return (
     <article aria-label={`Version ${version.number}`} className="flex flex-col gap-3">
       <div>
-        <p className="text-ink text-title font-medium">
-          Version {version.number} · {version.name}
-        </p>
+        <div className="flex items-start justify-between gap-2">
+          <p className="text-ink min-w-0 text-title font-medium">
+            Version {version.number} · {version.name}
+          </p>
+          <Button
+            onPress={() => onExport(version.number)}
+            // The visible words lead the name, so voice control finds it (WCAG 2.5.3).
+            aria-label={`Export to Serato: version ${version.number}`}
+            className="border-border text-ink hover:border-accent hover:bg-accent-muted rounded-control flex shrink-0 items-center gap-1.5 border px-2.5 py-1 text-body transition-colors"
+          >
+            <Download size={14} aria-hidden="true" />
+            Export to Serato
+          </Button>
+        </div>
         <p className="text-ink-muted text-body tabular-nums">
           Published {publishedAt.format(new Date(version.publishedAt))} · {version.itemCount} track
           {version.itemCount === 1 ? "" : "s"} · {formatDuration(totalSeconds)}

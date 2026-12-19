@@ -26,9 +26,20 @@ function fail(status: number, fallback: string, error: unknown): never {
   throw new ApiError(message, status);
 }
 
-export async function previewCrateExport(setId: string, name?: string): Promise<CratePreview> {
+/** What to export: the live set, or a published version of it by number. */
+export type ExportSource = "live" | number;
+
+export async function previewCrateExport(
+  setId: string,
+  source: ExportSource,
+  name?: string,
+): Promise<CratePreview> {
   const { data, error, response } = await api.POST("/v1/exports/serato-crate/preview", {
-    body: name === undefined ? { setId } : { setId, name },
+    body: {
+      setId,
+      ...(source === "live" ? {} : { versionNumber: source }),
+      ...(name === undefined ? {} : { name }),
+    },
   });
   if (error || !data) fail(response.status, "Could not prepare the crate preview", error);
   return data;
@@ -40,6 +51,7 @@ export async function exportCrate(preview: CratePreview): Promise<CrateExport> {
     // write has to be the one that was shown.
     body: {
       setId: preview.setId,
+      ...(preview.versionNumber === null ? {} : { versionNumber: preview.versionNumber }),
       name: preview.crateName,
       root: preview.root,
       previewToken: preview.previewToken,
@@ -52,5 +64,6 @@ export async function exportCrate(preview: CratePreview): Promise<CrateExport> {
 /** One line for the status channel once a crate is on disk. */
 export function describeExport(result: CrateExport): string {
   const tracks = `${result.trackCount} track${result.trackCount === 1 ? "" : "s"}`;
-  return `Wrote ${result.fileName} to Serato — ${tracks}, verified by reading it back.`;
+  const from = result.versionNumber === null ? "" : ` from version ${result.versionNumber}`;
+  return `Wrote ${result.fileName} to Serato${from} — ${tracks}, verified by reading it back.`;
 }

@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Button,
   Dialog,
   Heading,
   Input,
   Label,
+  ListBox,
+  ListBoxItem,
   Modal,
   ModalOverlay,
+  Popover,
+  Select,
+  SelectValue,
   TextField,
 } from "react-aria-components";
-import { Download } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ChevronDown, Download } from "lucide-react";
 import { Pill, type PillTone } from "./ui.js";
 import { ApiError } from "../lib/api.js";
 import {
@@ -19,7 +25,9 @@ import {
   type CrateEntry,
   type CrateExport,
   type CratePreview,
+  type ExportSource,
 } from "../lib/export-api.js";
+import { listSetVersions, setVersionsQueryKey, type SetVersionSummary } from "../lib/set-version-api.js";
 import { useWorkspace } from "../state/workspace.js";
 
 /**
@@ -33,6 +41,15 @@ import { useWorkspace } from "../state/workspace.js";
  *
  * A crate is never overwritten. A taken name is shown before the write, and
  * the write button stays off until the name is changed.
+ *
+ * **What is exported defaults to the latest published version**, when the set
+ * has one. PRODUCT.md: a set is a versioned snapshot, and a later edit must
+ * never silently alter the plan used at a gig. A crate is the thing that
+ * travels to the booth, so by default it is the plan that was frozen and
+ * validated, named with its number so the DJ can tell which plan is loaded.
+ * The live set stays one choice away, and the dialog says plainly which edits
+ * each choice does and does not include. A set never published exports live,
+ * because that is all there is.
  */
 
 export const DEMO_EXPORT_HINT =
@@ -92,32 +109,142 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message !== "" ? error.message : fallback;
 }
 
-function ExportCrateDialog({ setId, onClose }: { setId: string; onClose: () => void }) {
-  const initialName = useWorkspace((state) => state.set.name);
+/** The crate name a source gets until the DJ types one. Matches the API's default. */
+function defaultName(
+  source: ExportSource,
+  setName: string,
+  versions: readonly SetVersionSummary[],
+): string {
+  if (source === "live") return setName;
+  const version = versions.find((candidate) => candidate.number === source);
+  return `${version?.name ?? setName} v${source}`;
+}
+
+/** Identifies one preview request, so a result can be matched to what is on screen. */
+const previewKey = (source: ExportSource, name: string) => `${String(source)}\u0000${name}`;
+
+/**
+ * The versions list, then the dialog. `initialSource` is given when the DJ
+ * chose a version elsewhere (the published-versions view); otherwise the
+ * dialog waits for the list so it can open on the latest version.
+ */
+export function ExportCrateDialog({
+  setId,
+  initialSource,
+  onClose,
+}: {
+  setId: string;
+  initialSource?: ExportSource;
+  onClose: () => void;
+}) {
+  const versions = useQuery({
+    queryKey: setVersionsQueryKey(setId),
+    queryFn: () => listSetVersions(setId),
+  });
+
+  // Without the list the default cannot be chosen honestly. If it cannot be
+  // loaded, the live set is still exportable — say so rather than block.
+  const list = versions.data ?? [];
+  const resolved: ExportSource | null =
+    initialSource ?? (versions.isPending ? null : (list[0]?.number ?? "live"));
+
+  if (resolved === null) {
+    return (
+      <ExportModal busy={false} onClose={onClose}>
+        <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
+      </ExportModal>
+    );
+  }
+
+  return (
+    <ExportCrateForm
+      setId={setId}
+      versions={list}
+      versionsFailed={versions.isError}
+      initialSource={resolved}
+      onClose={onClose}
+    />
+  );
+}
+
+function ExportModal({
+  busy,
+  onClose,
+  children,
+}: {
+  busy: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <ModalOverlay
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      isDismissable={!busy}
+      isKeyboardDismissDisabled={busy}
+      className="bg-canvas/70 fixed inset-0 z-[70] grid place-items-center p-4 backdrop-blur-[1px]"
+    >
+      <Modal className="w-full max-w-lg">
+        <Dialog className="border-border bg-surface-overlay rounded-panel flex max-h-[80vh] flex-col border p-4 shadow-2xl outline-none">
+          <Heading slot="title" className="text-ink text-title font-medium">
+            Export to Serato
+          </Heading>
+          <p className="text-ink-muted mt-1 text-body">
+            Writes a new crate. FlowGraph never changes an existing crate, your library
+            database, or your audio files.
+          </p>
+          {children}
+        </Dialog>
+      </Modal>
+    </ModalOverlay>
+  );
+}
+
+function ExportCrateForm({
+  setId,
+  versions,
+  versionsFailed,
+  initialSource,
+  onClose,
+}: {
+  setId: string;
+  versions: readonly SetVersionSummary[];
+  versionsFailed: boolean;
+  initialSource: ExportSource;
+  onClose: () => void;
+}) {
+  const liveName = useWorkspace((state) => state.set.name);
   const announce = useWorkspace((state) => state.announce);
 
-  const [name, setName] = useState(initialName);
+  const [source, setSource] = useState<ExportSource>(initialSource);
+  const [name, setName] = useState(() => defaultName(initialSource, liveName, versions));
+  // Once the DJ types a name, switching source keeps it; until then the name
+  // follows the source, so a version's crate is never named like the live one.
+  const nameEdited = useRef(false);
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
-  // The name the shown preview was made for. Writing is off while the field
-  // says something else, so the crate written is always the one on screen.
-  const [previewedName, setPreviewedName] = useState<string | null>(null);
+  // The source and name the shown preview was made for. Writing is off while
+  // the form says something else, so the crate written is the one on screen.
+  const [previewed, setPreviewed] = useState<string | null>(null);
   const request = useRef(0);
   const hasPreviewed = useRef(false);
+  const lastSource = useRef(source);
 
   const loadPreview = useCallback(
-    async (forName: string) => {
+    async (forSource: ExportSource, forName: string) => {
       const ticket = ++request.current;
       setPhase((current) =>
         current.kind === "ready" || current.kind === "failed" ? current : { kind: "loading" },
       );
       try {
-        const preview = await previewCrateExport(setId, forName.trim() || undefined);
-        if (ticket !== request.current) return; // a later keystroke won
-        setPreviewedName(forName);
+        const preview = await previewCrateExport(setId, forSource, forName.trim() || undefined);
+        if (ticket !== request.current) return; // a later change won
+        setPreviewed(previewKey(forSource, forName));
         setPhase({ kind: "ready", preview });
       } catch (error) {
         if (ticket !== request.current) return;
-        setPreviewedName(forName);
+        setPreviewed(previewKey(forSource, forName));
         setPhase({
           kind: "failed",
           message: errorMessage(error, "Could not prepare the crate preview."),
@@ -129,12 +256,20 @@ function ExportCrateDialog({ setId, onClose }: { setId: string; onClose: () => v
   );
 
   useEffect(() => {
-    // Immediately on open; after that, once typing settles.
-    const delay = hasPreviewed.current ? RENAME_SETTLE_MS : 0;
+    // Immediately on open or a change of source; after typing, once it settles.
+    const sourceChanged = lastSource.current !== source;
+    lastSource.current = source;
+    const delay = hasPreviewed.current && !sourceChanged ? RENAME_SETTLE_MS : 0;
     hasPreviewed.current = true;
-    const timer = setTimeout(() => void loadPreview(name), delay);
+    const timer = setTimeout(() => void loadPreview(source, name), delay);
     return () => clearTimeout(timer);
-  }, [name, loadPreview]);
+  }, [source, name, loadPreview]);
+
+  const chooseSource = (next: ExportSource) => {
+    if (next === source) return;
+    setSource(next);
+    if (!nameEdited.current) setName(defaultName(next, liveName, versions));
+  };
 
   const preview =
     phase.kind === "ready" || phase.kind === "writing" || phase.kind === "done"
@@ -143,7 +278,7 @@ function ExportCrateDialog({ setId, onClose }: { setId: string; onClose: () => v
         ? phase.preview
         : null;
 
-  const isCurrent = previewedName === name && phase.kind !== "loading";
+  const isCurrent = previewed === previewKey(source, name) && phase.kind !== "loading";
   const canWrite =
     phase.kind === "ready" &&
     isCurrent &&
@@ -165,8 +300,8 @@ function ExportCrateDialog({ setId, onClose }: { setId: string; onClose: () => v
       // the server has already said it will not accept.
       if (error instanceof ApiError && error.status === 409) {
         try {
-          const fresh = await previewCrateExport(setId, name.trim() || undefined);
-          setPreviewedName(name);
+          const fresh = await previewCrateExport(setId, source, name.trim() || undefined);
+          setPreviewed(previewKey(source, name));
           setPhase({ kind: "ready", preview: fresh, notice: message });
           return;
         } catch {
@@ -181,82 +316,159 @@ function ExportCrateDialog({ setId, onClose }: { setId: string; onClose: () => v
   const done = phase.kind === "done";
 
   return (
-    <ModalOverlay
-      isOpen
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      isDismissable={!busy}
-      isKeyboardDismissDisabled={busy}
-      className="bg-canvas/70 fixed inset-0 z-[70] grid place-items-center p-4 backdrop-blur-[1px]"
-    >
-      <Modal className="w-full max-w-lg">
-        <Dialog className="border-border bg-surface-overlay rounded-panel flex max-h-[80vh] flex-col border p-4 shadow-2xl outline-none">
-          <Heading slot="title" className="text-ink text-title font-medium">
-            Export to Serato
-          </Heading>
-          <p className="text-ink-muted mt-1 text-body">
-            Writes a new crate. FlowGraph never changes an existing crate, your library
-            database, or your audio files.
-          </p>
+    <ExportModal busy={busy} onClose={onClose}>
+      <SourcePicker
+        source={source}
+        versions={versions}
+        versionsFailed={versionsFailed}
+        isDisabled={busy || done}
+        onChange={chooseSource}
+      />
 
-          <TextField
-            value={name}
-            onChange={setName}
-            isDisabled={busy || done}
-            className="mt-3 flex flex-col gap-1"
+      <TextField
+        value={name}
+        onChange={(next) => {
+          nameEdited.current = true;
+          setName(next);
+        }}
+        isDisabled={busy || done}
+        className="mt-3 flex flex-col gap-1"
+      >
+        <Label className="text-ink-subtle text-section font-medium uppercase">Crate name</Label>
+        <Input className="border-border bg-surface-raised text-ink focus:border-accent rounded border px-1.5 py-1 text-body outline-none disabled:opacity-60" />
+      </TextField>
+
+      <div className="mt-2 min-h-[1.25rem] text-body" aria-live="polite">
+        {preview && <Destination preview={preview} />}
+      </div>
+
+      {phase.kind === "failed" && (
+        <p role="alert" className="border-danger/50 text-danger mt-2 rounded border px-2 py-1.5 text-body">
+          {phase.message}
+        </p>
+      )}
+      {phase.kind === "ready" && phase.notice !== undefined && (
+        <p role="alert" className="border-warn/40 text-warn mt-2 rounded border px-2 py-1.5 text-body">
+          {phase.notice} The preview below is current.
+        </p>
+      )}
+
+      {done && (
+        <p role="status" className="border-ok/40 text-ok mt-2 rounded border px-2 py-1.5 text-body">
+          {describeExport(phase.result)}
+        </p>
+      )}
+
+      {preview && <EntryList preview={preview} />}
+      {phase.kind === "loading" && (
+        <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
+      )}
+
+      <div className="mt-4 flex items-center justify-end gap-2">
+        <Button
+          onPress={onClose}
+          isDisabled={busy}
+          className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+        >
+          {done ? "Done" : "Cancel"}
+        </Button>
+        {!done && (
+          <Button
+            onPress={() => void write()}
+            isDisabled={!canWrite}
+            className="border-border text-ink hover:border-accent hover:bg-accent-muted rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
           >
-            <Label className="text-ink-subtle text-section font-medium uppercase">Crate name</Label>
-            <Input className="border-border bg-surface-raised text-ink focus:border-accent rounded border px-1.5 py-1 text-body outline-none disabled:opacity-60" />
-          </TextField>
+            {busy ? "Writing…" : "Write crate"}
+          </Button>
+        )}
+      </div>
+    </ExportModal>
+  );
+}
 
-          <div className="mt-2 min-h-[1.25rem] text-body" aria-live="polite">
-            {preview && <Destination preview={preview} />}
-          </div>
+const publishedOn = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-          {phase.kind === "failed" && (
-            <p role="alert" className="border-danger/50 text-danger mt-2 rounded border px-2 py-1.5 text-body">
-              {phase.message}
-            </p>
-          )}
-          {phase.kind === "ready" && phase.notice !== undefined && (
-            <p role="alert" className="border-warn/40 text-warn mt-2 rounded border px-2 py-1.5 text-body">
-              {phase.notice} The preview below is current.
-            </p>
-          )}
+function versionLabel(version: SetVersionSummary, isLatest: boolean): string {
+  const tracks = `${version.itemCount} track${version.itemCount === 1 ? "" : "s"}`;
+  return (
+    `Version ${version.number}${isLatest ? " (latest)" : ""} — ` +
+    `${publishedOn.format(new Date(version.publishedAt))} · ${tracks}`
+  );
+}
 
-          {done && (
-            <p role="status" className="border-ok/40 text-ok mt-2 rounded border px-2 py-1.5 text-body">
-              {describeExport(phase.result)}
-            </p>
-          )}
+/**
+ * Live set or a published version. Shown only when there is a choice to make;
+ * a set never published says so in a line instead, since a picker with one
+ * option is a control that does nothing.
+ */
+function SourcePicker({
+  source,
+  versions,
+  versionsFailed,
+  isDisabled,
+  onChange,
+}: {
+  source: ExportSource;
+  versions: readonly SetVersionSummary[];
+  versionsFailed: boolean;
+  isDisabled: boolean;
+  onChange: (source: ExportSource) => void;
+}) {
+  if (versions.length === 0) {
+    return (
+      <p className="text-ink-muted mt-3 text-body">
+        {versionsFailed
+          ? "Published versions could not be loaded, so this exports the live set."
+          : "Exports the live set. Publish it to export a version that cannot change."}
+      </p>
+    );
+  }
 
-          {preview && <EntryList preview={preview} />}
-          {phase.kind === "loading" && (
-            <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
-          )}
+  const options = [
+    ...versions.map((version, index) => ({
+      id: String(version.number),
+      label: versionLabel(version, index === 0),
+    })),
+    { id: "live", label: "Live set — as it is now" },
+  ];
 
-          <div className="mt-4 flex items-center justify-end gap-2">
-            <Button
-              onPress={onClose}
-              isDisabled={busy}
-              className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
-            >
-              {done ? "Done" : "Cancel"}
-            </Button>
-            {!done && (
-              <Button
-                onPress={() => void write()}
-                isDisabled={!canWrite}
-                className="border-border text-ink hover:border-accent hover:bg-accent-muted rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+  return (
+    <div className="mt-3 flex flex-col gap-1">
+      <Select
+        selectedKey={String(source)}
+        onSelectionChange={(key) => {
+          if (key === null) return;
+          onChange(key === "live" ? "live" : Number(key));
+        }}
+        isDisabled={isDisabled}
+        className="flex flex-col gap-1"
+      >
+        <Label className="text-ink-subtle text-section font-medium uppercase">Export from</Label>
+        <Button className="border-border bg-surface-raised text-ink hover:border-border-strong focus:border-accent flex items-center justify-between gap-1.5 rounded border px-1.5 py-1 text-left text-body outline-none disabled:opacity-60">
+          <SelectValue className="min-w-0 truncate" />
+          <ChevronDown size={14} aria-hidden="true" className="shrink-0" />
+        </Button>
+        {/* Above the modal's z-[70]: the popover is portalled to the body. */}
+        <Popover className="border-border bg-surface-overlay z-[80] min-w-[var(--trigger-width)] rounded-md border p-1 shadow-lg">
+          <ListBox items={options} className="max-h-64 overflow-y-auto outline-none">
+            {(option) => (
+              <ListBoxItem
+                id={option.id}
+                textValue={option.label}
+                className="text-ink-muted data-[selected]:text-accent-text data-[focused]:bg-surface-raised hover:bg-surface-raised cursor-pointer rounded px-2 py-1 text-body outline-none"
               >
-                {busy ? "Writing…" : "Write crate"}
-              </Button>
+                {option.label}
+              </ListBoxItem>
             )}
-          </div>
-        </Dialog>
-      </Modal>
-    </ModalOverlay>
+          </ListBox>
+        </Popover>
+      </Select>
+      <p className="text-ink-subtle text-meta">
+        {source === "live"
+          ? "Includes every edit, published or not."
+          : "The running order exactly as published. Edits made since are not included."}
+      </p>
+    </div>
   );
 }
 

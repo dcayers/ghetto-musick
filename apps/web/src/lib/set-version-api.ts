@@ -20,6 +20,12 @@ export type SetVersionItem = SetVersionDetail["items"][number];
 export type SetVersionTransition = SetVersionDetail["transitions"][number];
 export type SetValidationIssue = SetVersionDetail["validation"]["issues"][number];
 
+/**
+ * The cache key for a set's version list. Shared, so the export dialog and the
+ * timeline's history controls read — and a publish refreshes — one list.
+ */
+export const setVersionsQueryKey = (setId: string | null) => ["set-versions", setId] as const;
+
 function fail(status: number, fallback: string, error: unknown): never {
   const message =
     typeof error === "object" && error && "message" in error
