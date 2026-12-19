@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   SHORTCUT_REFERENCE_KEY,
+  commandShortcut,
+  isCommandPaletteChord,
   modifierNames,
   shortcutGroups,
   type ToolShortcut,
@@ -85,5 +87,93 @@ describe("shortcutGroups", () => {
       const actions = group.shortcuts.map((shortcut) => shortcut.action);
       expect(new Set(actions).size, group.id).toBe(actions.length);
     }
+  });
+});
+
+describe("isCommandPaletteChord", () => {
+  const press = (
+    key: string,
+    mods: Partial<
+      Record<"metaKey" | "ctrlKey" | "altKey" | "shiftKey", boolean>
+    > = {},
+  ) => ({
+    key,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...mods,
+  });
+
+  it("is ⌘K on Apple platforms, whatever the case of the key", () => {
+    expect(
+      isCommandPaletteChord(press("k", { metaKey: true }), "MacIntel"),
+    ).toBe(true);
+    expect(
+      isCommandPaletteChord(press("K", { metaKey: true }), "MacIntel"),
+    ).toBe(true);
+  });
+
+  it("leaves Ctrl+K alone on a Mac, where it deletes to the end of a line", () => {
+    expect(
+      isCommandPaletteChord(press("k", { ctrlKey: true }), "MacIntel"),
+    ).toBe(false);
+  });
+
+  it("is Ctrl+K everywhere else, and not the OS key", () => {
+    expect(isCommandPaletteChord(press("k", { ctrlKey: true }), "Win32")).toBe(
+      true,
+    );
+    expect(isCommandPaletteChord(press("k", { ctrlKey: true }), "")).toBe(true);
+    expect(
+      isCommandPaletteChord(press("k", { metaKey: true }), "Linux x86_64"),
+    ).toBe(false);
+  });
+
+  it("ignores K alone, other letters, and chords with Shift or Alt", () => {
+    expect(isCommandPaletteChord(press("k"), "MacIntel")).toBe(false);
+    expect(
+      isCommandPaletteChord(press("j", { metaKey: true }), "MacIntel"),
+    ).toBe(false);
+    expect(
+      isCommandPaletteChord(
+        press("k", { metaKey: true, shiftKey: true }),
+        "MacIntel",
+      ),
+    ).toBe(false);
+    expect(
+      isCommandPaletteChord(
+        press("k", { ctrlKey: true, altKey: true }),
+        "Win32",
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("commandShortcut", () => {
+  it("is what the reference lists, so the palette and the reference agree", () => {
+    const names = modifierNames("MacIntel");
+    const listed = shortcutGroups(TOOLS, names).flatMap(
+      (group) => group.shortcuts,
+    );
+    const inputsFor = (action: string) =>
+      listed.find((shortcut) => shortcut.action === action)?.inputs;
+    expect(inputsFor("Undo")).toEqual(commandShortcut("undo", names));
+    expect(inputsFor("Redo")).toEqual(commandShortcut("redo", names));
+    expect(inputsFor("Show this reference")).toEqual(
+      commandShortcut("shortcut-reference", names),
+    );
+    expect(inputsFor("Open the command palette")).toEqual(
+      commandShortcut("command-palette", names),
+    );
+  });
+
+  it("prints the palette chord with the platform's command key", () => {
+    expect(
+      commandShortcut("command-palette", modifierNames("MacIntel")),
+    ).toEqual([{ kind: "chord", keys: ["⌘", "K"] }]);
+    expect(commandShortcut("command-palette", modifierNames("Win32"))).toEqual([
+      { kind: "chord", keys: ["Ctrl", "K"] },
+    ]);
   });
 });

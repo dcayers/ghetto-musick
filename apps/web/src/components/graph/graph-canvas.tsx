@@ -43,6 +43,7 @@ import {
 import { EdgeMarkerDefs } from "./edge-markers.js";
 import { TechniqueLegend } from "./technique-legend.js";
 import { ShortcutReference, useShortcutReferenceKey } from "../shortcut-reference.js";
+import { useCanvasCommands } from "./canvas-commands.js";
 import {
   CanvasToolbar,
   CanvasZoomControls,
@@ -1017,6 +1018,14 @@ function Canvas() {
   const handleResetViewport = useCallback(() => {
     void setViewport({ x: 0, y: 0, zoom: 1 }, { duration: 200 });
   }, [setViewport]);
+
+  // The command palette's framing and chrome commands (canvas-commands.ts).
+  useCanvasCommands({
+    onFitView: handleFitView,
+    showMiniMap,
+    onToggleMiniMap: useCallback(() => setShowMiniMap((visible) => !visible), []),
+    onShowShortcuts: useCallback(() => setShowShortcuts(true), []),
+  });
 
   /** Node ids on the set path, for the minimap's colouring. */
   const setNodeIds = useMemo(

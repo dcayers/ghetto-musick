@@ -448,6 +448,17 @@ The one visible channel for things that happened. Bottom-right of the shell, ove
 - **Messages stack; the recovery does not.** Up to three messages, oldest first, in a column that owns its own overflow — three standing failures plus an offer is reachable and must not walk off the top of a short display taking its Dismiss buttons with it. The undo offer is anchored *outside* that scroller, because a recovery control that can scroll out of reach is not a recovery. The card is capped by `min(--spacing-toast-max, 100vw − gutters)`: the token is 544px under booth density and the toast renders above the booth overlay, which on a phone would otherwise overflow the left edge of a document that cannot scroll.
 - **It never speaks twice, and it never stays silent.** The visible message text is `aria-hidden`; the always-mounted `sr-only` live region beside it is what announces — two nodes carrying the same sentence would say it twice. The region speaks *every* message it has not yet spoken, not only the newest: once the channel became a stack, "announce the newest" stopped being the same sentence as "announce all of them", and an unspoken message existed nowhere in the accessibility tree at all. The cards' controls stay out of `aria-hidden`, because a focusable subtree hidden from the tree is an Undo a reader lands on and is never told about.
 
+### Command Palette
+
+Every action the workspace can take right now, by name, behind ⌘K (Ctrl+K off Apple platforms). An accelerator for the DJ who knows what they want, not a second home for features: it performs nothing itself.
+
+- **It lists only what is registered.** Each command is registered by the component that already does it — the canvas registers framing, the export button registers export — and disappears when that component unmounts (`lib/commands.ts`). With the graph view off there is no "Fit graph to view" to choose. A blocked command (Undo with nothing to undo, Publish while an edit saves) stays listed, at `opacity-40`, with its reason in words beside it at full ink — the reason is information, not a control.
+- **Keys come from the reference.** A command that has a chord prints the same `kbd` chips the `?` reference does, from the same entries in `lib/shortcuts.ts`.
+- **Overlay Black, Hairline, 10px, `shadow-2xl`** — the shortcut reference's dialog chrome, top-aligned so the field does not move as results change. The field is a standard input whose border is its focus indicator; the global keyboard ring is suppressed on it.
+- **The highlight is a tint, the match is a weight.** The active row takes Raised Black like every menu; matched letters go semibold in Ink. Neither is violet: nothing in the list is selected.
+- **Tracks appear only once something is typed**, six per section, so an empty palette is a short menu and not a five-thousand-row scroll.
+- **It opens from inside text fields.** The chord types nothing, and the library search is where a DJ's hands are. It does not open over another dialog or menu, or in the booth.
+
 ### Track Metadata Primitives (signature component)
 
 Artwork, BPM, key, energy, waveform, and source are defined once and reused in the library, on nodes, in the timeline, and in the inspector. That single definition is what keeps a track recognisable as the same track wherever it appears.

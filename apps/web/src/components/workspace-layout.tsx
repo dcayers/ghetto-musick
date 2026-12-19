@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import { Library, ListOrdered, Share2, SlidersHorizontal, X } from "lucide-react
 import { cx } from "./primitives.js";
 import { IconButton } from "./ui.js";
 import { BoothView } from "./booth-view.js";
+import { CommandPalette } from "./command-palette.js";
 import {
   MESSAGE_TTL_MS,
   PANEL_LIMITS,
@@ -23,6 +25,7 @@ import {
   type StatusTone,
 } from "../state/workspace.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
+import { useSurfaceRevealer } from "../state/commands.js";
 
 /**
  * The workspace shell.
@@ -142,6 +145,10 @@ export function WorkspaceLayout({
       {boothOpen && <BoothView onExit={() => setBoothOpen(false)} />}
 
       <StatusRegion />
+
+      {/* App-wide like the status region: a modal over the whole workspace,
+          mounted once, outside the desk the booth makes inert. */}
+      <CommandPalette />
     </div>
   );
 }
@@ -161,6 +168,19 @@ function track(panel: PanelState): string {
 
 function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
   const panels = useWorkspace((state) => state.panels);
+  const togglePanel = useWorkspace((state) => state.togglePanel);
+  // A command that needs the library brings a collapsed column back; the
+  // graph is always showing here.
+  useSurfaceRevealer(
+    useCallback(
+      (surface) => {
+        if (surface === "library" && !useWorkspace.getState().panels.library.visible) {
+          togglePanel("library");
+        }
+      },
+      [togglePanel],
+    ),
+  );
 
   return (
     <div
@@ -236,6 +256,11 @@ function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
 function MediumLayout({ library, graph, timeline, inspector }: Surfaces) {
   const panels = useWorkspace((state) => state.panels);
   const [drawer, setDrawer] = useState<"library" | "inspector" | null>(null);
+  // A command that needs the library opens its drawer; one that needs the
+  // graph closes whichever drawer is over it.
+  useSurfaceRevealer(
+    useCallback((surface) => setDrawer(surface === "library" ? "library" : null), []),
+  );
 
   return (
     <div
@@ -332,6 +357,8 @@ function isSurfaceTab(value: string): value is SurfaceTab {
  */
 function CompactLayout({ library, graph, timeline, inspector }: Surfaces) {
   const [tab, setTab] = useState<SurfaceTab>("graph");
+  // A command that needs a surface brings its tab forward.
+  useSurfaceRevealer(useCallback((surface) => setTab(surface), []));
   const content: Record<SurfaceTab, ReactNode> = {
     library,
     graph,

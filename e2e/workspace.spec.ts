@@ -698,6 +698,53 @@ test.describe("planning a set from a Serato library", () => {
     await expect(page.getByText(/^1 track ·/)).toBeVisible();
   });
 
+  test("the command palette opens on ⌘K or Ctrl+K and runs commands from the keyboard", async () => {
+    // ⌘K on Apple platforms, Ctrl+K elsewhere — decided by the platform the
+    // *page* reports, as the app decides it. Not Playwright's ControlOrMeta,
+    // which follows the host: the Desktop Chrome profile reports Windows even
+    // when the run is on a Mac.
+    const chord = await page.evaluate(() => {
+      const hinted = (navigator as Navigator & { userAgentData?: { platform?: string } })
+        .userAgentData?.platform;
+      return /mac|iphone|ipad|ipod/i.test(hinted ?? navigator.platform) ? "Meta+k" : "Control+k";
+    });
+    await page.keyboard.press(chord);
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await expect(palette).toBeVisible();
+    const field = palette.getByRole("searchbox", { name: /search commands/i });
+    await expect(field).toBeFocused();
+
+    // A track on the canvas, found by its title and shown from the keyboard.
+    // The first match takes the highlight, so Enter runs it.
+    await page.keyboard.type(LOCAL_TRACK.title);
+    const onCanvas = palette.getByRole("menuitem", {
+      name: `Show ${LOCAL_TRACK.title} by ${LOCAL_TRACK.artist} on the canvas`,
+    });
+    await expect(field).toHaveAttribute(
+      "aria-activedescendant",
+      (await onCanvas.getAttribute("id"))!,
+    );
+    await page.keyboard.press("Enter");
+    await expect(palette).toHaveCount(0);
+    await expect(
+      page.locator(".react-flow__node").filter({ hasText: LOCAL_TRACK.title }),
+    ).toBeFocused();
+
+    // A command that moves focus somewhere else entirely.
+    await page.keyboard.press(chord);
+    await page.keyboard.type("search the library");
+    await page.keyboard.press("Enter");
+    const librarySearch = page.getByRole("searchbox", { name: /search tracks/i });
+    await expect(librarySearch).toBeFocused();
+
+    // The chord works from inside a text field — and closes the palette from
+    // inside its own.
+    await page.keyboard.press(chord);
+    await expect(palette).toBeVisible();
+    await page.keyboard.press(chord);
+    await expect(palette).toHaveCount(0);
+  });
+
   test("signing out ends the session and returns to the sign-in form", async () => {
     // Last, because it ends the account this journey has been building. It
     // goes through the real browser rather than a request with a hand-set

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, History, Stamp, X } from "lucide-react";
@@ -19,6 +19,7 @@ import {
 } from "../lib/set-version-api.js";
 import { barsText, formatDuration, techniqueSpec } from "../lib/workspace-data.js";
 import { useWorkspace } from "../state/workspace.js";
+import { useRegisterCommands } from "../state/commands.js";
 
 /**
  * Publishing a set, and reading what was published — plan §10.4, §26.
@@ -121,6 +122,32 @@ export function SetPublishControls() {
     publishBlocker === null
       ? `Publish ${setName} as version ${nextNumber}`
       : `Publish — ${publishBlocker}`;
+
+  // The palette's Publish, blocked for the same reasons and in the same words
+  // as the button. Registered here because the mutation lives here.
+  const publishNow = publish.mutate;
+  useRegisterCommands(
+    "set-publish",
+    useMemo(
+      () => [
+        {
+          id: "publish-set",
+          title: "Publish the set",
+          group: "set" as const,
+          ...(publishBlocker === null ? { detail: `${setName} as version ${nextNumber}` } : {}),
+          keywords: ["version", "snapshot", "freeze"],
+          disabledReason:
+            publishBlocker === null
+              ? null
+              : publishBlocker === DEMO_HINT
+                ? "Sign in to publish"
+                : publishBlocker.charAt(0).toUpperCase() + publishBlocker.slice(1),
+          run: () => publishNow(),
+        },
+      ],
+      [publishBlocker, setName, nextNumber, publishNow],
+    ),
+  );
 
   const count = versions.data?.length ?? 0;
   const historyLabel = !isAvailable

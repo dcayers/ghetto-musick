@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
   Dialog,
@@ -29,6 +29,7 @@ import {
 } from "../lib/export-api.js";
 import { listSetVersions, setVersionsQueryKey, type SetVersionSummary } from "../lib/set-version-api.js";
 import { useWorkspace } from "../state/workspace.js";
+import { useRegisterCommands } from "../state/commands.js";
 
 /**
  * Export the open set as a new Serato crate — plan §12.3 S2, ADR-0010.
@@ -85,6 +86,26 @@ export function ExportCrateButton({ className }: { className: string }) {
   const [isOpen, setIsOpen] = useState(false);
 
   const available = source === "live" && setId !== null;
+
+  // Registered here, where the dialog lives. The button is hidden below the
+  // widest layout but stays mounted, so the palette is how a narrower screen
+  // reaches export at all.
+  useRegisterCommands(
+    "export-crate",
+    useMemo(
+      () => [
+        {
+          id: "export-serato",
+          title: "Export set to Serato…",
+          group: "set" as const,
+          keywords: ["crate", "download"],
+          disabledReason: available ? null : "Sign in to export",
+          run: () => setIsOpen(true),
+        },
+      ],
+      [available],
+    ),
+  );
 
   return (
     <>
