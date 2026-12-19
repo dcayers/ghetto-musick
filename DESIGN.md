@@ -434,7 +434,8 @@ The set at reading distance. Entered from the timeline's header, left with `Esca
 - **Alternates are counted, never hidden.** Three routes show; past that the row folds behind a control that says how many more there are, because Principle 1 means a route you cannot see is a route you cannot take.
 - **Sets `data-density="booth"`** on the root for its lifetime and removes it on exit, so the desk is never affected.
 - **Two actions.** "Played it" advances. Alternates appear only when the current track has more than one authored route out, and taking one re-labels the card "Up next — branch" with the violet selection treatment — because a branch *is* a chosen path, which is exactly what violet means.
-- **Position is session-local.** There is no `played` column in the schema, and the view does not pretend otherwise.
+- **"Played it" can be taken back.** An outlined "Undo — back to *track*" sits *beside* "Played it", in the left column of a three-column row whose empty right column keeps the primary action centred. Never below it: the card above changes height from track to track and the column re-centres after every press, so a control below "Played it" lands where it just was, and a quick second press undoes the first. Cmd-Z and Shift-Cmd-Z step the same history. In the booth the chord steps *only* the booth's history, never the plan's: rewriting a plan nobody can see, mid-set, is the one place an undo does harm. Undoing a step that followed a branch puts the branch back too.
+- **Position is session-local.** There is no `played` column in the schema, and the view does not pretend otherwise. Leaving the booth resets the position and its history; nothing about it reaches the desk's Undo.
 
 ### Status Toast
 
