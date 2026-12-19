@@ -412,6 +412,12 @@ A lesson can say what the player should do, and the picture shows it:
   remembered place does not count: it may be stale. A step that needs a
   control somewhere should ask for it to be moved if it is not known.
 - A press counts only if it came after the time passed to `setTargets`.
+- `mirror.spot(part, at)` gives `{ x, y }`, in the picture's units, of where
+  `at` is drawn on a part that slides (a fader cap, a switch, a strip
+  marker), turned round if the part is. A page that draws its own marks on
+  a fader places them with it, so they line up with the cap: the cap travels
+  the slot less its own length, not the whole slot. Null for knobs and
+  buttons.
 
 First seen against the hardware on 2026-12-19: close, with the tempo
 sliders upside down, since corrected.

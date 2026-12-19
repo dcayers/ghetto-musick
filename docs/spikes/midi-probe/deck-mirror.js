@@ -84,6 +84,12 @@ export function mountMirror(host, state, { flipped = new Set(), platterMarks = t
     const controls = state.byPart.get(id) ?? [];
     // pose(at) is the transform that puts a shape drawn at rest where `at` (0 to 1 as drawn) is.
     const view = { id, g, controls, placed: controls.find(hasPlace) ?? null, pose: null, mover: null, goal: null, target: null };
+    // A part that slides: where its mover is drawn at rest, and how far `at` moves it from there.
+    const slides = (rest, slide) => {
+      view.rest = rest;
+      view.slide = slide;
+      view.pose = (at) => `translate(${slide(at).join(" ")})`;
+    };
     const encoder = controls.find((c) => c.cat === "encoder");
     const platter = controls.find((c) => c.cat === "platter");
 
@@ -100,21 +106,21 @@ export function mountMirror(host, state, { flipped = new Set(), platterMarks = t
       view.mover = g.querySelector("rect.ink.solid");
       // 0 at the bottom, unless the map says the top (the tempo sliders).
       const up = view.placed.zeroAt === "top" ? -1 : 1;
-      view.pose = (at) => `translate(0 ${(0.5 - at) * (b.h - CAP * 2) * up})`;
+      slides([p.x, p.y], (at) => [0, (0.5 - at) * (b.h - CAP * 2) * up]);
       view.goal = make("path", { d: `M ${p.x - 17} ${p.y} h 5 M ${p.x + 12} ${p.y} h 5` });
     } else if (p.shape === "hfader" && view.placed) {
       view.mover = g.querySelector("rect.ink.solid");
-      view.pose = (at) => `translate(${(at - 0.5) * (b.w - CAP * 2)} 0)`; // 0 at the left
+      slides([p.x, p.y], (at) => [(at - 0.5) * (b.w - CAP * 2), 0]); // 0 at the left
       view.goal = make("path", { d: `M ${p.x} ${p.y - 17} v 5 M ${p.x} ${p.y + 12} v 5` });
     } else if (p.shape === "switch" && view.placed) {
       view.mover = g.querySelector("circle.ink.solid"); // drawn at the left end
-      view.pose = (at) => `translate(${at * (b.w - b.h)} 0)`;
+      slides([b.x + b.h / 2, p.y], (at) => [at * (b.w - b.h), 0]);
       view.goal = make("circle", { cx: b.x + b.h / 2, cy: p.y, r: b.h / 2 + 2 });
     } else if (p.shape === "strip" && view.placed) {
       // Nothing is drawn on a touch strip, so add a marker for the last touch.
       view.mover = make("line", { x1: p.x, y1: b.y + 3, x2: p.x, y2: b.y + b.h - 3, class: "ink mark" });
       g.append(view.mover);
-      view.pose = (at) => `translate(${(at - 0.5) * (b.w - 6)} 0)`;
+      slides([p.x, p.y], (at) => [(at - 0.5) * (b.w - 6), 0]);
     } else if (p.shape === "platter" && platter && platterMarks) {
       view.mover = make("line", { x1: p.x, y1: p.y - p.r + 20, x2: p.x, y2: p.y - p.r + 60, class: "platterMark" });
       g.append(view.mover);
@@ -195,8 +201,22 @@ export function mountMirror(host, state, { flipped = new Set(), platterMarks = t
   /** One entry per target: { part, known, met, ... }. A lesson step is done when every one is met. */
   const check = () => [...views.values()].filter((v) => v.target).map(judge);
 
+  /**
+   * Where the picture draws `at` on a part that slides: the middle of a fader
+   * cap, a switch or a strip's marker, as { x, y } in the picture's own units,
+   * turned round if the part is. A page that draws its own marks on a fader
+   * (an example, a threshold) places them with this, so they line up with the
+   * cap. Null for knobs, buttons and anything else that does not slide.
+   */
+  function spot(part, at) {
+    const v = views.get(part);
+    if (!v?.slide) return null;
+    const [dx, dy] = v.slide(drawn(v, at));
+    return { x: v.rest[0] + dx, y: v.rest[1] + dy };
+  }
+
   /** The part under a click, if it is one whose direction can be turned round. */
   const flippableAt = (target) => target.closest?.(".part.flippable")?.dataset.part ?? null;
 
-  return { draw, setTargets, check, flippableAt, svg: host.querySelector("svg") };
+  return { draw, setTargets, check, spot, flippableAt, svg: host.querySelector("svg") };
 }
