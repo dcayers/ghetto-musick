@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scratch lessons</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --example: #ffd24d; --mine: #5fd0ff; --done: #5fbf6a; }
+  body { font: 15px/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif; background: #111; color: #ddd; margin: 24px; max-width: 1280px; }
+  a { color: #8bf; }
+  h1 { font-size: 30px; margin: 2px 0 6px; color: #fff; }
+  .kicker { color: #9ab; font-size: 13px; letter-spacing: 0.04em; }
+  .dim { color: #888; }
+  ol { margin: 6px 0 0; padding-left: 22px; max-width: 70ch; }
+  li { margin: 3px 0; }
+  button, select { font: inherit; padding: 8px 14px; background: #222; color: #ddd; border: 1px solid #444; border-radius: 6px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: #888; }
+  button:disabled, select:disabled { opacity: 0.4; cursor: default; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #6af; outline-offset: 2px; }
+  button.primary { background: #2a3a55; border-color: #6af; color: #fff; }
+  label { color: #bbb; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; margin-top: 16px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .box { border: 1px solid #2c2f38; border-radius: 8px; background: #0d0e11; padding: 12px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 14px; }
+  .options { display: grid; gap: 4px; margin-top: 12px; }
+  #now { min-height: 1.5em; margin-top: 12px; color: #fff; }
+  #midi { margin-top: 6px; }
+  #summary { margin-top: 12px; min-height: 4.5em; }
+  #summary p { margin: 6px 0; color: #fff; }
+  .headline { font-size: 18px; font-weight: 600; }
+  .headline.complete { color: var(--done); }
+  .focus { max-width: 60ch; }
+  table { border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 14px 4px 0; vertical-align: top; font-weight: normal; }
+  .stats th { color: #9aa; }
+  .small { font-size: 12px; }
+  .rating { white-space: nowrap; }
+  .r0 { color: var(--done); }
+  .r1 { color: var(--example); }
+  .r2 { color: #fff; }
+  .rating.r2::before { content: "▸ "; }
+  .better { color: var(--done); }
+  .worse { color: #c9a; }
+  h2 { font-size: 18px; margin: 28px 0 4px; color: #fff; }
+  #takesTable { margin-top: 8px; width: 100%; }
+  #takesTable thead th { color: #9aa; font-size: 13px; border-bottom: 1px solid #2c2f38; }
+  #takesTable tbody tr { border-bottom: 1px solid #1c1e24; }
+  #takesTable tr.shown { background: #171a22; }
+  button.pick { padding: 2px 8px; font-size: 13px; }
+  #forget { margin-top: 12px; font-size: 13px; padding: 4px 10px; }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 13px; color: #999; }
+  .swatch { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+  #plot { width: 100%; height: 300px; display: block; }
+
+  #deck svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  svg .panel { fill: #15171c; stroke: #3a3d46; }
+  .panelTitle { fill: #4d5362; font-size: 11px; letter-spacing: 2px; text-anchor: middle; }
+  .ink { fill: #22252d; stroke: #8a90a0; stroke-width: 1.4; }
+  .ink.thin { fill: none; stroke: #5a6070; stroke-width: 0.8; }
+  .ink.solid { fill: #8a90a0; }
+  .lbl { fill: #7d8494; font-size: 7.5px; text-anchor: middle; }
+  .lbl.big { font-size: 13px; }
+  .lbl.inside { font-size: 8px; fill: #aab; }
+  .hit, .ring { display: none; }
+  .part { opacity: 0.4; }
+  .part.focus { opacity: 1; }
+  .part.focus .ink { stroke: #cfd6e6; }
+  [data-part$=".platter"] line.ink { display: none; } /* the lesson draws its own markers */
+  #deck:not(.deck-mirror) [data-part="mixer.crossfader"] rect.solid { display: none; } /* the lesson draws the live crossfader itself until the mirror is up */
+  #deck { --mirror-live: var(--mine); --mirror-target: var(--example); --mirror-met: var(--done); }
+  .part.hot, .part.wanted, .part.ontarget { opacity: 1; } /* anything touched or wanted shows, lit for the lesson or not */
+  #deck.deck-mirror .part.focus .ink.solid.mover { fill: var(--mine); }
+  .stepStatus { font-size: 13px; white-space: normal; }
+  .stepStatus.met { color: var(--done); }
+  .stepStatus.wanted { color: var(--example); }
+  .stepStatus.unknown { color: #9ab; }
+  .marker { stroke-width: 5; stroke-linecap: round; }
+  .marker.example { stroke: var(--example); }
+  .marker.mine { stroke: var(--mine); stroke-width: 3; }
+  .sweep { fill: none; stroke: var(--example); stroke-opacity: 0.45; stroke-width: 6; stroke-linecap: round; }
+  .faderNow { fill: var(--mine); }
+  .faderExample { fill: var(--example); }
+  .cutIn { stroke: #fff; stroke-width: 1.2; stroke-dasharray: 3 2; }
+  #lessonPick { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+  #lessonPick button { padding: 4px 12px; font-size: 14px; }
+  #lessonPick button[aria-pressed="true"] { background: #2a3a55; border-color: #6af; color: #fff; }
+  .setup { margin-top: 14px; max-width: 70ch; }
+  .setup h3 { margin: 0 0 4px; font-size: 15px; color: #fff; }
+  .setup p { margin: 4px 0; }
+  .setup summary { cursor: pointer; color: #bbb; }
+  .setup .controls { margin-top: 8px; }
+  .note { color: #9ab; font-size: 13px; }
+  #xfZoom { margin-top: 6px; }
+  #xfZoom svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  #xfZoom .slot { stroke: #8a90a0; stroke-width: 2; }
+  #xfZoom .silent { fill: #2a2d36; }
+  #xfZoom text { fill: #7d8494; font-size: 11px; }
+</style>
+</head>
+<body>
+<div class="kicker">SCRATCH LESSONS · <a href="./">back to the MIDI probe</a></div>
+<nav id="lessonPick" aria-label="Lessons"></nav>
+<h1 id="lessonName">Baby scratch</h1>
+<p class="dim" id="lessonBlurb"></p>
+<ol id="lessonSteps"></ol>
+
+<section id="faderSetup" class="box setup" hidden>
+  <h3>Where the sound starts on the crossfader</h3>
+  <p id="calStatus"></p>
+  <details>
+    <summary>Show the page where your mixer starts the sound (once; needs Serato's sound)</summary>
+    <p class="dim">The crossfader contour knob on the front panel decides how far the fader moves before you hear a deck, and the mixer does not tell this page. If you practise with this page's own scratch sound, you can leave the guess: the page's sound starts at the same point. If you listen to Serato through the mixer, show it once:</p>
+    <ol>
+      <li>Play any track on this deck in Serato, with the channel fader up.</li>
+      <li>Slide the crossfader to the end where the deck goes quiet.</li>
+      <li>Slide it back slowly. As soon as you hear the track, stop and press "Sound starts here".</li>
+    </ol>
+  </details>
+  <div class="controls">
+    <button id="setCut">Sound starts here</button>
+    <button id="guessCut">Go back to the guess</button>
+    <span id="faderLive" class="dim"></span>
+  </div>
+</section>
+
+<div class="controls">
+  <label>Deck <select id="deckPick"><option value="1">1 (left)</option><option value="2">2 (right)</option></select></label>
+  <label>Tempo <select id="tempo"><option value="60">Slow · 60</option><option value="75">Medium · 75</option><option value="90">Fast · 90</option></select></label>
+  <button id="watch" class="primary">Watch the example</button>
+  <button id="take">Your turn</button>
+  <button id="stop" disabled>Stop</button>
+</div>
+<div id="now" aria-live="polite"></div>
+
+<div class="layout">
+  <div class="box">
+    <div id="deck"></div>
+    <div id="xfZoom" hidden></div>
+    <div class="key">
+      <span><span class="swatch" style="background: var(--example)"></span>the example</span>
+      <span><span class="swatch" style="background: var(--mine)"></span>your record and crossfader, live</span>
+      <span>a yellow tick on a control: where to put it (green once it is there); anything you touch lights up blue</span>
+      <span id="cutInKey" hidden><span class="swatch" style="background: repeating-linear-gradient(90deg, #fff 0 3px, transparent 3px 5px)"></span>where the sound starts</span>
+    </div>
+  </div>
+  <div>
+    <div class="box">
+      <canvas id="plot" aria-label="The scratch drawn over time: the example in yellow, your attempt in blue"></canvas>
+      <div class="key">
+        <span>Left to right is time; a click falls on every numbered line.</span>
+        <span>Up is the record moving forward.</span>
+        <span><span class="swatch" style="background: #8f98aa"></span>your take before</span>
+      </div>
+    </div>
+    <div id="summary" aria-live="polite"></div>
+    <div class="options">
+      <label><input type="checkbox" id="metronome" checked> Clicks</label>
+      <label><input type="checkbox" id="demoSound" checked> Sound of the example</label>
+      <label><input type="checkbox" id="exampleInTake"> Keep the example's sound playing during my turn</label>
+      <label><input type="checkbox" id="handsSound"> Make a scratch sound from my hands, in this page</label>
+    </div>
+    <div id="midi" class="dim"></div>
+  </div>
+</div>
+
+<h2>Your takes</h2>
+<p class="dim" id="takesEmpty">No takes of this lesson yet. Press "Your turn" and each one will be kept here, so you can see how you are doing.</p>
+<table id="takesTable" hidden>
+  <thead><tr id="takesHead"></tr></thead>
+  <tbody id="takesBody"></tbody>
+</table>
+<p class="dim small">Pick a take to see it on the graph. Under each number is how it changed from your take before at the same tempo. The faint grey line on the graph is that earlier take. Takes are kept in this browser only.</p>
+<p class="dim small" id="takesNote"></p>
+<button id="forget" hidden>Forget this lesson’s takes</button>
+
+<script type="module" src="./lesson.js"></script>
+</body>
+</html>

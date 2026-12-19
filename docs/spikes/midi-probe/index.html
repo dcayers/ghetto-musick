@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MIDI probe — Rane One</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --now: #ffd24d; --done: #5fbf6a; }
+  body { font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: #111; color: #ddd; margin: 24px; max-width: 1280px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 28px 0 8px; color: #9ab; font-weight: normal; }
+  p { margin: 4px 0; max-width: 80ch; }
+  a { color: #8bf; }
+  .ok { color: #7d7; } .bad { color: #f77; } .dim { color: #888; }
+  button { font: inherit; padding: 6px 12px; margin-right: 6px; background: #222; color: #ddd; border: 1px solid #444; border-radius: 4px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: #888; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid #6af; outline-offset: 2px; }
+  button.primary { background: #2a3a55; border-color: #6af; color: #fff; }
+  input[type="text"] { font: inherit; padding: 6px 8px; background: #0a0a0a; color: #ddd; border: 1px solid #444; border-radius: 4px; width: 28ch; }
+  table { border-collapse: collapse; margin-top: 4px; }
+  th, td { text-align: left; padding: 3px 16px 3px 0; border-bottom: 1px solid #2a2a2a; white-space: nowrap; }
+  th { color: #9ab; font-weight: normal; }
+  tr.hot td { color: #fd6; }
+  tr.dim td { color: #888; }
+
+  .tabs { margin: 16px 0 0; border-bottom: 1px solid #333; }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; margin: 0 12px -1px 0; padding: 6px 2px; color: #888; }
+  .tabs button.active { color: #ddd; border-bottom-color: #6af; }
+
+  #stepCard { margin: 20px 0 0; padding: 18px 24px; border: 2px solid #446; border-radius: 8px 8px 0 0; background: #161820; }
+  #stepCard.ready { border-color: var(--done); }
+  #stepWhere { color: #9ab; }
+  #stepLabel { font-size: 38px; line-height: 1.15; margin: 4px 0 6px; color: var(--now); }
+  #stepPlace { font-size: 17px; color: #fff; max-width: 70ch; }
+  #stepHint { font-size: 15px; color: #bbb; max-width: 80ch; margin-top: 2px; }
+  #stepState { font-size: 19px; margin-top: 14px; color: #fff; }
+  #stepDetail { min-height: 3em; margin-top: 4px; color: #aaa; max-width: 110ch; }
+  #stepLast { min-height: 1.5em; margin-top: 10px; color: var(--done); }
+  .stepButtons { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .stepButtons button { margin: 0; }
+
+  #deckWrap { border: 1px solid #2c2f38; border-radius: 8px; background: #0d0e11; padding: 10px 12px 8px; margin-top: 20px; }
+  #stepCard:not([hidden]) + #deckWrap { margin-top: 0; border-top: 0; border-radius: 0 0 8px 8px; border-color: #446; }
+  #deck svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  #deckCaption { min-height: 1.5em; color: #9ab; margin-top: 6px; }
+  .legend { color: #888; margin-top: 2px; }
+  .legend b { font-weight: normal; }
+  .panel { fill: #15171c; stroke: #3a3d46; }
+  .panelTitle { fill: #4d5362; font-size: 11px; letter-spacing: 2px; text-anchor: middle; }
+  .ink { fill: #22252d; stroke: #8a90a0; stroke-width: 1.4; }
+  .ink.thin { fill: none; stroke: #5a6070; stroke-width: 0.8; }
+  .ink.solid { fill: #8a90a0; }
+  .lbl { fill: #7d8494; font-size: 7.5px; text-anchor: middle; pointer-events: none; }
+  .lbl.big { font-size: 13px; }
+  .lbl.inside { font-size: 8px; fill: #aab; }
+  .lbl.caption { fill: #5d6474; }
+  .hit { fill: transparent; stroke: none; }
+  .part { cursor: pointer; }
+  .part.inert { cursor: default; }
+  .part:not(.inert):hover .ink { stroke: #e6ebf7; }
+  .part.done .ink { stroke: var(--done); }
+  .part.done .ink.solid { fill: var(--done); }
+  .part.partial .ink { stroke: #b9c26a; }
+  .part.none .ink { stroke: #555; stroke-dasharray: 3 2; }
+  .part.on .ink { stroke: var(--now); stroke-width: 2.4; fill: rgba(255, 210, 77, 0.28); }
+  .part.on .ink.thin { fill: none; }
+  .part.on .ink.solid { fill: var(--now); }
+  .part.on .lbl { fill: var(--now); }
+  .ring { fill: none; stroke: var(--now); stroke-width: 3; pointer-events: none; animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { stroke-opacity: 0.2; } }
+  @media (prefers-reduced-motion: reduce) { .ring { animation: none; } }
+
+  #liveCard { margin: 20px 0 0; padding: 14px 24px; border: 2px solid #446; border-bottom: 0; border-radius: 8px 8px 0 0; background: #161820; }
+  #liveLast { font-size: 34px; line-height: 1.15; margin: 2px 0 4px; color: var(--now); min-height: 1.2em; }
+  #liveValue { font-size: 17px; color: #fff; min-height: 1.5em; }
+  #liveWrap { border: 1px solid #446; border-top: 0; border-radius: 0 0 8px 8px; background: #0d0e11; padding: 10px 12px 8px; }
+  #liveDeck svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  #liveDeck .part { cursor: default; }
+  #liveDeck .part.seen:not(.hot) .ink { stroke: var(--done); }
+  #liveDeck .part.seen:not(.hot) .ink.solid { fill: var(--done); }
+  #liveDeck .part.some:not(.hot) .ink { stroke: #b9c26a; }
+  #liveDeck .part.full:not(.hot) .ink { stroke: #6af; }
+  #liveDeck .part.full:not(.hot) .ink.solid { fill: #6af; }
+  #liveDeck { --mirror-live: var(--now); --mirror-met: var(--done); } /* the rest of the mirror's look comes from deck-mirror.js */
+  #liveDeck .part.flippable { cursor: pointer; }
+
+  .section { display: grid; grid-template-columns: 96px 40ch 9ch 1fr; gap: 8px; align-items: baseline; padding: 4px 0; }
+  .section button { margin: 0; }
+  .section.current .title { color: #6af; }
+  .section .note { white-space: normal; }
+  #passNote { color: var(--done); min-height: 1.5em; margin-top: 12px; }
+  #freeLog { height: 180px; overflow: auto; background: #0a0a0a; padding: 8px; border: 1px solid #2a2a2a; white-space: pre; }
+</style>
+</head>
+<body>
+<h1>MIDI probe — Rane One</h1>
+<p class="dim">Read-only spike. It listens to MIDI inputs and never sends anything to the hardware.</p>
+<p><a href="./lesson.html">Scratch lesson 1: baby scratch →</a></p>
+<p><span id="status">Checking…</span> <button id="connect" hidden>Connect</button></p>
+
+<div class="tabs">
+  <button id="tabBtn-map" class="active">Mapping pass</button>
+  <button id="tabBtn-live">Live check</button>
+  <button id="tabBtn-free">Free listen</button>
+</div>
+
+<div id="tab-map">
+  <div id="stepCard" hidden>
+    <div id="stepWhere"></div>
+    <div id="stepLabel"></div>
+    <div id="stepPlace"></div>
+    <div id="stepHint"></div>
+    <div id="stepState" aria-live="polite"></div>
+    <div id="stepDetail"></div>
+    <div class="stepButtons">
+      <button id="btnConfirm" class="primary">Confirm (Space)</button>
+      <button id="btnRedo">Clear and redo (R)</button>
+      <button id="btnSkip">It sends nothing (S)</button>
+      <button id="btnIdle">Hands-off check (B)</button>
+      <button id="btnBack">← Back</button>
+      <button id="btnStop">Stop (Esc)</button>
+    </div>
+    <div id="stepLast"></div>
+  </div>
+  <div id="deckWrap">
+    <div id="deck"></div>
+    <div id="deckCaption"></div>
+    <div class="legend"><b style="color: var(--now)">Yellow</b>: move this now · <b style="color: var(--done)">Green</b>: recorded · Dashed grey: sends nothing · Layout follows <a href="https://support.serato.com/hc/en-us/articles/17935506305295-RANE-ONE-Quickstart-Guide" target="_blank" rel="noopener">Serato's RANE ONE Quickstart Guide</a>.</div>
+  </div>
+  <div id="passNote"></div>
+
+  <h2>Sections</h2>
+  <p class="dim">Pick a section, or click a single control in the picture. The page names one control and rings it in the picture. Make the move, then press Space to confirm you are done. Nothing is recorded and nothing moves on until you confirm.</p>
+  <div id="sections"></div>
+  <p id="noise" class="dim" hidden style="margin-top: 10px">Ignoring background messages: <span id="noiseList"></span> <button id="noiseForget">Stop ignoring</button></p>
+
+  <form id="addForm" style="margin-top: 14px">
+    <input type="text" id="addLabel" placeholder="A control that is missing" aria-label="Name of a control to add">
+    <button type="submit">Add control</button>
+  </form>
+
+  <h2>Recorded so far</h2>
+  <table>
+    <thead><tr><th>control</th><th>kind</th><th>message</th><th>range</th><th>messages</th></tr></thead>
+    <tbody id="results"></tbody>
+  </table>
+  <p style="margin-top: 14px"><button id="download">Download JSON</button><button id="clearAll">Clear everything</button></p>
+  <details style="margin-top: 14px">
+    <summary class="dim">Every control as plain text</summary>
+    <pre id="report" class="dim"></pre>
+  </details>
+</div>
+
+<div id="tab-live" hidden>
+  <div id="liveCard">
+    <div id="liveCount" class="dim"></div>
+    <div id="liveLast">Touch any control</div>
+    <div id="liveValue"></div>
+  </div>
+  <div id="liveWrap">
+    <div id="liveDeck"></div>
+    <div class="legend"><b style="color: var(--now)">Yellow</b>: moving or held right now · <b style="color: var(--done)">Green</b>: has reacted in this run · <b style="color: #6af">Blue</b>: slider or knob that has reached both ends · Grey: not touched yet<br>Knobs, sliders and switches are drawn where they really are. <b>Faint</b>: not moved yet, so its place is not known (the unit only reports changes). <b>Dashed</b>: where it was the last time this page saw it. If one moves the wrong way round, click it on the picture.</div>
+  </div>
+  <p class="dim" style="margin-top: 12px">Touch anything, in any order. The matching part of the picture should light up, move the way you moved it, and its name should appear above. For the ranges, take every slider and knob all the way to both ends once. Nothing here changes the saved map.</p>
+  <p><button id="liveReset">Start a fresh run</button></p>
+
+  <h2>Not touched yet</h2>
+  <p id="liveTodo" class="dim"></p>
+
+  <h2>Sliders and knobs</h2>
+  <table>
+    <thead><tr><th>control</th><th>now</th><th>lowest</th><th>highest</th><th>both ends</th></tr></thead>
+    <tbody id="liveRanges"></tbody>
+  </table>
+
+  <h2>Messages that are not in the map</h2>
+  <table>
+    <thead><tr><th>message</th><th>count</th><th>last</th><th>lowest</th><th>highest</th></tr></thead>
+    <tbody id="liveUnknown"></tbody>
+  </table>
+
+  <details style="margin-top: 14px">
+    <summary class="dim">This run as plain text</summary>
+    <pre id="liveReport" class="dim"></pre>
+  </details>
+</div>
+
+<div id="tab-free" hidden>
+  <h2>Whatever arrives, unlabelled</h2>
+  <p><button id="freeClear">Clear</button></p>
+  <table>
+    <thead><tr><th>#</th><th>message</th><th>count</th><th>last</th><th>min</th><th>max</th><th>peak msg/s</th><th>input</th></tr></thead>
+    <tbody id="freeControls"></tbody>
+  </table>
+  <h2>Raw messages (latest 40)</h2>
+  <div id="freeLog"></div>
+</div>
+
+<script type="module" src="./probe.js"></script>
+<script type="module" src="./live.js"></script>
+</body>
+</html>

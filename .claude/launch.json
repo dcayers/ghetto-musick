@@ -4,14 +4,30 @@
     {
       "name": "api",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["--filter", "@flowgraph/api", "dev"],
+      "runtimeArgs": [
+        "--filter",
+        "@flowgraph/api",
+        "dev"
+      ],
       "port": 4000
     },
     {
       "name": "web",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["--filter", "@flowgraph/web", "dev"],
+      "runtimeArgs": [
+        "--filter",
+        "@flowgraph/web",
+        "dev"
+      ],
       "port": 3000
+    },
+    {
+      "name": "midi-probe",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "docs/spikes/midi-probe/serve.py"
+      ],
+      "port": 4173
     }
   ]
 }
