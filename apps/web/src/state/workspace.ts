@@ -29,11 +29,14 @@ import {
 import {
   GraphConflictError,
   addNode as addNodeRequest,
+  addNodes as addNodesRequest,
+  MAX_NODES_PER_BATCH,
   createTransition as createTransitionRequest,
   deleteTransition as deleteTransitionRequest,
   updateTransition as updateTransitionRequest,
   getGraph,
   removeNode as removeNodeRequest,
+  removeNodes as removeNodesRequest,
   saveLayout,
   type NodePosition,
   type TransitionTechnique,
@@ -234,6 +237,26 @@ export interface SetItemSlot {
   readonly occurrence: number;
 }
 
+/** One track and where it lands, in flow coordinates (top-left corner). */
+export interface TrackPlacement {
+  readonly trackId: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * What a multi-select place did, so the caller can say so.
+ *
+ * `skipped` is the tracks already on the canvas — a track appears on a graph
+ * at most once (decision 16). `refused` is set, and nothing changed, when the
+ * batch could not be attempted at all.
+ */
+export interface PlaceTracksOutcome {
+  readonly placed: readonly string[];
+  readonly skipped: readonly string[];
+  readonly refused: string | null;
+}
+
 /**
  * What an undo or redo sends.
  *
@@ -243,6 +266,10 @@ export interface SetItemSlot {
 export type EditOp =
   | { readonly op: "placeNode"; readonly trackId: string; readonly x: number; readonly y: number }
   | { readonly op: "removeNode"; readonly trackId: string }
+  /** A multi-select place: one request, all of the nodes or none of them. */
+  | { readonly op: "placeNodes"; readonly nodes: readonly TrackPlacement[] }
+  /** The inverse of `placeNodes`, as one request. */
+  | { readonly op: "removeNodes"; readonly trackIds: readonly string[] }
   | { readonly op: "moveNode"; readonly trackId: string; readonly x: number; readonly y: number }
   | {
       readonly op: "createTransition";
@@ -286,6 +313,7 @@ export type EditOp =
  */
 export type EditKind =
   | "place-track"
+  | "place-tracks"
   | "remove-track"
   | "move-track"
   | "draw-transition"
@@ -401,6 +429,14 @@ interface WorkspaceState {
   addTrackToSet: (trackId: string, position?: number) => void;
   removeSetItem: (itemId: string) => void;
   addTrackToGraph: (trackId: string, x: number, y: number) => void;
+  /**
+   * Places several tracks as ONE undoable step and one request.
+   *
+   * Tracks already on the canvas are skipped and reported, not moved. The
+   * placed tracks become the canvas selection, so the block can be dragged
+   * straight away and is easy to find.
+   */
+  addTracksToGraph: (placements: readonly TrackPlacement[]) => PlaceTracksOutcome;
   /**
    * Draws a transition between two tracks.
    *
@@ -1215,6 +1251,13 @@ type ResolvedOp =
       readonly staged: Staged | null;
     }
   | { readonly kind: "removeNode"; readonly nodeId: string }
+  | {
+      readonly kind: "placeNodes";
+      readonly nodes: readonly TrackPlacement[];
+      /** Aligned with `nodes`; null where the snapshot holds no row to stage. */
+      readonly staged: readonly (Staged | null)[];
+    }
+  | { readonly kind: "removeNodes"; readonly nodeIds: readonly string[] }
   | { readonly kind: "moveNode"; readonly nodeId: string; readonly x: number; readonly y: number }
   | {
       readonly kind: "createTransition";
@@ -1287,6 +1330,22 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
       case "placeNode":
         plan.push({ kind: "placeNode", trackId: op.trackId, x: op.x, y: op.y, staged: null });
         break;
+
+      case "placeNodes":
+        plan.push({ kind: "placeNodes", nodes: op.nodes, staged: op.nodes.map(() => null) });
+        break;
+
+      case "removeNodes": {
+        const nodeIds: string[] = [];
+        for (const trackId of op.trackIds) {
+          const node = findNodeByTrack(state, trackId);
+          if (node === undefined) return { ok: false, reason: REFUSE_NO_NODE };
+          if (isTempId(node.id)) return { ok: false, reason: REFUSE_PENDING };
+          nodeIds.push(node.id);
+        }
+        plan.push({ kind: "removeNodes", nodeIds });
+        break;
+      }
 
       case "removeNode":
       case "moveNode": {
@@ -1376,6 +1435,17 @@ function stageCreates(
         return { ...op, staged: { tempId, staleId: stale.id } };
       }
 
+      case "placeNodes": {
+        const staged = op.nodes.map(({ trackId }): Staged | null => {
+          const stale = nodes.find((node) => node.trackId === trackId);
+          if (stale === undefined) return null;
+          const tempId = `${TEMP_NODE_PREFIX}${trackId}`;
+          nodes = nodes.map((node) => (node === stale ? { ...node, id: tempId } : node));
+          return { tempId, staleId: stale.id };
+        });
+        return { ...op, staged };
+      }
+
       case "createTransition": {
         const stale = transitions.find((tx) => sameEdge(edgeOf(tx), op.edge));
         if (stale === undefined) return op;
@@ -1426,6 +1496,63 @@ function requireSetId(): string {
 }
 
 /**
+ * Swaps the server's ids in for a batch of optimistic nodes.
+ *
+ * `pending[i]` is the temporary row `created[i]` answers for, or null when
+ * nothing local stands for it. The same three cases `addTrackToGraph` handles
+ * for one node: removed while the request was open (delete what was just
+ * made), dragged while it was open (keep the local position and queue it), or
+ * simply landed.
+ */
+function adoptPlacedNodes(
+  graphId: string,
+  created: readonly WorkspaceGraphNode[],
+  pending: readonly (Staged | { readonly tempId: string; readonly staleId: null } | null)[],
+): void {
+  const orphans: string[] = [];
+  const adopted = new Map<string, WorkspaceGraphNode>();
+  created.forEach((node, index) => {
+    const temp = pending[index];
+    if (temp === null || temp === undefined) return;
+    if (cancelledTempIds.delete(temp.tempId)) orphans.push(node.id);
+    else adopted.set(temp.tempId, node);
+  });
+
+  if (orphans.length > 0) {
+    void removeNodesRequest(graphId, orphans).catch(() => {
+      useWorkspace
+        .getState()
+        .announceFailure("Removed tracks may still be on the server. Reload to check.");
+    });
+  }
+  if (adopted.size === 0) return;
+
+  useWorkspace.setState((state) => ({
+    nodes: state.nodes.map((node) => {
+      const real = adopted.get(node.id);
+      return real === undefined ? node : { ...real, x: node.x, y: node.y };
+    }),
+  }));
+
+  created.forEach((node, index) => {
+    const temp = pending[index];
+    if (temp === null || temp === undefined || !adopted.has(temp.tempId)) return;
+    if (temp.staleId !== null) rekeyHistory(temp.staleId, node.id);
+    rekeyHistory(temp.tempId, node.id);
+  });
+
+  let moved = false;
+  for (const real of adopted.values()) {
+    const local = useWorkspace.getState().nodes.find((node) => node.id === real.id);
+    if (local !== undefined && (local.x !== real.x || local.y !== real.y)) {
+      pendingPositions.set(real.id, { id: real.id, x: local.x, y: local.y });
+      moved = true;
+    }
+  }
+  if (moved) scheduleLayoutFlush();
+}
+
+/**
  * Sends one op and reconciles the ids it changed.
  *
  * Returns a warning when the row came back but part of it did not, which is
@@ -1472,6 +1599,17 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
 
     case "removeNode":
       await removeNodeRequest(requireGraphId(), op.nodeId);
+      return null;
+
+    case "placeNodes": {
+      const graphId = requireGraphId();
+      const created = (await addNodesRequest(graphId, op.nodes)).map(adaptNode);
+      adoptPlacedNodes(graphId, created, op.staged);
+      return null;
+    }
+
+    case "removeNodes":
+      await removeNodesRequest(requireGraphId(), op.nodeIds);
       return null;
 
     case "moveNode":
@@ -2182,6 +2320,90 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         );
       }
     })();
+  },
+
+  addTracksToGraph: (requested) => {
+    const before = get();
+    const onCanvas = new Set(before.nodes.map((node) => node.trackId));
+    const seen = new Set<string>();
+    const placements: TrackPlacement[] = [];
+    const skipped: string[] = [];
+    for (const placement of requested) {
+      if (seen.has(placement.trackId)) continue;
+      seen.add(placement.trackId);
+      if (onCanvas.has(placement.trackId)) skipped.push(placement.trackId);
+      else placements.push(placement);
+    }
+
+    const refuse = (refused: string): PlaceTracksOutcome => ({ placed: [], skipped, refused });
+    if (placements.length === 0) return { placed: [], skipped, refused: null };
+    if (placements.length > MAX_NODES_PER_BATCH) {
+      return refuse(
+        `${placements.length} tracks is more than one place can take. Select at most ${MAX_NODES_PER_BATCH}.`,
+      );
+    }
+    const live = before.source === "live";
+    const graphId = before.graphId;
+    if (live && graphId === null) return refuse("This workspace has no graph to place tracks on.");
+
+    const trackIds = placements.map((placement) => placement.trackId);
+    const tempIdOf = (trackId: string) =>
+      live ? `${TEMP_NODE_PREFIX}${trackId}` : `node-${trackId}`;
+    const additions = placements.map(({ trackId, x, y }) => ({ id: tempIdOf(trackId), trackId, x, y }));
+
+    set((state) => ({
+      nodes: [...state.nodes, ...additions],
+      selectedTrackId: trackIds[0] ?? null,
+      selectedTransitionId: null,
+      // One track is an ordinary selection; several are the canvas's group,
+      // which is what lets the block be dragged as one straight away.
+      multiSelectedTrackIds: trackIds.length > 1 ? trackIds : [],
+      saveState: live ? "saving" : "unsaved",
+    }));
+
+    const entryId = pushHistory({
+      kind: "place-tracks",
+      label:
+        trackIds.length === 1
+          ? `Place ${titleOf(before, trackIds[0]!)}`
+          : `Place ${trackIds.length} tracks`,
+      before: slicesOf(before),
+      revert: [{ op: "removeNodes", trackIds }],
+      reapply: [{ op: "placeNodes", nodes: placements }],
+    });
+
+    const outcome: PlaceTracksOutcome = { placed: trackIds, skipped, refused: null };
+    if (!live || graphId === null) return outcome;
+
+    void (async () => {
+      try {
+        const created = (await addNodesRequest(graphId, placements)).map(adaptNode);
+        adoptPlacedNodes(
+          graphId,
+          created,
+          additions.map((node) => ({ tempId: node.id, staleId: null })),
+        );
+        set({ saveState: pendingPositions.size > 0 ? "unsaved" : "saved" });
+      } catch (error) {
+        const temps = new Set(additions.map((node) => node.id));
+        for (const tempId of temps) cancelledTempIds.delete(tempId);
+        set((state) => ({
+          nodes: state.nodes.filter((node) => !temps.has(node.id)),
+          multiSelectedTrackIds: state.multiSelectedTrackIds.filter(
+            (id) => !trackIds.includes(id),
+          ),
+          saveState: "saved",
+        }));
+        forgetHistoryEntry(entryId);
+        get().announceFailure(
+          error instanceof Error && error.message
+            ? `Could not place ${trackIds.length === 1 ? "that track" : `those ${trackIds.length} tracks`}. ${error.message.replace(/\.$/, "")}.`
+            : "Could not place those tracks.",
+        );
+      }
+    })();
+
+    return outcome;
   },
 
   createTransition: (sourceTrackId, targetTrackId, technique) => {

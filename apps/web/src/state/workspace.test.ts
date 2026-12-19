@@ -26,7 +26,9 @@ import {
 vi.mock("../lib/graph-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof graphApi>()),
   addNode: vi.fn(),
+  addNodes: vi.fn(),
   removeNode: vi.fn(),
+  removeNodes: vi.fn(),
   saveLayout: vi.fn(),
   getGraph: vi.fn(),
   createTransition: vi.fn(),
@@ -214,6 +216,14 @@ describe("what does and does not enter the history", () => {
         useWorkspace.setState({ past: [], future: [] });
         addTrackToGraph("trk-opus", 10, 20);
       },
+    ],
+    [
+      "place-tracks",
+      () =>
+        useWorkspace.getState().addTracksToGraph([
+          { trackId: "trk-fill-1", x: 0, y: 600 },
+          { trackId: "trk-fill-2", x: 320, y: 600 },
+        ]),
     ],
     ["remove-track", () => useWorkspace.getState().removeNode("node-opus")],
     ["move-track", () => useWorkspace.getState().moveNode("node-opus", 999, 999)],
@@ -784,5 +794,207 @@ describe("a library too long to load whole", () => {
     // And the reverse — the re-read after an import is a load like any other.
     useWorkspace.getState().replaceTracks(TRACKS, { truncated: true });
     expect(useWorkspace.getState().libraryTruncated).toBe(true);
+  });
+});
+
+/* ---------------------------------------------------- multi-select place -- */
+
+/**
+ * Placing a library selection.
+ *
+ * Twelve tracks used to be twelve gestures and, worse, twelve Cmd-Zs. These
+ * assert the three promises the batch makes: a track already on the canvas is
+ * skipped and named rather than moved, the whole batch is one step in the
+ * history, and against a server it is one request each way — so an undo can
+ * never leave half the block behind.
+ */
+describe("placing several tracks at once", () => {
+  const FILLERS = ["trk-fill-1", "trk-fill-2", "trk-fill-3"];
+  const placements = (ids: readonly string[]) =>
+    ids.map((trackId, index) => ({ trackId, x: index * 320, y: 600 }));
+
+  it("places the unplaced tracks and reports the rest as skipped", () => {
+    const before = useWorkspace.getState().nodes;
+    const outcome = useWorkspace
+      .getState()
+      .addTracksToGraph(placements(["trk-opus", ...FILLERS]));
+
+    expect(outcome).toEqual({ placed: FILLERS, skipped: ["trk-opus"], refused: null });
+    const { nodes } = useWorkspace.getState();
+    expect(nodes).toHaveLength(before.length + 3);
+    // The track already there was not moved.
+    expect(nodes.find((node) => node.trackId === "trk-opus")).toEqual(
+      before.find((node) => node.trackId === "trk-opus"),
+    );
+    expect(nodes.filter((node) => node.trackId === "trk-opus")).toHaveLength(1);
+  });
+
+  it("selects the placed block on the canvas", () => {
+    useWorkspace.getState().addTracksToGraph(placements(FILLERS));
+    const state = useWorkspace.getState();
+    expect(state.multiSelectedTrackIds).toEqual(FILLERS);
+    expect(state.selectedTrackId).toBe(FILLERS[0]);
+  });
+
+  it("records one entry, and one undo removes every track it placed", () => {
+    const before = useWorkspace.getState().nodes;
+    const entry = recordOne(() => useWorkspace.getState().addTracksToGraph(placements(FILLERS)));
+    expect(entry.kind).toBe("place-tracks");
+    expect(entry.label).toBe("Place 3 tracks");
+
+    useWorkspace.getState().undo();
+    expect(useWorkspace.getState().nodes).toEqual(before);
+
+    useWorkspace.getState().redo();
+    expect(useWorkspace.getState().nodes.map((node) => node.trackId)).toEqual([
+      ...before.map((node) => node.trackId),
+      ...FILLERS,
+    ]);
+  });
+
+  it("names a single track in the history label", () => {
+    const entry = recordOne(() =>
+      useWorkspace.getState().addTracksToGraph(placements(["trk-fill-1"])),
+    );
+    const title = TRACKS.find((track) => track.id === "trk-fill-1")!.title;
+    expect(entry.label).toBe(`Place ${title}`);
+  });
+
+  it("does nothing, and records nothing, when every track is already placed", () => {
+    useWorkspace.setState({ past: [] });
+    const outcome = useWorkspace
+      .getState()
+      .addTracksToGraph(placements(["trk-opus", "trk-awake"]));
+    expect(outcome).toEqual({ placed: [], skipped: ["trk-opus", "trk-awake"], refused: null });
+    expect(useWorkspace.getState().past).toEqual([]);
+  });
+
+  it("refuses a batch over the limit with a sentence, and changes nothing", () => {
+    const many = Array.from({ length: 201 }, (_, index) => `trk-fill-${index}`).filter((id) =>
+      TRACKS.some((track) => track.id === id),
+    );
+    // Padded with ids the store has never seen: the limit is on the request,
+    // not on what the demo library happens to hold.
+    while (many.length < 201) many.push(`trk-extra-${many.length}`);
+    const before = useWorkspace.getState().nodes;
+
+    const outcome = useWorkspace.getState().addTracksToGraph(placements(many));
+    expect(outcome.refused).toMatch(/at most 200/);
+    expect(useWorkspace.getState().nodes).toBe(before);
+  });
+
+  it("ignores a track listed twice", () => {
+    const outcome = useWorkspace
+      .getState()
+      .addTracksToGraph(placements(["trk-fill-1", "trk-fill-1"]));
+    expect(outcome.placed).toEqual(["trk-fill-1"]);
+    expect(
+      useWorkspace.getState().nodes.filter((node) => node.trackId === "trk-fill-1"),
+    ).toHaveLength(1);
+  });
+
+  describe("against the server", () => {
+    const api = vi.mocked(graphApi);
+
+    function nodeDtos(prefix: string, ids: readonly string[]) {
+      return placements(ids).map(
+        ({ trackId, x, y }) => ({ id: `${prefix}-${trackId}`, trackId, x, y }),
+      ) as unknown as Awaited<ReturnType<typeof graphApi.addNodes>>;
+    }
+
+    beforeEach(() => {
+      vi.clearAllMocks();
+      useWorkspace.setState({ source: "live", graphId: "g1", graphVersion: 1, setId: "s1" });
+    });
+
+    afterEach(async () => {
+      await historySettled();
+    });
+
+    it("sends the batch as one request and adopts the server's ids", async () => {
+      api.addNodes.mockResolvedValueOnce(nodeDtos("srv", FILLERS));
+      useWorkspace.getState().addTracksToGraph(placements(FILLERS));
+
+      // Drawn at once, under pending ids.
+      const pending = useWorkspace
+        .getState()
+        .nodes.filter((node) => FILLERS.includes(node.trackId));
+      expect(pending.every((node) => node.id.startsWith("pending-"))).toBe(true);
+
+      await vi.waitFor(() => expect(useWorkspace.getState().saveState).toBe("saved"));
+      expect(api.addNodes).toHaveBeenCalledTimes(1);
+      expect(api.addNodes).toHaveBeenCalledWith("g1", placements(FILLERS));
+      expect(api.addNode).not.toHaveBeenCalled();
+      const placed = useWorkspace
+        .getState()
+        .nodes.filter((node) => FILLERS.includes(node.trackId))
+        .map((node) => node.id);
+      expect(placed).toEqual(FILLERS.map((id) => `srv-${id}`));
+    });
+
+    it("undoes with one batch removal of the server's ids, and redoes with one batch place", async () => {
+      api.addNodes.mockResolvedValueOnce(nodeDtos("srv", FILLERS));
+      useWorkspace.getState().addTracksToGraph(placements(FILLERS));
+      await vi.waitFor(() => expect(useWorkspace.getState().saveState).toBe("saved"));
+
+      api.removeNodes.mockResolvedValueOnce(undefined);
+      useWorkspace.getState().undo();
+      await historySettled();
+      expect(api.removeNodes).toHaveBeenCalledTimes(1);
+      expect(api.removeNodes).toHaveBeenCalledWith(
+        "g1",
+        FILLERS.map((id) => `srv-${id}`),
+      );
+      expect(api.removeNode).not.toHaveBeenCalled();
+      expect(
+        useWorkspace.getState().nodes.some((node) => FILLERS.includes(node.trackId)),
+      ).toBe(false);
+
+      api.addNodes.mockResolvedValueOnce(nodeDtos("again", FILLERS));
+      useWorkspace.getState().redo();
+      await historySettled();
+      expect(api.addNodes).toHaveBeenCalledTimes(2);
+      expect(
+        useWorkspace
+          .getState()
+          .nodes.filter((node) => FILLERS.includes(node.trackId))
+          .map((node) => node.id),
+      ).toEqual(FILLERS.map((id) => `again-${id}`));
+
+      // And the stack followed the new ids, so the next undo removes them.
+      api.removeNodes.mockResolvedValueOnce(undefined);
+      useWorkspace.getState().undo();
+      await historySettled();
+      expect(api.removeNodes).toHaveBeenLastCalledWith(
+        "g1",
+        FILLERS.map((id) => `again-${id}`),
+      );
+    });
+
+    it("takes the whole block back and says so when the server refuses", async () => {
+      const before = useWorkspace.getState().nodes;
+      api.addNodes.mockRejectedValueOnce(new ApiError("Track does not exist in this workspace", 404));
+      useWorkspace.getState().addTracksToGraph(placements(FILLERS));
+
+      await vi.waitFor(() => expect(useWorkspace.getState().nodes).toEqual(before));
+      expect(useWorkspace.getState().past).toEqual([]);
+      const failure = useWorkspace.getState().messages.at(-1);
+      expect(failure).toMatchObject({ tone: "failure", transient: false });
+      expect(failure?.message).toBe(
+        "Could not place those 3 tracks. Track does not exist in this workspace.",
+      );
+    });
+
+    it("refuses an undo while the batch is still saving, rather than guessing ids", async () => {
+      let resolve!: (value: Awaited<ReturnType<typeof graphApi.addNodes>>) => void;
+      api.addNodes.mockReturnValueOnce(new Promise((res) => (resolve = res)));
+      useWorkspace.getState().addTracksToGraph(placements(FILLERS));
+
+      expect(useWorkspace.getState().undo()).toMatch(/still saving/);
+      expect(api.removeNodes).not.toHaveBeenCalled();
+
+      resolve(nodeDtos("srv", FILLERS));
+      await vi.waitFor(() => expect(useWorkspace.getState().saveState).toBe("saved"));
+    });
   });
 });
