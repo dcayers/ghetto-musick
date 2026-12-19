@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readCrate } from "@flowgraph/serato";
@@ -55,9 +55,13 @@ test.describe.configure({ mode: "serial" });
  */
 const EXPECTED_CONSOLE_NOISE = [/401 \(Unauthorized\)/, /409 \(Conflict\)/];
 
-/** Collects console errors so the journey can assert it produced none. */
-function collectConsoleErrors(page: Page): string[] {
-  const errors: string[] = [];
+/**
+ * Collects console errors so the journey can assert it produced none.
+ *
+ * Takes the list to append to, so a second tab opened mid-journey reports
+ * into the same one the last step checks.
+ */
+function collectConsoleErrors(page: Page, errors: string[] = []): string[] {
   const record = (text: string) => {
     if (!EXPECTED_CONSOLE_NOISE.some((pattern) => pattern.test(text))) errors.push(text);
   };
@@ -68,19 +72,84 @@ function collectConsoleErrors(page: Page): string[] {
   return errors;
 }
 
+/**
+ * Resolves when a write matching `method` and `path` comes back from the API.
+ *
+ * Undo and redo are optimistic: the canvas changes on the keypress, and the
+ * request that makes it true follows. Waiting on the request itself, rather
+ * than on a "Saved" label the page may not have repainted away from yet, is
+ * what lets the next assertion speak for the server.
+ */
+function writeLanded(page: Page, method: string, path: RegExp) {
+  return page.waitForResponse(
+    (response) =>
+      response.request().method() === method &&
+      path.test(new URL(response.url()).pathname) &&
+      response.ok(),
+  );
+}
+
+/**
+ * Fails unless focus is somewhere Cmd/Ctrl-Z belongs to the plan.
+ *
+ * The history shortcut stands down inside a text field, a dialog or a menu,
+ * so a keypress sent from one would pass or fail for a reason that has
+ * nothing to do with undo. Mirrors `isTextEntryTarget` in history-shortcuts.
+ */
+async function expectFocusOutsideTextEntry(page: Page) {
+  const owner = await page.evaluate(() => {
+    const el = document.activeElement;
+    if (!(el instanceof HTMLElement)) return null;
+    if (el.isContentEditable) return "contenteditable";
+    if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return el.tagName;
+    if (el instanceof HTMLInputElement && !["button", "checkbox", "radio", "range"].includes(el.type))
+      return `input[type=${el.type}]`;
+    return el.closest('[role="textbox"],[role="combobox"],[role="dialog"],[role="menu"]')
+      ?.getAttribute("role") ?? null;
+  });
+  expect(owner, "focus is in a place that keeps Cmd/Ctrl-Z for itself").toBeNull();
+}
+
+/**
+ * Runs `check` against the workspace loaded in a second tab of the session.
+ *
+ * As far as the server is concerned this is a reload — the tab is built from
+ * the database and nothing else — but it leaves the first tab's history
+ * alone. A real `page.reload()` empties both stacks, so "undo, reload, redo"
+ * would have nothing left to redo.
+ */
+async function inFreshTab(page: Page, errors: string[], check: (fresh: Page) => Promise<void>) {
+  const fresh = await page.context().newPage();
+  collectConsoleErrors(fresh, errors);
+  try {
+    await fresh.goto("/");
+    await check(fresh);
+  } finally {
+    await fresh.close();
+  }
+}
+
+const UNDO = "ControlOrMeta+z";
+const REDO = "ControlOrMeta+Shift+z";
+
 test.describe("planning a set from a Serato library", () => {
   let page: Page;
   let consoleErrors: string[];
 
+  let context: BrowserContext;
+
   test.beforeAll(async ({ browser }) => {
     // One page for the journey: signing in again per test would test the
-    // session gate four times and the journey zero times.
-    page = await browser.newPage();
+    // session gate four times and the journey zero times. An explicit context
+    // rather than `browser.newPage()`, whose context refuses a second page —
+    // and the undo steps need one, signed in as the same account.
+    context = await browser.newContext();
+    page = await context.newPage();
     consoleErrors = collectConsoleErrors(page);
   });
 
   test.afterAll(async () => {
-    await page.close();
+    await context.close();
   });
 
   test("a new account gets a workspace and is offered a starting point", async () => {
@@ -266,6 +335,72 @@ test.describe("planning a set from a Serato library", () => {
     await expect(second).toHaveText(before!);
   });
 
+  test("removing a track is undone and redone from the keyboard, and the server follows", async () => {
+    // Undo is a write like any other (EditOp in state/workspace.ts), so the
+    // claim worth an end-to-end step is that the server ends up where the
+    // canvas says. Each direction is checked from a freshly loaded tab.
+    const nodes = page.locator(".react-flow__node");
+    const edges = page.locator(".react-flow__edge");
+    const nodePath = /^\/v1\/graphs\/[^/]+\/nodes(\/[^/]+)?$/;
+    await expect(nodes).toHaveCount(2);
+    await expect(edges).toHaveCount(2);
+
+    // Removed with the canvas's own key rather than the inspector, so focus is
+    // on the canvas — the surface the shortcut is pressed from.
+    await nodes.filter({ hasText: LOCAL_TRACK.title }).click();
+    const removed = writeLanded(page, "DELETE", nodePath);
+    await page.keyboard.press("Delete");
+    await removed;
+    await expect(nodes).toHaveCount(1);
+
+    await expectFocusOutsideTextEntry(page);
+    const replaced = writeLanded(page, "POST", nodePath);
+    await page.keyboard.press(UNDO);
+    await replaced;
+    await expect(nodes).toHaveCount(2);
+    // The toolbar names what the next redo would do — proof the keypress went
+    // through the history rather than through the toast's one-shot Undo.
+    await expect(
+      page.getByRole("button", { name: `Redo Remove ${LOCAL_TRACK.title}` }),
+    ).toBeVisible();
+
+    // Transitions outlive a node's removal on the server, so putting the node
+    // back is the whole recovery: both routes are drawn again from the database.
+    await inFreshTab(page, consoleErrors, async (fresh) => {
+      await expect(fresh.locator(".react-flow__node")).toHaveCount(2);
+      await expect(
+        fresh.locator(".react-flow__node").filter({ hasText: LOCAL_TRACK.title }),
+      ).toHaveCount(1);
+      await expect(fresh.locator(".react-flow__edge")).toHaveCount(2);
+    });
+
+    await expectFocusOutsideTextEntry(page);
+    const removedAgain = writeLanded(page, "DELETE", nodePath);
+    await page.keyboard.press(REDO);
+    await removedAgain;
+    await expect(nodes).toHaveCount(1);
+
+    await inFreshTab(page, consoleErrors, async (fresh) => {
+      // The count first: "no Strobe" is also true of a page still loading.
+      await expect(fresh.locator(".react-flow__node")).toHaveCount(1);
+      await expect(
+        fresh.locator(".react-flow__node").filter({ hasText: STREAMING_TRACK.title }),
+      ).toHaveCount(1);
+      await expect(fresh.locator(".react-flow__edge")).toHaveCount(0);
+    });
+
+    // Put back as found — later steps add both tracks to the set and expect
+    // the "Cut" route between them — and checked across a real reload.
+    await expectFocusOutsideTextEntry(page);
+    const restored = writeLanded(page, "POST", nodePath);
+    await page.keyboard.press(UNDO);
+    await restored;
+
+    await page.reload();
+    await expect(page.locator(".react-flow__node")).toHaveCount(2);
+    await expect(page.locator(".react-flow__edge")).toHaveCount(2);
+  });
+
   test("tracks can be added to the set and reordered, and the order persists", async () => {
     // Added through the keyboard-reachable control rather than by dragging:
     // a drag is the documented gesture but the one an automated run models
@@ -283,6 +418,48 @@ test.describe("planning a set from a Serato library", () => {
 
     await page.reload();
     await expect(page.getByText(/^2 tracks ·/)).toBeVisible();
+  });
+
+  test("undoing a set reorder from the keyboard restores the earlier order on the server", async () => {
+    // Each timeline card's accessible name starts with its position, so the
+    // order is read the way a screen reader would say it.
+    const card = (target: Page, position: number, title: string) =>
+      target.getByRole("button", { name: new RegExp(`^Position ${position} of 2, ${title} by`) });
+    const reorderPath = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
+
+    await expect(card(page, 1, LOCAL_TRACK.title)).toBeVisible();
+    await expect(card(page, 2, STREAMING_TRACK.title)).toBeVisible();
+
+    // Alt+Right is the timeline's keyboard reorder, the same store action as
+    // the drag.
+    await card(page, 1, LOCAL_TRACK.title).focus();
+    const moved = writeLanded(page, "PATCH", reorderPath);
+    await page.keyboard.press("Alt+ArrowRight");
+    await moved;
+    await expect(card(page, 1, STREAMING_TRACK.title)).toBeVisible();
+
+    // Without this the undo below could pass by never having had anything to
+    // undo on the server.
+    await inFreshTab(page, consoleErrors, async (fresh) => {
+      await expect(card(fresh, 1, STREAMING_TRACK.title)).toBeVisible();
+      await expect(card(fresh, 2, LOCAL_TRACK.title)).toBeVisible();
+    });
+
+    // Pressed with focus still on a timeline card: the timeline is a listbox,
+    // which is exactly where the shortcut must keep working.
+    await expectFocusOutsideTextEntry(page);
+    const movedBack = writeLanded(page, "PATCH", reorderPath);
+    await page.keyboard.press(UNDO);
+    await movedBack;
+    await expect(card(page, 1, LOCAL_TRACK.title)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: `Redo Move ${LOCAL_TRACK.title} in the set` }),
+    ).toBeVisible();
+
+    // Back as it was, so the export and publish steps see the set they expect.
+    await page.reload();
+    await expect(card(page, 1, LOCAL_TRACK.title)).toBeVisible();
+    await expect(card(page, 2, STREAMING_TRACK.title)).toBeVisible();
   });
 
   test("exporting the set writes a new crate the reader parses back, and never overwrites it", async () => {
