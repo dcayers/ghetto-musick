@@ -26,12 +26,18 @@ export class SetVersionConflictError extends Error {
 
 export type SetItemWithTrack = SetItem & { track: Track };
 
+/** A set row with its item count, counted by the database in the same query. */
+export type SetWithItemCount = SetRecord & { _count: { items: number } };
+
 export class SetRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async listSets(workspaceId: string): Promise<SetRecord[]> {
+  async listSets(workspaceId: string): Promise<SetWithItemCount[]> {
     return this.prisma.set.findMany({
       where: { workspaceId },
+      // A relation count, not a join: one aggregate subquery per row, and the
+      // items themselves never leave the database.
+      include: { _count: { select: { items: true } } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
   }

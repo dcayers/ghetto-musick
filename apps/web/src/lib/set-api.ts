@@ -13,6 +13,10 @@ import { api, ApiError } from "./api.js";
 export type SetSummary =
   paths["/v1/sets"]["get"]["responses"][200]["content"]["application/json"]["items"][number];
 
+/** A set as create and rename return it: no item count, because none was asked for. */
+export type SetRecord =
+  paths["/v1/sets"]["post"]["responses"][201]["content"]["application/json"];
+
 export type SetDetail =
   paths["/v1/sets/{setId}"]["get"]["responses"][200]["content"]["application/json"];
 
@@ -45,7 +49,7 @@ export async function createSet(input: {
   name: string;
   targetBpm?: number;
   targetKey?: string;
-}): Promise<SetSummary> {
+}): Promise<SetRecord> {
   const { data, error, response } = await api.POST("/v1/sets", {
     body: {
       name: input.name,
@@ -54,6 +58,21 @@ export async function createSet(input: {
     },
   });
   if (error || !data) fail(response.status, "Failed to create set", error);
+  return data;
+}
+
+/**
+ * Renames a set.
+ *
+ * Name only. The route also takes the targets, but clearing one needs an
+ * explicit null the generated body type cannot express yet (see `createSet`).
+ */
+export async function renameSet(setId: string, name: string): Promise<SetRecord> {
+  const { data, error, response } = await api.PATCH("/v1/sets/{setId}", {
+    params: { path: { setId } },
+    body: { name },
+  });
+  if (error || !data) fail(response.status, "Failed to rename the set", error);
   return data;
 }
 

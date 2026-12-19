@@ -7,9 +7,14 @@ import type {
   SetDetail,
   SetDto,
   SetItemDto,
+  SetSummaryDto,
   UpdateSetInput,
 } from "@flowgraph/contracts";
-import type { SetItemWithTrack, SetRepository } from "./set.repository.js";
+import type {
+  SetItemWithTrack,
+  SetRepository,
+  SetWithItemCount,
+} from "./set.repository.js";
 import { toTrackDto } from "../tracks/track-dto.js";
 
 /**
@@ -46,8 +51,8 @@ export class TrackNotInWorkspaceError extends Error {
 export class SetService {
   constructor(private readonly repository: SetRepository) {}
 
-  async listSets(workspaceId: string): Promise<SetDto[]> {
-    return (await this.repository.listSets(workspaceId)).map(toSetDto);
+  async listSets(workspaceId: string): Promise<SetSummaryDto[]> {
+    return (await this.repository.listSets(workspaceId)).map(toSetSummaryDto);
   }
 
   async createSet(workspaceId: string, input: CreateSetInput): Promise<SetDto> {
@@ -152,6 +157,12 @@ function toSetDto(set: SetRecord): SetDto {
     createdAt: set.createdAt.toISOString(),
     updatedAt: set.updatedAt.toISOString(),
   };
+}
+
+function toSetSummaryDto(set: SetWithItemCount): SetSummaryDto {
+  // Spreads the DTO, never the record, so Prisma's `_count` wrapper and the
+  // raw Decimal never reach the wire.
+  return { ...toSetDto(set), itemCount: set._count.items };
 }
 
 function toItemDto(item: SetItemWithTrack): SetItemDto {

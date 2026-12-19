@@ -12,13 +12,10 @@ import {
   Modal,
   ModalOverlay,
   Popover,
-  Separator,
   ToggleButton,
   ToggleButtonGroup,
 } from "react-aria-components";
 import {
-  Check,
-  ChevronDown,
   CircleUser,
   Clock,
   List,
@@ -26,7 +23,6 @@ import {
   LogOut,
   Pause,
   Play,
-  Plus,
   Redo2,
   Share2,
   Undo2,
@@ -35,6 +31,7 @@ import {
 import { Bpm, CamelotKey, cx } from "./primitives.js";
 import { IconButton, Pill } from "./ui.js";
 import { ExportCrateButton } from "./export-crate.js";
+import { SetSwitcher } from "./set-switcher.js";
 import { getSession, signOut } from "../lib/api.js";
 import {
   useCanRedo,
@@ -72,7 +69,6 @@ const SAVE_STATE: Record<SaveState, { label: string; tone: "neutral" | "ok" | "w
   unsaved: { label: "Unsaved", tone: "warn" },
 };
 
-const NEW_SET_KEY = "__new-set__";
 const SIGN_OUT_KEY = "__sign-out__";
 const SIGN_IN_KEY = "__sign-in__";
 
@@ -135,56 +131,7 @@ export function TopNav() {
           FlowGraph
         </span>
 
-        <MenuTrigger>
-          <Button
-            className="text-ink-muted hover:bg-surface-raised hover:text-ink data-[pressed]:bg-surface-raised flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-body transition-colors"
-            aria-label={`Set: ${activeSet.name}. Switch set`}
-          >
-            <span className="max-w-[180px] truncate">{activeSet.name}</span>
-            <ChevronDown size={13} className="shrink-0" aria-hidden="true" />
-          </Button>
-
-          <Popover className="border-border bg-surface-overlay min-w-[220px] rounded-lg border p-1 shadow-2xl">
-            <Menu
-              aria-label="Sets"
-              className="outline-none"
-              onAction={(key) => {
-                announce(
-                  key === NEW_SET_KEY
-                    ? "Creating sets is not built yet — this workspace has one set."
-                    : `${activeSet.name} is already open.`,
-                );
-              }}
-            >
-              <MenuItem
-                id={activeSet.id}
-                textValue={activeSet.name}
-                className="text-ink data-[focused]:bg-surface-raised flex cursor-pointer items-center justify-between gap-3 rounded px-2 py-1.5 text-body outline-none"
-              >
-                <span className="truncate">{activeSet.name}</span>
-                {/* The tick is duplicated in text: a check glyph is a shape a
-                    screen reader never reaches. */}
-                <Check size={13} className="text-accent-text shrink-0" aria-hidden="true" />
-                <span className="sr-only">(current set)</span>
-              </MenuItem>
-
-              {/* Quiet. A rule inside a menu separates groups the layout has
-                  already separated; it identifies no control, so SC 1.4.11
-                  does not reach it and `--color-border`'s 3.65:1 on Overlay
-                  Black makes it louder than the items either side. */}
-              <Separator className="bg-border-quiet my-1 h-px" />
-
-              <MenuItem
-                id={NEW_SET_KEY}
-                textValue="New set"
-                className="text-ink-muted data-[focused]:bg-surface-raised data-[focused]:text-ink flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-body outline-none"
-              >
-                <Plus size={13} aria-hidden="true" />
-                New set…
-              </MenuItem>
-            </Menu>
-          </Popover>
-        </MenuTrigger>
+        <SetSwitcher />
 
         {/* Announced politely: an autosave flipping to "Unsaved" is worth
             hearing, but not worth interrupting whatever is being read. */}

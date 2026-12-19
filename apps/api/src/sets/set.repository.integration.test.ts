@@ -186,3 +186,53 @@ describe("set ordering", () => {
     expect(afterRemove!.version).toBeGreaterThan(afterMove!.version);
   });
 });
+
+/**
+ * The switcher's list.
+ *
+ * The count is what lets a DJ tell two sets apart in the menu, so it has to be
+ * the count of *this* set's items — not the workspace's, and not a count that
+ * lags a removal.
+ */
+describe("listing sets", () => {
+  const db = useDatabase();
+
+  it("counts each set's own items, newest set first", async () => {
+    const { workspaceId } = await seedWorkspace(db());
+    const repository = new SetRepository(db());
+    const sketch = await repository.createSet(workspaceId, { name: "Sketch" });
+    const gig = await repository.createSet(workspaceId, { name: "Gig" });
+
+    const append = async (setId: string, title: string) => {
+      const trackId = await seedTrack(db(), workspaceId, { title });
+      return repository.addItem(workspaceId, setId, { trackId }, (ranks) =>
+        rankBetween(ranks.at(-1) ?? null, null),
+      );
+    };
+    await append(gig.id, "A");
+    const removed = await append(gig.id, "B");
+    await append(gig.id, "C");
+    await repository.removeItem(workspaceId, gig.id, removed!.id);
+
+    const listed = await repository.listSets(workspaceId);
+    expect(listed.map((set) => [set.name, set._count.items])).toEqual([
+      ["Gig", 2],
+      ["Sketch", 0],
+    ]);
+    expect(listed.map((set) => set.id)).toEqual([gig.id, sketch.id]);
+  });
+
+  it("does not count another workspace's items toward a set's total", async () => {
+    const mine = (await seedWorkspace(db())).workspaceId;
+    const theirs = (await seedWorkspace(db())).workspaceId;
+    const repository = new SetRepository(db());
+    await repository.createSet(mine, { name: "Mine" });
+    const other = await repository.createSet(theirs, { name: "Theirs" });
+    const trackId = await seedTrack(db(), theirs);
+    await repository.addItem(theirs, other.id, { trackId }, () => rankBetween(null, null));
+
+    const listed = await repository.listSets(mine);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?._count.items).toBe(0);
+  });
+});
