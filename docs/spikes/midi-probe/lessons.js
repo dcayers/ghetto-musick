@@ -24,7 +24,8 @@ const CHANNEL_FADER_UP = {
   targets: [{ part: "channelFader", at: 1, within: 0.15, hint: "Push the channel fader up." }],
 };
 const FADER_RESTING_OPEN = { part: "mixer.crossfader", at: "faderRest", within: 0.1, hint: "Rest the crossfader on the tick, just inside where the sound starts." };
-const FADER_RESTING_SHUT = { part: "mixer.crossfader", at: "faderShut", within: 0.04, hint: "Push the crossfader all the way to the end where this deck is silent." };
+// Its tolerance is the silent stretch, worked out from the cut-in on the page.
+const FADER_RESTING_SHUT = { part: "mixer.crossfader", at: "faderShut", hint: "Push the crossfader all the way to the end where this deck is silent." };
 const FADER_LIT = ["platter", "mixer.crossfader", "channelFader"];
 
 export const LESSONS = [

@@ -208,8 +208,9 @@ idle, which is how the transformer's example fader sits at the silent end.
   that from the turns. The push-centred check is skipped, because it belongs
   to the half-beat baby stroke. Drift advice says "full beat".
 - **Targets.** Step 1: channel fader up. Step 2: crossfader all the way to
-  the silent end (`within` 0.04, or a little inside the cut-in if that is
-  smaller).
+  the silent end. It counts as met anywhere in the silent stretch (the
+  cut-in, less a hair), the same rule as "Crossfader now: shut", so the two
+  never disagree.
 - **Advice.**
   - Fader left open, or open most of the time: "Rest the fader shut…"
   - Many extras: "Tap only on the beat and halfway between…"
@@ -238,6 +239,23 @@ idle, which is how the transformer's example fader sits at the silent end.
     "Keep the fader open as the record turns…"
   - Then "One click per stroke", if there were extra clicks.
   - Then click every stroke, then the click's place.
+
+### Fixes after the midi-probe session tested the wiring
+
+- **The crossfader marks on the deck picture now line up with the mirror's
+  cap.** The mirror moves its cap over the slot less the cap's length, while
+  the yellow example block and the "sound starts" line were placed over the
+  whole slot. The block sat about 5 units to the side of a cap that was
+  exactly on it, and the cap never reached the line. Both marks now ask the
+  mirror where it draws a value (`mirror.spot`, which also turns the value
+  round). Without the map, they keep the whole-slot rule, which matches the
+  lesson's own cap. The close-up was already right.
+- **Transformer step 2** said to push the fader further while "Crossfader
+  now" already said shut. The target was 0.04 and the silent stretch 0.05.
+  The target is now the silent stretch.
+- **The end named in the fader setup box** ("in from the right-hand end")
+  follows a crossfader turned round on the mapping page, as the picture
+  does.
 
 ## How it was checked
 
@@ -372,7 +390,8 @@ one sitting):
   - Whether a real tap shows up at all. A 100 ms bounce off the silent end may
     send only one or two crossfader messages; if so, short taps could be
     missed or measured too short.
-  - Whether "all the way to the silent end, within 0.04" is easy to meet.
+  - Whether the silent stretch, the whole of which counts as shut, is a
+    comfortable place to rest the fader between taps.
   - Whether a quarter beat is a fair window for counting a tap.
 - **Flare**:
   - Whether a real click is long enough to be seen between two crossfader

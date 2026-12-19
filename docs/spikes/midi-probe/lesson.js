@@ -433,7 +433,8 @@ function stepTargets() {
       // "faderRest": open, just inside where the sound starts; "faderShut": at the silent end, inside the silent stretch.
       const cal = calFor(state.deck);
       const at = t.at === "faderRest" ? exampleFaderAt(1) : t.at === "faderShut" ? cal.closedEnd : t.at;
-      const within = t.at === "faderShut" ? Math.min(t.within ?? 0.04, cal.cutIn * 0.9) : t.within;
+      // Shut is met anywhere in the silent stretch, the same rule as "Crossfader now: shut"; a hair less, so its edge does not count.
+      const within = t.at === "faderShut" ? cal.cutIn * 0.99 : t.within;
       out.push({ index, part: partId(t.part), at, within, hint: t.hint });
     }
   });
@@ -506,6 +507,16 @@ function exampleFaderAt(openness) {
   return cal.closedEnd + (open - cal.closedEnd) * openness;
 }
 
+/**
+ * Where the deck picture draws crossfader value `v`. With the mirror, its own
+ * cap travels the slot less the cap's length, so ask the mirror (it also turns
+ * the value round); without it, the lesson's own cap uses the whole slot.
+ */
+function xfX(v) {
+  const spot = mirror?.spot?.("mixer.crossfader", v);
+  return spot ? spot.x : overlay.xf.x + xfDrawn(v) * overlay.xf.w;
+}
+
 function drawDeck(beat) {
   const { platter, xf } = overlay;
   const b = beat === null ? null : loopBeat(beat);
@@ -520,10 +531,10 @@ function drawDeck(beat) {
       openness = 0;
       for (let i = 0; i < 5; i++) openness += lesson.faderOpen(b - i * 0.01) ? 0.2 : 0;
     }
-    overlay.faderExample.setAttribute("x", xf.x + xfDrawn(exampleFaderAt(openness)) * xf.w - 5);
+    overlay.faderExample.setAttribute("x", xfX(exampleFaderAt(openness)) - 5);
     overlay.zoom.example.setAttribute("x", zoomX(xfDrawn(exampleFaderAt(openness))) - 6);
     const cal = calFor(state.deck);
-    const cx = xf.x + xfDrawn(cal.closedEnd === 1 ? 1 - cal.cutIn : cal.cutIn) * xf.w;
+    const cx = xfX(cal.closedEnd === 1 ? 1 - cal.cutIn : cal.cutIn);
     overlay.cutIn.setAttribute("x1", cx);
     overlay.cutIn.setAttribute("x2", cx);
   }
@@ -737,7 +748,8 @@ function pickLesson(id) {
   renderControls();
 }
 
-const endName = (cal) => (cal.closedEnd === 1 ? "right-hand" : "left-hand");
+// The end as the player sees it on the picture, which follows a crossfader turned round on the mapping page.
+const endName = (cal) => (xfDrawn(cal.closedEnd) === 1 ? "right-hand" : "left-hand");
 
 function renderCal() {
   if (!lesson.fader) return;
