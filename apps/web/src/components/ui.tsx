@@ -335,7 +335,12 @@ export function StarRating({
           key={index}
           size={11}
           aria-hidden="true"
-          className={index < filled ? "fill-warn text-warn" : undefined}
+          // Filled in ink, not amber. `warn` is a status hue with one referent
+          // — something needs attention — and a five-star track does not. A
+          // rating is a *count*, like energy: the filled-versus-hollow shape is
+          // the signal and the number is in the accessible name, so it needs
+          // no hue at all, and borrowing one corrupts the legend it came from.
+          className={index < filled ? "fill-ink-muted text-ink-muted" : undefined}
           // The same token EnergyDots uses, and deliberately: both are counted
           // marks whose empty step is the denominator in "3 of 5", so both need
           // an unfilled shape that is visible in its own right rather than a
