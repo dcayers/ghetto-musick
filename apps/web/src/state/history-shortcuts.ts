@@ -1,0 +1,101 @@
+import { useEffect } from "react";
+
+import { useWorkspace } from "./workspace.js";
+
+/**
+ * Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, everywhere in the workspace.
+ *
+ * Global rather than scoped to the canvas. Set edits happen in the timeline
+ * and the toast's Undo can leave focus on `body`, and a chord that only works
+ * while one panel has focus is a chord the DJ learns not to trust. The one
+ * place it must not fire is a text field: there Cmd-Z belongs to the field,
+ * and taking it would undo the plan when the DJ meant to undo a typo.
+ */
+
+export type HistoryDirection = "undo" | "redo";
+
+interface ChordLike {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+}
+
+/**
+ * Which step a key chord asks for, or null.
+ *
+ * Either modifier on either platform: Ctrl+Z on a Mac is unusual but not
+ * something anything else here binds, and checking the platform would be one
+ * more thing to get wrong. Alt is excluded because Alt+Cmd+Z is a different
+ * shortcut in most browsers. `key` is lower-cased because Shift turns "z"
+ * into "Z".
+ */
+export function historyShortcut(event: ChordLike): HistoryDirection | null {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return null;
+  if (event.key.toLowerCase() !== "z") return null;
+  return event.shiftKey ? "redo" : "undo";
+}
+
+/** Input types that hold no text, so Cmd-Z there has nothing of its own to undo. */
+const NON_TEXT_INPUTS = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+/**
+ * True when the focus is somewhere that has an undo of its own.
+ *
+ * Narrower than the canvas's `isTypingTarget` on purpose: that one also
+ * stands down for listboxes and grids, which is right for bare-letter tool
+ * keys but wrong here — the timeline is a listbox, and it is exactly where a
+ * set edit is undone from. Dialogs and menus still stand it down: the plan is
+ * not the active surface while one is open.
+ */
+export function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(target.type);
+  return target.closest('[role="textbox"],[role="combobox"],[role="dialog"],[role="menu"]') !== null;
+}
+
+/**
+ * Binds the chords once for the app's lifetime.
+ *
+ * Mount it exactly once: two listeners would step the history twice per
+ * press. The store announces its own refusals, so the returned reason is
+ * dropped here as it is at the toolbar buttons.
+ */
+export function useHistoryShortcuts(): void {
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      const direction = historyShortcut(event);
+      if (direction === null) return;
+      if (isTextEntryTarget(event.target) || isTextEntryTarget(document.activeElement)) return;
+      // The booth is a performance view over an inert workspace. Rewriting a
+      // plan nobody can see from a keypress made mid-set is the one place an
+      // undo would do harm.
+      if (useWorkspace.getState().boothOpen) return;
+
+      // Prevented even when the stack turns out to be empty: the browser's
+      // own Cmd-Z on a page with no field focused does nothing useful, and
+      // the store says "nothing to undo" in words.
+      event.preventDefault();
+      const state = useWorkspace.getState();
+      if (direction === "undo") state.undo();
+      else state.redo();
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+}

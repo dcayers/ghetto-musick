@@ -268,6 +268,20 @@ export type EditOp =
   | { readonly op: "removeSetItem"; readonly slot: SetItemSlot }
   | { readonly op: "reorderSetItem"; readonly slot: SetItemSlot; readonly toIndex: number };
 
+/**
+ * What can be undone.
+ *
+ * Exactly the edits to the *plan* that the API can express in both
+ * directions: placing, moving and removing a track on the canvas; drawing,
+ * refining and removing a transition; adding, removing and reordering set
+ * items. Each has an inverse request, so an undo is a write the server
+ * accepts or refuses like any other — never a local illusion.
+ *
+ * Left out on purpose: a Serato import (it creates library rows from a file
+ * the DJ owns; "un-importing" would delete records the plan may reference),
+ * publishing a set version (immutable by design — plan §7.4), and everything
+ * that is view state rather than an edit (selection, panels, filters, tool).
+ */
 export type EditKind =
   | "place-track"
   | "remove-track"
@@ -656,6 +670,11 @@ async function reloadGraph(graphId: string, message: string): Promise<void> {
   try {
     const detail = adaptGraph(await getGraph(graphId));
     pendingPositions.clear();
+    // Read before the stacks are emptied: losing history the DJ could have
+    // used is not chatter, and a message that fades would hide it.
+    const before = useWorkspace.getState();
+    const hadHistory = before.past.length > 0 || before.future.length > 0;
+    queuedSteps.length = 0;
     useWorkspace.setState((current) => ({
       graphId: detail.graphId,
       graphVersion: detail.graphVersion,
@@ -670,7 +689,13 @@ async function reloadGraph(graphId: string, message: string): Promise<void> {
       future: [],
       undoOffer: null,
     }));
-    useWorkspace.getState().announce(message);
+    if (hadHistory) {
+      useWorkspace
+        .getState()
+        .announceFailure(`${message} Undo history was cleared — it described the graph before that change.`);
+    } else {
+      useWorkspace.getState().announce(message);
+    }
   } catch (error) {
     useWorkspace.setState({ saveState: "unsaved" });
     useWorkspace
@@ -1155,9 +1180,32 @@ const REFUSE_NO_UNDO = "There is nothing to undo.";
 const REFUSE_NO_REDO = "There is nothing to redo.";
 const PARTIAL_TRANSITION = "Put the transition back, but could not restore its bar count.";
 
+/**
+ * A row a step is re-creating, as the workspace shows it while the request
+ * is open.
+ *
+ * The snapshot being restored still carries the id the row had before it was
+ * deleted — an id the server no longer knows. Left in place, a drag or a
+ * refinement made during the round trip would be written against that dead
+ * id. Staging swaps it for a temporary one, which every edit path already
+ * treats as "still saving", and the step's own success handler swaps the
+ * server's id in.
+ */
+interface Staged {
+  readonly tempId: string;
+  /** The id the snapshot held, so the stacks can be rekeyed too. */
+  readonly staleId: string;
+}
+
 /** An `EditOp` with every live id already looked up. */
 type ResolvedOp =
-  | { readonly kind: "placeNode"; readonly trackId: string; readonly x: number; readonly y: number }
+  | {
+      readonly kind: "placeNode";
+      readonly trackId: string;
+      readonly x: number;
+      readonly y: number;
+      readonly staged: Staged | null;
+    }
   | { readonly kind: "removeNode"; readonly nodeId: string }
   | { readonly kind: "moveNode"; readonly nodeId: string; readonly x: number; readonly y: number }
   | {
@@ -1165,6 +1213,7 @@ type ResolvedOp =
       readonly edge: TransitionIdentity;
       readonly bars: number | null;
       readonly notes: string;
+      readonly staged: Staged | null;
     }
   | { readonly kind: "deleteTransition"; readonly transitionId: string }
   | {
@@ -1177,6 +1226,7 @@ type ResolvedOp =
       readonly trackId: string;
       readonly position: number;
       readonly notes: string | null;
+      readonly staged: Staged | null;
     }
   | { readonly kind: "removeSetItem"; readonly itemId: string }
   | { readonly kind: "reorderSetItem"; readonly itemId: string; readonly toIndex: number };
@@ -1227,7 +1277,7 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
   for (const op of ops) {
     switch (op.op) {
       case "placeNode":
-        plan.push({ kind: "placeNode", trackId: op.trackId, x: op.x, y: op.y });
+        plan.push({ kind: "placeNode", trackId: op.trackId, x: op.x, y: op.y, staged: null });
         break;
 
       case "removeNode":
@@ -1249,6 +1299,7 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
           edge: op.edge,
           bars: op.bars,
           notes: op.notes,
+          staged: null,
         });
         break;
 
@@ -1271,6 +1322,7 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
           trackId: op.trackId,
           position: op.position,
           notes: op.notes,
+          staged: null,
         });
         break;
 
@@ -1290,6 +1342,67 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
   }
 
   return { ok: true, plan };
+}
+
+/**
+ * Gives every row a step re-creates a temporary id in the slices it restores.
+ *
+ * See `Staged`. Only the rows a create op will answer for are touched; the
+ * rest of the snapshot is returned by reference.
+ */
+function stageCreates(
+  plan: readonly ResolvedOp[],
+  slices: EditableSlices,
+): { plan: readonly ResolvedOp[]; slices: EditableSlices } {
+  let { nodes, transitions, set } = slices;
+
+  const staged = plan.map((op): ResolvedOp => {
+    switch (op.kind) {
+      case "placeNode": {
+        const stale = nodes.find((node) => node.trackId === op.trackId);
+        if (stale === undefined) return op;
+        // The same temporary id `addTrackToGraph` mints, so a node is
+        // "pending" under one spelling however it came to be pending.
+        const tempId = `${TEMP_NODE_PREFIX}${op.trackId}`;
+        nodes = nodes.map((node) => (node === stale ? { ...node, id: tempId } : node));
+        return { ...op, staged: { tempId, staleId: stale.id } };
+      }
+
+      case "createTransition": {
+        const stale = transitions.find((tx) => sameEdge(edgeOf(tx), op.edge));
+        if (stale === undefined) return op;
+        tempTransitionSeq += 1;
+        const tempId = `${TEMP_TRANSITION_PREFIX}${tempTransitionSeq}`;
+        transitions = transitions.map((tx) => (tx === stale ? { ...tx, id: tempId } : tx));
+        return { ...op, staged: { tempId, staleId: stale.id } };
+      }
+
+      case "addSetItem": {
+        const stale = set.items[op.position];
+        if (stale === undefined || stale.trackId !== op.trackId) return op;
+        localItemSeq += 1;
+        const tempId = `${TEMP_NODE_PREFIX}item-${op.trackId}-${localItemSeq}`;
+        set = {
+          ...set,
+          items: set.items.map((item) => (item === stale ? { ...item, id: tempId } : item)),
+        };
+        return { ...op, staged: { tempId, staleId: stale.id } };
+      }
+
+      default:
+        return op;
+    }
+  });
+
+  return { plan: staged, slices: { nodes, transitions, set } };
+}
+
+/** Swaps the server's id in for a staged row, on both the workspace and the stacks. */
+function settleStaged(staged: Staged, realId: string): void {
+  rekeyHistory(staged.staleId, realId);
+  // An edit made while the request was open was recorded under the
+  // temporary id, so it is rewritten too.
+  rekeyHistory(staged.tempId, realId);
 }
 
 function requireGraphId(): string {
@@ -1313,18 +1426,39 @@ function requireSetId(): string {
 async function runOp(op: ResolvedOp): Promise<string | null> {
   switch (op.kind) {
     case "placeNode": {
+      const graphId = requireGraphId();
       const created = adaptNode(
-        await addNodeRequest(requireGraphId(), { trackId: op.trackId, x: op.x, y: op.y }),
+        await addNodeRequest(graphId, { trackId: op.trackId, x: op.x, y: op.y }),
       );
+      const staged = op.staged;
+      if (staged === null) return null;
+
+      // Removed again while the request was open: the row exists now and
+      // nothing on the client points at it, so take it back out.
+      if (cancelledTempIds.delete(staged.tempId)) {
+        void removeNodeRequest(graphId, created.id).catch(() => {
+          useWorkspace
+            .getState()
+            .announceFailure("A removed track may still be on the server. Reload to check.");
+        });
+        return null;
+      }
+
       // Re-placed, not un-deleted: the row is gone, so this is a fresh node at
-      // the same coordinates and its id changes under the snapshot.
-      const stale = useWorkspace.getState().nodes.find((node) => node.trackId === op.trackId);
+      // the same coordinates and its id changes under the snapshot. The local
+      // position is kept — the node may have been dragged meanwhile — and
+      // queued under the real id if it differs from what was posted.
       useWorkspace.setState((state) => ({
         nodes: state.nodes.map((node) =>
-          node.trackId === op.trackId ? { ...created, x: node.x, y: node.y } : node,
+          node.id === staged.tempId ? { ...created, x: node.x, y: node.y } : node,
         ),
       }));
-      if (stale !== undefined) rekeyHistory(stale.id, created.id);
+      settleStaged(staged, created.id);
+      const placed = useWorkspace.getState().nodes.find((node) => node.id === created.id);
+      if (placed !== undefined && (placed.x !== created.x || placed.y !== created.y)) {
+        pendingPositions.set(created.id, { id: created.id, x: placed.x, y: placed.y });
+        scheduleLayoutFlush();
+      }
       return null;
     }
 
@@ -1363,24 +1497,38 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
         }
       }
 
-      const stale = useWorkspace
-        .getState()
-        .transitions.find((tx) => sameEdge(edgeOf(tx), op.edge));
+      const staged = op.staged;
+      if (staged === null) return warning;
+
+      if (cancelledTempIds.delete(staged.tempId)) {
+        void deleteTransitionRequest(created.id).catch(() => {
+          useWorkspace
+            .getState()
+            .announceFailure("A removed transition may still be on the server. Reload to check.");
+        });
+        return warning;
+      }
+
+      // A refinement made while the request was open is the newer claim, so
+      // it is laid over the restored row and then sent under the real id.
+      const queued = pendingTransitionEdits.get(staged.tempId)?.patch ?? {};
       useWorkspace.setState((state) => ({
         transitions: state.transitions.map((tx) =>
-          tx.id === stale?.id
-            ? // `confidence` is the server's freshly computed score, not the
-              // snapshot's: it is deterministic over the same pair and
-              // technique, so it comes back equal without being asserted.
-              { ...tx, id: created.id, confidence: created.confidence, bars }
+          tx.id === staged.tempId
+            ? applyTransitionPatch(
+                // `confidence` is the server's freshly computed score, not the
+                // snapshot's: it is deterministic over the same pair and
+                // technique, so it comes back equal without being asserted.
+                { ...tx, id: created.id, confidence: created.confidence, bars },
+                queued,
+              )
             : tx,
         ),
         selectedTransitionId:
-          stale !== undefined && state.selectedTransitionId === stale.id
-            ? created.id
-            : state.selectedTransitionId,
+          state.selectedTransitionId === staged.tempId ? created.id : state.selectedTransitionId,
       }));
-      if (stale !== undefined) rekeyHistory(stale.id, created.id);
+      rekeyTransitionPatch(staged.tempId, created.id);
+      settleStaged(staged, created.id);
       return warning;
     }
 
@@ -1405,18 +1553,15 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
           ...(op.notes !== null ? { notes: op.notes } : {}),
         }),
       );
-      const stale = useWorkspace.getState().set.items[op.position];
+      const staged = op.staged;
+      if (staged === null) return null;
       useWorkspace.setState((state) => ({
         set: {
           ...state.set,
-          items: state.set.items.map((item, index) =>
-            index === op.position && item.trackId === op.trackId ? created : item,
-          ),
+          items: state.set.items.map((item) => (item.id === staged.tempId ? created : item)),
         },
       }));
-      if (stale !== undefined && stale.trackId === op.trackId) {
-        rekeyHistory(stale.id, created.id);
-      }
+      settleStaged(staged, created.id);
       return null;
     }
 
@@ -1443,7 +1588,7 @@ async function runStep(
   plan: readonly ResolvedOp[],
   direction: "undo" | "redo",
   entry: HistoryEntry,
-): Promise<void> {
+): Promise<boolean> {
   const warnings: string[] = [];
   try {
     for (const op of plan) {
@@ -1451,6 +1596,21 @@ async function runStep(
       if (warning !== null) warnings.push(warning);
     }
   } catch (error) {
+    /*
+     * A 409 from the graph means the rows this entry describes moved under
+     * us — another window, another tab. Re-trying would replay a snapshot of
+     * a graph that no longer exists, so the server's state is read back and
+     * the stacks go with it, the same recovery a stale layout write gets.
+     */
+    const graphId = useWorkspace.getState().graphId;
+    if (error instanceof GraphConflictError && graphId !== null) {
+      await reloadGraph(
+        graphId,
+        `Could not ${direction} ${entry.label}: the graph changed in another window, so it was reloaded.`,
+      );
+      return false;
+    }
+
     const rollback = direction === "undo" ? entry.after : entry.before;
     useWorkspace.setState((state) => ({
       nodes: rollback.nodes,
@@ -1466,16 +1626,19 @@ async function runStep(
           : [...state.future, entry],
       saveState: "saved",
     }));
+    // Names the step and says the entry is still there: the recovery from a
+    // refused undo is to press Undo again, and the DJ has to be told that it
+    // is still available rather than left guessing whether it was spent.
+    const reason =
+      error instanceof Error && error.message ? ` ${error.message.replace(/\.$/, "")}.` : "";
     useWorkspace
       .getState()
       .announceFailure(
-        error instanceof Error
-          ? error.message
-          : direction === "undo"
-            ? "Could not undo that edit."
-            : "Could not redo that edit.",
+        `Could not ${direction} ${entry.label}.${reason} Nothing changed; ${
+          direction === "undo" ? "Undo" : "Redo"
+        } will try it again.`,
       );
-    return;
+    return false;
   }
 
   useWorkspace.setState({
@@ -1484,10 +1647,40 @@ async function runStep(
     saveState: pendingPositions.size > 0 ? "unsaved" : "saved",
   });
   for (const warning of warnings) useWorkspace.getState().announceFailure(warning);
+  return true;
+}
+
+/**
+ * Live steps waiting for the one in flight, oldest first.
+ *
+ * Steps run strictly one after another. Each resolves its targets against
+ * the workspace *as the previous step left it* — a re-placed node only has
+ * its server id once its POST is back — so three quick Cmd-Zs must be three
+ * sequential round trips, not three plans built against the same stale ids.
+ * Queued rather than refused: pressing Undo repeatedly is how anyone walks
+ * back several edits, and a "still saving" toast per press would punish it.
+ */
+const queuedSteps: ("undo" | "redo")[] = [];
+let stepInFlight: Promise<void> | null = null;
+
+/**
+ * Resolves once no undo or redo is in flight or queued.
+ *
+ * For callers that must observe the settled workspace — tests, and anything
+ * that reloads. A failed step clears the queue, so this cannot wait on work
+ * that will never run.
+ */
+export async function historySettled(): Promise<void> {
+  while (stepInFlight !== null) await stepInFlight;
 }
 
 /** One step in either direction. Returns the refusal, or null. */
 function stepHistory(direction: "undo" | "redo"): string | null {
+  if (stepInFlight !== null) {
+    queuedSteps.push(direction);
+    return null;
+  }
+
   const state = useWorkspace.getState();
   const stack = direction === "undo" ? state.past : state.future;
   const entry = stack[stack.length - 1];
@@ -1509,7 +1702,9 @@ function stepHistory(direction: "undo" | "redo"): string | null {
     return resolved.reason;
   }
 
-  const slices = direction === "undo" ? entry.before : entry.after;
+  const target = direction === "undo" ? entry.before : entry.after;
+  const staged = live ? stageCreates(resolved.plan, target) : { plan: resolved.plan, slices: target };
+  const slices = staged.slices;
   useWorkspace.setState((current) => ({
     nodes: slices.nodes,
     transitions: slices.transitions,
@@ -1533,7 +1728,18 @@ function stepHistory(direction: "undo" | "redo"): string | null {
   }));
 
   if (!live) return null;
-  void runStep(resolved.plan, direction, entry);
+  stepInFlight = runStep(staged.plan, direction, entry).then((ok) => {
+    stepInFlight = null;
+    // The queued steps were pressed on the assumption this one would land.
+    // It did not, and the failure has been said; running them anyway would
+    // undo past an edit the DJ believes is still undone-able.
+    if (!ok) {
+      queuedSteps.length = 0;
+      return;
+    }
+    const next = queuedSteps.shift();
+    if (next !== undefined) stepHistory(next);
+  });
   return null;
 }
 
@@ -1578,6 +1784,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
   hydrateLive: ({ graph, tracks, set: liveSet }) => {
     pendingPositions.clear();
+    queuedSteps.length = 0;
     set({
       source: "live",
       graphId: graph.graphId,
