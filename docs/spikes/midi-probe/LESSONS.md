@@ -1,6 +1,6 @@
-# Scratch lessons: runner and lessons 1–5
+# Scratch lessons 1–5 and transition lessons
 
-Notes for `lesson.html`. The hardware facts behind it are in `FINDINGS.md`.
+Notes for `lesson.html` and, at the end, `transition.html`. The hardware facts behind it are in `FINDINGS.md`.
 
 ## What was built
 
@@ -408,3 +408,209 @@ one sitting):
 `scratch-worklet.js`, `check-engine.js` (new), and this file. `sample.js` is
 unchanged. `index.html` (not mine) still links to the page as "Scratch lesson
 1: baby scratch", which still works but no longer describes it.
+
+The transition lessons add `transition.html`, `transition.js`, `transitions.js`,
+`transition-engine.js` and `loops.js`. `check-engine.js` gained their checks, and
+`lesson.html` gained a link to them. `index.html` does not link to them yet.
+
+---
+
+# Transition lessons
+
+FlowGraph's transition recipes as lessons. A recipe is a technique (blend,
+long blend, cut, echo out, filter sweep, …; the list is
+`packages/contracts/src/graph.ts`) and a planned length in bars. Each lesson
+turns one recipe into moves on the mixer, plays them on the picture, and
+scores a take against them. The page is `transition.html`.
+
+## Lesson 1: Blend (16 bars)
+
+The default recipe, and the one the others build on.
+
+| Bars | Move |
+| --- | --- |
+| 1–4 | Incoming channel fader from the bottom to the top, evenly |
+| 9, beat 1 | Bass swap: outgoing bass EQ from the middle to fully left, incoming from fully left to the middle, together |
+| 13–16 | Outgoing channel fader from the top to the bottom, evenly |
+
+Before starting: outgoing fader up and bass EQ at the middle, incoming fader
+down and bass EQ fully left, crossfader in the middle. These are step targets on
+the picture, as in the scratch lessons.
+
+## Lesson 2: Long blend (32 bars)
+
+FlowGraph suggests a long blend for two tracks in the same or neighbouring
+keys (`apps/web/src/lib/suggest-technique.ts`), and its sample long blends
+are 32 bars. Tracks in key can play together for longer, so the lesson keeps
+the blend's moves at twice the length and adds the high EQs:
+the incoming track comes in with only its middle, and the outgoing one leaves
+with only its middle.
+
+| Bars | Move |
+| --- | --- |
+| 1–8 | Incoming channel fader from the bottom to the top, evenly |
+| 9–12 | Incoming high EQ from fully left to the middle |
+| 17, beat 1 | Bass swap, as in the blend |
+| 21–24 | Outgoing high EQ from the middle to fully left |
+| 25–32 | Outgoing channel fader from the top to the bottom, evenly |
+
+Before starting: outgoing fader up with its high and bass EQs at the middle,
+incoming fader down with its high and bass EQs fully left, crossfader in the
+middle. The timing bands for the fades are 3 and 6 beats, against the blend's 2
+and 4, because the fades are twice as long. The swap's bands are unchanged.
+
+## What was built
+
+- **Lessons as data** (`transitions.js`). Each lesson names its FlowGraph
+  technique and bars, and gives lanes of key points, one per control, named by
+  role (`out.fader`, `in.low`, …), not by channel. A "Decks" picker says which
+  deck goes out, so the same lesson runs 1 → 2 or 2 → 1. A "Lesson" picker
+  switches between recipes (the address ends `#blend` or `#long-blend`). Each
+  lesson also lists its graph's rows.
+- **Engine** (`transition-engine.js`, no browser code). For each move it finds
+  when the take was 15%, 50% and 80% of the way there, compared with the
+  example. A move is searched for only up to halfway to the next move on the
+  same lane, so two moves on one control can't steal each other's crossings.
+  The numbers:
+  - each fader move: its halfway point in beats early or late (on target
+    within 2 beats, close within 4), and its length (within 35% / 70%);
+  - the swap: its halfway point (within ½ beat / 1 beat), and whether the two
+    knobs went together. "Both in for 1.5 beats" means the incoming bass came
+    in before the outgoing one went, so both basslines played at once; "neither
+    in" means there was a gap with no bass.
+  - A move that never got 80% of the way is "not done", with how far it got.
+    A fader left up from the start gets its own advice.
+  - A control that never moved reads "not moved". The page starts each take
+    from where it last saw each control, and that starting place is marked as
+    a seed, so it doesn't count as a move. (Before the long blend this was
+    missed: an untouched control the page knew about read "got 0% of the way".)
+- **Close enough completes a take.** Complete means every move was made and
+  every halfway point is within its "close" band. Lengths and togetherness are
+  shown and coached, but they don't hold a take back. One thing to work on is
+  given, the swap first, because it's the new skill.
+- **The page** (`transition.html`, `transition.js`):
+  - The picture is cropped to the mixer. The two channels are labelled
+    "GOING OUT" and "COMING IN".
+  - In the example, and during your turn, the yellow marks move and turn with
+    the example, bar by bar. They go green while your control is on them. You
+    can turn the marks off for your turn.
+  - A large bar counter ("Bar 5 of 16 · beat 2", with what's moving now), and
+    the current step lit in the list.
+  - The graph has a row per group of controls: three for the blend (incoming
+    fader, both bass EQs, outgoing fader), four for the long blend (the high
+    EQs added). It has bar numbers, the example in yellow, the take in blue, and the take
+    before at that tempo in grey.
+  - Takes are kept in this browser under `transition-lesson-takes-v1`, with a
+    takes table that shows what got closer since the take before.
+- **Sound** (`loops.js`). Two two-bar loops made in code, on the same kick.
+  The outgoing loop has an offbeat bass on A; the incoming one has a rolling
+  bass on D and a plucked line, so it's heard while its bass is cut. They play
+  through the page's own mixer: a fader is gain squared, and a bass EQ is a
+  220 Hz low shelf, 0 dB at the centre, −30 dB fully left and +6 dB fully right.
+  A high EQ is a 3 kHz high shelf on the same law. A control the lesson doesn't
+  use stays at the middle in the example, and follows your mixer in your turn.
+  - In the example, that mixer follows the example. In your turn, it follows
+    your faders and EQs, so you hear the blend you make.
+  - "Play the two tracks in this page" turns it off for practising with Serato.
+  - Clicks play in the count-in only, unless "Keep clicking" is ticked.
+- **Tempos**: steady 100 and club 124 BPM. The tracks are already beatmatched:
+  this lesson is the blend, not the beatmatch.
+
+## How it was checked
+
+- `node docs/spikes/midi-probe/check-engine.js`: 91 checks, all passing: 59
+  for the scratch lessons (64 when an older engine is passed in), 21 for the
+  blend and 11 for the long blend and both lessons together. They play
+  simulated takes that are sent only when a 7-bit value changes, as the mixer
+  sends them. The first sample of each lane is a seed, as the page sends it.
+  For the blend:
+  - the example itself: complete, everything on target, lengths read "4 bars";
+  - resting faders twitching a step: still complete;
+  - swap 1.5 beats late: to work on, not complete, coached to swap sooner;
+  - incoming bass 1.5 beats before outgoing: "both in for 1.5 beats", still
+    complete, coached on the swap;
+  - outgoing bass 2 beats before incoming: "neither in for 2 beats", coached
+    on the gap;
+  - incoming fader left up from the start: not complete, told to start it down;
+  - outgoing fader stopped halfway: "got 50% of the way", told to finish it;
+  - incoming fader rushed up in 2 beats: on time, length "quick", coached to go
+    slower;
+  - incoming fader 3 beats late: "close", still complete;
+  - nothing moved, and no MIDI at all: each says so, and every move reads
+    "not moved";
+  - the role-to-channel mapping both ways, an unknown lane refused, and the
+    loops (length, finite, not clipping, the same each time) and the mixer law.
+
+  For the long blend and both lessons:
+  - every lesson draws each of its lanes on the graph exactly once, and has
+    advice for every way each move can go wrong;
+  - the example's shape at each bar, and the step on screen at each bar;
+  - the example at 124 with twitching faders: complete, everything on target,
+    lengths "8 bars" and "4 bars";
+  - incoming highs never brought in: "not moved", told to bring them up;
+  - incoming highs left in from the start: told to start them fully left;
+  - outgoing highs 5 beats late: "close", still complete;
+  - swap 1.5 beats late: the advice names bar 17;
+  - outgoing fader down in 4 bars: "4 bars, quick", told to use all eight;
+  - a 16-bar blend played against the long blend: not complete.
+- In the browser pane, with simulated MIDI and the page's sound and clicks
+  off (the master gain read 0 throughout):
+  - The step targets go green when the controls are put where they should
+    be, and show the hint when one is moved away.
+  - A take at 124 with the swap 1.5 beats late, decks 1 → 2: it finished by
+    itself after bar 16, was saved, and scored the swap "1.5 beats late, to
+    work on", with the rest on target.
+  - A take played as the example, decks 2 → 1: complete. The takes table
+    showed the swap "1.5 beats closer". The role labels swapped sides, and
+    mid-take the clock read bar 2, beat 3, with step 4 lit and the yellow mark
+    41% up the incoming fader.
+  - The example: the page's mixer followed it (incoming gain 0.15 at beat 6.3,
+    basses swapped at bar 9, outgoing fader 36% left at beat 58).
+  - Long blend, decks 1 → 2 at 124, a simulated take as the example with the
+    outgoing highs 5 beats late:
+    - the setup steps went "✓ Ready." when the controls were set. With one
+      high EQ off its mark, that step showed only its hint. (It used to show
+      "✓ Ready." next to the hint; a step now says ready only once all its
+      controls are.)
+    - Mid-take, at bar 12, the clock read "now: incoming highs in", step 5 was
+      lit, and the page's incoming high shelf was at −4.8 dB on its way up. At
+      beat 104 the outgoing highs and bass were at −30 dB and its fader was
+      coming down.
+    - It finished after bar 32 and was complete: everything on target except
+      "Outgoing highs out: 5 beats late, close", which was the thing to work
+      on. Lengths read 8 and 4 bars. The graph's four rows showed the late
+      highs against the example.
+    - The Lesson picker switched to the blend (three rows, its own empty
+      takes) and back.
+  - No console errors. `pnpm exec eslint docs/spikes` is clean.
+  - The takes the tests made were removed from the pane's storage afterwards.
+
+## Not yet tried on the real hardware
+
+- **Timing of the swap by hand.** Whether ½ beat is fair for two knobs turned
+  at once, and whether knob messages arrive smoothly enough to place the
+  halfway point.
+- **EQ centre.** The map says the EQ's centre detent sends 64. If the real
+  centre rests at 63 or 65, the "middle" target (within 0.08) still allows it.
+- **Fader top.** Many DJs ride channel faders below the top. A fader that
+  stops at 85% still counts as up (80% of the way), but this is untested.
+- **The page's sound against Serato's.** With Serato running, its own decks
+  also play through the mixer. Either untick the page's tracks and blend two
+  tracks in Serato (the scoring only reads the controls), or leave Serato's
+  decks stopped.
+- **The crossfader** is only a starting target. The page's sound ignores it,
+  and the score doesn't read it.
+- **The long blend's highs.** Whether a 4-bar turn of the high EQ is easy to
+  keep even by hand. Also whether the page's 3 kHz shelf sounds enough like
+  the Rane One's high EQ for the highs to be heard coming in.
+
+## Next recipes
+
+These are data plus a few words of advice each, unless noted:
+
+- **Filter sweep**: a lane on `filter`. The filter knob's centre is "off", so
+  it needs its own place words.
+- **Cut**: a crossfader move on a phrase boundary. This needs the crossfader
+  cut-in from the scratch lessons.
+- **Echo out** and **loop build**: these need the FX and loop buttons, which
+  are presses rather than places, so the engine needs press moves first.

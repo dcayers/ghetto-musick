@@ -8,6 +8,9 @@
  */
 import { scoreAttempt, summarise } from "./scratch-engine.js";
 import { LESSONS, lessonById } from "./lessons.js";
+import { EQ_CENTRE, controlFor, defineTransition, scoreTransition, summariseTransition } from "./transition-engine.js";
+import { TRANSITIONS, transitionById } from "./transitions.js";
+import { eqDb, faderGain, makeLoop } from "./loops.js";
 
 let failures = 0;
 const check = (label, ok, detail = "") => {
@@ -323,6 +326,164 @@ const flareHand = ({ places = [0.5], length = 0.1, skipEvery = 0 } = {}) => (bea
   const take = play(flare, { fader: (b) => 1 - flareHand()(b) });
   const result = scoreAttempt(take.samples, flare, beatMs, { samples: take.faderSamples, cal: { closedEnd: 0, cutIn: 0.05 } });
   check("flare on deck 2: 16 flares", result.fader.right === 16, `${result.fader.right}`);
+}
+
+// ---------------------------------------------------------------- transition lessons
+
+const blend = transitionById("blend");
+check("transition lessons defined", TRANSITIONS.map((t) => t.id).join() === "blend,long-blend" && blend.technique === "blend" && blend.beats === 64);
+check("every transition lesson draws each of its lanes once on the graph", TRANSITIONS.every((t) => {
+  const drawn = t.plot.flatMap((row) => row.lanes.map(([key]) => key));
+  return drawn.length === t.laneKeys.length && t.laneKeys.every((k) => drawn.includes(k));
+}));
+check("every transition lesson's moves have advice for each way they can go wrong", TRANSITIONS.every((t) => t.moves.every((m) => m.advice.alreadyThere && m.advice.notMoved && m.advice.notFinished && (t.pairs.some((p) => p.out === m.key || p.in === m.key) || ["late", "early", "slow", "quick"].every((k) => t.advice[m.key]?.[k]))) && t.pairs.every((p) => ["late", "early", "together", "gap"].every((k) => t.advice[p.key]?.[k]))));
+check("roles map to channels both ways", controlFor("out.fader", 1) === "ch1.fader" && controlFor("in.low", 1) === "ch2.low" && controlFor("out.fader", 2) === "ch2.fader" && controlFor("in.low", 2) === "ch1.low");
+check("blend example: bass swaps on bar 9, faders ramp", blend.at("in.fader", 8) === 0.5 && blend.at("out.low", 31) === EQ_CENTRE && blend.at("out.low", 33) === 0 && blend.at("in.low", 33) === EQ_CENTRE && blend.at("out.fader", 56) === 0.5);
+{
+  let threw = false;
+  try {
+    defineTransition({ id: "x", bars: 1, lanes: { "side.fader": [[0, 0]] }, moves: [] });
+  } catch {
+    threw = true;
+  }
+  check("an unknown lane is refused", threw);
+}
+
+/**
+ * A take of a transition by a simulated hand: each lane is the example's,
+ * changed by `hands[lane](beat)` if given, sampled every 5 ms and sent only
+ * when its 7-bit value changes, as the mixer does. `twitch` adds the resting
+ * faders' one-step wobble every couple of beats.
+ */
+function blendTake(hands = {}, { bpm = 120, twitch = false, of = blend } = {}) {
+  const step = 5 / (60000 / bpm);
+  const lanes = {};
+  for (const key of of.laneKeys) {
+    const hand = hands[key] ?? ((b) => of.at(key, b));
+    const samples = [];
+    let last = null;
+    for (let beat = -4; beat <= of.beats + 0.3; beat += step) {
+      let value = Math.round(Math.min(1, Math.max(0, hand(beat))) * 127) / 127;
+      if (twitch && Math.floor(beat) % 3 === 0 && beat % 1 < 0.05) value = Math.min(1, value + 1 / 127);
+      // The first is where the page last saw the control, as the page seeds a take.
+      if (value !== last) samples.push(samples.length ? { beat, value } : { beat, value, seed: true });
+      last = value;
+    }
+    lanes[key] = samples;
+  }
+  return lanes;
+}
+const scoreBlend = (lanes) => {
+  const result = scoreTransition(lanes, blend, 120);
+  return { result, sum: summariseTransition(result, blend) };
+};
+const tstat = (sum, key) => sum.stats.find((s) => s.key === key);
+const shift = (key, by) => (b) => blend.at(key, b - by);
+
+{
+  const { result, sum } = scoreBlend(blendTake());
+  check("blend as the example: complete, all on target, next step offered", sum.complete && sum.stats.every((s) => s.rating === 0) && sum.focus === blend.nextStep, `${sum.headline} ${sum.stats.map((s) => `${s.key}=${s.value}`).join(", ")}`);
+  check("blend as the example: swap halves on the beat, no overlap", Math.abs(result.pairs[0].offset) < 0.05 && Math.abs(result.pairs[0].overlap) < 0.05, JSON.stringify(result.pairs[0]));
+  const fade = result.moves.find((m) => m.key === "inFader");
+  check("blend as the example: fader length matches the example", Math.abs(fade.length - fade.idealLength) < 0.5, `${fade.length} vs ${fade.idealLength}`);
+}
+{
+  const { sum } = scoreBlend(blendTake({}, { twitch: true }));
+  check("resting faders twitching a step: still complete", sum.complete, sum.headline);
+}
+{
+  const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", 1.5), "in.low": shift("in.low", 1.5) }));
+  const s = tstat(sum, "swapTiming");
+  check("swap 1.5 beats late: to work on, not complete, focus is to swap sooner", s.rating === 2 && s.value === "1.5 beats late" && !sum.complete && /sooner/.test(sum.focus), `${s.value}; ${sum.focus}`);
+}
+{
+  const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", 0.75), "in.low": shift("in.low", -0.75) }));
+  const s = tstat(sum, "swapOverlap");
+  check("incoming bass 1.5 beats before outgoing: both in, coached, but still complete", s.value === "both in for 1.5 beats" && s.rating === 2 && sum.complete && /both played at once/.test(sum.focus), `${s.value}; ${sum.focus}`);
+}
+{
+  const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", -1), "in.low": shift("in.low", 1) }));
+  check("outgoing bass 2 beats before incoming: a gap with no bass", tstat(sum, "swapOverlap").value === "neither in for 2 beats" && /gap with no bass/.test(sum.focus), sum.focus);
+}
+{
+  const { result, sum } = scoreBlend(blendTake({ "in.fader": () => 1 }));
+  check("incoming fader left up from the start: not complete, focus is to start it down", result.moves[0].alreadyThere && !sum.complete && /all the way down/.test(sum.focus), sum.focus);
+}
+{
+  const { result, sum } = scoreBlend(blendTake({ "out.fader": (b) => Math.max(0.5, blend.at("out.fader", b)) }));
+  const fade = result.moves.find((m) => m.key === "outFader");
+  check("outgoing fader stopped halfway: not done, says how far, focus is to finish it", !fade.done && tstat(sum, "outFaderTiming").value === "got 50% of the way" && !sum.complete && /all the way down by the end/.test(sum.focus), `${tstat(sum, "outFaderTiming").value}; ${sum.focus}`);
+}
+{
+  // Up in two beats around beat 8: on time at its halfway point, far too quick.
+  const { sum } = scoreBlend(blendTake({ "in.fader": (b) => Math.min(1, Math.max(0, (b - 7) / 2)) }));
+  check("incoming fader rushed up in 2 beats: on time, length to work on, focus is to go slower", tstat(sum, "inFaderTiming").rating === 0 && tstat(sum, "inFaderLength").rating === 2 && sum.complete && /more slowly/.test(sum.focus), `${tstat(sum, "inFaderLength").value}; ${sum.focus}`);
+}
+{
+  const { sum } = scoreBlend(blendTake({ "in.fader": shift("in.fader", 3) }));
+  check("incoming fader 3 beats late: close, still complete", tstat(sum, "inFaderTiming").rating === 1 && tstat(sum, "inFaderTiming").value === "3 beats late" && sum.complete, tstat(sum, "inFaderTiming").value);
+}
+{
+  const still = {};
+  for (const key of blend.laneKeys) still[key] = () => blend.startAt(key);
+  const { sum } = scoreBlend(blendTake(still));
+  check("nothing moved: says so, not complete", !sum.complete && sum.headline === "Nothing moved on the mixer during that take.", sum.headline);
+  check("nothing moved, with the page knowing where each control rested: every move reads not moved", sum.stats.filter((s) => s.missing && s.key.endsWith("Timing") && !s.key.startsWith("swap")).every((s) => s.value === "not moved") && /Nothing came through/.test(sum.focus), `${sum.stats.map((s) => s.value).join(", ")}; ${sum.focus}`);
+  check("blend as the example: lengths read as 4 bars", tstat(scoreBlend(blendTake()).sum, "inFaderLength").value === "4 bars, about right", tstat(scoreBlend(blendTake()).sum, "inFaderLength").value);
+}
+{
+  // Nothing ever reported: the take has no samples at all.
+  const { result, sum } = scoreBlend({});
+  check("no messages at all: every move not moved", result.moves.every((m) => !m.touched && !m.done) && !sum.complete && /Nothing came through/.test(sum.focus), sum.focus);
+}
+
+// The long blend: the blend's moves over 32 bars, with the high EQs added.
+const long = transitionById("long-blend");
+const longTake = (hands = {}, opts = {}) => blendTake(hands, { ...opts, of: long });
+const scoreLong = (lanes) => {
+  const result = scoreTransition(lanes, long, 124);
+  return { result, sum: summariseTransition(result, long) };
+};
+const longShift = (key, by) => (b) => long.at(key, b - by);
+check("long blend example: 32 bars, fader up over 8, highs in over bars 9-12, swap on bar 17, highs out over bars 21-24, fader down over 8", long.technique === "long-blend" && long.beats === 128 && long.at("in.fader", 16) === 0.5 && Math.abs(long.at("in.high", 40) - EQ_CENTRE / 2) < 1e-9 && long.at("out.low", 63) === EQ_CENTRE && long.at("in.low", 65) === EQ_CENTRE && long.at("out.low", 65) === 0 && Math.abs(long.at("out.high", 88) - EQ_CENTRE / 2) < 1e-9 && long.at("out.fader", 112) === 0.5);
+check("long blend: the step on screen follows the bars", long.stepAt(10) === 3 && long.stepAt(40) === 4 && long.stepAt(62) === 5 && long.stepAt(90) === 6 && long.stepAt(120) === 7 && long.stepAt(56) === -1);
+{
+  const { sum } = scoreLong(longTake({}, { bpm: 124, twitch: true }));
+  check("long blend as the example: complete, all on target, lengths in bars", sum.complete && sum.stats.every((s) => s.rating === 0) && tstat(sum, "inFaderLength").value === "8 bars, about right" && tstat(sum, "inHighLength").value === "4 bars, about right", `${sum.headline} ${sum.stats.map((s) => `${s.key}=${s.value}`).join(", ")}`);
+}
+{
+  const { sum } = scoreLong(longTake({ "in.high": () => long.startAt("in.high") }));
+  check("long blend, incoming highs never brought in: not complete, focus is the highs", !sum.complete && tstat(sum, "inHighTiming").value === "not moved" && /high EQ up to the middle/.test(sum.focus), sum.focus);
+}
+{
+  const { result, sum } = scoreLong(longTake({ "in.high": () => EQ_CENTRE }));
+  check("long blend, incoming highs left in from the start: already there, focus is to start them left", result.moves.find((m) => m.key === "inHigh").alreadyThere && !sum.complete && /all the way left/.test(sum.focus), sum.focus);
+}
+{
+  const { sum } = scoreLong(longTake({ "out.high": longShift("out.high", 5) }));
+  check("long blend, outgoing highs 5 beats late: close, still complete", tstat(sum, "outHighTiming").rating === 1 && tstat(sum, "outHighTiming").value === "5 beats late" && sum.complete, tstat(sum, "outHighTiming").value);
+}
+{
+  const { sum } = scoreLong(longTake({ "out.low": longShift("out.low", 1.5), "in.low": longShift("in.low", 1.5) }));
+  check("long blend, swap 1.5 beats late: names bar 17", tstat(sum, "swapTiming").value === "1.5 beats late" && /bar 17/.test(sum.focus), sum.focus);
+}
+{
+  // Down in 4 bars instead of 8, on time at its halfway point.
+  const { sum } = scoreLong(longTake({ "out.fader": (b) => Math.min(1, Math.max(0, 1 - (b - 104) / 16)) }));
+  check("long blend, outgoing fader down in 4 bars: quick, focus is all eight bars", tstat(sum, "outFaderLength").value === "4 bars, quick" && /all eight bars/.test(sum.focus), `${tstat(sum, "outFaderLength").value}; ${sum.focus}`);
+}
+{
+  // A blend take played into the long blend: everything a bar 17 move needs is missing.
+  const { sum } = scoreLong(blendTake());
+  check("a 16-bar blend played into the long blend: not complete", !sum.complete, sum.headline);
+}
+
+{
+  const a = makeLoop(48000, 120, "out");
+  const b = makeLoop(48000, 120, "in");
+  const peak = (x) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  check("loops: two bars long, finite, not clipping, the same each time", a.length === 192000 && b.length === 192000 && a.every(Number.isFinite) && b.every(Number.isFinite) && peak(a) < 1 && peak(b) < 1 && makeLoop(48000, 120, "in").every((v, i) => v === b[i]), `peaks ${peak(a).toFixed(2)}, ${peak(b).toFixed(2)}`);
+  check("mixer law: fader silent at the bottom, EQ flat at the centre and cut at the left", faderGain(0) === 0 && faderGain(1) === 1 && eqDb(EQ_CENTRE, EQ_CENTRE) === 0 && eqDb(0, EQ_CENTRE) === -30 && Math.abs(eqDb(1, EQ_CENTRE) - 6) < 1e-9);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");
