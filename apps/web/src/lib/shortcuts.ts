@@ -216,6 +216,27 @@ export function shortcutGroups(
       ],
     },
     {
+      // set-list.tsx — the table's capture-phase key handler. Up and down
+      // rather than the timeline's left and right, because the list runs
+      // down the screen.
+      id: "list",
+      title: "Set list",
+      shortcuts: [
+        {
+          inputs: [chord("↑"), chord("↓")],
+          action: "Move through the set, selecting each track",
+        },
+        {
+          inputs: [chord(names.alt, "↑"), chord(names.alt, "↓")],
+          action: "Move the focused track earlier or later",
+        },
+        {
+          inputs: [chord("Delete"), chord("Backspace")],
+          action: "Remove the focused track from the set (with undo)",
+        },
+      ],
+    },
+    {
       // workspace-layout.tsx — the splitter's own key handler.
       id: "panels",
       title: "Panels",

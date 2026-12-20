@@ -775,6 +775,99 @@ test.describe("planning a set from a Serato library", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
+  test("the list view shows the open set as a table, and reorders and removes from the keyboard", async () => {
+    // The set is "Rooftop" with the streaming track alone in it. The local
+    // track goes in and comes back out, so the steps after this one see the
+    // set they were left.
+    const setItemPath = /^\/v1\/sets\/[^/]+\/items$/;
+    const reorderPath = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
+    const removePath = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+
+    await page.getByRole("radio", { name: "List" }).click();
+    const table = page.getByRole("grid", { name: "Set list, Rooftop" });
+    await expect(table).toBeVisible();
+    const rows = table.locator("tbody tr");
+    // Columns by position: #, start, title, artist, BPM, key, energy, length,
+    // into next, warnings.
+    const start = (index: number) => rows.nth(index).getByRole("gridcell").nth(1);
+    // The row or one of its cells: a click lands focus on the cell under it.
+    const holdsFocus = (index: number) =>
+      rows.nth(index).evaluate((row) => row.contains(document.activeElement));
+
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0).getByRole("rowheader")).toHaveText(STREAMING_TRACK.title);
+    await expect(start(0)).toHaveText("0:00");
+    await expect(rows.nth(0)).toContainText("End of set");
+    await expect(rows.nth(0)).toContainText("Streaming only");
+
+    // A second track, through the same keyboard-reachable control as the set
+    // step, so there is an order to change.
+    await page
+      .getByRole("grid", { name: "Tracks" })
+      .getByRole("row", { name: new RegExp(`^${LOCAL_TRACK.title} by`) })
+      .click();
+    const added = writeLanded(page, "POST", setItemPath);
+    await page.getByRole("button", { name: `Add ${LOCAL_TRACK.title} to the set` }).click();
+    await added;
+
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1).getByRole("rowheader")).toHaveText(LOCAL_TRACK.title);
+    // The routes run local → streaming, so this order has no transition, and
+    // nothing overlaps: the second track starts when the first one ends.
+    await expect(
+      rows.nth(0).getByRole("button", {
+        name: `No transition from ${STREAMING_TRACK.title} to ${LOCAL_TRACK.title}`,
+      }),
+    ).toBeVisible();
+    await expect(start(1)).toHaveText("5:08");
+
+    // Selecting a row selects the track everywhere — the timeline marks the
+    // same occurrence as current. The local track is still selected from the
+    // library, so the other row is chosen first; then the local one again,
+    // which also leaves focus on it for the keys below.
+    const timelineCard = (position: number, title: string) =>
+      page.getByRole("button", { name: new RegExp(`^Position ${position} of 2, ${title} by`) });
+    await rows.nth(0).getByRole("rowheader").click();
+    await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
+    await expect(rows.nth(1)).toHaveAttribute("aria-selected", "false");
+    await expect(timelineCard(1, STREAMING_TRACK.title)).toHaveAttribute("aria-current", "true");
+
+    await rows.nth(1).getByRole("rowheader").click();
+    await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+    await expect(timelineCard(2, LOCAL_TRACK.title)).toHaveAttribute("aria-current", "true");
+
+    // Alt+Up, with focus still on the row, moves it through the store's own
+    // reorder — the timeline's action and the timeline's write.
+    const moved = writeLanded(page, "PATCH", reorderPath);
+    await page.keyboard.press("Alt+ArrowUp");
+    await moved;
+    await expect(rows.nth(0).getByRole("rowheader")).toHaveText(LOCAL_TRACK.title);
+    expect(await holdsFocus(0)).toBe(true);
+    await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
+    await expect(start(0)).toHaveText("0:00");
+    // Now the pair runs the way the graph's routes do. The technique is not
+    // asserted: the pair has two routes, and which one the set uses is not
+    // what this step is about.
+    await expect(
+      rows
+        .nth(0)
+        .getByRole("button", { name: new RegExp(` from ${LOCAL_TRACK.title} to ${STREAMING_TRACK.title}`) }),
+    ).toBeVisible();
+
+    // Delete on the focused row removes it, and focus stays in the table.
+    const removed = writeLanded(page, "DELETE", removePath);
+    await page.keyboard.press("Delete");
+    await removed;
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0).getByRole("rowheader")).toHaveText(STREAMING_TRACK.title);
+    expect(await holdsFocus(0)).toBe(true);
+
+    await page.getByRole("radio", { name: "Graph" }).click();
+    await expect(table).toHaveCount(0);
+    await expect(page.locator(".react-flow__node").first()).toBeVisible();
+    await expect(page.getByText(/^1 track ·/)).toBeVisible();
+  });
+
   test("signing out ends the session and returns to the sign-in form", async () => {
     // Last, because it ends the account this journey has been building. It
     // goes through the real browser rather than a request with a hand-set
