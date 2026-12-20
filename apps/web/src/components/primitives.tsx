@@ -177,7 +177,11 @@ export function Artwork({
     <span
       aria-hidden="true"
       className={cx(
-        "relative shrink-0 overflow-hidden",
+        // `block`, because the size below is all that sizes the artwork: a
+        // span is inline by default, an inline box ignores width and height,
+        // and the SVG inside then falls back to its 300px default. Without it
+        // the artwork is only the right size where the parent is a flex row.
+        "relative block shrink-0 overflow-hidden",
         rounded === "card" ? "rounded-md" : "rounded",
         className,
       )}
