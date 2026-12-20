@@ -279,6 +279,21 @@
      card 3.78 · hover 3.49 */
   --color-energy-empty: #73738a;
 
+  /*
+   * Tutorial mode's two legend entries. A lesson draws two movements over one
+   * another, the example and the player's own, on the deck picture and on the
+   * trace below it; these are what tell them apart, with a shape or a word
+   * beside each (DESIGN.md, "Tutorial mode"). "In place" and "on target"
+   * take --color-ok.
+   *
+   * Here rather than in `@theme` because the trace is a canvas: it reads them
+   * with getComputedStyle, which produces no utility candidate.
+   *   example: surface 13.35 · raised 12.71 · card 12.11
+   *   you:     surface 10.95 · raised 10.42 · card 9.93
+   */
+  --color-lesson-example: #ffd24d;
+  --color-lesson-you: #5fd0ff;
+
   /* Stroke and focus widths. Consumed as `border-(length:--border-width-control)`,
      which emits `border-width: var(--border-width-control)`. */
   --border-width-control: 1px;

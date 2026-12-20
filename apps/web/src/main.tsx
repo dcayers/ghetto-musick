@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   QueryClient,
@@ -396,10 +396,29 @@ type RootContainer = HTMLElement & { __flowgraphRoot?: ReturnType<typeof createR
 const host = container as RootContainer;
 host.__flowgraphRoot ??= createRoot(container);
 
+/**
+ * Tutorial mode is its own page at /tutorial, not a view of the workspace.
+ *
+ * It needs no session and no API (it runs from a deck and this browser's
+ * storage), so it sits outside the session gate and still opens when the API
+ * cannot be reached. The two are joined by plain links: leaving the workspace
+ * for a lesson is a page load, which keeps the workspace's undo history and
+ * global shortcuts from running underneath a lesson. Loaded on demand, so the
+ * workspace does not pay for the lessons.
+ */
+const TutorialPage = lazy(() => import("./components/tutorial/tutorial-page.js"));
+const isTutorial = /^\/tutorial(\/|$)/.test(window.location.pathname);
+
 host.__flowgraphRoot.render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
-    </QueryClientProvider>
+    {isTutorial ? (
+      <Suspense fallback={null}>
+        <TutorialPage />
+      </Suspense>
+    ) : (
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>
+    )}
   </StrictMode>,
 );

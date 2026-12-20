@@ -5,6 +5,7 @@ import {
   Dialog,
   Header,
   Heading,
+  Link,
   Menu,
   MenuItem,
   MenuSection,
@@ -18,6 +19,7 @@ import {
 import {
   CircleUser,
   Clock,
+  GraduationCap,
   List,
   LogIn,
   LogOut,
@@ -29,7 +31,7 @@ import {
   Waypoints,
 } from "lucide-react";
 import { Bpm, CamelotKey, cx } from "./primitives.js";
-import { IconButton, Pill } from "./ui.js";
+import { Hint, IconButton, Pill } from "./ui.js";
 import { ExportCrateButton } from "./export-crate.js";
 import { SetSwitcher } from "./set-switcher.js";
 import { getSession, signOut } from "../lib/api.js";
@@ -70,6 +72,19 @@ const SAVE_STATE: Record<SaveState, { label: string; tone: "neutral" | "ok" | "w
   unsaved: { label: "Unsaved", tone: "warn" },
 };
 
+/** Tutorial mode's page. A path the server answers with the app, as it does for "/". */
+const TUTORIAL_PATH = "/tutorial";
+
+const TUTORIAL_COMMANDS = [
+  {
+    id: "open-tutorials",
+    title: "Open tutorials",
+    group: "help" as const,
+    keywords: ["scratch", "lesson", "learn", "practice", "deck"],
+    run: () => window.location.assign(TUTORIAL_PATH),
+  },
+];
+
 const SIGN_OUT_KEY = "__sign-out__";
 const SIGN_IN_KEY = "__sign-in__";
 
@@ -93,6 +108,7 @@ export function TopNav() {
   // Bound here because the bar owns the controls the chords stand for, and is
   // mounted exactly once for the life of the workspace.
   useHistoryShortcuts();
+  useRegisterCommands("tutorials", TUTORIAL_COMMANDS);
 
   // No audio engine behind this yet, so the transport flag is local. It still
   // announces, because a button that changes only its own glyph gives a
@@ -113,8 +129,8 @@ export function TopNav() {
    * elastic thing on the bar — truncates.
    *
    *   < 640  set name + save state · switcher glyphs only · undo, redo,
-   *          Account — the three controls that do something, and the last of
-   *          them holds sign-out, the only way out of the session
+   *          Tutorials, Account — the four controls that do something, and
+   *          the last of them holds sign-out, the only way out of the session
    *   ≥ 640  the switcher's words come back
    *   ≥ 768  Play
    *   ≥ 1024 the wordmark — identity costs ~160px, and below the laptop desk
@@ -228,9 +244,9 @@ export function TopNav() {
             controls it divides. */}
         <span className="bg-border-quiet hidden h-5 w-px shrink-0 xl:block" aria-hidden="true" />
 
-        {/* The 28px cluster is 88px wide and stays at every width: undo, redo
-            and sign-out are the three controls here that actually do
-            something, and PRODUCT.md §9.9 makes undo a requirement rather than
+        {/* The 28px cluster is 118px wide and stays at every width: undo, redo,
+            the way to the tutorials and sign-out are the four controls here
+            that actually do something, and PRODUCT.md §9.9 makes undo a requirement rather than
             a convenience. Undo and redo name their target, because "Undo"
             alone does not say what is about to change. The store announces its
             own refusals, so the returned string is deliberately dropped —
@@ -252,6 +268,19 @@ export function TopNav() {
               redo();
             }}
           />
+          {/* A link, not a view: tutorial mode is its own page (see
+              main.tsx). It sits in the cluster that stays at every width, so
+              the lessons are never more than one press away, and it is in the
+              command palette as well. */}
+          <Hint label="Tutorials">
+            <Link
+              href={TUTORIAL_PATH}
+              aria-label="Tutorials"
+              className="text-ink-muted hover:bg-surface-hover hover:text-ink rounded-control grid size-7 shrink-0 place-items-center transition-colors"
+            >
+              <GraduationCap size={15} aria-hidden="true" />
+            </Link>
+          </Hint>
           <AccountMenu />
         </div>
 

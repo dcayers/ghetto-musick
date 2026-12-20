@@ -61,6 +61,8 @@ describe("The Legend Rule", () => {
       "warn",
       "danger",
       "info",
+      "lesson-example",
+      "lesson-you",
     ];
     const values = legend.map((name) => [name, token(name)] as const);
     const seen = new Map<string, string>();

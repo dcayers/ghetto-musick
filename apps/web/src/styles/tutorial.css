@@ -1,0 +1,213 @@
+/**
+ * Tutorial mode: the picture of the deck, and the marks a lesson draws on it.
+ *
+ * Plain CSS rather than utilities, because the picture is built in SVG by
+ * `lib/tutorial/deck-mirror.ts` and its parts are styled by class. Every
+ * colour is a token from theme.css.
+ *
+ * Three meanings, held everywhere in tutorial mode and each carried by a
+ * shape or a word as well as a hue:
+ *   the example   --color-lesson-example   thick marker with a ring at its tip,
+ *                                          a tall block on the crossfader
+ *   you           --color-lesson-you       thin marker, the fader's own cap
+ *   in place      --color-ok               "Ready" beside the step
+ *
+ * Sizes inside the picture are in the drawing's own units (the viewBox), not
+ * in the interface's type roles: the picture scales as one object, the way a
+ * graph node does.
+ */
+
+.deck-mirror {
+  --mirror-live: var(--color-lesson-you);
+  --mirror-target: var(--color-lesson-example);
+  --mirror-met: var(--color-ok);
+}
+
+.deck-mirror svg,
+.lesson-closeup svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--font-sans);
+}
+
+/* ------------------------------------------------------------ the picture -- */
+
+.deck-mirror .panel {
+  fill: var(--color-surface-raised);
+  stroke: var(--color-border-quiet);
+}
+.deck-mirror .panelTitle {
+  fill: var(--color-ink-subtle);
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-anchor: middle;
+}
+.deck-mirror .ink {
+  fill: var(--color-surface-card);
+  stroke: var(--color-border);
+  stroke-width: 1.4;
+}
+.deck-mirror .ink.thin {
+  fill: none;
+  stroke: var(--color-border-quiet);
+  stroke-width: 0.8;
+}
+.deck-mirror .ink.solid {
+  fill: var(--color-border-strong);
+}
+.deck-mirror .lbl {
+  fill: var(--color-ink-subtle);
+  font-size: 7.5px;
+  text-anchor: middle;
+}
+.deck-mirror .lbl.big {
+  font-size: 13px;
+}
+.deck-mirror .lbl.inside {
+  font-size: 8px;
+  fill: var(--color-ink-muted);
+}
+.deck-mirror .lbl.caption {
+  fill: var(--color-ink-subtle);
+}
+
+/* What a lesson is not about recedes; anything touched or wanted comes back. */
+.deck-mirror .part {
+  opacity: 0.4;
+}
+.deck-mirror .part.focus,
+.deck-mirror .part.hot,
+.deck-mirror .part.wanted,
+.deck-mirror .part.ontarget {
+  opacity: 1;
+}
+.deck-mirror .part.focus .ink {
+  stroke: var(--color-ink-muted);
+}
+.deck-mirror .part.focus .ink.solid.mover {
+  fill: var(--mirror-live);
+}
+
+/* ------------------------------------------------- what the hands are doing -- */
+
+.deck-mirror .part.hot .ink {
+  stroke: var(--mirror-live);
+  stroke-width: 2.4;
+  fill: color-mix(in srgb, var(--mirror-live) 28%, transparent);
+}
+.deck-mirror .part.hot .ink.thin {
+  fill: none;
+}
+.deck-mirror .part.hot .ink.solid {
+  fill: var(--mirror-live);
+}
+.deck-mirror .part.hot .lbl {
+  fill: var(--mirror-live);
+}
+.deck-mirror .platterMark {
+  stroke: var(--mirror-live);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.deck-mirror .mark {
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+/* A control only reports when it moves, so until then its place is a guess. */
+.deck-mirror .part.unplaced .mover {
+  opacity: 0.22;
+}
+
+/* ------------------------------------------------------ where to put things -- */
+
+.deck-mirror .goal {
+  fill: none;
+  stroke: var(--mirror-target);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  visibility: hidden;
+}
+.deck-mirror .part.wanted .goal,
+.deck-mirror .part.ontarget .goal {
+  visibility: visible;
+}
+.deck-mirror .part.ontarget .goal {
+  stroke: var(--mirror-met);
+}
+.deck-mirror .part.wanted:not(.hot) .ink {
+  stroke: var(--mirror-target);
+}
+.deck-mirror .part.wanted .lbl {
+  fill: var(--mirror-target);
+}
+.deck-mirror .part.ontarget:not(.hot) .ink {
+  stroke: var(--mirror-met);
+}
+.deck-mirror .part.wanted .press {
+  animation: deck-mirror-pulse 1s ease-in-out infinite;
+}
+@keyframes deck-mirror-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .deck-mirror .part.wanted .press {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------ what the lesson draws on top -- */
+
+.deck-mirror .lesson-sweep {
+  fill: none;
+  stroke: var(--color-lesson-example);
+  stroke-opacity: 0.45;
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+.deck-mirror .lesson-marker line {
+  stroke-linecap: round;
+}
+.deck-mirror .lesson-marker.example line {
+  stroke: var(--color-lesson-example);
+  stroke-width: 5;
+}
+.deck-mirror .lesson-marker.example circle {
+  fill: var(--color-surface-raised);
+  stroke: var(--color-lesson-example);
+  stroke-width: 3;
+}
+.deck-mirror .lesson-marker.mine line {
+  stroke: var(--color-lesson-you);
+  stroke-width: 3;
+}
+.deck-mirror .lesson-fader-example,
+.lesson-closeup .lesson-fader-example {
+  fill: var(--color-lesson-example);
+  opacity: 0.85;
+}
+.deck-mirror .lesson-cut-in,
+.lesson-closeup .lesson-cut-in {
+  stroke: var(--color-ink);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 2;
+}
+
+/* -------------------------------------------------- the crossfader, close up -- */
+
+.lesson-closeup .slot {
+  stroke: var(--color-border);
+  stroke-width: 2;
+}
+.lesson-closeup .silent {
+  fill: var(--color-meter-track);
+}
+.lesson-closeup text {
+  fill: var(--color-ink-subtle);
+  font-size: 11px;
+}
+.lesson-closeup .lesson-fader-you {
+  fill: var(--color-lesson-you);
+}
