@@ -17,10 +17,11 @@ needing crowd-response branches, house/techno DJs planning harmonic and energy
 arcs, wedding/event DJs needing dependable fallback paths, and producer/DJs
 planning stem overlays and mashups. Design decisions must stay learnable for
 these users: real terminology, honest empty states, and no affordance that only
-works because the author has the model in his head. Onboarding, tutorials, and
-self-explanatory scaffolding are **out of scope for now** and revisited when a
-second user arrives (matching decision 13, which defers Windows on the same
-test).
+works because the author has the model in his head. Onboarding, guides to the
+app itself, and self-explanatory scaffolding are **out of scope for now** and
+revisited when a second user arrives (matching decision 13, which defers Windows
+on the same test). Tutorial mode (below) is a different thing: it teaches DJ
+technique at the decks, not how to use FlowGraph.
 
 ## Product Purpose
 
@@ -37,6 +38,14 @@ Success means non-linear planning is faster than working with playlists alone,
 multiple valid next-track choices survive to performance, and transition
 knowledge becomes reusable rather than re-derived. The output is practical: a
 Serato crate and a performance cue sheet the DJ can actually use at a gig.
+
+**Tutorial mode** is the second, smaller purpose, added deliberately: practising
+the techniques a recipe names. FlowGraph listens to the DJ's own deck over MIDI,
+shows an example, counts in, and scores each take against it. The aim is
+progress, not perfection: a take is complete when it is close enough, the
+scorecard names one thing to work on next, and every take is compared with the
+ones before it. Scratch lessons come first (baby scratch, chirp, forwards and
+releases, transformer, flare).
 
 ## Positioning
 
@@ -56,9 +65,10 @@ this ceremony are a different, riskier product.
 
 ## Operating Context
 
-FlowGraph is used across four distinct scenes, all confirmed. They pull in
-different directions, and that tension is a real design constraint rather than
-a contradiction to resolve away:
+FlowGraph is used across five distinct scenes. The first four are confirmed;
+the fifth arrived with tutorial mode. They pull in different directions, and
+that tension is a real design constraint rather than a contradiction to resolve
+away:
 
 1. **Planning, at a desk.** Hours before the gig. Full attention, mouse and
    keyboard, one large display. Density and depth win. This is where the graph
@@ -71,10 +81,16 @@ a contradiction to resolve away:
    forgiving and recoverable.
 4. **Review after the gig.** Marking what worked, adjusting scores. Reading and
    annotation rather than construction.
+5. **Practice, at the decks.** Tutorial mode. Both hands are on the record and
+   the crossfader, the screen is glanced at from standing distance, and Serato
+   may be running beside it. Whatever must be read during a take has to be read
+   without touching the computer.
 
 **Undecided:** whether the booth scene is served by the same interface as the
 planning scene or by a dedicated mode/view. Recorded as an open product
-decision — future work must not assume either answer.
+decision — future work must not assume either answer. The same question is
+open for the practice scene: tutorial mode currently uses the planning
+interface's type sizes, with only the count-in enlarged.
 
 Surrounding tools and materials: Serato DJ (the performance application and
 metadata source of truth), the local `_Serato_` database V2, crates, and GEOB
@@ -90,11 +106,16 @@ infinite graph canvas with persisted node positions · directed transition edges
 with typed recipes · linear sets built from graph paths, versioned as snapshots ·
 internal cues and markers · deterministic transition scoring and set validation ·
 AI-generated set preview requiring explicit confirmation before persistence · job
-status, retry, and audit trail.
+status, retry, and audit trail · tutorial mode: scratch lessons played on the
+DJ's own deck, read over Web MIDI through a swappable deck profile (the Rane One
+is the first), with an example, a count-in, a scorecard and saved takes.
 
-**Explicitly out of scope for MVP.** Audio playback or download of Spotify
-content · live deck control or replacing Serato during performance · automatic
-writing to original audio files · stems generation at scale · collaborative
+**Explicitly out of scope for MVP.** Audio playback or download of Spotify or
+any other streaming content · live deck control or replacing Serato during
+performance (tutorial mode only listens to the deck; it never sends to it, and
+the only sound it makes is its own synthesised click and scratch sound) ·
+transition lessons, cueing drills and a learn-the-controls mode · a second deck
+profile · automatic writing to original audio files · stems generation at scale · collaborative
 editing, public sharing, marketplace, billing, mobile-native apps · other DJ
 applications.
 
@@ -116,6 +137,13 @@ directly):
   backup, write, read-back verification, audit.
 - Offline degradation is deliberate. The graph and saved sets stay usable when
   Spotify, AI, or the desktop bridge is unavailable.
+- Tutorial mode is read-only toward the hardware: FlowGraph never opens a MIDI
+  output and never sends a message to the deck.
+- Lessons name roles (the platter of a deck, the crossfader, a channel fader).
+  A deck profile resolves those roles to one deck's MIDI messages, so no lesson
+  and no screen is written for a particular deck.
+- A lesson is complete at close enough. Scoring bands are not tightened to make
+  a take harder to finish.
 
 **Field precedence** — every resolved field surfaces its winning value plus
 source, source timestamp, confidence, and optional original value:
@@ -125,7 +153,8 @@ local analysis suggestion > Spotify catalog metadata > AI suggestion`
 
 **Terminology** (use these words; do not invent synonyms): track, node,
 transition, edge, recipe, technique, set, path, branch, crate, hot cue, marker,
-beatgrid, Camelot key, BPM, energy, workspace, graph, snapshot, bridge.
+beatgrid, Camelot key, BPM, energy, workspace, graph, snapshot, bridge. In
+tutorial mode: lesson, example, take, scorecard, deck profile.
 
 **Technical and delivery constraints.** macOS only; Windows deferred until a
 second user needs it (decision 13) · local development deployment only for now;
@@ -138,7 +167,13 @@ excluded (ADR-0010) · duplicate graph nodes are not allowed in v1 · AI provide
 is a configurable port defaulting to `claude-opus-5` (ADR-0009) · solo build
 (decision 11), which sets the realistic ceiling on scope per release · MIT
 licensed; personal use, with analyzer licensing (GPL/AGPL) recorded as a
-constraint against any future distribution (decision 15).
+constraint against any future distribution (decision 15) · tutorial mode needs
+Web MIDI, which today means Chrome; elsewhere the lessons and examples still
+show, without the deck · takes are kept in the browser's own storage, per deck
+profile and lesson, and are not synced · the MIDI probe, live check and free
+listen stay in `docs/spikes/midi-probe/` as the developer tool for mapping a
+deck and testing lessons; they are not part of the app, and the app reads the
+Rane One control map from that folder at build time.
 
 **Explicitly undecided.** Production build and deploy spike for Rikta · track
 fingerprint algorithm · whether the booth scene gets a dedicated mode.

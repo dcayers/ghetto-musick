@@ -45,6 +45,8 @@ colors:
   warn: "#fbbf24"
   danger: "#f87171"
   info: "#38bdf8"
+  lesson-example: "#ffd24d"
+  lesson-you: "#5fd0ff"
 typography:
   wordmark:
     fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, system-ui, sans-serif"
@@ -437,6 +439,18 @@ The set at reading distance. Entered from the timeline's header, left with `Esca
 - **Two actions.** "Played it" advances. Alternates appear only when the current track has more than one authored route out, and taking one re-labels the card "Up next — branch" with the violet selection treatment — because a branch *is* a chosen path, which is exactly what violet means.
 - **"Played it" can be taken back.** An outlined "Undo — back to *track*" sits *beside* "Played it", in the left column of a three-column row whose empty right column keeps the primary action centred. Never below it: the card above changes height from track to track and the column re-centres after every press, so a control below "Played it" lands where it just was, and a quick second press undoes the first. Cmd-Z and Shift-Cmd-Z step the same history. In the booth the chord steps *only* the booth's history, never the plan's: rewriting a plan nobody can see, mid-set, is the one place an undo does harm. Undoing a step that followed a branch puts the branch back too.
 - **Position is session-local.** There is no `played` column in the schema, and the view does not pretend otherwise. Leaving the booth resets the position and its history; nothing about it reaches the desk's Undo.
+
+### Tutorial mode (lesson stage)
+
+A lesson on its own page (`/tutorial`), outside the workspace shell: the steps, a picture of the deck, a trace of the record against time, the scorecard and the takes. The scene is practice at the decks (PRODUCT.md), with both hands busy.
+
+- **Two legend entries, and only two.** **Lesson Example** (`#ffd24d`) is the example's movement; **Lesson You** (`#5fd0ff`) is the player's own. They appear together on the deck picture and on the trace, so each is also told apart by shape or by word: the example's marker is thick with a ring, the player's is a plain line; on the trace the fader lanes are labelled "fader" and "you", and an earlier take is dashed. "In place" and "on target" take **Ok**. Neither hue is used for anything else, and the Legend Rule's uniqueness test covers both.
+- **Ratings are a word and a mark, never a colour alone.** On target / close / to work on carry ● / ◐ / ○ in the takes table and a labelled pill on the scorecard. "To work on" is neutral, not danger: nothing went wrong, and the scorecard names one focus, not a list of faults.
+- **Violet still means selection** (the One Voice Rule): the chosen lesson, deck, tempo and take. The primary button is whichever of "Watch the example" and "Your turn" comes next.
+- **The deck picture is a schematic of our own**, drawn in the deck profile's own drawing units and scaled to fit. Its labels are part of the drawing and scale with it, so they are not type roles; everything outside the picture is.
+- **One recorded exemption from the Ceiling Rule:** the count-in numeral on the trace is drawn at 5.5× the Label role. It is the one thing read from standing distance mid-take. Whether the rest of the practice scene should take booth sizes is an open product decision (PRODUCT.md) and is not assumed here.
+- **The page owns its scroll** (the Viewport Rule), and the takes table scrolls sideways inside its own frame instead of widening the page.
+- **Nothing sounds until a button is pressed**, and the option that makes a scratch sound from the player's hands starts off on every visit, because the DJ software is usually already making that sound.
 
 ### Status Toast
 
