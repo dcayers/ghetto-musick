@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { Button, Tab, TabList, TabPanel, Tabs } from "react-aria-components";
-import { Library, ListOrdered, Share2, SlidersHorizontal, X } from "lucide-react";
+import { Clock, Library, List, ListOrdered, Share2, SlidersHorizontal, X } from "lucide-react";
 import { cx } from "./primitives.js";
 import { IconButton } from "./ui.js";
 import { BoothView } from "./booth-view.js";
@@ -23,6 +23,7 @@ import {
   type PanelKey,
   type PanelState,
   type StatusTone,
+  type ViewMode,
 } from "../state/workspace.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
 import { useSurfaceRevealer } from "../state/commands.js";
@@ -43,7 +44,12 @@ export interface WorkspaceLayoutProps {
   nav: ReactNode;
   library: ReactNode;
   graph: ReactNode;
-  timeline: ReactNode;
+  /**
+   * The set timeline panel, or null for none. Null when the main area is
+   * already showing the set (the Timeline view), so it is not drawn twice:
+   * the row goes in the wide and medium layouts, the Set tab in the compact.
+   */
+  timeline: ReactNode | null;
   inspector: ReactNode;
 }
 
@@ -168,6 +174,7 @@ function track(panel: PanelState): string {
 
 function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
   const panels = useWorkspace((state) => state.panels);
+  const hasSet = timeline !== null;
   const togglePanel = useWorkspace((state) => state.togglePanel);
   // A command that needs the library brings a collapsed column back; the
   // graph is always showing here.
@@ -187,10 +194,10 @@ function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
       className="grid min-h-0 flex-1 gap-px"
       style={{
         gridTemplateColumns: `${track(panels.library)} minmax(0, 1fr) ${track(panels.inspector)}`,
-        gridTemplateRows: `minmax(0, 1fr) ${track(panels.timeline)}`,
+        gridTemplateRows: hasSet ? `minmax(0, 1fr) ${track(panels.timeline)}` : "minmax(0, 1fr)",
       }}
     >
-      <div className={cx(SLOT, "relative col-start-1 row-start-1 row-span-2")}>
+      <div className={cx(SLOT, "relative col-start-1 row-start-1", hasSet && "row-span-2")}>
         {panels.library.visible ? (
           <>
             {library}
@@ -207,23 +214,9 @@ function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
 
       <div className={cx(SLOT, "col-start-2 row-start-1")}>{graph}</div>
 
-      <div className={cx(SLOT, "relative col-start-2 row-start-2")}>
-        {panels.timeline.visible ? (
-          <>
-            {timeline}
-            <Resizer
-              panel="timeline"
-              axis="y"
-              invert
-              className="absolute -top-[7px] left-0 h-1.5 w-full"
-            />
-          </>
-        ) : (
-          <Rail panel="timeline" />
-        )}
-      </div>
+      {hasSet && <TimelineRow timeline={timeline} visible={panels.timeline.visible} />}
 
-      <div className={cx(SLOT, "relative col-start-3 row-start-1 row-span-2")}>
+      <div className={cx(SLOT, "relative col-start-3 row-start-1", hasSet && "row-span-2")}>
         {panels.inspector.visible ? (
           <>
             {inspector}
@@ -242,6 +235,30 @@ function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
   );
 }
 
+/**
+ * The set timeline's row under the main area, in the wide and medium layouts:
+ * the panel with its resizer, or the restore rail when it is collapsed.
+ */
+function TimelineRow({ timeline, visible }: { timeline: ReactNode; visible: boolean }) {
+  return (
+    <div className={cx(SLOT, "relative col-start-2 row-start-2")}>
+      {visible ? (
+        <>
+          {timeline}
+          <Resizer
+            panel="timeline"
+            axis="y"
+            invert
+            className="absolute -top-[7px] left-0 h-1.5 w-full"
+          />
+        </>
+      ) : (
+        <Rail panel="timeline" />
+      )}
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------- medium (md–xl) -- */
 
 /**
@@ -255,6 +272,7 @@ function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
  */
 function MediumLayout({ library, graph, timeline, inspector }: Surfaces) {
   const panels = useWorkspace((state) => state.panels);
+  const hasSet = timeline !== null;
   const [drawer, setDrawer] = useState<"library" | "inspector" | null>(null);
   // A command that needs the library opens its drawer; one that needs the
   // graph closes whichever drawer is over it.
@@ -267,7 +285,7 @@ function MediumLayout({ library, graph, timeline, inspector }: Surfaces) {
       className="relative grid min-h-0 flex-1 gap-2 p-2"
       style={{
         gridTemplateColumns: "auto minmax(0, 1fr) auto",
-        gridTemplateRows: `minmax(0, 1fr) ${track(panels.timeline)}`,
+        gridTemplateRows: hasSet ? `minmax(0, 1fr) ${track(panels.timeline)}` : "minmax(0, 1fr)",
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && drawer !== null) {
@@ -276,29 +294,15 @@ function MediumLayout({ library, graph, timeline, inspector }: Surfaces) {
         }
       }}
     >
-      <div className="col-start-1 row-start-1 row-span-2 grid">
+      <div className={cx("col-start-1 row-start-1 grid", hasSet && "row-span-2")}>
         <DrawerRail panel="library" onPress={() => setDrawer("library")} />
       </div>
 
       <div className={cx(SLOT, "col-start-2 row-start-1")}>{graph}</div>
 
-      <div className={cx(SLOT, "relative col-start-2 row-start-2")}>
-        {panels.timeline.visible ? (
-          <>
-            {timeline}
-            <Resizer
-              panel="timeline"
-              axis="y"
-              invert
-              className="absolute -top-[7px] left-0 h-1.5 w-full"
-            />
-          </>
-        ) : (
-          <Rail panel="timeline" />
-        )}
-      </div>
+      {hasSet && <TimelineRow timeline={timeline} visible={panels.timeline.visible} />}
 
-      <div className="col-start-3 row-start-1 row-span-2 grid">
+      <div className={cx("col-start-3 row-start-1 grid", hasSet && "row-span-2")}>
         <DrawerRail panel="inspector" onPress={() => setDrawer("inspector")} />
       </div>
 
@@ -339,6 +343,13 @@ const SURFACES: ReadonlyArray<{ id: SurfaceTab; label: string; icon: typeof Libr
   { id: "set", label: "Set", icon: ListOrdered },
 ];
 
+/** The compact main tab is named for the view it is showing. */
+const MAIN_TAB: Readonly<Record<ViewMode, { label: string; icon: typeof Library }>> = {
+  graph: { label: "Graph", icon: Share2 },
+  timeline: { label: "Timeline", icon: Clock },
+  list: { label: "List", icon: List },
+};
+
 function isSurfaceTab(value: string): value is SurfaceTab {
   return SURFACES.some((surface) => surface.id === value);
 }
@@ -356,7 +367,8 @@ function isSurfaceTab(value: string): value is SurfaceTab {
  * way to reach the inspector on a phone.
  */
 function CompactLayout({ library, graph, timeline, inspector }: Surfaces) {
-  const [tab, setTab] = useState<SurfaceTab>("graph");
+  const [chosenTab, setTab] = useState<SurfaceTab>("graph");
+  const view = useWorkspace((state) => state.view);
   // A command that needs a surface brings its tab forward.
   useSurfaceRevealer(useCallback((surface) => setTab(surface), []));
   const content: Record<SurfaceTab, ReactNode> = {
@@ -365,6 +377,16 @@ function CompactLayout({ library, graph, timeline, inspector }: Surfaces) {
     inspector,
     set: timeline,
   };
+  // With no set panel there is no Set tab, and the main tab — named for the
+  // view it shows — already is the set. A Set tab chosen earlier lands there.
+  const surfaces = SURFACES.flatMap((surface) =>
+    surface.id === "set" && timeline === null
+      ? []
+      : surface.id === "graph"
+        ? [{ ...surface, ...MAIN_TAB[view] }]
+        : [surface],
+  );
+  const tab: SurfaceTab = chosenTab === "set" && timeline === null ? "graph" : chosenTab;
 
   return (
     <Tabs
@@ -390,7 +412,7 @@ function CompactLayout({ library, graph, timeline, inspector }: Surfaces) {
           paddingRight: "env(safe-area-inset-right)",
         }}
       >
-        {SURFACES.map(({ id, label, icon: Icon }) => (
+        {surfaces.map(({ id, label, icon: Icon }) => (
           <Tab
             key={id}
             id={id}
@@ -421,7 +443,7 @@ function CompactLayout({ library, graph, timeline, inspector }: Surfaces) {
       </TabList>
 
       <div className="relative order-1 min-h-0 flex-1">
-        {SURFACES.map(({ id }) => (
+        {surfaces.map(({ id }) => (
           <TabPanel
             key={id}
             id={id}

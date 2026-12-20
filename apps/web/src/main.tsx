@@ -28,8 +28,9 @@ import { LibraryPanel } from "./components/library/library-panel.js";
 import { GraphCanvas } from "./components/graph/graph-canvas.js";
 import { SetTimeline } from "./components/set-timeline.js";
 import { SetList } from "./components/set-list.js";
+import { TimelineView } from "./components/timeline-view.js";
 import { InspectorPanel } from "./components/inspector/inspector-panel.js";
-import { EmptyState, Panel } from "./components/primitives.js";
+import { EmptyState } from "./components/primitives.js";
 import { useWorkspace } from "./state/workspace.js";
 
 const queryClient = new QueryClient({
@@ -369,18 +370,15 @@ function WorkspaceShell() {
       graph={
         view === "graph" ? (
           <GraphCanvas />
-        ) : view === "list" ? (
-          <SetList />
+        ) : view === "timeline" ? (
+          <TimelineView />
         ) : (
-          <Panel className="min-h-0" flush>
-            <EmptyState
-              title={view === "timeline" ? "Timeline view" : "List view"}
-              hint="Not built yet — the graph is the working view. Switch back with the control in the top bar."
-            />
-          </Panel>
+          <SetList />
         )
       }
-      timeline={<SetTimeline />}
+      // The Timeline view is the set; showing the bottom panel as well would
+      // draw it twice. The layout drops the row (or the tab) for a null slot.
+      timeline={view === "timeline" ? null : <SetTimeline />}
       inspector={<InspectorPanel />}
     />
   );

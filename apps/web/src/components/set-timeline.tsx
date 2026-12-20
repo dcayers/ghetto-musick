@@ -1,19 +1,9 @@
-import { useId, useMemo, useState, type DragEvent } from "react";
-import {
-  Button,
-  ListBox,
-  ListBoxItem,
-  Popover,
-  Select,
-  SelectValue,
-} from "react-aria-components";
+import { useId, useMemo } from "react";
+import { Button } from "react-aria-components";
 import {
   AlertTriangle,
-  ChevronDown,
   ChevronsDownUp,
-  Headphones,
   Maximize2,
-  ListPlus,
   Minimize2,
   Plus,
   X,
@@ -32,6 +22,18 @@ import {
 } from "./primitives.js";
 import { IconButton, Pill } from "./ui.js";
 import { SetPublishControls } from "./set-versions.js";
+import { MetricCurve, OverlayMetricSelect, curveLabel } from "./metric-curve.js";
+import {
+  AddSelectedToSetButton,
+  OpenBoothButton,
+  cardLabel,
+  missingTransitionMessage,
+  reorderDelta,
+  useSetLaneEditing,
+  useSetSlots,
+  type Slot,
+} from "./set-lane.js";
+import { axisLabels, domainFor, metricValue } from "../lib/set-metrics.js";
 import {
   activeSetTransitionIds,
   barsClause,
@@ -41,11 +43,10 @@ import {
   setDuration,
   techniqueSpec,
   transitionBetween,
-  type WorkspaceTrack,
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
-import { PANEL_LIMITS, useWorkspace, type OverlayMetric } from "../state/workspace.js";
+import { PANEL_LIMITS, useWorkspace } from "../state/workspace.js";
 
 /**
  * Set timeline — the ordered playback view under the canvas.
@@ -101,18 +102,7 @@ const LANE_COMPACT: LaneGeometry = {
   showCardDuration: false,
 };
 
-/** `addAt` sentinel: drop lands past the last card. */
-const APPEND = -1;
-
-/** The drag payload the library writes, and the only one the lane accepts. */
-const TRACK_MIME = "application/flowgraph-track";
-
-const isTrackDrag = (event: DragEvent<HTMLElement>): boolean =>
-  event.dataTransfer.types.includes(TRACK_MIME);
-
 const CHART_HEIGHT = 72;
-/** Keeps the extreme points off the chart edges so their circles aren't clipped. */
-const CHART_PAD = 10;
 /** The axis gutter, pinned outside the scroller so it stays legible while panning. */
 const AXIS_WIDTH = 24;
 
@@ -128,138 +118,15 @@ const cardCenterX = (index: number, geo: LaneGeometry): number =>
 const boundaryX = (index: number, geo: LaneGeometry): number =>
   index * geo.step + geo.cardWidth + geo.gap + geo.transitionWidth / 2;
 
-const METRICS: ReadonlyArray<{ id: OverlayMetric; label: string }> = [
-  { id: "energy", label: "Energy" },
-  { id: "bpm", label: "BPM" },
-  { id: "key", label: "Key" },
-];
-
-/**
- * Each metric borrows the token already used for it elsewhere, so the curve
- * reads as the same quantity the cards show. Colour is never the only signal —
- * the Select names the metric and every point carries a text label.
- */
-const METRIC_COLOR: Readonly<Record<OverlayMetric, string>> = {
-  energy: "var(--color-energy)",
-  bpm: "var(--color-bpm)",
-  key: "var(--color-key)",
-};
-
-function isMetric(value: unknown): value is OverlayMetric {
-  return METRICS.some((entry) => entry.id === value);
-}
-
-/** "8A" → 8. The number is the wheel position; the letter is the mode. */
-function camelotNumber(key: string | null): number | null {
-  if (!key) return null;
-  const digits = /^(\d{1,2})/.exec(key.trim())?.[1];
-  if (digits === undefined) return null;
-  const position = Number(digits);
-  return position >= 1 && position <= 12 ? position : null;
-}
-
-function metricValue(track: WorkspaceTrack, metric: OverlayMetric): number | null {
-  if (metric === "bpm") return track.bpm;
-  if (metric === "key") return camelotNumber(track.keySignature);
-  return track.energy;
-}
-
-function metricText(track: WorkspaceTrack, metric: OverlayMetric): string {
-  if (metric === "bpm") return track.bpm === null ? "BPM unknown" : `${track.bpm.toFixed(0)} BPM`;
-  if (metric === "key") {
-    return camelotNumber(track.keySignature) === null
-      ? "Key unknown"
-      : `Camelot ${track.keySignature ?? ""}`.trim();
-  }
-  // Guarded like the two branches above it. A template literal renders a null
-  // as the word "null", so an unknown energy was announced and tooltipped as
-  // "Energy null of 5" — on the one point the curve deliberately draws hollow
-  // to say the value is unknown. `Math.round` matches what EnergyDots fills.
-  return track.energy === null ? "Energy unknown" : `Energy ${Math.round(track.energy)} of 5`;
-}
-
-/**
- * Energy and Camelot have fixed ranges, so they get fixed domains — otherwise a
- * set of six flat tracks would draw a dramatic mountain range out of a one-step
- * difference. BPM has no natural bounds, so it is scaled to the set with
- * headroom, and a set that is all one tempo still draws a flat line rather than
- * dividing by zero.
- */
-function domainFor(metric: OverlayMetric, values: number[]): { min: number; max: number } {
-  if (metric === "energy") return { min: 1, max: 5 };
-  if (metric === "key") return { min: 1, max: 12 };
-  if (values.length === 0) return { min: 0, max: 1 };
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  return min === max ? { min: min - 4, max: max + 4 } : { min: min - 2, max: max + 2 };
-}
-
-/**
- * Axis endpoints.
- *
- * "High"/"Low" would be a lie for Camelot — 12A is adjacent to 1A, not above it
- * — and it makes the gutter cost 38px to say nothing. Printing the actual
- * domain endpoints means a value can be read off the curve.
- */
-function axisLabels(
-  metric: OverlayMetric,
-  domain: { min: number; max: number },
-): { top: string; bottom: string } {
-  if (metric === "key") return { top: "12A", bottom: "1A" };
-  if (metric === "energy") return { top: "High", bottom: "Low" };
-  return { top: `${Math.round(domain.max)}`, bottom: `${Math.round(domain.min)}` };
-}
-
-/**
- * The card's accessible name.
- *
- * Stated rather than derived from the card's contents, for the same reason the
- * library row states its own: `Bpm` and `CamelotKey` render bare digits with no
- * text between them, so the computed name fused into
- * "Position 1 of 6 Innerbloom RÜFÜS DU SOL 1246A Energy 4 of 5 5:48" — and the
- * Alt+Arrow hint that was added inside the button bolted a ten-word sentence
- * onto the end of it. The hint now rides on `aria-keyshortcuts` and one shared
- * description node, which is where a shortcut belongs.
- *
- * An unknown value drops its clause instead of contributing the em dash the
- * card renders: a name is read in sequence and the lane is scanned, so silence
- * is both the honest mark and the shorter one.
- */
-function cardLabel(track: WorkspaceTrack, position: number, total: number): string {
-  const parts = [`Position ${position} of ${total}`, `${track.title} by ${track.artist}`];
-  if (track.bpm !== null) parts.push(`${Math.round(track.bpm)} BPM`);
-  if (track.keySignature) parts.push(`Camelot key ${track.keySignature}`);
-  if (track.energy !== null) parts.push(`energy ${Math.round(track.energy)} of 5`);
-  if (track.durationSeconds !== null) parts.push(formatDuration(track.durationSeconds));
-  return parts.join(", ");
-}
-
-/** A set entry that resolved to a real track, carrying its true set index. */
-interface Slot {
-  readonly index: number;
-  /**
-   * The set item, not the track.
-   *
-   * A set may play the same track twice (§10.4 calls these occurrences), so a
-   * track id neither keys the list nor addresses a position for removal.
-   */
-  readonly itemId: string;
-  readonly track: WorkspaceTrack;
-}
-
 export function SetTimeline() {
   const set = useWorkspace((state) => state.set);
   const tracks = useWorkspace((state) => state.tracks);
   const transitions = useWorkspace((state) => state.transitions);
   const overlayMetric = useWorkspace((state) => state.overlayMetric);
-  const setOverlayMetric = useWorkspace((state) => state.setOverlayMetric);
   const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
   const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
   const selectTrack = useWorkspace((state) => state.selectTrack);
   const selectTransition = useWorkspace((state) => state.selectTransition);
-  const reorderSet = useWorkspace((state) => state.reorderSet);
-  const addTrackToSet = useWorkspace((state) => state.addTrackToSet);
-  const removeSetItem = useWorkspace((state) => state.removeSetItem);
   const togglePanel = useWorkspace((state) => state.togglePanel);
   const setPanelSize = useWorkspace((state) => state.setPanelSize);
   const panelHeight = useWorkspace((state) => state.panels.timeline.size);
@@ -280,30 +147,8 @@ export function SetTimeline() {
    */
   const shortcutHintId = useId();
 
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
-  const [dragOver, setDragOver] = useState<number | null>(null);
-  /**
-   * Where a track dragged from the library would land.
-   *
-   * Null when no library drag is in flight; `APPEND` when the pointer is in
-   * the lane but not over a card. Kept separate from `dragOver`, which means
-   * a *reorder* target — the two gestures look alike and read differently,
-   * and sharing one variable made a library drag light up as a move.
-   */
-  const [addAt, setAddAt] = useState<number | null>(null);
-
-  /**
-   * Carrying the original index alongside the track keeps `reorderSet` honest
-   * when an id in the set has no matching track: the rendered position and the
-   * index the store splices on must be the same number.
-   */
-  const slots = useMemo<Slot[]>(() => {
-    const byId = new Map(tracks.map((track) => [track.id, track]));
-    return set.items.flatMap((item, index) => {
-      const track = byId.get(item.trackId);
-      return track ? [{ index, itemId: item.id, track }] : [];
-    });
-  }, [set.items, tracks]);
+  const slots = useSetSlots();
+  const editing = useSetLaneEditing(slots);
 
   const domain = useMemo(
     () =>
@@ -324,20 +169,7 @@ export function SetTimeline() {
     set.items.length - 1 - activeSetTransitionIds(set, transitions).length,
   );
 
-  const selectedTrack = tracks.find((track) => track.id === selectedTrackId) ?? null;
-
   const isMaximized = panelHeight >= PANEL_LIMITS.timeline.max;
-
-  function move(from: number, to: number, title: string): void {
-    if (from === to || to < 0 || to >= set.items.length) return;
-    reorderSet(from, to);
-    announce(`${title} moved to position ${to + 1} of ${set.items.length}.`);
-  }
-
-  function remove(itemId: string, title: string, position: number): void {
-    removeSetItem(itemId);
-    announce(`${title} removed from position ${position + 1} of the set.`);
-  }
 
   return (
     <Panel
@@ -360,67 +192,14 @@ export function SetTimeline() {
       }
       actions={
         <>
-          <IconButton
-            icon={Headphones}
-            label="Open booth view"
-            isDisabled={slots.length === 0}
-            onPress={() => {
-              useWorkspace.getState().setBoothOpen(true);
-            }}
-          />
+          <OpenBoothButton isDisabled={slots.length === 0} />
 
           {/* Publish and version history — plan §10.4. */}
           <SetPublishControls />
 
-          <Select
-            aria-label="Overlay metric"
-            selectedKey={overlayMetric}
-            onSelectionChange={(key) => {
-              if (isMetric(key)) setOverlayMetric(key);
-            }}
-            isDisabled={slots.length === 0}
-          >
-            <Button className="border-border bg-surface-raised text-ink hover:border-border-strong rounded-control flex items-center gap-1.5 border px-2 py-1 text-label outline-none disabled:opacity-50">
-              <SelectValue />
-              <ChevronDown size={12} aria-hidden="true" />
-            </Button>
-            <Popover className="border-border bg-surface-overlay min-w-[var(--trigger-width)] rounded-md border p-1 shadow-lg">
-              <ListBox className="outline-none">
-                {METRICS.map((entry) => (
-                  <ListBoxItem
-                    key={entry.id}
-                    id={entry.id}
-                    // `data-[selected]` rather than a `selected:` variant — that
-                    // needs the React Aria Tailwind plugin, which is not installed.
-                    className="text-ink-muted data-[selected]:text-accent-text data-[focused]:bg-surface-raised cursor-pointer rounded px-2 py-1 text-label outline-none"
-                  >
-                    {entry.label}
-                  </ListBoxItem>
-                ))}
-              </ListBox>
-            </Popover>
-          </Select>
+          <OverlayMetricSelect isDisabled={slots.length === 0} />
 
-          {/* The keyboard route into the set.
-              Dragging from the library is the gesture §10.4 describes, but a
-              drag is the one interaction a keyboard cannot perform, and the
-              rest of this workspace is navigable without a pointer. This adds
-              whatever is selected — the same selection the library, canvas,
-              and inspector already share — so no new concept is introduced. */}
-          <IconButton
-            icon={ListPlus}
-            label={
-              selectedTrack === null
-                ? "Add to set — select a track first"
-                : `Add ${selectedTrack.title} to the set`
-            }
-            isDisabled={selectedTrack === null}
-            onPress={() => {
-              if (selectedTrack === null) return;
-              addTrackToSet(selectedTrack.id);
-              announce(`${selectedTrack.title} added to the end of the set.`);
-            }}
-          />
+          <AddSelectedToSetButton />
 
           <IconButton
             icon={isMaximized ? Minimize2 : Maximize2}
@@ -482,36 +261,7 @@ export function SetTimeline() {
               is the one thing this panel cannot get wrong. */}
           <div
             className="h-full min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
-            onDragOver={(event) => {
-              // Only the library's payload. Without preventDefault the browser
-              // refuses the drop outright, and accepting anything else would
-              // make a text selection look droppable.
-              if (!isTrackDrag(event)) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "copy";
-              // A card sets its own index on the way through; this only fires
-              // for lane space no card claimed.
-              setAddAt((current) => current ?? APPEND);
-            }}
-            onDragLeave={(event) => {
-              // Ignore the crossings between children — only a departure from
-              // the scroller itself ends the drag.
-              if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-              setAddAt(null);
-            }}
-            onDrop={(event) => {
-              if (!isTrackDrag(event)) return;
-              event.preventDefault();
-              const trackId = event.dataTransfer.getData(TRACK_MIME);
-              const at = addAt;
-              setAddAt(null);
-              if (!trackId) return;
-
-              const title = tracks.find((track) => track.id === trackId)?.title ?? "Track";
-              const position = at === null || at === APPEND ? slots.length : at;
-              addTrackToSet(trackId, position);
-              announce(`${title} added to the set at position ${position + 1}.`);
-            }}
+            {...editing.laneDropProps}
           >
             <div className="flex h-full w-max flex-col gap-2 pt-2 pr-1 pl-0.5">
               {/* The lane gets the leftover height and keeps its natural size
@@ -528,7 +278,7 @@ export function SetTimeline() {
                     "flex items-start rounded-md",
                     // Not colour alone: a dashed ring appears, which survives
                     // greyscale and any colour vision deficiency.
-                    addAt !== null && "outline-accent outline-2 outline-offset-4 outline-dashed",
+                    editing.isAdding && "outline-accent outline-2 outline-offset-4 outline-dashed",
                   )}
                   style={{ gap: geo.gap }}
                 >
@@ -543,8 +293,8 @@ export function SetTimeline() {
                         total={set.items.length}
                         shortcutHintId={shortcutHintId}
                         isSelected={slot.track.id === selectedTrackId}
-                        isDropTarget={dragOver === slot.index && dragFrom !== slot.index}
-                        isDragging={dragFrom === slot.index}
+                        isDropTarget={editing.isDropTarget(slot)}
+                        isDragging={editing.isDragging(slot)}
                         transition={
                           next ? transitionBetween(transitions, slot.track.id, next.track.id) : null
                         }
@@ -552,41 +302,9 @@ export function SetTimeline() {
                         onSelectTrack={selectTrack}
                         onSelectTransition={selectTransition}
                         onAnnounce={announce}
-                        onMove={move}
-                        onRemove={() => remove(slot.itemId, slot.track.title, slot.index)}
-                        onDragStart={(event) => {
-                          event.dataTransfer.setData("text/plain", String(slot.index));
-                          event.dataTransfer.effectAllowed = "move";
-                          setDragFrom(slot.index);
-                        }}
-                        onDragOver={(event) => {
-                          // A library track lands *before* this card; one of our
-                          // own cards is a reorder. Two gestures, two effects.
-                          if (dragFrom === null) {
-                            if (!isTrackDrag(event)) return;
-                            event.preventDefault();
-                            event.dataTransfer.dropEffect = "copy";
-                            setAddAt(slot.index);
-                            return;
-                          }
-                          event.preventDefault();
-                          event.dataTransfer.dropEffect = "move";
-                          setDragOver(slot.index);
-                        }}
-                        onDrop={(event) => {
-                          event.preventDefault();
-                          const from = Number.parseInt(
-                            event.dataTransfer.getData("text/plain"),
-                            10,
-                          );
-                          setDragFrom(null);
-                          setDragOver(null);
-                          if (Number.isInteger(from)) move(from, slot.index, slot.track.title);
-                        }}
-                        onDragEnd={() => {
-                          setDragFrom(null);
-                          setDragOver(null);
-                        }}
+                        onMove={editing.move}
+                        onRemove={() => editing.remove(slot)}
+                        dragProps={editing.cardDragProps(slot)}
                       />
                     );
                   })}
@@ -598,11 +316,20 @@ export function SetTimeline() {
                   atomically in order, so this later sibling covers it. */}
               <div className="bg-surface shrink-0 pb-7">
                 <MetricCurve
-                  slots={slots}
+                  entries={slots.map((slot, position) => ({
+                    itemId: slot.itemId,
+                    track: slot.track,
+                    x: cardCenterX(position, geo),
+                  }))}
+                  width={laneWidth(slots.length, geo)}
+                  height={CHART_HEIGHT}
                   metric={overlayMetric}
                   domain={domain}
-                  geo={geo}
                   selectedTrackId={selectedTrackId}
+                  // One guide per track boundary, sitting under the transition
+                  // block it belongs to.
+                  guides={slots.slice(0, -1).map((_, position) => boundaryX(position, geo))}
+                  label={curveLabel(overlayMetric, slots.length, "in set order")}
                 />
               </div>
             </div>
@@ -636,10 +363,7 @@ function TrackSlotWithLink({
   onAnnounce,
   onMove,
   onRemove,
-  onDragStart,
-  onDragOver,
-  onDrop,
-  onDragEnd,
+  dragProps,
 }: {
   slot: Slot;
   next: Slot | undefined;
@@ -657,10 +381,8 @@ function TrackSlotWithLink({
   onAnnounce: (message: string) => void;
   onMove: (from: number, to: number, title: string) => void;
   onRemove: () => void;
-  onDragStart: (event: DragEvent<HTMLDivElement>) => void;
-  onDragOver: (event: DragEvent<HTMLDivElement>) => void;
-  onDrop: (event: DragEvent<HTMLDivElement>) => void;
-  onDragEnd: () => void;
+  /** The shared lane's drag source and target, from `useSetLaneEditing`. */
+  dragProps: ReturnType<ReturnType<typeof useSetLaneEditing>["cardDragProps"]>;
 }) {
   const { track, index } = slot;
 
@@ -670,11 +392,7 @@ function TrackSlotWithLink({
           deliberately does not forward drag-and-drop props, so the HTML5 source
           has to sit outside it. */}
       <div
-        draggable
-        onDragStart={onDragStart}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        onDragEnd={onDragEnd}
+        {...dragProps}
         // The keyboard reorder lives on the card's own key handler and was
         // named nowhere in the interface. React Aria's `Button` filters any
         // attribute outside its allow-list, so neither `title` nor
@@ -702,8 +420,7 @@ function TrackSlotWithLink({
           // it is the one item of the set currently in focus elsewhere.
           {...(isSelected ? { "aria-current": "true" as const } : {})}
           onKeyDown={(event) => {
-            if (!event.altKey) return;
-            const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+            const delta = reorderDelta(event);
             if (delta === 0) return;
             // Alt+Arrow is the pointer-free equivalent of the drag; the browser
             // would otherwise scroll the lane out from under the card.
@@ -806,16 +523,9 @@ function TrackSlotWithLink({
             fromTitle={track.title}
             toTitle={next.track.title}
             geo={geo}
-            onPress={() =>
-              // The live region is driven by a store value, and setting it to
-              // the string it already holds re-announces nothing. Naming the
-              // positions as well as the titles is what keeps two *different*
-              // gaps from producing the same message — a set may list the same
-              // track more than once, so the titles alone are not unique.
-              onAnnounce(
-                `No transition from ${track.title} to ${next.track.title}, positions ${index + 1} and ${next.index + 1}. Connect the two nodes on the canvas to plan one.`,
-              )
-            }
+            onPress={() => {
+              if (next) onAnnounce(missingTransitionMessage(slot, next));
+            }}
           />
         ))}
     </>
@@ -950,166 +660,5 @@ function AddTransitionBlock({
         <span className="text-label">Add</span>
       </Button>
     </span>
-  );
-}
-
-/**
- * The set's shape over time.
- *
- * Hand-rolled SVG rather than a chart library: this is one smooth path over at
- * most a few dozen points whose x positions are dictated by the lane above, and
- * no charting library gives that alignment for less code than this.
- */
-function smoothPath(points: ReadonlyArray<{ x: number; y: number }>): string {
-  const first = points[0];
-  if (!first) return "";
-  if (points.length === 1) return `M ${first.x} ${first.y}`;
-
-  const segments = [`M ${first.x} ${first.y}`];
-  for (let index = 0; index < points.length - 1; index += 1) {
-    const previous = points[index - 1] ?? points[index];
-    const current = points[index];
-    const next = points[index + 1];
-    const after = points[index + 2] ?? next;
-    if (!previous || !current || !next || !after) continue;
-
-    const control1 = {
-      x: current.x + (next.x - previous.x) / 6,
-      y: current.y + (next.y - previous.y) / 6,
-    };
-    const control2 = {
-      x: next.x - (after.x - current.x) / 6,
-      y: next.y - (after.y - current.y) / 6,
-    };
-    segments.push(
-      `C ${control1.x} ${control1.y}, ${control2.x} ${control2.y}, ${next.x} ${next.y}`,
-    );
-  }
-  return segments.join(" ");
-}
-
-function MetricCurve({
-  slots,
-  metric,
-  domain,
-  geo,
-  selectedTrackId,
-}: {
-  slots: Slot[];
-  metric: OverlayMetric;
-  domain: { min: number; max: number };
-  geo: LaneGeometry;
-  selectedTrackId: string | null;
-}) {
-  const width = laneWidth(slots.length, geo);
-  const color = METRIC_COLOR[metric];
-  const metricLabel = METRICS.find((entry) => entry.id === metric)?.label ?? "Energy";
-  const span = domain.max - domain.min || 1;
-  const plotHeight = CHART_HEIGHT - CHART_PAD * 2;
-
-  const points = slots.map((slot, position) => {
-    const value = metricValue(slot.track, metric);
-    // An unknown value still needs a y or the polyline breaks into segments;
-    // the midline is the least misleading placement, and the point is drawn
-    // hollow with an "unknown" title so it is never read as real data.
-    const ratio = value === null ? 0.5 : (value - domain.min) / span;
-    return {
-      // Carried so the curve's marks key on the occurrence, not the track. A
-      // set that plays a track twice would otherwise give React two children
-      // with one key, and it drops or duplicates them at will.
-      itemId: slot.itemId,
-      track: slot.track,
-      value,
-      x: cardCenterX(position, geo),
-      y: CHART_PAD + (1 - Math.max(0, Math.min(1, ratio))) * plotHeight,
-    };
-  });
-
-  const first = points[0];
-  const last = points[points.length - 1];
-  // A single point has no line and no area. The dot alone is the honest
-  // rendering of a one-track set.
-  const hasCurve = points.length >= 2 && first !== undefined && last !== undefined;
-  const curve = hasCurve ? smoothPath(points) : "";
-  const area = hasCurve
-    ? `${curve} L ${last.x} ${CHART_HEIGHT} L ${first.x} ${CHART_HEIGHT} Z`
-    : "";
-
-  return (
-    <div>
-      <svg
-        width={width}
-        height={CHART_HEIGHT}
-        viewBox={`0 0 ${width} ${CHART_HEIGHT}`}
-        role="img"
-        aria-label={`${metricLabel} across ${slots.length} tracks in set order`}
-        className="block"
-      >
-        {/* One guide per track boundary, sitting under the transition block it
-            belongs to — it is what ties a step in the curve to the mix causing it. */}
-        {points.slice(0, -1).map((point, position) => (
-          <line
-            key={`guide-${point.itemId}`}
-            x1={boundaryX(position, geo)}
-            y1={0}
-            x2={boundaryX(position, geo)}
-            y2={CHART_HEIGHT}
-            // Quiet, not control-grade. These guides identify nothing and are
-            // decoration in the strict sense the token was minted for; at
-            // `--color-border`'s post-retone 4.17:1 a set of twenty of them
-            // read louder than the 2.25px curve they exist to annotate.
-            stroke="var(--color-border-quiet)"
-            strokeWidth={1}
-          />
-        ))}
-
-        {hasCurve && (
-          <>
-            <path d={area} fill={color} opacity={0.2} />
-            <path
-              d={curve}
-              fill="none"
-              stroke={color}
-              strokeWidth={2.25}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-          </>
-        )}
-
-        {points.map((point) => {
-          const isSelected = point.track.id === selectedTrackId;
-          return (
-            <circle
-              key={point.itemId}
-              cx={point.x}
-              cy={point.y}
-              r={isSelected ? 4.5 : 3}
-              fill={point.value === null ? "var(--color-surface)" : color}
-              stroke={
-                point.value === null
-                  ? "var(--color-danger)"
-                  : isSelected
-                    ? "var(--color-ink)"
-                    : "var(--color-surface)"
-              }
-              strokeWidth={1.5}
-            >
-              <title>{`${point.track.title} — ${metricText(point.track, metric)}`}</title>
-            </circle>
-          );
-        })}
-      </svg>
-
-      {/* The curve is a picture; this is the same data as text, so the panel is
-          not shape-and-colour-only for anyone using a screen reader. */}
-      <ol className="sr-only">
-        {points.map((point, position) => (
-          <li key={point.itemId}>
-            {position + 1}. {point.track.title} — {metricText(point.track, metric)}
-          </li>
-        ))}
-      </ol>
-    </div>
   );
 }
