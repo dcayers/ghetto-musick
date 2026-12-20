@@ -36,6 +36,7 @@
  */
 
 import type { ScorableTrack, TransitionInput } from "@flowgraph/domain";
+import { SECONDS_PER_BAR } from "./timeline-layout.js";
 
 /* ------------------------------------------------------------------ types -- */
 
@@ -1010,10 +1011,11 @@ export function setDuration(
   for (const item of set.items) total += byId.get(item.trackId)?.durationSeconds ?? 0;
 
   // Each mix overlaps two tracks, so the set is shorter than the sum. At 124
-  // BPM a bar is ~1.94s; close enough for a planning estimate.
+  // BPM a bar is ~1.94s; close enough for a planning estimate. The Timeline
+  // view lays tracks out on the same constant, so its ruler ends here.
   for (const id of activeSetTransitionIds(set, transitions)) {
     const tx = transitions.find((entry) => entry.id === id);
-    if (tx?.bars != null) total -= tx.bars * 1.94;
+    if (tx?.bars != null) total -= tx.bars * SECONDS_PER_BAR;
   }
   return Math.max(0, Math.round(total));
 }

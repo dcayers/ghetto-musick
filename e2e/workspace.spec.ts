@@ -775,6 +775,78 @@ test.describe("planning a set from a Serato library", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
+  test("the Timeline view lays the set out against the clock and edits it like the panel", async () => {
+    // Rooftop holds one track, the streaming one, by now. The local track
+    // joins it after, which is the one order the graph has no edge for.
+    await page.getByRole("radio", { name: "Timeline" }).click();
+    const order = page.getByRole("list", { name: "Running order" });
+    await expect(order).toBeVisible();
+    await expect(page.getByTestId("time-ruler")).toContainText("0:00");
+    // The bottom panel steps aside, so the set is not drawn twice.
+    await expect(page.getByRole("button", { name: "Collapse set timeline" })).toHaveCount(0);
+
+    await page
+      .getByRole("grid", { name: "Tracks" })
+      .getByRole("row", { name: new RegExp(`^${LOCAL_TRACK.title} by`) })
+      .click();
+    await page.getByRole("button", { name: `Add ${LOCAL_TRACK.title} to the set` }).click();
+
+    const card = (position: number, title: string) =>
+      order.getByRole("button", { name: new RegExp(`^Position ${position} of 2, ${title} by`) });
+    await expect(card(1, STREAMING_TRACK.title)).toBeVisible();
+    await expect(card(2, LOCAL_TRACK.title)).toBeVisible();
+    // Each card says when it comes in; the first at the top of the set.
+    await expect(card(1, STREAMING_TRACK.title)).toHaveAccessibleName(/comes in at 0:00/);
+    await expect(
+      order.getByRole("button", {
+        name: `No transition from ${STREAMING_TRACK.title} to ${LOCAL_TRACK.title}`,
+      }),
+    ).toBeVisible();
+    // The gap is one of the domain's own checks, listed behind the issue count.
+    await page
+      .getByRole("group", { name: "Set checks" })
+      .getByRole("button", { name: /issues? — show the list$/ })
+      .click();
+    await expect(page.getByRole("dialog")).toContainText(
+      `No transition planned from ${STREAMING_TRACK.title} to ${LOCAL_TRACK.title}`,
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    // Alt+Left, the panel's own keyboard reorder, through the same action.
+    await card(2, LOCAL_TRACK.title).focus();
+    const moved = writeLanded(page, "PATCH", /^\/v1\/sets\/[^/]+\/items\/reorder$/);
+    await page.keyboard.press("Alt+ArrowLeft");
+    await moved;
+    await expect(card(1, LOCAL_TRACK.title)).toBeFocused();
+    const chip = order.getByRole("button", {
+      name: new RegExp(`^Cut from ${LOCAL_TRACK.title} to ${STREAMING_TRACK.title}`),
+    });
+    await expect(chip).toBeVisible();
+
+    // Selecting a chip and then a card drives the inspector, as the panel does.
+    const inspector = page
+      .locator("section")
+      .filter({ has: page.getByRole("heading", { name: "Inspector", exact: true }) });
+    await chip.click();
+    await expect(chip).toHaveAttribute("aria-current", "true");
+    await expect(inspector.getByRole("button", { name: /^Detail/ })).toBeVisible();
+
+    await card(2, STREAMING_TRACK.title).click();
+    await expect(card(2, STREAMING_TRACK.title)).toHaveAttribute("aria-current", "true");
+    await expect(inspector.getByText(STREAMING_TRACK.title).first()).toBeVisible();
+    await expect(inspector.getByRole("button", { name: /^Metadata/ })).toBeVisible();
+
+    // And back: the graph, with the bottom panel holding the same order.
+    await page.getByRole("radio", { name: "Graph" }).click();
+    await expect(order).toHaveCount(0);
+    await expect(page.locator(".react-flow__node").first()).toBeVisible();
+    await expect(page.getByText(/^2 tracks ·/)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: new RegExp(`^Position 1 of 2, ${LOCAL_TRACK.title} by`) }),
+    ).toBeVisible();
+  });
+
   test("signing out ends the session and returns to the sign-in form", async () => {
     // Last, because it ends the account this journey has been building. It
     // goes through the real browser rather than a request with a hand-set
