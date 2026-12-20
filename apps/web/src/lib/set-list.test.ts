@@ -1,0 +1,206 @@
+import { describe, expect, it } from "vitest";
+
+import { setListRows } from "./set-list.js";
+import {
+  ACTIVE_SET,
+  TRACKS,
+  TRANSITIONS,
+  mixOverlapSeconds,
+  setDuration,
+  type WorkspaceSet,
+  type WorkspaceTrack,
+  type WorkspaceTransition,
+} from "./workspace-data.js";
+
+const BASE_TRACK = TRACKS[0]!;
+const BASE_TX = TRANSITIONS[0]!;
+
+function track(id: string, overrides: Partial<WorkspaceTrack> = {}): WorkspaceTrack {
+  return {
+    ...BASE_TRACK,
+    id,
+    title: id,
+    artist: "Artist",
+    bpm: 124,
+    keySignature: "8A",
+    durationSeconds: 300,
+    source: "local",
+    ...overrides,
+  };
+}
+
+function tx(from: string, to: string, overrides: Partial<WorkspaceTransition> = {}): WorkspaceTransition {
+  return {
+    ...BASE_TX,
+    id: `${from}->${to}`,
+    sourceTrackId: from,
+    targetTrackId: to,
+    technique: "blend",
+    bars: 16,
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function set(...trackIds: string[]): WorkspaceSet {
+  return {
+    id: "set",
+    name: "Set",
+    items: trackIds.map((trackId, index) => ({ id: `item-${index}`, trackId, notes: null })),
+    targetBpm: null,
+    targetKey: null,
+  };
+}
+
+const codes = (row: { warnings: readonly { code: string }[] } | undefined) =>
+  row?.warnings.map((warning) => warning.code) ?? [];
+
+describe("setListRows", () => {
+  it("is one row per set item, in set order, keyed by the item", () => {
+    const tracks = [track("a"), track("b"), track("c")];
+    const rows = setListRows(set("c", "a", "b"), tracks, []);
+    expect(rows.map((row) => [row.position, row.track.id, row.itemId])).toEqual([
+      [1, "c", "item-0"],
+      [2, "a", "item-1"],
+      [3, "b", "item-2"],
+    ]);
+  });
+
+  it("gives a track played twice two rows", () => {
+    const rows = setListRows(set("a", "b", "a"), [track("a"), track("b")], []);
+    expect(rows.map((row) => row.itemId)).toEqual(["item-0", "item-1", "item-2"]);
+  });
+
+  it("skips an item whose track the store does not hold, and keeps the set index", () => {
+    const rows = setListRows(set("a", "ghost", "b"), [track("a"), track("b")], []);
+    expect(rows.map((row) => [row.position, row.setIndex, row.track.id])).toEqual([
+      [1, 0, "a"],
+      [2, 2, "b"],
+    ]);
+  });
+
+  describe("start times", () => {
+    it("starts at zero and adds each length when nothing overlaps", () => {
+      const tracks = [track("a", { durationSeconds: 300 }), track("b", { durationSeconds: 240 }), track("c")];
+      const rows = setListRows(set("a", "b", "c"), tracks, []);
+      expect(rows.map((row) => row.startSeconds)).toEqual([0, 300, 540]);
+    });
+
+    it("brings the next track in early by the planned mix's overlap", () => {
+      const tracks = [track("a", { durationSeconds: 300 }), track("b")];
+      const rows = setListRows(set("a", "b"), tracks, [tx("a", "b", { bars: 16 })]);
+      expect(rows[1]?.startSeconds).toBeCloseTo(300 - mixOverlapSeconds(16));
+    });
+
+    it("overlaps nothing for a mix with no length yet", () => {
+      const tracks = [track("a", { durationSeconds: 300 }), track("b")];
+      const rows = setListRows(set("a", "b"), tracks, [tx("a", "b", { bars: null })]);
+      expect(rows[1]?.startSeconds).toBe(300);
+    });
+
+    it("leaves every start after an unknown length unknown, not guessed", () => {
+      const tracks = [track("a"), track("b", { durationSeconds: null }), track("c"), track("d")];
+      const rows = setListRows(set("a", "b", "c", "d"), tracks, []);
+      expect(rows.map((row) => row.startSeconds)).toEqual([0, 300, null, null]);
+    });
+
+    it("never runs backwards when a mix is longer than its track", () => {
+      const tracks = [track("a", { durationSeconds: 10 }), track("b")];
+      const rows = setListRows(set("a", "b"), tracks, [tx("a", "b", { bars: 64 })]);
+      expect(rows[1]?.startSeconds).toBe(0);
+    });
+
+    it("ends where the set total says the set ends", () => {
+      const rows = setListRows(ACTIVE_SET, TRACKS, TRANSITIONS);
+      const last = rows[rows.length - 1]!;
+      expect(last.startSeconds).not.toBeNull();
+      expect(Math.round(last.startSeconds! + last.track.durationSeconds!)).toBe(
+        setDuration(ACTIVE_SET, TRACKS, TRANSITIONS),
+      );
+    });
+  });
+
+  describe("the transition into the next track", () => {
+    it("is the planned transition between the two tracks, in that direction", () => {
+      const planned = tx("a", "b", { technique: "filter-sweep", bars: 32 });
+      const rows = setListRows(set("a", "b"), [track("a"), track("b")], [tx("b", "a"), planned]);
+      expect(rows[0]?.transitionOut).toEqual({ kind: "planned", transition: planned });
+    });
+
+    it("is missing when the graph has no edge for the pair", () => {
+      const rows = setListRows(set("a", "b"), [track("a"), track("b")], [tx("b", "a")]);
+      expect(rows[0]?.transitionOut).toEqual({ kind: "missing" });
+    });
+
+    it("is the end of the set on the last row, not a gap", () => {
+      const rows = setListRows(set("a", "b"), [track("a"), track("b")], [tx("a", "b")]);
+      expect(rows[1]?.transitionOut).toEqual({ kind: "end" });
+    });
+
+    it("joins the rows either side of a track the store does not hold", () => {
+      const planned = tx("a", "b");
+      const rows = setListRows(set("a", "ghost", "b"), [track("a"), track("b")], [planned]);
+      expect(rows[0]?.transitionOut).toEqual({ kind: "planned", transition: planned });
+    });
+  });
+
+  describe("warnings", () => {
+    it("says nothing about a clean pair", () => {
+      const rows = setListRows(set("a", "b"), [track("a"), track("b")], [tx("a", "b")]);
+      expect(rows.map(codes)).toEqual([[], []]);
+    });
+
+    it("flags a missing file as an error, with the domain's message", () => {
+      const rows = setListRows(set("a"), [track("a", { source: "missing" })], []);
+      expect(rows[0]?.warnings).toEqual([
+        {
+          code: "missing-file",
+          severity: "error",
+          label: "File missing",
+          message: "a: the local file is missing",
+        },
+      ]);
+    });
+
+    it("notes a streaming-only track without calling it an error", () => {
+      const rows = setListRows(set("a"), [track("a", { source: "streaming" })], []);
+      expect(rows[0]?.warnings.map((warning) => [warning.code, warning.severity, warning.label])).toEqual([
+        ["streaming-only", "notice", "Streaming only"],
+      ]);
+    });
+
+    it("puts a tempo jump and a key clash on the outgoing row", () => {
+      const tracks = [track("a", { bpm: 100, keySignature: "8A" }), track("b", { bpm: 128, keySignature: "2B" })];
+      const rows = setListRows(set("a", "b"), tracks, [tx("a", "b")]);
+      expect(codes(rows[0])).toEqual(["tempo-jump", "key-clash"]);
+      expect(codes(rows[1])).toEqual([]);
+    });
+
+    it("does not judge a pair whose tempo or key is unknown", () => {
+      const tracks = [track("a", { bpm: null, keySignature: null }), track("b", { bpm: 170, keySignature: "3B" })];
+      const rows = setListRows(set("a", "b"), tracks, [tx("a", "b")]);
+      expect(codes(rows[0])).toEqual([]);
+    });
+
+    it("flags a near repeat on the later occurrence", () => {
+      const rows = setListRows(set("a", "b", "a"), [track("a"), track("b")], [tx("a", "b"), tx("b", "a")]);
+      expect(rows.map(codes)).toEqual([[], [], ["duplicate-track"]]);
+    });
+
+    it("leaves a missing transition to the transition column", () => {
+      const rows = setListRows(set("a", "b"), [track("a"), track("b")], []);
+      expect(codes(rows[0])).toEqual([]);
+      expect(rows[0]?.transitionOut.kind).toBe("missing");
+    });
+
+    it("orders errors before warnings before notices", () => {
+      const tracks = [
+        track("a", { source: "missing", bpm: 100 }),
+        track("b", { bpm: 140 }),
+      ];
+      const rows = setListRows(set("a", "b", "a"), tracks, []);
+      expect(rows[2]?.warnings.map((warning) => warning.severity)).toEqual(["error", "warning"]);
+      expect(codes(rows[0])).toEqual(["missing-file", "tempo-jump"]);
+    });
+  });
+});

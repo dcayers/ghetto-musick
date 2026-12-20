@@ -27,6 +27,7 @@ import { TopNav } from "./components/top-nav.js";
 import { LibraryPanel } from "./components/library/library-panel.js";
 import { GraphCanvas } from "./components/graph/graph-canvas.js";
 import { SetTimeline } from "./components/set-timeline.js";
+import { SetList } from "./components/set-list.js";
 import { InspectorPanel } from "./components/inspector/inspector-panel.js";
 import { EmptyState, Panel } from "./components/primitives.js";
 import { useWorkspace } from "./state/workspace.js";
@@ -368,6 +369,8 @@ function WorkspaceShell() {
       graph={
         view === "graph" ? (
           <GraphCanvas />
+        ) : view === "list" ? (
+          <SetList />
         ) : (
           <Panel className="min-h-0" flush>
             <EmptyState
