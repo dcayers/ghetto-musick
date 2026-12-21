@@ -38,11 +38,16 @@ import {
 import { clockText, setClock } from "../lib/set-clock.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../lib/set-metrics.js";
 import {
+  CHIP_WIDTH,
+  COMPACT_CHIP_WIDTH,
+  bodyScale,
   cardBox,
+  chipSizes,
   fitScale,
   laneWidth,
   mixCentreX,
   rulerTicks,
+  type ChipSize,
   type TimelineLayout,
   type TimelineSlot,
 } from "../lib/timeline-layout.js";
@@ -50,6 +55,7 @@ import {
   barsClause,
   barsText,
   formatDuration,
+  isUnsetBars,
   peaksAreInvented,
   techniqueSpec,
   transitionBetween,
@@ -75,8 +81,9 @@ import { useWorkspace } from "../state/workspace.js";
 const RULER_HEIGHT = 24;
 const CHART_HEIGHT = 104;
 const CARD_HEIGHT = 176;
-const CHIP_WIDTH = 64;
 const CHIP_HEIGHT = 68;
+/** Shorter as well as narrower, so it clears a narrow card's wrapped metrics. */
+const COMPACT_CHIP_HEIGHT = 52;
 /** Room either side of the lane so the first card and the last label are not flush to an edge. */
 const LANE_PAD = 16;
 /** The gutter left of the scroller, carrying the curve's axis labels. */
@@ -131,8 +138,11 @@ export function TimelineView() {
   // state the same times.
   const layout = useMemo(() => setClock(set, tracks, transitions), [set, tracks, transitions]);
 
-  const pxPerSecond = fitScale(layout.totalSeconds, scrollerWidth - LANE_PAD * 2);
+  // Fit the lane to the scroller, but never so tight that a short track
+  // vanishes under the chips beside it: past that the lane scrolls instead.
+  const pxPerSecond = fitScale(layout.totalSeconds, scrollerWidth - LANE_PAD * 2, bodyScale(layout));
   const width = laneWidth(layout, pxPerSecond);
+  const sizes = chipSizes(layout, pxPerSecond);
 
   const boxes = layout.slots.map((timing, position) =>
     cardBox(timing, pxPerSecond, position === layout.slots.length - 1),
@@ -176,6 +186,7 @@ export function TimelineView() {
   return (
     <Panel
       flush
+      wrapActions
       className="min-h-0"
       title={
         <span className="flex min-w-0 items-baseline gap-2">
@@ -302,6 +313,7 @@ export function TimelineView() {
                           to={next}
                           transition={link}
                           centreX={mixCentreX(layout.slots[position]!, pxPerSecond)}
+                          size={sizes[position] ?? "full"}
                           isSelected={link !== null && link.id === selectedTransitionId}
                           onPress={() => {
                             if (link) selectTransition(link.id);
@@ -516,12 +528,19 @@ function TrackCard({
  * as a real line, and the technique as a word — plus the bar count. Where the
  * graph has no edge for the pair, the chip says so in words, dashed, and
  * pressing it says how to plan one.
+ *
+ * Where the mix is too tight for the full chip — a short track at a narrow
+ * scale — it is drawn compact: the mark and the bar count, with the warning
+ * glyph, and the technique's word only in its name and tooltip. Hue and dash
+ * still tell techniques apart, so the compact chip does not rest on hue
+ * alone either. Same button, same name, same place in the tab order.
  */
 function TransitionChip({
   from,
   to,
   transition,
   centreX,
+  size,
   isSelected,
   onPress,
 }: {
@@ -529,14 +548,18 @@ function TransitionChip({
   to: Slot;
   transition: WorkspaceTransition | null;
   centreX: number;
+  size: ChipSize;
   isSelected: boolean;
   onPress: () => void;
 }) {
+  const isCompact = size === "compact";
+  const chipWidth = isCompact ? COMPACT_CHIP_WIDTH : CHIP_WIDTH;
+  const chipHeight = isCompact ? COMPACT_CHIP_HEIGHT : CHIP_HEIGHT;
   const style = {
-    left: centreX - CHIP_WIDTH / 2,
-    top: (CARD_HEIGHT - CHIP_HEIGHT) / 2,
-    width: CHIP_WIDTH,
-    height: CHIP_HEIGHT,
+    left: centreX - chipWidth / 2,
+    top: (CARD_HEIGHT - chipHeight) / 2,
+    width: chipWidth,
+    height: chipHeight,
   };
 
   if (transition === null) {
@@ -552,7 +575,7 @@ function TransitionChip({
           className="bg-surface text-warn hover:border-border-strong rounded-control border-border flex w-full flex-col items-center justify-center gap-0.5 border border-dashed px-1 text-center outline-none transition-colors"
         >
           <AlertTriangle size={12} aria-hidden="true" />
-          <span className="text-meta leading-tight">No transition</span>
+          {!isCompact && <span className="text-meta leading-tight">No transition</span>}
         </Button>
       </span>
     );
@@ -571,30 +594,50 @@ function TransitionChip({
         aria-label={label}
         {...(isSelected ? { "aria-current": "true" as const } : {})}
         className={cx(
-          "rounded-control flex w-full flex-col items-center justify-center gap-0.5 border px-1 outline-none transition-colors",
+          "rounded-control flex w-full flex-col items-center justify-center gap-0.5 border outline-none transition-colors",
+          isCompact ? "px-0.5" : "px-1",
           isSelected
             ? "border-accent ring-accent bg-surface-selected ring-1"
             : "border-border bg-surface hover:bg-surface-overlay hover:border-border-strong",
         )}
       >
-        <TechniqueMark spec={spec} width={44} />
-        {/* Wraps on its own spaces, never truncated: a clipped technique is
-            not a technique. An unmapped raw id may break anywhere. */}
-        <span
-          className="text-ink line-clamp-2 w-full text-center text-meta leading-tight font-medium"
-          style={{ overflowWrap: spec.family === "unmapped" ? "anywhere" : "normal" }}
-        >
-          {spec.label}
-        </span>
-        <span className="text-ink-subtle font-mono text-meta tabular-nums">
-          {barsText(transition.bars)}
-          {warnings > 0 && (
-            <span className="text-warn ml-1 inline-flex items-center gap-0.5">
-              <AlertTriangle size={9} aria-hidden="true" />
-              {warnings}
+        {isCompact ? (
+          <>
+            <TechniqueMark spec={spec} width={20} />
+            {/* The number alone: "bars" is in the name, and the chip is a
+                mix's width, not a sentence's. Absence stays a dash. */}
+            <span className="text-ink-subtle font-mono text-meta leading-tight tabular-nums">
+              {isUnsetBars(transition.bars) ? "—" : transition.bars}
             </span>
-          )}
-        </span>
+            {warnings > 0 && (
+              <span className="text-warn inline-flex items-center gap-px font-mono text-meta leading-tight tabular-nums">
+                <AlertTriangle size={9} aria-hidden="true" />
+                {warnings}
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            <TechniqueMark spec={spec} width={44} />
+            {/* Wraps on its own spaces, never truncated: a clipped technique is
+                not a technique. An unmapped raw id may break anywhere. */}
+            <span
+              className="text-ink line-clamp-2 w-full text-center text-meta leading-tight font-medium"
+              style={{ overflowWrap: spec.family === "unmapped" ? "anywhere" : "normal" }}
+            >
+              {spec.label}
+            </span>
+            <span className="text-ink-subtle font-mono text-meta tabular-nums">
+              {barsText(transition.bars)}
+              {warnings > 0 && (
+                <span className="text-warn ml-1 inline-flex items-center gap-0.5">
+                  <AlertTriangle size={9} aria-hidden="true" />
+                  {warnings}
+                </span>
+              )}
+            </span>
+          </>
+        )}
       </Button>
     </span>
   );
