@@ -389,7 +389,7 @@ Scrollbars are chrome, not content: 10px, thumb in `Hairline Strong` with a 3px 
 - **Icon button:** 28px square, transparent at rest with Ink Muted glyph. Hover fills Hover Black and lifts the glyph to Ink. **Active** fills Violet Shadow with an Accent glyph *and* a `ring-accent/70` outline — the fill alone is too weak to survive greyscale.
 - **Danger:** hover only — `bg-danger/15` with Danger text. Never a resting state.
 - **Disabled:** `opacity-40`, never a color change.
-- **Focus:** a 2px Signal Violet outline at 2px offset, driven by React Aria's `data-focus-visible` so it is keyboard-only. Pointer users get no ring; keyboard users always do.
+- **Focus:** a 2px Signal Violet outline at 2px offset, driven by React Aria's `data-focus-visible` so it is keyboard-only. Pointer users get no ring; keyboard users always do. The ring is global (`theme.css`) and covers every focusable thing — buttons, rows, cards, nodes, menu items, checkboxes — *except* text fields, which carry their own indicator (see Inputs / Fields). One focused thing, one violet line.
 
 ### Chips / Pills
 
@@ -405,7 +405,9 @@ Scrollbars are chrome, not content: 10px, thumb in `Hairline Strong` with a 3px 
 ### Inputs / Fields
 
 - **Style:** Raised Black fill, 1px Hairline border, 6px radius, 8px × 4px padding, 12px. Placeholder in Ink Subtle.
-- **Focus:** the border shifts to Signal Violet with `outline: none` on the element itself — the border *is* the focus indicator here, replacing the global ring.
+- **Focus:** the border *is* the focus indicator, and the only one: the global ring skips text fields (every `input` that takes typing, and `textarea`) in `theme.css`, so a focused field never shows a violet line inside a violet line. The border turns Signal Violet and thickens inward to the ring's width — 2px at the desk, 3px in the booth — as an inset shadow, so the text does not move. The thickness is what carries it: violet over the Hairline border is a hue change at 1.06:1, invisible in greyscale, while the inner band is violet on Raised Black at 4.21:1 (3.88:1 on Overlay Black, the lowest surface a field sits on; `theme.test.ts` guards all four). It shows on any focus, pointer included — a field shows its caret wherever focus came from, and the border says where typing will land.
+
+  Because the global ring is unlayered, it outranks a field's `outline-none` utility; the exception therefore lives beside the ring, not at each field. A new field gets it for free. A checkbox, radio or range input is not a text field and keeps the ring.
 - **Numeric fields:** `tabular-nums`, with an em dash placeholder rather than `0`, because absence must not read as a value.
 
 ### Navigation
@@ -499,7 +501,7 @@ Every action the workspace can take right now, by name, behind ⌘K (Ctrl+K off 
 
 - **It lists only what is registered.** Each command is registered by the component that already does it — the canvas registers framing, the export button registers export — and disappears when that component unmounts (`lib/commands.ts`). With the graph view off there is no "Fit graph to view" to choose. A blocked command (Undo with nothing to undo, Publish while an edit saves) stays listed, at `opacity-40`, with its reason in words beside it at full ink — the reason is information, not a control.
 - **Keys come from the reference.** A command that has a chord prints the same `kbd` chips the `?` reference does, from the same entries in `lib/shortcuts.ts`.
-- **Overlay Black, Hairline, 10px, `shadow-2xl`** — the shortcut reference's dialog chrome, top-aligned so the field does not move as results change. The field is a standard input whose border is its focus indicator; the global keyboard ring is suppressed on it.
+- **Overlay Black, Hairline, 10px, `shadow-2xl`** — the shortcut reference's dialog chrome, top-aligned so the field does not move as results change. The field is a standard input whose border is its focus indicator, like every text field.
 - **The highlight is a tint, the match is a weight.** The active row takes Raised Black like every menu; matched letters go semibold in Ink. Neither is violet: nothing in the list is selected.
 - **Tracks appear only once something is typed**, six per section, so an empty palette is a short menu and not a five-thousand-row scroll.
 - **It opens from inside text fields.** The chord types nothing, and the library search is where a DJ's hands are. It does not open over another dialog or menu, or in the booth.

@@ -482,11 +482,58 @@ body {
 /* Focus — React Aria sets data-focus-visible, which is keyboard-only, so
    pointer users get no ring but keyboard users always do. The `:focus-visible`
    selector covers plain DOM nodes React Aria does not own (SVG edges, the
-   graph pane). */
-[data-focus-visible],
-:focus-visible {
+   graph pane).
+
+   Text fields are the exception: their border is their focus indicator
+   (below), so the ring skips them rather than drawing a second violet line
+   2px outside the first. The ring is unlayered and outranks a field's
+   `outline-none` utility, which is why the skip lives here and not at each
+   field. `:where()` keeps the rule's specificity at one class, as before. */
+:is([data-focus-visible], :focus-visible):where(
+    :not(
+        input:not(
+            [type="checkbox"],
+            [type="radio"],
+            [type="range"],
+            [type="button"],
+            [type="submit"],
+            [type="reset"],
+            [type="file"],
+            [type="color"],
+            [type="image"]
+          ),
+        textarea
+      )
+  ) {
   outline: var(--focus-ring-width) solid var(--color-accent);
   outline-offset: var(--focus-ring-offset);
+}
+
+/* A focused text field's one indicator: its border turns Signal Violet and
+   thickens inward to the ring's width, so it reads the same weight as the ring
+   it replaces and grows with it in the booth. The thickening is what carries
+   it: violet on the Hairline border is a hue change at 1.06:1, but the inner
+   band is violet on Raised Black at 4.21:1 and survives greyscale. An inset
+   shadow rather than a wider border, so the field's text does not shift.
+   `:focus`, not `:focus-visible`: a field shows the caret wherever focus came
+   from, and its border says where typing will land. */
+:is(
+    input:not(
+        [type="checkbox"],
+        [type="radio"],
+        [type="range"],
+        [type="button"],
+        [type="submit"],
+        [type="reset"],
+        [type="file"],
+        [type="color"],
+        [type="image"]
+      ),
+    textarea
+  ):focus {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 calc(var(--focus-ring-width) - 1px)
+    var(--color-accent);
 }
 
 /* Dragging must not paint a text selection across half the library — §5. */
