@@ -234,6 +234,10 @@ export function shortcutGroups(
           inputs: [chord("Delete"), chord("Backspace")],
           action: "Remove the focused track from the set (with undo)",
         },
+        {
+          inputs: [chord("Esc")],
+          action: "Clear the selection",
+        },
       ],
     },
     {
