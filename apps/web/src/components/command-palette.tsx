@@ -31,6 +31,7 @@ import {
 } from "../state/workspace.js";
 import { cx } from "./primitives.js";
 import { useLibraryCommands } from "./library/library-commands.js";
+import { useSetPublishCommands } from "./set-versions.js";
 import { ShortcutInputs } from "./shortcut-reference.js";
 
 /**
@@ -38,8 +39,8 @@ import { ShortcutInputs } from "./shortcut-reference.js";
  *
  * The palette lists what other components register (`state/commands.ts`) and
  * performs nothing itself, so it cannot offer an action the workspace has not
- * got. The one exception is undo and redo, registered here, because they
- * belong to the store rather than to any one surface.
+ * got. The exceptions — undo and redo, the library's commands, Publish — are
+ * registered here because no one surface that owns them is always mounted.
  *
  * A modal dialog holding React Aria's Autocomplete: the search field keeps
  * focus while the arrow keys move a virtual highlight through the menu, which
@@ -56,6 +57,9 @@ export function CommandPalette() {
   // The library's commands live here too: unlike the canvas, the library is
   // not always mounted, and every layout can bring it forward on request.
   useLibraryCommands();
+  // And Publish: its button lives in the timeline panel, which a collapsed
+  // panel, the Timeline/List views and the phone's tabs all take away.
+  useSetPublishCommands();
   useCommandPaletteKey(() => setOpen((open) => !open));
 
   useEffect(() => {
