@@ -862,6 +862,33 @@ test.describe("planning a set from a Serato library", () => {
     await expect(rows.nth(0).getByRole("rowheader")).toHaveText(STREAMING_TRACK.title);
     expect(await holdsFocus(0)).toBe(true);
 
+    // Clicking the selected row keeps it selected, so Escape is the way out —
+    // but not while something over the list has an Escape of its own. The
+    // palette, opened from the row, takes the first one and gives focus back.
+    await rows.nth(0).getByRole("rowheader").click();
+    await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
+    const onlyCard = page.getByRole("button", {
+      name: new RegExp(`^Position 1 of 1, ${STREAMING_TRACK.title} by`),
+    });
+    await expect(onlyCard).toHaveAttribute("aria-current", "true");
+    const paletteChord = await page.evaluate(() => {
+      const hinted = (navigator as Navigator & { userAgentData?: { platform?: string } })
+        .userAgentData?.platform;
+      return /mac|iphone|ipad|ipod/i.test(hinted ?? navigator.platform) ? "Meta+k" : "Control+k";
+    });
+    await page.keyboard.press(paletteChord);
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await expect(palette).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(palette).toHaveCount(0);
+    await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => holdsFocus(0)).toBe(true);
+    // The second clears the store's selection, so the timeline lets go too.
+    await page.keyboard.press("Escape");
+    await expect(rows.nth(0)).toHaveAttribute("aria-selected", "false");
+    await expect(onlyCard).not.toHaveAttribute("aria-current", "true");
+    expect(await holdsFocus(0)).toBe(true);
+
     await page.getByRole("radio", { name: "Graph" }).click();
     await expect(table).toHaveCount(0);
     await expect(page.locator(".react-flow__node").first()).toBeVisible();

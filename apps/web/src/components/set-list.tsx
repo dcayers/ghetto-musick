@@ -179,6 +179,37 @@ export function SetList() {
    */
   function onKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
     if (!(event.target instanceof HTMLElement)) return;
+
+    /*
+     * Escape lets go of the selection, as it does in the library. There it is
+     * React Aria's own Escape, which `disallowEmptySelection` switches off
+     * here, so it is taken by hand and cleared the library's way. Only from
+     * inside the table itself: a menu or popover over the list is portalled
+     * out of it, and its Escape is its own to close. With nothing selected the
+     * key passes through untouched.
+     */
+    if (
+      event.key === "Escape" &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      tableRef.current?.contains(event.target)
+    ) {
+      const store = useWorkspace.getState();
+      if (
+        store.selectedTrackId === null &&
+        store.selectedTransitionId === null &&
+        store.multiSelectedTrackIds.length === 0
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      selectTrack(null);
+      return;
+    }
+
     const element = event.target.closest<HTMLElement>("[data-item-id]");
     const row = element ? rows.find((entry) => entry.itemId === element.dataset.itemId) : undefined;
     if (!row) return;
@@ -234,6 +265,7 @@ export function SetList() {
         <div className="min-h-0 flex-1 overflow-auto" onKeyDownCapture={onKeyDownCapture}>
           <span id={hintId} className="sr-only">
             Alt+Up or Alt+Down moves the focused track in the set. Delete removes it.
+            Escape clears the selection.
           </span>
           <Table
             ref={tableRef}
