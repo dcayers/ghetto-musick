@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
+import { setClock } from "./set-clock.js";
 import { setListRows } from "./set-list.js";
+import { SECONDS_PER_BAR } from "./timeline-layout.js";
 import {
   ACTIVE_SET,
   TRACKS,
   TRANSITIONS,
-  mixOverlapSeconds,
-  setDuration,
   type WorkspaceSet,
   type WorkspaceTrack,
   type WorkspaceTransition,
@@ -89,7 +89,7 @@ describe("setListRows", () => {
     it("brings the next track in early by the planned mix's overlap", () => {
       const tracks = [track("a", { durationSeconds: 300 }), track("b")];
       const rows = setListRows(set("a", "b"), tracks, [tx("a", "b", { bars: 16 })]);
-      expect(rows[1]?.startSeconds).toBeCloseTo(300 - mixOverlapSeconds(16));
+      expect(rows[1]?.startSeconds).toBeCloseTo(300 - 16 * SECONDS_PER_BAR);
     });
 
     it("overlaps nothing for a mix with no length yet", () => {
@@ -98,25 +98,34 @@ describe("setListRows", () => {
       expect(rows[1]?.startSeconds).toBe(300);
     });
 
-    it("leaves every start after an unknown length unknown, not guessed", () => {
-      const tracks = [track("a"), track("b", { durationSeconds: null }), track("c"), track("d")];
+    it("counts an unknown length at the set's median and marks every later start approximate", () => {
+      const tracks = [
+        track("a", { durationSeconds: 200 }),
+        track("b", { durationSeconds: null }),
+        track("c", { durationSeconds: 400 }),
+        track("d"),
+      ];
       const rows = setListRows(set("a", "b", "c", "d"), tracks, []);
-      expect(rows.map((row) => row.startSeconds)).toEqual([0, 300, null, null]);
+      // The median of 200, 400 and 300 is 300.
+      expect(rows.map((row) => row.startSeconds)).toEqual([0, 200, 500, 900]);
+      // b's own start is exact: it rests only on a's known length.
+      expect(rows.map((row) => row.startApproximate)).toEqual([false, false, true, true]);
     });
 
-    it("never runs backwards when a mix is longer than its track", () => {
+    it("caps a mix at half the shorter track, as the Timeline view does", () => {
       const tracks = [track("a", { durationSeconds: 10 }), track("b")];
       const rows = setListRows(set("a", "b"), tracks, [tx("a", "b", { bars: 64 })]);
-      expect(rows[1]?.startSeconds).toBe(0);
+      expect(rows[1]?.startSeconds).toBe(5);
     });
 
-    it("ends where the set total says the set ends", () => {
+    it("states the same start times as the set clock the Timeline view lays out", () => {
       const rows = setListRows(ACTIVE_SET, TRACKS, TRANSITIONS);
-      const last = rows[rows.length - 1]!;
-      expect(last.startSeconds).not.toBeNull();
-      expect(Math.round(last.startSeconds! + last.track.durationSeconds!)).toBe(
-        setDuration(ACTIVE_SET, TRACKS, TRANSITIONS),
+      const clock = setClock(ACTIVE_SET, TRACKS, TRANSITIONS);
+      expect(rows.map((row) => row.startSeconds)).toEqual(
+        clock.slots.map((slot) => slot.startSeconds),
       );
+      const last = rows[rows.length - 1]!;
+      expect(Math.round(last.startSeconds + last.track.durationSeconds!)).toBe(clock.totalSeconds);
     });
   });
 

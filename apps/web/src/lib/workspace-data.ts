@@ -36,7 +36,6 @@
  */
 
 import type { ScorableTrack, TransitionInput } from "@flowgraph/domain";
-import { SECONDS_PER_BAR } from "./timeline-layout.js";
 
 /* ------------------------------------------------------------------ types -- */
 
@@ -998,38 +997,6 @@ export function transitionBetween(
       (tx) => tx.sourceTrackId === fromTrackId && tx.targetTrackId === toTrackId,
     ) ?? null
   );
-}
-
-/**
- * Seconds two tracks play over each other during a mix of `bars` bars.
- *
- * Each mix overlaps two tracks, so the set is shorter than the sum of its
- * tracks. At 124 BPM a bar is ~1.94s (`SECONDS_PER_BAR`, which the Timeline
- * view lays tracks out on); close enough for a planning estimate. One
- * definition, so the set total and the list view's start times are the same
- * arithmetic and the last start plus its length lands on the total.
- * An unset length overlaps nothing — it is not a zero-bar mix, but it is not
- * a number to subtract either.
- */
-export function mixOverlapSeconds(bars: number | null | undefined): number {
-  return isUnsetBars(bars) ? 0 : (bars as number) * SECONDS_PER_BAR;
-}
-
-/** Total runtime of the set, minus overlap from each authored mix. */
-export function setDuration(
-  set: WorkspaceSet,
-  tracks: readonly WorkspaceTrack[],
-  transitions: readonly WorkspaceTransition[],
-): number {
-  const byId = new Map(tracks.map((track) => [track.id, track]));
-  let total = 0;
-  for (const item of set.items) total += byId.get(item.trackId)?.durationSeconds ?? 0;
-
-  for (const id of activeSetTransitionIds(set, transitions)) {
-    const tx = transitions.find((entry) => entry.id === id);
-    if (tx) total -= mixOverlapSeconds(tx.bars);
-  }
-  return Math.max(0, Math.round(total));
 }
 
 /**

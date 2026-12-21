@@ -40,11 +40,11 @@ import {
   barsText,
   formatDuration,
   peaksAreInvented,
-  setDuration,
   techniqueSpec,
   transitionBetween,
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
+import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
 import { PANEL_LIMITS, useWorkspace } from "../state/workspace.js";
 
@@ -148,6 +148,7 @@ export function SetTimeline() {
   const shortcutHintId = useId();
 
   const slots = useSetSlots();
+  const clock = useMemo(() => setClock(set, tracks, transitions), [set, tracks, transitions]);
   const editing = useSetLaneEditing(slots);
 
   const domain = useMemo(
@@ -180,7 +181,7 @@ export function SetTimeline() {
           {slots.length > 0 && (
             <span className="text-ink-subtle text-body font-normal tabular-nums">
               {slots.length} track{slots.length === 1 ? "" : "s"} ·{" "}
-              {formatDuration(setDuration(set, tracks, transitions))}
+              <span title={assumedLengthNote(clock)}>{clockText(clock.totalSeconds, clock)}</span>
             </span>
           )}
           {gaps > 0 && (

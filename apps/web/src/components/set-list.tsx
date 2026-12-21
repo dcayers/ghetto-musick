@@ -32,10 +32,10 @@ import {
   barsClause,
   barsText,
   formatDuration,
-  setDuration,
   techniqueSpec,
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
+import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
 import { useWorkspace } from "../state/workspace.js";
 
@@ -101,6 +101,7 @@ export function SetList() {
   const hintId = useId();
 
   const rows = useMemo(() => setListRows(set, tracks, transitions), [set, tracks, transitions]);
+  const clock = useMemo(() => setClock(set, tracks, transitions), [set, tracks, transitions]);
 
   /**
    * Which occurrence is selected, when the selected track plays more than once.
@@ -207,7 +208,7 @@ export function SetList() {
           {rows.length > 0 && (
             <span className="text-ink-subtle text-body font-normal tabular-nums">
               {rows.length} track{rows.length === 1 ? "" : "s"} ·{" "}
-              {formatDuration(setDuration(set, tracks, transitions))}
+              <span title={assumedLengthNote(clock)}>{clockText(clock.totalSeconds, clock)}</span>
             </span>
           )}
         </span>
@@ -312,6 +313,7 @@ export function SetList() {
                       </span>
                     </Cell>
                     <Cell className={cx(NUMERIC_CELL, "border-border-quiet text-ink-muted border-b")}>
+                      {row.startApproximate ? "≈" : ""}
                       {formatDuration(row.startSeconds)}
                     </Cell>
                     {/* `max-w-0` lets the cell shrink below its content in
@@ -344,7 +346,15 @@ export function SetList() {
                       <EnergyDots value={row.track.energy} size="5px" />
                     </Cell>
                     <Cell className={cx(NUMERIC_CELL, "border-border-quiet text-ink-muted border-b")}>
-                      {formatDuration(row.track.durationSeconds)}
+                      {row.track.durationSeconds === null && clock.assumedSeconds !== null ? (
+                        <span
+                          title={`Length unknown — counted at an assumed ${formatDuration(clock.assumedSeconds)}, so later start times are approximate`}
+                        >
+                          —
+                        </span>
+                      ) : (
+                        formatDuration(row.track.durationSeconds)
+                      )}
                     </Cell>
                     <Cell className={cx(CELL, "border-border-quiet border-b")}>
                       <TransitionCell

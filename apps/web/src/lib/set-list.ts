@@ -7,14 +7,17 @@
  *
  * Nothing here invents a rule. Warnings are the domain's own `validateSet`
  * (plan §10.5) plus the track's file state, which the library, the node and
- * the Serato export already act on. Start times are the same estimate the set
- * total is: track lengths minus each planned mix's overlap.
+ * the Serato export already act on. Start times are the set clock's
+ * (`set-clock.ts`), the arithmetic the Timeline view lays its cards out on, so
+ * the two views state the same time for the same track.
  */
 
 import { validateSet, type SetValidationCode } from "@flowgraph/domain";
 
+import { isApproximate } from "./set-clock.js";
+import { layoutTimeline } from "./timeline-layout.js";
 import {
-  mixOverlapSeconds,
+  isUnsetBars,
   transitionBetween,
   type WorkspaceSet,
   type WorkspaceTrack,
@@ -68,11 +71,13 @@ export interface SetListRow {
   /** 1-based place in the table. */
   readonly position: number;
   readonly track: WorkspaceTrack;
+  /** Seconds from the start of the set. The first row is always 0. */
+  readonly startSeconds: number;
   /**
-   * Seconds from the start of the set, or null when an earlier track has no
-   * length and so nothing after it can be placed. The first row is always 0.
+   * True when the start rests on an assumed length: an earlier track has no
+   * known length and was counted at the set's median. Printed with "≈".
    */
-  readonly startSeconds: number | null;
+  readonly startApproximate: boolean;
   /** The transition into the next row. */
   readonly transitionOut: SetListTransition;
   readonly warnings: readonly SetListWarning[];
@@ -145,24 +150,20 @@ export function setListRows(
     });
   });
 
-  let start: number | null = 0;
-  return resolved.map((entry, index) => {
-    const startSeconds = start;
-    const transitionOut = outgoing[index] ?? { kind: "end" };
-    const length = entry.track.durationSeconds;
+  const clock = layoutTimeline(
+    resolved.map((entry, index) => {
+      const out = outgoing[index];
+      const bars = out?.kind === "planned" ? out.transition.bars : null;
+      return {
+        durationSeconds: entry.track.durationSeconds,
+        mixBarsToNext: isUnsetBars(bars) ? null : bars,
+      };
+    }),
+  );
 
-    // The next track comes in before this one ends, by the mix's length. An
-    // unknown length leaves everything after it unplaced rather than placed
-    // wrong: a start time is read as a fact, and a guessed one is a lie.
-    if (start !== null && length !== null) {
-      const overlap =
-        transitionOut.kind === "planned" ? mixOverlapSeconds(transitionOut.transition.bars) : 0;
-      // A mix longer than the track cannot start the next one before this one
-      // did, so the estimate never runs backwards.
-      start = start + Math.max(0, length - overlap);
-    } else {
-      start = null;
-    }
+  return resolved.map((entry, index) => {
+    const transitionOut = outgoing[index] ?? { kind: "end" };
+    const startSeconds = clock.slots[index]?.startSeconds ?? 0;
 
     return {
       itemId: entry.itemId,
@@ -170,6 +171,7 @@ export function setListRows(
       position: index + 1,
       track: entry.track,
       startSeconds,
+      startApproximate: isApproximate(startSeconds, clock),
       transitionOut,
       warnings: [...(warnings[index] ?? [])].sort(
         (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],

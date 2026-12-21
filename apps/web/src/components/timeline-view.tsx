@@ -35,12 +35,12 @@ import {
   type SetLaneEditing,
   type Slot,
 } from "./set-lane.js";
+import { clockText, setClock } from "../lib/set-clock.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../lib/set-metrics.js";
 import {
   cardBox,
   fitScale,
   laneWidth,
-  layoutTimeline,
   mixCentreX,
   rulerTicks,
   type TimelineLayout,
@@ -101,17 +101,9 @@ function useElementWidth<T extends HTMLElement>(): [RefObject<T | null>, number]
   return [ref, width];
 }
 
-/**
- * A time as the ruler and the names say it. Anything after the first track of
- * unknown length rests on an assumed length, so it says "about".
- */
-function timeText(seconds: number, layout: TimelineLayout): string {
-  const approximate = layout.approximateFrom !== null && seconds > layout.approximateFrom;
-  return `${approximate ? "≈" : ""}${formatDuration(seconds)}`;
-}
-
 export function TimelineView() {
   const set = useWorkspace((state) => state.set);
+  const tracks = useWorkspace((state) => state.tracks);
   const transitions = useWorkspace((state) => state.transitions);
   const overlayMetric = useWorkspace((state) => state.overlayMetric);
   const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
@@ -135,16 +127,9 @@ export function TimelineView() {
     [slots, transitions],
   );
 
-  const layout = useMemo(
-    () =>
-      layoutTimeline(
-        slots.map((slot, position) => ({
-          durationSeconds: slot.track.durationSeconds,
-          mixBarsToNext: links[position]?.bars ?? null,
-        })),
-      ),
-    [slots, links],
-  );
+  // The set clock the List view and the bottom panel read too, so all three
+  // state the same times.
+  const layout = useMemo(() => setClock(set, tracks, transitions), [set, tracks, transitions]);
 
   const pxPerSecond = fitScale(layout.totalSeconds, scrollerWidth - LANE_PAD * 2);
   const width = laneWidth(layout, pxPerSecond);
@@ -186,7 +171,7 @@ export function TimelineView() {
   const axis = axisLabels(overlayMetric, domain);
 
   const total = set.items.length;
-  const durationText = timeText(layout.totalSeconds, layout);
+  const durationText = clockText(layout.totalSeconds, layout);
 
   return (
     <Panel
@@ -372,7 +357,7 @@ function Ruler({
                 isFirst ? "left-0" : isLast ? "right-0" : "-translate-x-1/2",
               )}
             >
-              {timeText(seconds, layout)}
+              {clockText(seconds, layout)}
             </span>
           </span>
         );
@@ -406,7 +391,7 @@ function TrackCard({
 }) {
   const { track, index } = slot;
   const isNarrow = box.width < NARROW_CARD;
-  const starts = timeText(timing.startSeconds, layout);
+  const starts = clockText(timing.startSeconds, layout);
   const extra = [`comes in at ${starts}`];
   if (timing.assumed) {
     extra.push(`length unknown, drawn at an assumed ${formatDuration(timing.durationSeconds)}`);
@@ -671,7 +656,7 @@ function SetChecks({
       >
         <Clock size={10} aria-hidden="true" />
         Duration
-        <span className="font-mono tabular-nums">{timeText(layout.totalSeconds, layout)}</span>
+        <span className="font-mono tabular-nums">{clockText(layout.totalSeconds, layout)}</span>
       </Pill>
       <IssuesChip issues={issues} errors={errors} />
     </div>

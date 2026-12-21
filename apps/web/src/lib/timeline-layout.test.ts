@@ -37,7 +37,7 @@ describe("layoutTimeline", () => {
     expect(layout.slots[0]!.overlapSeconds).toBeCloseTo(overlap);
     expect(layout.slots[1]!.startSeconds).toBeCloseTo(300 - overlap);
     expect(layout.slots[0]!.handoverSeconds).toBeCloseTo(300 - overlap);
-    // The total agrees with setDuration's estimate: the sum minus each mix.
+    // The total is the sum of the lengths minus each mix.
     expect(layout.totalSeconds).toBe(Math.round(540 - overlap));
   });
 

@@ -12,9 +12,9 @@
  *     start(0)     = 0
  *     start(i + 1) = start(i) + duration(i) − overlap(i)
  *
- * which is the same estimate `setDuration` makes for the set's total, from
- * the same constant (`SECONDS_PER_BAR`), so the ruler's last tick and the
- * total in the header are one number.
+ * The List view and the bottom panel read the same layout through
+ * `set-clock.ts`, so every surface states the same start times and total, and
+ * the ruler's last tick is the total in each header.
  *
  * A card is drawn from the moment its track starts to the moment the next
  * one comes in. The mix itself belongs to the transition, whose chip is
