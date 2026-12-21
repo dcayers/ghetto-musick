@@ -87,3 +87,21 @@ describe("technique hues as text", () => {
     });
   }
 });
+
+describe("a text field's focus border", () => {
+  // DESIGN.md: a focused field's border is its only focus indicator — the
+  // global ring skips text fields — so it alone carries WCAG 1.4.11's 3:1,
+  // against the field's own fill and every surface a field sits on.
+  for (const surface of [
+    "surface-raised",
+    "surface",
+    "surface-overlay",
+    "canvas",
+  ] as const) {
+    it(`clears 3:1 on ${surface}`, () => {
+      expect(contrast(token("accent"), token(surface))).toBeGreaterThanOrEqual(
+        3,
+      );
+    });
+  }
+});

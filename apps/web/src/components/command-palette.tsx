@@ -125,12 +125,11 @@ function PaletteBody({ onRun }: { onRun: (command: Command) => void }) {
             className="text-ink-subtle pointer-events-none absolute top-1/2 left-2 -translate-y-1/2"
           />
           {/* The field's border is its focus indicator, as DESIGN.md asks of
-              every input — so the global keyboard ring, which is unlayered
-              and outranks a plain utility, is overridden here. The field
-              always has focus while the palette is open. */}
+              every input; theme.css keeps the global keyboard ring off text
+              fields. The field always has focus while the palette is open. */}
           <Input
             placeholder="Type a command or a track…"
-            className="border-border bg-surface-raised text-ink placeholder:text-ink-subtle focus:border-accent rounded-control w-full border py-1.5 pr-2 pl-7 text-body outline-none! [&::-webkit-search-cancel-button]:hidden"
+            className="border-border bg-surface-raised text-ink placeholder:text-ink-subtle focus:border-accent rounded-control w-full border py-1.5 pr-2 pl-7 text-body outline-none [&::-webkit-search-cancel-button]:hidden"
           />
         </SearchField>
       </div>
