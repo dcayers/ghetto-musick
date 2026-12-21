@@ -132,7 +132,7 @@ export const TRANSITIONS = [
     ],
     pairs: [{ key: "swap", out: "outBass", in: "inBass", label: "Bass swap", target: "on the first beat of bar 9" }],
     // In beats, beats, and share of the example's length. Generous on purpose: close enough completes a take.
-    bands: { ramp: [2, 4], swap: [0.5, 1], length: [0.35, 0.7] },
+    bands: { ramp: [2, 4], swap: [0.5, 1.5], length: [0.35, 0.7] },
     advice: {
       inFader: { late: "Start bringing the incoming fader up as bar 1 begins.", early: "Wait for bar 1 before bringing the incoming fader up.", slow: "Bring the incoming fader up a little faster: all the way by the end of bar 4.", quick: "Bring the incoming fader up more slowly, spread over all four bars." },
       outFader: { late: "Start taking the outgoing fader down as bar 13 begins.", early: "Hold the outgoing fader up until bar 13.", slow: "Take the outgoing fader down a little faster: gone by the end of bar 16.", quick: "Take the outgoing fader down more slowly, spread over all four bars." },
@@ -303,7 +303,7 @@ export const TRANSITIONS = [
     ],
     pairs: [{ key: "swap", out: "outBass", in: "inBass", label: "Bass swap", target: "on the first beat of bar 17" }],
     // The fades are twice as long as the blend's, so their timing is allowed a little more room.
-    bands: { ramp: [3, 6], swap: [0.5, 1], length: [0.35, 0.7] },
+    bands: { ramp: [3, 6], swap: [0.5, 1.5], length: [0.35, 0.7] },
     advice: {
       inFader: { late: "Start bringing the incoming fader up as bar 1 begins.", early: "Wait for bar 1 before bringing the incoming fader up.", slow: "Bring the incoming fader up a little faster: all the way by the end of bar 8.", quick: "Bring the incoming fader up more slowly, spread over all eight bars." },
       inHigh: { late: "Start turning the incoming highs up as bar 9 begins.", early: "Wait for bar 9 before turning the incoming highs up.", slow: "Turn the incoming highs up a little faster: at the middle by the end of bar 12.", quick: "Turn the incoming highs up more slowly, spread over all four bars." },

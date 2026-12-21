@@ -392,14 +392,20 @@ const shift = (key, by) => (b) => blend.at(key, b - by);
   check("resting faders twitching a step: still complete", sum.complete, sum.headline);
 }
 {
-  const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", 1.5), "in.low": shift("in.low", 1.5) }));
+  const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", 2), "in.low": shift("in.low", 2) }));
   const s = tstat(sum, "swapTiming");
-  check("swap 1.5 beats late: to work on, not complete, focus is to swap sooner", s.rating === 2 && s.value === "1.5 beats late" && !sum.complete && /sooner/.test(sum.focus), `${s.value}; ${sum.focus}`);
+  check("swap 2 beats late: to work on, not complete, focus is to swap sooner", s.rating === 2 && s.value === "2 beats late" && !sum.complete && /sooner/.test(sum.focus), `${s.value}; ${sum.focus}`);
 }
 {
-  const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", 0.75), "in.low": shift("in.low", -0.75) }));
+  // The first take played on the real mixer: fades about a beat out, the swap 1.09 beats early with the knobs together.
+  const { sum } = scoreBlend(blendTake({ "in.fader": shift("in.fader", 0.97), "out.low": shift("out.low", -1.09), "in.low": shift("in.low", -1.09), "out.fader": shift("out.fader", -0.77) }));
+  const s = tstat(sum, "swapTiming");
+  check("swap 1.09 beats early, the rest close: complete, still reads 1 beat early, and the swap is the thing to work on", sum.complete && s.rating === 1 && s.value === "1 beat early" && /Wait for the first beat of bar 9/.test(sum.focus), `${sum.headline} ${s.value}; ${sum.focus}`);
+}
+{
+  const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", 1), "in.low": shift("in.low", -1) }));
   const s = tstat(sum, "swapOverlap");
-  check("incoming bass 1.5 beats before outgoing: both in, coached, but still complete", s.value === "both in for 1.5 beats" && s.rating === 2 && sum.complete && /both played at once/.test(sum.focus), `${s.value}; ${sum.focus}`);
+  check("incoming bass 2 beats before outgoing: both in, coached, but still complete", s.value === "both in for 2 beats" && s.rating === 2 && sum.complete && /both played at once/.test(sum.focus), `${s.value}; ${sum.focus}`);
 }
 {
   const { sum } = scoreBlend(blendTake({ "out.low": shift("out.low", -1), "in.low": shift("in.low", 1) }));
@@ -464,8 +470,12 @@ check("long blend: the step on screen follows the bars", long.stepAt(10) === 3 &
   check("long blend, outgoing highs 5 beats late: close, still complete", tstat(sum, "outHighTiming").rating === 1 && tstat(sum, "outHighTiming").value === "5 beats late" && sum.complete, tstat(sum, "outHighTiming").value);
 }
 {
-  const { sum } = scoreLong(longTake({ "out.low": longShift("out.low", 1.5), "in.low": longShift("in.low", 1.5) }));
-  check("long blend, swap 1.5 beats late: names bar 17", tstat(sum, "swapTiming").value === "1.5 beats late" && /bar 17/.test(sum.focus), sum.focus);
+  const { sum } = scoreLong(longTake({ "out.low": longShift("out.low", 2), "in.low": longShift("in.low", 2) }));
+  check("long blend, swap 2 beats late: not complete, names bar 17", tstat(sum, "swapTiming").value === "2 beats late" && !sum.complete && /bar 17/.test(sum.focus), sum.focus);
+}
+{
+  const { sum } = scoreLong(longTake({ "out.low": longShift("out.low", -1.09), "in.low": longShift("in.low", -1.09) }));
+  check("long blend, swap 1.09 beats early: close, complete", tstat(sum, "swapTiming").rating === 1 && tstat(sum, "swapTiming").value === "1 beat early" && sum.complete, tstat(sum, "swapTiming").value);
 }
 {
   // Down in 4 bars instead of 8, on time at its halfway point.

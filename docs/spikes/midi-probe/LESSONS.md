@@ -457,7 +457,8 @@ with only its middle.
 Before starting: outgoing fader up with its high and bass EQs at the middle,
 incoming fader down with its high and bass EQs fully left, crossfader in the
 middle. The timing bands for the fades are 3 and 6 beats, against the blend's 2
-and 4, because the fades are twice as long. The swap's bands are unchanged.
+and 4, because the fades are twice as long. The swap's bands are the blend's:
+on target within ½ beat, close within 1½ beats.
 
 ## What was built
 
@@ -474,8 +475,12 @@ and 4, because the fades are twice as long. The swap's bands are unchanged.
   The numbers:
   - each fader move: its halfway point in beats early or late (on target
     within 2 beats, close within 4), and its length (within 35% / 70%);
-  - the swap: its halfway point (within ½ beat / 1 beat), and whether the two
-    knobs went together. "Both in for 1.5 beats" means the incoming bass came
+  - the swap: its halfway point (within ½ beat / 1½ beats), and whether the two
+    knobs went together. The close band was 1 beat until the first take on the
+    real mixer: its swap was 1.09 beats early with the knobs together and the
+    fades within a beat, which is a blend worth moving on from, so close is now
+    1½ beats. The number shown is still the real one ("1 beat early"), and it
+    is still the thing to work on; only whether the take counts changed. "Both in for 1.5 beats" means the incoming bass came
     in before the outgoing one went, so both basslines played at once; "neither
     in" means there was a gap with no bass.
   - A move that never got 80% of the way is "not done", with how far it got.
@@ -518,16 +523,18 @@ and 4, because the fades are twice as long. The swap's bands are unchanged.
 
 ## How it was checked
 
-- `node docs/spikes/midi-probe/check-engine.js`: 91 checks, all passing: 59
-  for the scratch lessons (64 when an older engine is passed in), 21 for the
-  blend and 11 for the long blend and both lessons together. They play
+- `node docs/spikes/midi-probe/check-engine.js`: 93 checks, all passing: 59
+  for the scratch lessons (64 when an older engine is passed in), 22 for the
+  blend and 12 for the long blend and both lessons together. They play
   simulated takes that are sent only when a 7-bit value changes, as the mixer
   sends them. The first sample of each lane is a seed, as the page sends it.
   For the blend:
   - the example itself: complete, everything on target, lengths read "4 bars";
   - resting faders twitching a step: still complete;
-  - swap 1.5 beats late: to work on, not complete, coached to swap sooner;
-  - incoming bass 1.5 beats before outgoing: "both in for 1.5 beats", still
+  - swap 2 beats late: to work on, not complete, coached to swap sooner;
+  - swap 1.09 beats early with the fades about a beat out (the first real
+    take): complete, reads "1 beat early", and the swap is the thing to work on;
+  - incoming bass 2 beats before outgoing: "both in for 2 beats", still
     complete, coached on the swap;
   - outgoing bass 2 beats before incoming: "neither in for 2 beats", coached
     on the gap;
@@ -550,7 +557,8 @@ and 4, because the fades are twice as long. The swap's bands are unchanged.
   - incoming highs never brought in: "not moved", told to bring them up;
   - incoming highs left in from the start: told to start them fully left;
   - outgoing highs 5 beats late: "close", still complete;
-  - swap 1.5 beats late: the advice names bar 17;
+  - swap 2 beats late: not complete, and the advice names bar 17;
+  - swap 1.09 beats early: close, complete;
   - outgoing fader down in 4 bars: "4 bars, quick", told to use all eight;
   - a 16-bar blend played against the long blend: not complete.
 - In the browser pane, with simulated MIDI and the page's sound and clicks
@@ -559,7 +567,8 @@ and 4, because the fades are twice as long. The swap's bands are unchanged.
     be, and show the hint when one is moved away.
   - A take at 124 with the swap 1.5 beats late, decks 1 → 2: it finished by
     itself after bar 16, was saved, and scored the swap "1.5 beats late, to
-    work on", with the rest on target.
+    work on", with the rest on target. (This was with the close band at 1
+    beat; at 1½ beats the same take sits on the edge of close.)
   - A take played as the example, decks 2 → 1: complete. The takes table
     showed the swap "1.5 beats closer". The role labels swapped sides, and
     mid-take the clock read bar 2, beat 3, with step 4 lit and the yellow mark
@@ -587,9 +596,10 @@ and 4, because the fades are twice as long. The swap's bands are unchanged.
 
 ## Not yet tried on the real hardware
 
-- **Timing of the swap by hand.** Whether ½ beat is fair for two knobs turned
-  at once, and whether knob messages arrive smoothly enough to place the
-  halfway point.
+- **Timing of the swap by hand.** One real take so far: the knobs' halfway
+  points were within 0.05 of a beat of each other, so the messages place the
+  halfway point well, and the swap was 1.09 beats early. Whether ½ beat is
+  fair for "on target" needs more takes.
 - **EQ centre.** The map says the EQ's centre detent sends 64. If the real
   centre rests at 63 or 65, the "middle" target (within 0.08) still allows it.
 - **Fader top.** Many DJs ride channel faders below the top. A fader that
