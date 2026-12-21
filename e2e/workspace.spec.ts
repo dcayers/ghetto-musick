@@ -302,8 +302,14 @@ test.describe("planning a set from a Serato library", () => {
 
     // Placed in one request, laid out side by side rather than stacked, and
     // the one already there is named as skipped rather than silently dropped.
+    // The placed pair is checked where it landed, before anything moves the
+    // camera. Where the view has no room the block lands off screen and the
+    // camera follows it, and the canvas only renders the nodes in view, so the
+    // two already there may not be drawn until the graph is framed.
     const nodes = page.locator(".react-flow__node");
-    await expect(nodes).toHaveCount(4);
+    for (const entry of [OPUS, LOSING_IT]) {
+      await expect(nodes.filter({ hasText: entry.title })).toHaveCount(1);
+    }
     await expect(
       page.getByText(`Skipped ${LOCAL_TRACK.title}, which is already there.`, { exact: false }).first(),
     ).toBeVisible();
@@ -315,6 +321,8 @@ test.describe("planning a set from a Serato library", () => {
       page,
       [OPUS, LOSING_IT].map((entry) => nodes.filter({ hasText: entry.title })),
     );
+    await page.getByRole("button", { name: "Fit graph to view" }).click();
+    await expect(nodes).toHaveCount(4);
 
     const saved = page.getByText("Saved", { exact: true }).first();
     await expect(saved).toBeVisible({ timeout: 15_000 });
