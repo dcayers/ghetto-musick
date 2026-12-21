@@ -53,8 +53,14 @@ import {
 } from "../canvas-tools.js";
 import { suggestTechnique } from "../../lib/suggest-technique.js";
 import { registerCanvasViewport } from "../../lib/canvas-viewport.js";
+import {
+  chromePadding,
+  isVisible,
+  type Rect,
+  type VisibleArea,
+} from "../../lib/placement-layout.js";
 import { TRACK_LIST_MIME, readTrackList } from "../../lib/library-selection.js";
-import { placeTracks } from "../../state/place-tracks.js";
+import { placeTrack, placeTracks } from "../../state/place-tracks.js";
 import { EmptyState, cx } from "../primitives.js";
 import { IconButton } from "../ui.js";
 import { barsClause, setTrackIds, techniqueSpec } from "../../lib/workspace-data.js";
@@ -90,6 +96,17 @@ import { useSeratoImport } from "../../state/use-serato-import.js";
 
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 2;
+
+/**
+ * Marks everything that floats over the canvas — the minimap, the tool rail,
+ * the zoom cluster, the framing buttons, the legend — so a placed track can be
+ * kept out from under it. Measured, not assumed: see `registerCanvasViewport`
+ * below.
+ */
+const CANVAS_CHROME = "canvas-chrome";
+
+/** Screen pixels kept between a placed node and the canvas's edge or chrome. */
+const CHROME_GAP = 12;
 
 /**
  * Opening viewport.
@@ -504,7 +521,6 @@ function Canvas() {
   const clearSelection = useWorkspace((state) => state.clearSelection);
   const setMultiSelection = useWorkspace((state) => state.setMultiSelection);
   const moveNode = useWorkspace((state) => state.moveNode);
-  const addTrackToGraph = useWorkspace((state) => state.addTrackToGraph);
   const batchEdit = useWorkspace((state) => state.batchEdit);
   const announce = useWorkspace((state) => state.announce);
 
@@ -518,46 +534,92 @@ function Canvas() {
    * Where a library selection lands. The library sits outside this
    * provider, so the two answers it needs about the viewport are lent to it
    * through `canvas-viewport` for as long as this canvas is mounted.
+   *
+   * Both answers measure the chrome rather than assume it: the minimap can be
+   * hidden, the legend opens to a different size and moves corner with the
+   * canvas's width, and the tool rail and the zoom cluster are sized by their
+   * contents. A node placed under any of them can be neither seen nor
+   * clicked.
    */
   useEffect(() => {
-    const flowRect = () => {
-      const rect = rootRef.current?.getBoundingClientRect();
-      if (!rect || rect.width === 0 || rect.height === 0) return null;
+    /** The canvas and its chrome in screen pixels, chrome relative to the canvas. */
+    const measure = () => {
+      const root = rootRef.current;
+      const rect = root?.getBoundingClientRect();
+      if (!root || !rect || rect.width === 0 || rect.height === 0) return null;
+      const covered: Rect[] = [];
+      for (const element of root.querySelectorAll(`.${CANVAS_CHROME}`)) {
+        const box = element.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) continue;
+        covered.push({
+          x: box.left - rect.left,
+          y: box.top - rect.top,
+          width: box.width,
+          height: box.height,
+        });
+      }
+      return { rect, covered };
+    };
+    /** A rectangle in the canvas's pixels, in flow coordinates. */
+    const toFlow = (rect: DOMRect, box: Rect): Rect => {
+      const topLeft = screenToFlowPosition({ x: rect.left + box.x, y: rect.top + box.y });
+      const bottomRight = screenToFlowPosition({
+        x: rect.left + box.x + box.width,
+        y: rect.top + box.y + box.height,
+      });
       return {
-        topLeft: screenToFlowPosition({ x: rect.left, y: rect.top }),
-        bottomRight: screenToFlowPosition({ x: rect.right, y: rect.bottom }),
+        x: topLeft.x,
+        y: topLeft.y,
+        width: bottomRight.x - topLeft.x,
+        height: bottomRight.y - topLeft.y,
+      };
+    };
+    const visibleArea = (): VisibleArea | null => {
+      const measured = measure();
+      if (measured === null) return null;
+      const { rect, covered } = measured;
+      return {
+        bounds: toFlow(rect, {
+          x: CHROME_GAP,
+          y: CHROME_GAP,
+          width: Math.max(0, rect.width - CHROME_GAP * 2),
+          height: Math.max(0, rect.height - CHROME_GAP * 2),
+        }),
+        covered: covered.map((box) =>
+          toFlow(rect, {
+            x: box.x - CHROME_GAP,
+            y: box.y - CHROME_GAP,
+            width: box.width + CHROME_GAP * 2,
+            height: box.height + CHROME_GAP * 2,
+          }),
+        ),
       };
     };
     return registerCanvasViewport({
-      centre: () => {
-        const rect = flowRect();
-        return rect === null
-          ? null
-          : {
-              x: (rect.topLeft.x + rect.bottomRight.x) / 2,
-              y: (rect.topLeft.y + rect.bottomRight.y) / 2,
-            };
-      },
+      visibleArea,
       reveal: (trackIds) => {
         // After the frame that draws the new nodes, so React Flow knows them.
         requestAnimationFrame(() => {
           const wanted = new Set(trackIds);
           const targets = useWorkspace.getState().nodes.filter((node) => wanted.has(node.trackId));
-          const rect = flowRect();
-          if (targets.length === 0 || rect === null) return;
-          const inView = targets.every(
-            (node) =>
-              node.x >= rect.topLeft.x &&
-              node.y >= rect.topLeft.y &&
-              node.x + NODE_WIDTH <= rect.bottomRight.x &&
-              node.y + NODE_HEIGHT <= rect.bottomRight.y,
+          const measured = measure();
+          const visible = visibleArea();
+          if (targets.length === 0 || measured === null || visible === null) return;
+          const inView = targets.every((node) =>
+            isVisible({ x: node.x, y: node.y, width: NODE_WIDTH, height: NODE_HEIGHT }, visible),
           );
           // Already on screen is the usual case — the block is centred on
           // the viewport — and moving the camera then would only disorient.
           if (inView) return;
+          const padding = chromePadding(measured.rect, measured.covered, CHROME_GAP * 2);
           void fitView({
             nodes: targets.map((node) => ({ id: node.id })),
-            padding: 0.2,
+            padding: {
+              top: `${padding.top}px`,
+              right: `${padding.right}px`,
+              bottom: `${padding.bottom}px`,
+              left: `${padding.left}px`,
+            },
             // Frame the block without zooming in past where the DJ was.
             maxZoom: getZoom(),
             minZoom: MIN_ZOOM,
@@ -962,26 +1024,14 @@ function Canvas() {
       const trackId = event.dataTransfer.getData("application/flowgraph-track");
       if (!trackId) return;
 
-      // `addTrackToGraph` returns the state untouched for a track that is
-      // already placed, so the drop would otherwise land on silence — nothing
-      // moves and nothing is said. The library's double-click path announces
-      // this; the same gesture on the canvas has to reach the same words.
-      if (graphNodes.some((node) => node.trackId === trackId)) {
-        const title = tracks.find((track) => track.id === trackId)?.title ?? "That track";
-        announce(`${title} is already on the canvas.`);
-        return;
-      }
-
-      const point = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-      // Centre the node on the cursor. Dropping by a node's top-left corner
-      // consistently lands it low and to the right of where you aimed.
-      addTrackToGraph(
-        trackId,
-        Math.round(point.x - NODE_WIDTH / 2),
-        Math.round(point.y - NODE_HEIGHT / 2),
-      );
+      // Centred on the cursor — dropping by a node's top-left corner
+      // consistently lands it low and to the right of where you aimed — unless
+      // that is on a node or under the minimap or a control, in which case it
+      // lands at the nearest clear spot. `placeTrack` also names a track that
+      // is already placed, so that drop is not met with silence.
+      placeTrack(trackId, screenToFlowPosition({ x: event.clientX, y: event.clientY }));
     },
-    [screenToFlowPosition, addTrackToGraph, graphNodes, tracks, announce],
+    [screenToFlowPosition],
   );
 
   const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
@@ -1148,6 +1198,7 @@ function Canvas() {
               pannable
               zoomable
               position="bottom-left"
+              className={CANVAS_CHROME}
               ariaLabel="Graph overview"
               // React Flow's 200×150 default eats a quarter of a short canvas and
               // hides the nodes it exists to summarise.
@@ -1193,7 +1244,7 @@ function Canvas() {
       <CanvasToolbar
         tool={tool}
         onToolChange={handleToolChange}
-        className="absolute top-3 left-3 z-10"
+        className={cx(CANVAS_CHROME, "absolute top-3 left-3 z-10")}
       />
 
       <CanvasZoomControls
@@ -1204,7 +1255,7 @@ function Canvas() {
         onZoomOut={() => zoomOut({ duration: 150 })}
         onZoomReset={() => zoomTo(1, { duration: 150 })}
         onFitView={handleFitView}
-        className="absolute top-3 right-3 z-10"
+        className={cx(CANVAS_CHROME, "absolute top-3 right-3 z-10")}
       />
 
       {/* Framing and chrome, kept apart from the zoom cluster: these change what
@@ -1215,7 +1266,13 @@ function Canvas() {
           pixels under the zoom cluster in the same corner, so a hand-copy that
           drifts is not a subtle difference — and the shadow it used to carry
           was one: nothing at rest is lifted off the plane. */}
-      <div className={cx(FLOATING_CHROME, "absolute top-[3.75rem] right-3 z-10 flex gap-0.5")}>
+      <div
+        className={cx(
+          CANVAS_CHROME,
+          FLOATING_CHROME,
+          "absolute top-[3.75rem] right-3 z-10 flex gap-0.5",
+        )}
+      >
         <span
           className="inline-flex"
           {...(focusNodeId === null ? { title: "Select a track to focus on it" } : {})}
@@ -1261,6 +1318,7 @@ function Canvas() {
           with the map hidden the key takes the corner. */}
       <TechniqueLegend
         className={cx(
+          CANVAS_CHROME,
           "absolute z-10 max-w-[min(16rem,calc(100%-30px))]",
           showMiniMap
             ? "bottom-[123px] left-[15px] max-h-[calc(100%-138px)] @[36rem]:bottom-[15px] @[36rem]:left-[173px] @[36rem]:max-h-[calc(100%-30px)] @[36rem]:max-w-[min(16rem,calc(100%-188px))]"

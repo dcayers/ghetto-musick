@@ -46,7 +46,7 @@ import {
 } from "../primitives.js";
 import { IconButton, Waveform } from "../ui.js";
 import { EMPTY_FILTERS, useWorkspace, type LibraryFilters } from "../../state/workspace.js";
-import { placeTracks } from "../../state/place-tracks.js";
+import { placeTrack, placeTracks } from "../../state/place-tracks.js";
 import { MAX_NODES_PER_BATCH } from "../../lib/graph-api.js";
 import {
   TRACK_LIST_MIME,
@@ -59,7 +59,7 @@ import {
 } from "../../lib/library-selection.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
 import { MAX_LIBRARY_TRACKS } from "../../lib/track-paging.js";
-import type { WorkspaceGraphNode, WorkspaceTrack } from "../../lib/workspace-data.js";
+import type { WorkspaceTrack } from "../../lib/workspace-data.js";
 import { DEMO_IMPORT_HINT, useSeratoImport } from "../../state/use-serato-import.js";
 import { useLibrarySort } from "../../state/use-library-sort.js";
 import {
@@ -161,21 +161,6 @@ function matches(
 const ROW_HEIGHT = 64;
 /** Rows rendered beyond each edge, so a fast flick never shows a blank band. */
 const OVERSCAN = 5;
-
-/**
- * Where a double-clicked track lands on the canvas.
- *
- * To the right of everything already placed, on the cluster's centre line —
- * 320px is the column spacing the authored layout uses, so a new node reads as
- * the next step rather than as debris. The canvas re-fits, so this only has to
- * be sensible, not exact.
- */
-function nextNodePosition(nodes: readonly WorkspaceGraphNode[]): { x: number; y: number } {
-  if (nodes.length === 0) return { x: 0, y: 0 };
-  const maxX = Math.max(...nodes.map((node) => node.x));
-  const meanY = Math.round(nodes.reduce((sum, node) => sum + node.y, 0) / nodes.length);
-  return { x: maxX + 320, y: meanY };
-}
 
 /**
  * The row's accessible name.
@@ -464,7 +449,6 @@ export function LibraryPanel() {
   const setFilters = useWorkspace((state) => state.setFilters);
   const resetFilters = useWorkspace((state) => state.resetFilters);
   const selectTrack = useWorkspace((state) => state.selectTrack);
-  const addTrackToGraph = useWorkspace((state) => state.addTrackToGraph);
   const announce = useWorkspace((state) => state.announce);
   const togglePanel = useWorkspace((state) => state.togglePanel);
   const seratoImport = useSeratoImport();
@@ -593,7 +577,6 @@ export function LibraryPanel() {
 
   /* Windowing ------------------------------------------------------------ */
 
-  const dropSpot = nextNodePosition(nodes);
   const filtered = hasActiveFilters(filters);
 
   // The stored offset outlives the list it was measured against: narrowing a
@@ -757,13 +740,10 @@ export function LibraryPanel() {
     setScrollTop(0);
   }
 
+  // In view and clear of the minimap and the canvas controls, beside rather
+  // than on top of what is there — the same landing rules as a group place.
   function addToCanvas(track: WorkspaceTrack) {
-    if (placed.has(track.id)) {
-      announce(`${track.title} is already on the canvas.`);
-      return;
-    }
-    addTrackToGraph(track.id, dropSpot.x, dropSpot.y);
-    announce(`Added ${track.title} to the canvas.`);
+    placeTrack(track.id);
   }
 
   /**

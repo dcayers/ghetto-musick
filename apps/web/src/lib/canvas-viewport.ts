@@ -1,4 +1,4 @@
-import type { Point } from "./placement-layout.js";
+import type { VisibleArea } from "./placement-layout.js";
 
 /**
  * What the library needs to know about the canvas's viewport.
@@ -11,9 +11,12 @@ import type { Point } from "./placement-layout.js";
  * the caller falls back to placing beside what is already there.
  */
 export interface CanvasViewport {
-  /** The middle of what is on screen, in flow coordinates; null while it has no size. */
-  centre(): Point | null;
-  /** Brings these tracks' nodes into view if any of them is not. */
+  /**
+   * What is on screen and not under the canvas's chrome, in flow
+   * coordinates; null while the canvas has no size.
+   */
+  visibleArea(): VisibleArea | null;
+  /** Brings these tracks' nodes into view, clear of the chrome, if any is not. */
   reveal(trackIds: readonly string[]): void;
 }
 

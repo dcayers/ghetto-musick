@@ -21,6 +21,22 @@ export interface Size {
   readonly height: number;
 }
 
+export interface Rect extends Point, Size {}
+
+/**
+ * What the DJ can actually see of the canvas, in flow coordinates.
+ *
+ * The canvas's rectangle is not all visible: the minimap, the tool rail, the
+ * zoom cluster and the legend float over its corners, and a node drawn under
+ * one of them can be neither seen nor clicked. `bounds` is the on-screen
+ * rectangle (already inset from the canvas's edges); `covered` are the parts
+ * of it that chrome sits over (already grown by a gap).
+ */
+export interface VisibleArea {
+  readonly bounds: Rect;
+  readonly covered: readonly Rect[];
+}
+
 /**
  * Horizontal distance between columns, left edge to left edge.
  *
@@ -37,6 +53,15 @@ export const CLEARANCE = 32;
 
 /** How far the search walks, in grid steps, before giving up on "near". */
 const MAX_RING = 8;
+
+/**
+ * The most lattice points the in-view search tries along one axis.
+ *
+ * Zoomed far out the visible area is tens of thousands of flow units wide; a
+ * fixed step would mean tens of thousands of candidates, each checked against
+ * every node. A capped count keeps a place on a thousand-node canvas instant.
+ */
+const MAX_FINE_STEPS = 48;
 
 /**
  * Columns for a batch of `count`.
@@ -82,10 +107,10 @@ export function gridPositions(count: number, origin: Point, node: Size): Point[]
  * right: the canvas grows down and to the right, and that is where a DJ looks
  * for something new.
  */
-function candidateOffsets(step: Size): Point[] {
+function candidateOffsets(step: Size, rings: Size = { width: MAX_RING, height: MAX_RING }): Point[] {
   const offsets: Array<Point & { distance: number }> = [];
-  for (let row = -MAX_RING; row <= MAX_RING; row += 1) {
-    for (let column = -MAX_RING; column <= MAX_RING; column += 1) {
+  for (let row = -rings.height; row <= rings.height; row += 1) {
+    for (let column = -rings.width; column <= rings.width; column += 1) {
       const x = column * step.width;
       const y = row * step.height;
       offsets.push({ x, y, distance: Math.hypot(x, y) });
@@ -115,6 +140,84 @@ function overlaps(
   );
 }
 
+function intersects(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+/** Whether `area` is wholly on screen and under no chrome. */
+export function isVisible(area: Rect, visible: VisibleArea): boolean {
+  const { bounds } = visible;
+  if (
+    area.x < bounds.x ||
+    area.y < bounds.y ||
+    area.x + area.width > bounds.x + bounds.width ||
+    area.y + area.height > bounds.y + bounds.height
+  ) {
+    return false;
+  }
+  return !visible.covered.some((rect) => intersects(area, rect));
+}
+
+/**
+ * A finer search, over just what is on screen.
+ *
+ * The grid-pitch search can step straight over the one free, visible spot on
+ * a short canvas — a row down from the centre is already under the minimap.
+ * This walks a lattice a quarter of a column and half a row apart (coarser
+ * when zoomed far out, see `MAX_FINE_STEPS`), wide enough to reach every
+ * corner of the visible area from the start point.
+ */
+function fineOffsets(step: Size, start: Point, block: Size, bounds: Rect): Point[] {
+  const fine = {
+    width: Math.max(step.width / 4, bounds.width / MAX_FINE_STEPS),
+    height: Math.max(step.height / 2, bounds.height / MAX_FINE_STEPS),
+  };
+  // Steps from the start to the farther of the two places the block can sit
+  // flush against an edge: past that, it would hang off the screen.
+  const reach = (near: number, far: number, size: number) =>
+    Math.max(0, Math.ceil(Math.max(Math.abs(near), Math.abs(far)) / size));
+  const rings = {
+    width: reach(bounds.x - start.x, bounds.x + bounds.width - block.width - start.x, fine.width),
+    height: reach(bounds.y - start.y, bounds.y + bounds.height - block.height - start.y, fine.height),
+  };
+  return candidateOffsets(fine, rings);
+}
+
+/**
+ * The padding, in screen pixels, that keeps a framed node out from under the
+ * canvas's chrome.
+ *
+ * Each piece of chrome hugs a corner or an edge. It is cleared along whichever
+ * axis costs less: the minimap in the bottom-left corner is shallower than it
+ * is wide, so it pushes the bottom edge up; the tool rail down the left side
+ * is narrower than it is tall, so it pushes the left edge in. `covered` is in
+ * the canvas's own pixels, its top-left corner at 0,0.
+ */
+export function chromePadding(
+  canvas: Size,
+  covered: readonly Rect[],
+  base: number,
+): { top: number; right: number; bottom: number; left: number } {
+  const padding = { top: base, right: base, bottom: base, left: base };
+  for (const rect of covered) {
+    const fromLeft = rect.x + rect.width;
+    const fromRight = canvas.width - rect.x;
+    const fromTop = rect.y + rect.height;
+    const fromBottom = canvas.height - rect.y;
+    const horizontal = Math.min(fromLeft, fromRight);
+    const vertical = Math.min(fromTop, fromBottom);
+    if (horizontal < vertical) {
+      if (fromLeft <= fromRight) padding.left = Math.max(padding.left, fromLeft + base);
+      else padding.right = Math.max(padding.right, fromRight + base);
+    } else if (fromTop <= fromBottom) {
+      padding.top = Math.max(padding.top, fromTop + base);
+    } else {
+      padding.bottom = Math.max(padding.bottom, fromBottom + base);
+    }
+  }
+  return padding;
+}
+
 /**
  * The centre to aim for when there is no viewport to centre on — the library
  * is open but the canvas is not mounted. The middle of what is already
@@ -139,17 +242,24 @@ export function fallbackCentre(occupied: readonly Point[], node: Size): Point {
  * `centre` is in flow coordinates; `occupied` are the top-left corners of the
  * nodes already on the canvas. Returns top-left corners in reading order, so
  * the first selected track is top left.
+ *
+ * With `visible`, the block lands on screen and clear of the canvas's chrome
+ * whenever there is room: first by whole grid steps, then by a finer walk of
+ * what is on screen. Only when nothing visible is free does it fall back to
+ * the nearest free spot anywhere, and the caller brings that into view.
  */
 export function layoutPlacement({
   count,
   centre,
   occupied,
   node,
+  visible = null,
 }: {
   count: number;
   centre: Point;
   occupied: readonly Point[];
   node: Size;
+  visible?: VisibleArea | null;
 }): Point[] {
   if (count <= 0) return [];
 
@@ -162,6 +272,18 @@ export function layoutPlacement({
     width: Math.max(COLUMN_PITCH, node.width + CLEARANCE),
     height: node.height + ROW_GAP,
   };
+
+  if (visible !== null) {
+    const searches = [candidateOffsets(step), fineOffsets(step, start, block, visible.bounds)];
+    for (const offsets of searches) {
+      for (const offset of offsets) {
+        const origin = { x: Math.round(start.x + offset.x), y: Math.round(start.y + offset.y) };
+        if (isVisible({ ...origin, ...block }, visible) && !overlaps(origin, block, occupied, node)) {
+          return gridPositions(count, origin, node);
+        }
+      }
+    }
+  }
 
   for (const offset of candidateOffsets(step)) {
     const origin = { x: start.x + offset.x, y: start.y + offset.y };
