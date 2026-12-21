@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
-import { Button, ToggleButton, ToggleButtonGroup } from "react-aria-components";
-import { ArrowLeft, Check, CircleDashed, MoveRight, Waypoints } from "lucide-react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { Button } from "react-aria-components";
+import { ArrowLeft, Waypoints } from "lucide-react";
 
 import "../../styles/tutorial.css";
 
@@ -11,23 +11,31 @@ import type { LessonRunner, RunnerSnapshot } from "../../lib/tutorial/lesson-run
 import { LESSONS } from "../../lib/tutorial/lessons.js";
 import { createMidiListener } from "../../lib/tutorial/midi.js";
 import type { MidiListener, MidiStatus } from "../../lib/tutorial/midi.js";
+import { createBlendAudio } from "../../lib/tutorial/blend-audio.js";
 import { createScratchAudio } from "../../lib/tutorial/scratch-audio.js";
+import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import type { SoundOptions, StorageLike } from "../../lib/tutorial/takes.js";
+import { createTransitionRunner } from "../../lib/tutorial/transition-runner.js";
+import type { TransitionRunner } from "../../lib/tutorial/transition-runner.js";
+import { TRANSITIONS, transitionById } from "../../lib/tutorial/transitions.js";
 import { cx } from "../primitives.js";
 import { Pill } from "../ui.js";
 import type { PillTone } from "../ui.js";
 import { Scorecard, TakesTable } from "./lesson-results.js";
 import { LessonStage } from "./lesson-stage.js";
-import type { StepStatus } from "./lesson-stage.js";
+import { TransitionLesson } from "./transition-lesson.js";
+import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./tutorial-controls.js";
 
 /**
- * Tutorial mode: scratch lessons played on the DJ's own deck.
+ * Tutorial mode: lessons played on the DJ's own deck.
  *
- * Pick a lesson. "Watch the example" plays the move on a picture of the deck.
- * "Your turn" counts in, records what the hands do on the real platter (and
- * the crossfader, in a lesson that uses it), draws it over the example, and
- * shows the numbers for that take. Takes are kept in this browser, per deck
- * and per lesson, so they can be compared.
+ * Two kinds, picked from one row each. A scratch lesson listens to a platter
+ * (and the crossfader, where the lesson uses it). A transition lesson listens
+ * to the mixer's channel faders and EQs over 16 or 32 bars. Either way:
+ * "Watch the example" plays the move on a picture of the deck, "Your turn"
+ * counts in, records what the hands do, draws it over the example, and shows
+ * the numbers for that take. Takes are kept in this browser, per deck and per
+ * lesson, so they can be compared.
  *
  * The deck is a profile (`lib/tutorial/decks`), not a fixture of this page:
  * nothing here knows which hardware is plugged in. And it only listens. No
@@ -35,16 +43,20 @@ import type { StepStatus } from "./lesson-stage.js";
  */
 
 interface Session {
+  /** The scratch lessons' runner. */
   readonly runner: LessonRunner;
+  /** The transition lessons' runner. */
+  readonly blend: TransitionRunner;
   readonly midi: MidiListener;
 }
 
 /** What the page exposes in development, so a lesson can be played without a deck. */
 interface TutorialTestHook {
   readonly runner: LessonRunner;
+  readonly blend: TransitionRunner;
   /** Feed one MIDI message through the path a real one takes. */
   inject(bytes: readonly number[], timeStamp?: number): void;
-  /** The beat being heard now, or null while idle. */
+  /** The beat being heard now in whichever lesson is running, or null while idle. */
   beat(): number | null;
 }
 
@@ -63,36 +75,40 @@ function browserStorage(): StorageLike | null {
   }
 }
 
-const PRIMARY_BUTTON =
-  "bg-accent-strong hover:bg-accent rounded-control min-h-target px-3 py-1.5 text-body font-medium text-white transition-colors disabled:opacity-40";
-const QUIET_BUTTON =
-  "border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control min-h-target border px-3 py-1.5 text-body font-medium transition-colors disabled:opacity-40";
+type LessonKind = "scratch" | "transition";
+const kindOf = (lessonId: string): LessonKind => (transitionById(lessonId) ? "transition" : "scratch");
 
 export default function TutorialPage() {
   const [profile, setProfile] = useState<DeckProfile>(DEFAULT_DECK_PROFILE);
   const [session, setSession] = useState<Session | null>(null);
 
-  // Made in an effect, not in state: both hold things that must be let go of
-  // (the audio engine, the MIDI listeners), and an effect is what gets a cleanup.
+  // Made in an effect, not in state: all three hold things that must be let go
+  // of (the audio engines, the MIDI listeners), and an effect is what gets a cleanup.
   useEffect(() => {
-    const runner = createLessonRunner({
-      profile,
-      storage: browserStorage(),
-      createAudio: createScratchAudio,
-      lessonId: window.location.hash.slice(1),
-    });
-    const midi = createMidiListener({ onMessage: runner.onMidi, inputNames: profile.inputNames });
-    setSession({ runner, midi });
+    const lessonId = window.location.hash.slice(1);
+    const storage = browserStorage();
+    const runner = createLessonRunner({ profile, storage, createAudio: createScratchAudio, lessonId });
+    const blend = createTransitionRunner({ profile, storage, createAudio: createBlendAudio, lessonId });
+    // Each runner keeps its own picture of the deck, so every message goes to both:
+    // a fader moved during a scratch lesson is already in place when a transition lesson opens.
+    const onMessage = (data: Uint8Array, timeStamp: number) => {
+      runner.onMidi(data, timeStamp);
+      blend.onMidi(data, timeStamp);
+    };
+    const midi = createMidiListener({ onMessage, inputNames: profile.inputNames });
+    setSession({ runner, blend, midi });
     if (import.meta.env.DEV) {
       window.__flowgraphTutorial = {
         runner,
-        inject: (bytes, timeStamp = performance.now()) => runner.onMidi(Uint8Array.from(bytes), timeStamp),
-        beat: () => runner.beatAt(performance.now()),
+        blend,
+        inject: (bytes, timeStamp = performance.now()) => onMessage(Uint8Array.from(bytes), timeStamp),
+        beat: () => blend.beatAt(performance.now()) ?? runner.beatAt(performance.now()),
       };
     }
     return () => {
       midi.dispose();
       runner.dispose();
+      blend.dispose();
       if (import.meta.env.DEV) delete window.__flowgraphTutorial;
     };
   }, [profile]);
@@ -127,7 +143,7 @@ export default function TutorialPage() {
       <main className="relative min-h-0 flex-1 overflow-y-auto">
         {session && (
           <Tutorial
-            // A new deck profile is a new runner; nothing of the old one carries over.
+            // A new deck profile is new runners; nothing of the old ones carries over.
             key={profile.id}
             session={session}
             onPickProfile={(id) => setProfile(profileById(id) ?? DEFAULT_DECK_PROFILE)}
@@ -139,13 +155,31 @@ export default function TutorialPage() {
 }
 
 function Tutorial({ session, onPickProfile }: { session: Session; onPickProfile: (id: string) => void }) {
-  const { runner, midi } = session;
+  const { runner, blend, midi } = session;
   const { profile } = runner;
   const snapshot = useSyncExternalStore(runner.subscribe, runner.getSnapshot);
+  const blendSnapshot = useSyncExternalStore(blend.subscribe, blend.getSnapshot);
   const midiStatus = useSyncExternalStore(midi.subscribe, () => midi.status);
-  const [stepStatus, setStepStatus] = useState<readonly StepStatus[]>([]);
-  const { lesson, mode, takes } = snapshot;
-  const running = mode !== "idle";
+  const [kind, setKind] = useState<LessonKind>(() => kindOf(window.location.hash.slice(1)));
+  const running = snapshot.mode !== "idle" || blendSnapshot.mode !== "idle";
+  const lesson = kind === "transition" ? blendSnapshot.lesson : snapshot.lesson;
+
+  /** Open a lesson of either kind. Nothing changes while one is being played. */
+  const pick = useCallback(
+    (id: string) => {
+      if (runner.getSnapshot().mode !== "idle" || blend.getSnapshot().mode !== "idle") return;
+      if (transitionById(id)) {
+        // The scratch sound made from the platter belongs to the scratch lessons; it is not carried into a blend.
+        void runner.setSound({ handsSound: false });
+        blend.pickLesson(id);
+        setKind("transition");
+      } else if (LESSONS.some((l) => l.id === id)) {
+        runner.pickLesson(id);
+        setKind("scratch");
+      }
+    },
+    [runner, blend],
+  );
 
   // The lesson is in the address, so a lesson can be linked to and reloaded.
   useEffect(() => {
@@ -153,10 +187,52 @@ function Tutorial({ session, onPickProfile }: { session: Session; onPickProfile:
     if (window.location.hash.slice(1) !== lesson.id) window.history.replaceState(null, "", `#${lesson.id}`);
   }, [lesson]);
   useEffect(() => {
-    const onHash = () => runner.pickLesson(window.location.hash.slice(1));
+    const onHash = () => pick(window.location.hash.slice(1));
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [runner]);
+  }, [pick]);
+
+  return (
+    <div className="mx-auto flex max-w-[1280px] flex-col gap-4 p-4">
+      <DeckConnection status={midiStatus} profile={profile} onConnect={() => void midi.connect()} onPickProfile={onPickProfile} />
+
+      {/* Two rows, named, so a scratch lesson is never mistaken for a transition. One lesson is chosen across both. */}
+      <nav aria-label="Lessons" className="flex flex-col gap-2">
+        <Segmented
+          label="Scratch"
+          value={kind === "scratch" ? snapshot.lesson.id : null}
+          options={LESSONS.map((l) => ({ id: l.id, label: `${l.number} · ${l.name}` }))}
+          onChange={pick}
+          isDisabled={running}
+        />
+        <Segmented
+          label="Transitions"
+          value={kind === "transition" ? blendSnapshot.lesson.id : null}
+          options={TRANSITIONS.map((t) => ({ id: t.id, label: `${t.number} · ${t.name} · ${t.bars} bars` }))}
+          onChange={pick}
+          isDisabled={running}
+        />
+      </nav>
+
+      {kind === "transition" ? <TransitionLesson runner={blend} snapshot={blendSnapshot} /> : <ScratchLesson runner={runner} snapshot={snapshot} />}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------ a scratch lesson -- */
+
+const SOUND_LABELS: readonly { key: keyof SoundOptions; label: string }[] = [
+  { key: "clicks", label: "Clicks" },
+  { key: "exampleSound", label: "Sound of the example" },
+  { key: "exampleInTake", label: "Keep the example's sound playing during my turn" },
+  { key: "handsSound", label: "Make a scratch sound from my hands, in FlowGraph" },
+];
+
+function ScratchLesson({ runner, snapshot }: { runner: LessonRunner; snapshot: RunnerSnapshot }) {
+  const { profile } = runner;
+  const [stepStatus, setStepStatus] = useState<readonly StepStatus[]>([]);
+  const { lesson, mode, takes } = snapshot;
+  const running = mode !== "idle";
 
   const onStepStatus = useCallback((statuses: readonly StepStatus[]) => setStepStatus(statuses), []);
 
@@ -171,17 +247,7 @@ function Tutorial({ session, onPickProfile }: { session: Session; onPickProfile:
   const watchFirst = takes.length === 0;
 
   return (
-    <div className="mx-auto flex max-w-[1280px] flex-col gap-4 p-4">
-      <DeckConnection status={midiStatus} profile={profile} onConnect={() => void midi.connect()} onPickProfile={onPickProfile} />
-
-      <Segmented
-        label="Lesson"
-        value={lesson.id}
-        options={LESSONS.map((l) => ({ id: l.id, label: `${l.number} · ${l.name}` }))}
-        onChange={(id) => runner.pickLesson(id)}
-        isDisabled={running}
-      />
-
+    <>
       <div>
         <h1 className="text-ink text-headline font-semibold">{lesson.name}</h1>
         <p className="text-ink-muted mt-1 max-w-[70ch] text-body">{lesson.blurb}</p>
@@ -230,11 +296,11 @@ function Tutorial({ session, onPickProfile }: { session: Session; onPickProfile:
 
       <LessonStage runner={runner} snapshot={snapshot} onStepStatus={onStepStatus}>
         <Scorecard snapshot={snapshot} />
-        <SoundPanel sound={snapshot.sound} onChange={(patch) => void runner.setSound(patch)} />
+        <CheckList legend="Sound" items={SOUND_LABELS} values={snapshot.sound} onChange={(patch) => void runner.setSound(patch)} />
       </LessonStage>
 
       <TakesTable snapshot={snapshot} onShow={(id) => runner.showTake(id)} onForget={() => runner.forgetTakes()} />
-    </div>
+    </>
   );
 }
 
@@ -309,35 +375,6 @@ function DeckConnection({
   );
 }
 
-/* ------------------------------------------------------------ the steps -- */
-
-/** Beside a step with a target: ready, what to do, or not seen yet. A mark and words, never the colour alone. */
-function StepNote({ status }: { status: StepStatus | undefined }) {
-  if (!status || status.state === "") return null;
-  if (status.state === "met") {
-    return (
-      <span className="text-ok inline-flex items-center gap-1 text-label">
-        <Check size={12} aria-hidden="true" />
-        {status.text}
-      </span>
-    );
-  }
-  if (status.state === "wanted") {
-    return (
-      <span className="inline-flex items-center gap-1 text-label text-[color:var(--color-lesson-example)]">
-        <MoveRight size={12} aria-hidden="true" />
-        {status.text}
-      </span>
-    );
-  }
-  return (
-    <span className="text-ink-muted inline-flex items-center gap-1 text-label">
-      <CircleDashed size={12} aria-hidden="true" />
-      {status.text}
-    </span>
-  );
-}
-
 /* ------------------------------------------- where the sound starts -- */
 
 function CutInSetup({ runner, snapshot }: { runner: LessonRunner; snapshot: RunnerSnapshot }) {
@@ -385,86 +422,5 @@ function CutInSetup({ runner, snapshot }: { runner: LessonRunner; snapshot: Runn
         </span>
       </div>
     </section>
-  );
-}
-
-/* ------------------------------------------------------- what is heard -- */
-
-const SOUND_LABELS: readonly { key: keyof SoundOptions; label: string }[] = [
-  { key: "clicks", label: "Clicks" },
-  { key: "exampleSound", label: "Sound of the example" },
-  { key: "exampleInTake", label: "Keep the example's sound playing during my turn" },
-  { key: "handsSound", label: "Make a scratch sound from my hands, in FlowGraph" },
-];
-
-function SoundPanel({ sound, onChange }: { sound: SoundOptions; onChange: (patch: Partial<SoundOptions>) => void }) {
-  return (
-    <fieldset className="flex flex-col gap-1.5">
-      <legend className="text-ink-subtle mb-1.5 text-section font-medium uppercase">Sound</legend>
-      {SOUND_LABELS.map(({ key, label }) => (
-        <label key={key} className="text-ink-muted flex min-h-6 cursor-pointer items-center gap-2 text-body">
-          <input
-            type="checkbox"
-            className="accent-accent size-3.5"
-            checked={sound[key]}
-            onChange={(event) => onChange({ [key]: event.target.checked })}
-          />
-          {label}
-        </label>
-      ))}
-    </fieldset>
-  );
-}
-
-/* -------------------------------------------------------------- controls -- */
-
-/** One choice out of a few, shown all at once. The chosen one carries a ring as well as the tint. */
-function Segmented({
-  label,
-  value,
-  options,
-  onChange,
-  isDisabled = false,
-}: {
-  label: string;
-  value: string;
-  options: readonly { id: string; label: string }[];
-  onChange: (id: string) => void;
-  isDisabled?: boolean;
-}) {
-  const labelId = useId();
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span id={labelId} className="text-ink-subtle text-section font-medium uppercase">
-        {label}
-      </span>
-      <ToggleButtonGroup
-        aria-labelledby={labelId}
-        selectionMode="single"
-        disallowEmptySelection
-        isDisabled={isDisabled}
-        selectedKeys={[value]}
-        onSelectionChange={(keys) => {
-          const [next] = keys;
-          if (typeof next === "string") onChange(next);
-        }}
-        className={cx("border-border bg-surface-raised flex flex-wrap items-center gap-0.5 rounded-lg border p-0.5", isDisabled && "opacity-60")}
-      >
-        {options.map((option) => (
-          <ToggleButton
-            key={option.id}
-            id={option.id}
-            className={({ isSelected }) =>
-              cx(
-                "min-h-7 rounded-md px-2.5 py-1 text-body transition-colors",
-                isSelected ? "bg-accent-muted text-accent-text ring-accent/70 font-semibold ring-1" : "text-ink-muted hover:text-ink font-normal",
-              )
-            }
-          >
-            {option.label}
-          </ToggleButton>
-        ))}
-      </ToggleButtonGroup>
-    </div>
   );
 }

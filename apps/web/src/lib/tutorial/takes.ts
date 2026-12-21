@@ -33,7 +33,8 @@ export interface Take {
 }
 
 /** deck profile id → lesson id → takes, oldest first. */
-export type TakeFile = Readonly<Record<string, Readonly<Record<string, readonly Take[]>>>>;
+export type TakeFileOf<T> = Readonly<Record<string, Readonly<Record<string, readonly T[]>>>>;
+export type TakeFile = TakeFileOf<Take>;
 
 /** deck profile id → deck id → where that deck's sound starts on the crossfader. */
 export type CutInFile = Readonly<Record<string, Readonly<Record<string, FaderCal>>>>;
@@ -59,22 +60,26 @@ function isTake(value: unknown): value is Take {
   );
 }
 
-export interface LoadedTakes {
-  readonly file: TakeFile;
+export interface LoadedTakesOf<T> {
+  readonly file: TakeFileOf<T>;
   /** Something the player should be told about their saved takes, or "". */
   readonly note: string;
 }
+export type LoadedTakes = LoadedTakesOf<Take>;
 
-/** Read every saved take. Anything that is not a take is left out rather than trusted. */
-export function loadTakes(storage: StorageLike | null): LoadedTakes {
+/**
+ * Read a file of saved takes from one storage key. Anything `isTake` does not
+ * recognise is left out rather than trusted.
+ */
+export function readTakeFile<T>(storage: StorageLike | null, key: string, isTake: (value: unknown) => value is T): LoadedTakesOf<T> {
   if (!storage) return { file: {}, note: "" };
   try {
-    const stored: unknown = JSON.parse(storage.getItem(TAKES_KEY) ?? "{}");
+    const stored: unknown = JSON.parse(storage.getItem(key) ?? "{}");
     if (!isRecord(stored)) return { file: {}, note: "" };
-    const file: Record<string, Record<string, Take[]>> = {};
+    const file: Record<string, Record<string, T[]>> = {};
     for (const [profileId, lessons] of Object.entries(stored)) {
       if (!isRecord(lessons)) continue;
-      const kept: Record<string, Take[]> = {};
+      const kept: Record<string, T[]> = {};
       for (const [lessonId, takes] of Object.entries(lessons)) {
         if (Array.isArray(takes)) kept[lessonId] = takes.filter(isTake);
       }
@@ -86,22 +91,28 @@ export function loadTakes(storage: StorageLike | null): LoadedTakes {
   }
 }
 
-/** Write every take back. Returns a note for the player when the browser refuses. */
-export function saveTakes(storage: StorageLike | null, file: TakeFile): string {
+/** Write a file of takes back. Returns a note for the player when the browser refuses. */
+export function writeTakeFile<T>(storage: StorageLike | null, key: string, file: TakeFileOf<T>): string {
   try {
     if (!storage) throw new Error("no storage");
-    storage.setItem(TAKES_KEY, JSON.stringify(file));
+    storage.setItem(key, JSON.stringify(file));
     return "";
   } catch {
     return "This browser would not save the takes. They will be gone when the page closes.";
   }
 }
 
-export const takesOf = (file: TakeFile, profileId: string, lessonId: string): readonly Take[] =>
+/** Read every saved scratch take. */
+export const loadTakes = (storage: StorageLike | null): LoadedTakes => readTakeFile(storage, TAKES_KEY, isTake);
+
+/** Write every scratch take back. Returns a note for the player when the browser refuses. */
+export const saveTakes = (storage: StorageLike | null, file: TakeFile): string => writeTakeFile(storage, TAKES_KEY, file);
+
+export const takesOf = <T>(file: TakeFileOf<T>, profileId: string, lessonId: string): readonly T[] =>
   file[profileId]?.[lessonId] ?? [];
 
 /** The file with one lesson's takes replaced, keeping only the newest `MAX_TAKES`. */
-export function withTakes(file: TakeFile, profileId: string, lessonId: string, takes: readonly Take[]): TakeFile {
+export function withTakes<T>(file: TakeFileOf<T>, profileId: string, lessonId: string, takes: readonly T[]): TakeFileOf<T> {
   return { ...file, [profileId]: { ...file[profileId], [lessonId]: takes.slice(-MAX_TAKES) } };
 }
 
@@ -119,7 +130,7 @@ export function thin(samples: readonly PlatterSample[]): TracePoint[] {
 }
 
 /** The take before this one at the same tempo, in a lesson's list. */
-export function previousOf(takes: readonly Take[], take: Take): Take | null {
+export function previousOf<T extends { readonly bpm: number }>(takes: readonly T[], take: T): T | null {
   for (let i = takes.indexOf(take) - 1; i >= 0; i--) {
     const earlier = takes[i];
     if (earlier && earlier.bpm === take.bpm) return earlier;

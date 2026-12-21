@@ -211,3 +211,16 @@
 .lesson-closeup .lesson-fader-you {
   fill: var(--color-lesson-you);
 }
+
+/* ------------------------------------------- which track is on which channel -- */
+
+/* Over each channel in a transition lesson: "GOING OUT", "COMING IN". Words in
+   the picture's own label ink, because the two channels are told apart by
+   name; the example and "you" colours keep their one meaning each. */
+.deck-mirror .lesson-role-tag {
+  fill: var(--color-ink-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-anchor: middle;
+}

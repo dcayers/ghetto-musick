@@ -1,9 +1,10 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 
 import type { RunnerSnapshot } from "../../lib/tutorial/lesson-runner.js";
 import { FADER_STATS, RATINGS, STAT_LABELS, summarise } from "../../lib/tutorial/scratch-engine.js";
-import type { Rating, Stat, StatKey } from "../../lib/tutorial/scratch-engine.js";
+import type { Rating, StatKey } from "../../lib/tutorial/scratch-engine.js";
 import { changeSince, previousOf } from "../../lib/tutorial/takes.js";
 import { cx } from "../primitives.js";
 import { Pill } from "../ui.js";
@@ -13,9 +14,14 @@ import type { PillTone } from "../ui.js";
  * What a take came to: the scorecard for the one on show, and the list of
  * every take kept for the lesson.
  *
- * Progress, not perfection. A take is complete when the rhythm is there, not
+ * Progress, not perfection. A take is complete when it is close enough, not
  * when every number is on target; each number is shown with how near it is,
  * and the card names one thing to work on next rather than everything at once.
+ *
+ * The card and the table are the same for every kind of lesson
+ * (`ScorecardView`, `TakesTableView`); the scratch lessons' own numbers are
+ * fitted to them at the bottom of this file, and the transition lessons' in
+ * `transition-results.tsx`.
  */
 
 const QUIET_BUTTON =
@@ -26,25 +32,46 @@ const RATING_TONE: Record<Rating, PillTone> = { 0: "ok", 1: "warn", 2: "neutral"
 const RATING_MARK: Record<Rating, string> = { 0: "●", 1: "◐", 2: "○" };
 const RATING_TEXT: Record<Rating, string> = { 0: "text-ok", 1: "text-warn", 2: "text-ink" };
 
-export function Scorecard({ snapshot }: { snapshot: RunnerSnapshot }) {
-  const { result, takes, shownId } = snapshot;
-  if (!result) return null;
-  const summary = summarise(result);
-  const shown = takes.find((take) => take.id === shownId);
-  const number = shown ? takes.indexOf(shown) + 1 : null;
-  const cal = result.fader?.cal;
+/** One number of a take, as the card and the table show it. */
+export interface ShownStat {
+  readonly key: string;
+  readonly label: string;
+  readonly value: string;
+  readonly target: string;
+  readonly rating: Rating;
+}
 
+/* ------------------------------------------------------------- the card -- */
+
+export function ScorecardView({
+  number,
+  headline,
+  complete,
+  stats,
+  focus,
+  children,
+}: {
+  /** Which saved take this is, counting from 1; null for a take that was not kept. */
+  number: number | null;
+  headline: string;
+  complete: boolean;
+  stats: readonly ShownStat[];
+  /** The one thing to work on. */
+  focus: string;
+  /** A note under the card. */
+  children?: ReactNode;
+}) {
   return (
     <section aria-label="Scorecard" aria-live="polite" className="border-border-quiet bg-surface rounded-panel border p-3">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-ink text-title font-medium">
           {number ? `Take ${number}: ` : ""}
-          {summary.headline}
+          {headline}
         </h2>
-        {summary.stats.length > 0 && <Pill tone={summary.complete ? "ok" : "neutral"}>{summary.complete ? "Complete" : "Not yet"}</Pill>}
+        {stats.length > 0 && <Pill tone={complete ? "ok" : "neutral"}>{complete ? "Complete" : "Not yet"}</Pill>}
       </div>
 
-      {summary.stats.length > 0 && (
+      {stats.length > 0 && (
         <table className="mt-2 w-full border-collapse text-body">
           <thead className="sr-only">
             <tr>
@@ -55,7 +82,7 @@ export function Scorecard({ snapshot }: { snapshot: RunnerSnapshot }) {
             </tr>
           </thead>
           <tbody>
-            {summary.stats.map((stat) => (
+            {stats.map((stat) => (
               <tr key={stat.key} className="border-border-quiet border-t">
                 <th scope="row" className="text-ink-muted py-1.5 pr-3 text-left font-normal">
                   {stat.label}
@@ -73,36 +100,56 @@ export function Scorecard({ snapshot }: { snapshot: RunnerSnapshot }) {
 
       {/* The one thing to work on. Everything else on the card is context for it. */}
       <p className="border-border bg-surface-raised text-ink rounded-card mt-3 max-w-[60ch] border px-2.5 py-2 text-body">
-        <span className="text-ink-muted">{summary.complete ? "Work on next" : "To finish a take"}: </span>
-        {summary.focus}
+        <span className="text-ink-muted">{complete ? "Work on next" : "To finish a take"}: </span>
+        {focus}
       </p>
 
-      {cal?.guess && (
-        <p className="text-ink-subtle mt-2 max-w-[60ch] text-label">
-          The fader numbers assume the sound starts {Math.round(cal.cutIn * 100)}% in from the end. If you listen through the mixer, show
-          FlowGraph where it really starts (in the crossfader box above).
-        </p>
-      )}
+      {children}
     </section>
   );
 }
 
-export function TakesTable({
-  snapshot,
+/* ------------------------------------------------------------ the table -- */
+
+/** One row of the takes table. */
+export interface TakeRow {
+  readonly id: number;
+  /** When it was played, as an ISO date. */
+  readonly at: string;
+  readonly bpm: number;
+  readonly complete: boolean;
+  /** Anything between the tempo and the result, one per entry of `extraHeadings`. */
+  readonly extra?: readonly string[];
+  /** By column key: the number and how it changed from the take before at the same tempo. */
+  readonly cells: Readonly<Record<string, { stat: ShownStat; moved: string } | undefined>>;
+}
+
+export function TakesTableView({
+  lessonName,
+  rows,
+  columns,
+  extraHeadings = [],
+  shownId,
+  running,
+  takesNote,
+  graphWords,
   onShow,
   onForget,
 }: {
-  snapshot: RunnerSnapshot;
+  lessonName: string;
+  /** Oldest first, as they are numbered. */
+  rows: readonly TakeRow[];
+  columns: readonly { key: string; label: string }[];
+  extraHeadings?: readonly string[];
+  shownId: number | null;
+  running: boolean;
+  takesNote: string;
+  /** How the take before is drawn on this lesson's graph: "the dashed line on the graph is that earlier take". */
+  graphWords: string;
   onShow: (id: number) => void;
   onForget: () => void;
 }) {
-  const { lesson, takes, shownId, mode, takesNote } = snapshot;
   const [isConfirming, setIsConfirming] = useState(false);
-  const faderKeys: readonly StatKey[] = lesson.fader ? FADER_STATS[lesson.fader.style] : [];
-  const keys: readonly StatKey[] = [...faderKeys, "landed", "timing", "evenness", "tempo", "stroke", "return"];
-  // The first fader number is the lesson's own: "Chirps", "Forwards".
-  const label = (key: StatKey): string => (key === "strokesRight" ? (lesson.fader?.label ?? "Strokes") : STAT_LABELS[key]);
-  const running = mode !== "idle";
 
   return (
     <section aria-labelledby="takes-heading" className="flex flex-col gap-2">
@@ -110,7 +157,7 @@ export function TakesTable({
         Your takes
       </h2>
 
-      {takes.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="text-ink-muted max-w-[70ch] text-body">
           No takes of this lesson yet. Press "Your turn" and each one will be kept here, so you can see how you are doing.
         </p>
@@ -121,7 +168,7 @@ export function TakesTable({
             <table className="w-full border-collapse text-body">
               <thead>
                 <tr className="text-ink-subtle text-left text-label">
-                  {["Take", "Tempo", "Result", ...keys.map(label)].map((heading) => (
+                  {["Take", "Tempo", ...extraHeadings, "Result", ...columns.map((column) => column.label)].map((heading) => (
                     <th key={heading} scope="col" className="px-2.5 py-2 font-medium whitespace-nowrap">
                       {heading}
                     </th>
@@ -129,17 +176,14 @@ export function TakesTable({
                 </tr>
               </thead>
               <tbody>
-                {[...takes].reverse().map((take) => {
-                  const number = takes.indexOf(take) + 1;
-                  const summary = summarise(take.result);
-                  const earlier = previousOf(takes, take);
-                  const before = earlier ? summarise(earlier.result) : null;
-                  const isShown = take.id === shownId;
+                {[...rows].reverse().map((row) => {
+                  const number = rows.indexOf(row) + 1;
+                  const isShown = row.id === shownId;
                   return (
-                    <tr key={take.id} className={cx("border-border-quiet border-t align-top", isShown && "bg-surface-selected")}>
+                    <tr key={row.id} className={cx("border-border-quiet border-t align-top", isShown && "bg-surface-selected")}>
                       <td className="px-2.5 py-2 whitespace-nowrap">
                         <Button
-                          onPress={() => onShow(take.id)}
+                          onPress={() => onShow(row.id)}
                           isDisabled={running}
                           aria-pressed={isShown}
                           className={cx(
@@ -152,18 +196,23 @@ export function TakesTable({
                           Take {number}
                         </Button>
                         <div className="text-ink-subtle mt-1 text-meta">
-                          {new Date(take.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                          {new Date(row.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                         </div>
                       </td>
-                      <td className="text-ink px-2.5 py-2 font-mono text-num">{take.bpm}</td>
+                      <td className="text-ink px-2.5 py-2 font-mono text-num">{row.bpm}</td>
+                      {(row.extra ?? []).map((text, index) => (
+                        <td key={index} className="text-ink px-2.5 py-2 font-mono text-num whitespace-nowrap">
+                          {text}
+                        </td>
+                      ))}
                       <td className="px-2.5 py-2">
-                        <Pill tone={summary.complete ? "ok" : "neutral"}>{summary.complete ? "Complete" : "Not yet"}</Pill>
+                        <Pill tone={row.complete ? "ok" : "neutral"}>{row.complete ? "Complete" : "Not yet"}</Pill>
                       </td>
-                      {keys.map((key) => {
-                        const stat = summary.stats.find((s) => s.key === key);
+                      {columns.map(({ key }) => {
+                        const cell = row.cells[key];
                         return (
                           <td key={key} className="px-2.5 py-2 whitespace-nowrap">
-                            {stat ? <StatCell stat={stat} moved={changeSince(stat, before)} /> : <span className="text-ink-subtle font-mono text-num">—</span>}
+                            {cell ? <StatCell stat={cell.stat} moved={cell.moved} /> : <span className="text-ink-subtle font-mono text-num">—</span>}
                           </td>
                         );
                       })}
@@ -175,8 +224,8 @@ export function TakesTable({
           </div>
           <p className="text-ink-subtle max-w-[90ch] text-label">
             <span className="text-ok">●</span> on target · <span className="text-warn">◐</span> close · ○ to work on. Pick a take to see it on the
-            graph. Under each number is how it changed from your take before at the same tempo; the dashed line on the graph is that earlier
-            take. Takes are kept in this browser only.
+            graph. Under each number is how it changed from your take before at the same tempo; {graphWords}. Takes are kept in this browser
+            only.
           </p>
         </>
       )}
@@ -187,7 +236,7 @@ export function TakesTable({
         </p>
       )}
 
-      {takes.length > 0 && (
+      {rows.length > 0 && (
         <div>
           <Button onPress={() => setIsConfirming(true)} isDisabled={running} className={QUIET_BUTTON}>
             Forget this lesson's takes…
@@ -204,12 +253,12 @@ export function TakesTable({
         <Modal className="w-full max-w-sm">
           <Dialog role="alertdialog" className="border-border bg-surface-overlay rounded-panel border p-4 shadow-2xl outline-none">
             <Heading slot="title" className="text-ink text-title font-medium">
-              Forget {takes.length === 1 ? "the saved take" : `all ${takes.length} saved takes`} of the {lesson.name.toLowerCase()}?
+              Forget {rows.length === 1 ? "the saved take" : `all ${rows.length} saved takes`} of the {lessonName.toLowerCase()}?
             </Heading>
             <p className="text-ink-muted mt-2 text-body">Takes are kept only in this browser, so this cannot be undone.</p>
             <div className="mt-4 flex items-center justify-end gap-2">
               <Button onPress={() => setIsConfirming(false)} className={QUIET_BUTTON}>
-                {takes.length === 1 ? "Keep it" : "Keep them"}
+                {rows.length === 1 ? "Keep it" : "Keep them"}
               </Button>
               <Button
                 onPress={() => {
@@ -218,7 +267,7 @@ export function TakesTable({
                 }}
                 className="border-danger/60 text-danger hover:bg-danger/15 rounded-control border px-2.5 py-1.5 text-body transition-colors"
               >
-                {takes.length === 1 ? "Forget it" : "Forget them"}
+                {rows.length === 1 ? "Forget it" : "Forget them"}
               </Button>
             </div>
           </Dialog>
@@ -228,7 +277,7 @@ export function TakesTable({
   );
 }
 
-function StatCell({ stat, moved }: { stat: Stat; moved: string }) {
+function StatCell({ stat, moved }: { stat: ShownStat; moved: string }) {
   return (
     <>
       <div className={cx("font-mono text-num", RATING_TEXT[stat.rating])}>
@@ -236,7 +285,77 @@ function StatCell({ stat, moved }: { stat: Stat; moved: string }) {
         {stat.value}
         <span className="sr-only">, {RATINGS[stat.rating]}</span>
       </div>
-      {moved && <div className={cx("mt-0.5 text-meta", moved.endsWith("closer") ? "text-ok" : "text-ink-muted")}>{moved}</div>}
+      {moved && <div className={cx("mt-0.5 text-meta", /\bcloser\b/.test(moved) ? "text-ok" : "text-ink-muted")}>{moved}</div>}
     </>
+  );
+}
+
+/* --------------------------------------------------- the scratch lessons -- */
+
+export function Scorecard({ snapshot }: { snapshot: RunnerSnapshot }) {
+  const { result, takes, shownId } = snapshot;
+  if (!result) return null;
+  const summary = summarise(result);
+  const shown = takes.find((take) => take.id === shownId);
+  const cal = result.fader?.cal;
+
+  return (
+    <ScorecardView
+      number={shown ? takes.indexOf(shown) + 1 : null}
+      headline={summary.headline}
+      complete={summary.complete}
+      stats={summary.stats}
+      focus={summary.focus}
+    >
+      {cal?.guess && (
+        <p className="text-ink-subtle mt-2 max-w-[60ch] text-label">
+          The fader numbers assume the sound starts {Math.round(cal.cutIn * 100)}% in from the end. If you listen through the mixer, show
+          FlowGraph where it really starts (in the crossfader box above).
+        </p>
+      )}
+    </ScorecardView>
+  );
+}
+
+export function TakesTable({
+  snapshot,
+  onShow,
+  onForget,
+}: {
+  snapshot: RunnerSnapshot;
+  onShow: (id: number) => void;
+  onForget: () => void;
+}) {
+  const { lesson, takes, shownId, mode, takesNote } = snapshot;
+  const faderKeys: readonly StatKey[] = lesson.fader ? FADER_STATS[lesson.fader.style] : [];
+  const keys: readonly StatKey[] = [...faderKeys, "landed", "timing", "evenness", "tempo", "stroke", "return"];
+  // The first fader number is the lesson's own: "Chirps", "Forwards".
+  const label = (key: StatKey): string => (key === "strokesRight" ? (lesson.fader?.label ?? "Strokes") : STAT_LABELS[key]);
+
+  const rows = takes.map((take): TakeRow => {
+    const summary = summarise(take.result);
+    const earlier = previousOf(takes, take);
+    const before = earlier ? summarise(earlier.result) : null;
+    return {
+      id: take.id,
+      at: take.at,
+      bpm: take.bpm,
+      complete: summary.complete,
+      cells: Object.fromEntries(summary.stats.map((stat) => [stat.key, { stat, moved: changeSince(stat, before) }])),
+    };
+  });
+
+  return (
+    <TakesTableView
+      lessonName={lesson.name}
+      rows={rows}
+      columns={keys.map((key) => ({ key, label: label(key) }))}
+      shownId={shownId}
+      running={mode !== "idle"}
+      takesNote={takesNote}
+      graphWords="the dashed line on the graph is that earlier take"
+      onShow={onShow}
+      onForget={onForget}
+    />
   );
 }

@@ -11,8 +11,8 @@ import type { LessonRole } from "./scratch-engine.js";
  *   has been moved by hand, read here in the probe's own format;
  * - the **picture layout**: our own schematic of the unit, where each part
  *   sits;
- * - the **roles** lessons ask for (the platter of a deck, its channel fader,
- *   the crossfader), each resolved to one of the map's controls.
+ * - the **roles** lessons ask for (the platter of a deck, its channel fader
+ *   and EQs, the crossfader), each resolved to one of the map's controls.
  *
  * Lessons name roles and never a channel or a controller number, so a second
  * deck mapped with the probe runs the same lessons by adding a profile.
@@ -212,6 +212,11 @@ export interface DeckProfile {
   readonly layout: DeckLayout;
   readonly platter: PlatterEncoding;
   readonly decks: readonly PlayableDeck[];
+  /**
+   * The part of the picture a transition lesson shows: the mixer, with both
+   * decks' channels. A profile without one shows the whole picture.
+   */
+  readonly mixerView?: Box;
   /** Picture parts whose scale is drawn the other way round from the default (0 at the left, or at the bottom). */
   readonly flipped?: readonly string[];
 }
@@ -231,12 +236,14 @@ export interface ResolvedDeck {
   readonly platter: CcAddress;
   readonly crossfader: CcAddress;
   readonly channelFader: CcAddress;
+  readonly bassEq: CcAddress;
+  readonly highEq: CcAddress;
   readonly ticksPerDegree: number;
   /** The picture part a role is drawn on. */
   readonly partOf: (role: LessonRole) => string;
 }
 
-export const LESSON_ROLES: readonly LessonRole[] = ["platter", "crossfader", "channelFader"];
+export const LESSON_ROLES: readonly LessonRole[] = ["platter", "crossfader", "channelFader", "bassEq", "highEq"];
 
 function ccOf(profile: DeckProfile, deck: PlayableDeck, role: LessonRole): CcAddress {
   const controlId = deck.roles[role];
@@ -268,6 +275,8 @@ export function resolveDeck(profile: DeckProfile, deckId: string): ResolvedDeck 
     platter: ccOf(profile, deck, "platter"),
     crossfader: ccOf(profile, deck, "crossfader"),
     channelFader: ccOf(profile, deck, "channelFader"),
+    bassEq: ccOf(profile, deck, "bassEq"),
+    highEq: ccOf(profile, deck, "highEq"),
   };
   return {
     deck,
@@ -275,4 +284,26 @@ export function resolveDeck(profile: DeckProfile, deckId: string): ResolvedDeck 
     ticksPerDegree: profile.platter.ticksPerTurn / 360,
     partOf: (role) => resolved[role].part,
   };
+}
+
+/** The two decks of a transition: the one whose track is going out, and the one whose track is coming in. */
+export interface ResolvedBlend {
+  readonly out: ResolvedDeck;
+  readonly in: ResolvedDeck;
+}
+
+/**
+ * Look up both sides of a transition. The deck named goes out; the one after
+ * it in the profile (the other one, on a two-deck unit) comes in.
+ *
+ * Throws for a profile with a single deck: there is nothing to blend into.
+ */
+export function resolveBlend(profile: DeckProfile, outDeckId: string): ResolvedBlend {
+  const index = profile.decks.findIndex((d) => d.id === outDeckId);
+  if (index < 0) throw new Error(`${profile.name} has no deck "${outDeckId}".`);
+  const incoming = profile.decks[(index + 1) % profile.decks.length];
+  if (!incoming || incoming.id === outDeckId) {
+    throw new Error(`${profile.name} has one deck, so there is no second track to bring in.`);
+  }
+  return { out: resolveDeck(profile, outDeckId), in: resolveDeck(profile, incoming.id) };
 }
