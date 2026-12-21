@@ -5,10 +5,14 @@ import {
   COLUMN_PITCH,
   ROW_GAP,
   blockSize,
+  chromePadding,
   fallbackCentre,
   gridColumns,
+  isVisible,
   layoutPlacement,
   type Point,
+  type Rect,
+  type VisibleArea,
 } from "./placement-layout.js";
 
 const NODE = { width: 240, height: 104 };
@@ -135,6 +139,144 @@ describe("layoutPlacement", () => {
     expect(layoutPlacement({ count: 0, centre: { x: 0, y: 0 }, occupied: [], node: NODE })).toEqual(
       [],
     );
+  });
+});
+
+/**
+ * A canvas at 100% with its origin at the top-left corner, so screen pixels
+ * and flow units agree, wearing the app's chrome: the minimap in the
+ * bottom-left corner, the tool rail down the left, the zoom cluster and the
+ * framing buttons top right. Edge inset and chrome gap as the canvas applies
+ * them.
+ */
+const GAP = 12;
+function chrome(width: number, height: number): Rect[] {
+  return [
+    { x: 15, y: height - 115, width: 150, height: 100 }, // minimap
+    { x: 12, y: 12, width: 40, height: 190 }, // tool rail
+    { x: width - 212, y: 12, width: 200, height: 36 }, // zoom cluster
+    { x: width - 132, y: 60, width: 120, height: 32 }, // framing buttons
+  ];
+}
+function canvasView(width: number, height: number): VisibleArea {
+  return {
+    bounds: { x: GAP, y: GAP, width: width - GAP * 2, height: height - GAP * 2 },
+    covered: chrome(width, height).map((rect) => ({
+      x: rect.x - GAP,
+      y: rect.y - GAP,
+      width: rect.width + GAP * 2,
+      height: rect.height + GAP * 2,
+    })),
+  };
+}
+const MINIMAP = (height: number): Rect => chrome(0, height)[0]!;
+
+function intersects(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+const asRect = (point: Point): Rect => ({ ...point, ...NODE });
+
+describe("layoutPlacement on a visible canvas", () => {
+  it("lands where it would anyway when the middle of the canvas is free", () => {
+    const visible = canvasView(1000, 600);
+    const centre = { x: 500, y: 300 };
+    expect(layoutPlacement({ count: 3, centre, occupied: [], node: NODE, visible })).toEqual(
+      layoutPlacement({ count: 3, centre, occupied: [], node: NODE }),
+    );
+  });
+
+  it("does not step down under the minimap on a short canvas", () => {
+    // The bug: the middle is taken, the nearest free grid spot is a row down,
+    // and on a short canvas a row down is under the minimap.
+    const visible = canvasView(1000, 360);
+    const centre = { x: 500, y: 180 };
+    const occupied = [{ x: 380, y: 128 }];
+    const blind = layoutPlacement({ count: 1, centre, occupied, node: NODE });
+    expect(isVisible(asRect(blind[0]!), visible)).toBe(false);
+
+    const [placed] = layoutPlacement({ count: 1, centre, occupied, node: NODE, visible });
+    expect(isVisible(asRect(placed!), visible)).toBe(true);
+    expect(intersects(asRect(placed!), MINIMAP(360))).toBe(false);
+    expect(collides(placed!, occupied[0]!)).toBe(false);
+  });
+
+  it("finds a visible gap between grid steps when no whole step is free", () => {
+    // Narrow and short: every whole column or row from the centre is off
+    // screen or under chrome, but a part-step to one side is clear.
+    const visible = canvasView(640, 420);
+    const centre = { x: 320, y: 210 };
+    const occupied = [{ x: 260, y: 158 }];
+    const [placed] = layoutPlacement({ count: 1, centre, occupied, node: NODE, visible });
+
+    expect(isVisible(asRect(placed!), visible)).toBe(true);
+    expect(collides(placed!, occupied[0]!)).toBe(false);
+    expect((placed!.x - 260) % COLUMN_PITCH).not.toBe(0);
+  });
+
+  it("keeps a whole block visible and clear of every piece of chrome", () => {
+    const visible = canvasView(1200, 520);
+    const occupied = [
+      { x: 480, y: 208 },
+      { x: 160, y: 208 },
+    ];
+    const positions = layoutPlacement({
+      count: 3,
+      centre: { x: 600, y: 260 },
+      occupied,
+      node: NODE,
+      visible,
+    });
+    for (const placed of positions) {
+      expect(isVisible(asRect(placed), visible)).toBe(true);
+      for (const other of occupied) expect(collides(placed, other)).toBe(false);
+    }
+  });
+
+  it("falls back to the nearest free spot when nothing on screen is", () => {
+    // Twelve tracks cannot fit a 500px canvas at 100%: it lands as it
+    // would without a view, and the canvas moves the camera to it.
+    const visible = canvasView(500, 300);
+    const input = { count: 12, centre: { x: 250, y: 150 }, occupied: [], node: NODE };
+    expect(layoutPlacement({ ...input, visible })).toEqual(layoutPlacement(input));
+  });
+
+  it("is deterministic", () => {
+    const input = {
+      count: 2,
+      centre: { x: 500, y: 180 },
+      occupied: [{ x: 380, y: 128 }],
+      node: NODE,
+      visible: canvasView(1000, 360),
+    };
+    expect(layoutPlacement(input)).toEqual(layoutPlacement(input));
+  });
+});
+
+describe("chromePadding", () => {
+  it("clears each piece of chrome along its cheaper axis", () => {
+    const canvas = { width: 1000, height: 600 };
+    const [minimap, rail, zoom, framing] = chrome(canvas.width, canvas.height);
+
+    // The minimap is shallower than wide, so it lifts the bottom edge.
+    expect(chromePadding(canvas, [minimap!], 8)).toEqual({
+      top: 8,
+      right: 8,
+      bottom: 115 + 8,
+      left: 8,
+    });
+    // The rail is narrower than tall, so it pushes the left edge in.
+    expect(chromePadding(canvas, [rail!], 8).left).toBe(52 + 8);
+    // The top-right cluster and the buttons under it lower the top edge.
+    expect(chromePadding(canvas, [zoom!, framing!], 8).top).toBe(92 + 8);
+  });
+
+  it("is just the base with no chrome", () => {
+    expect(chromePadding({ width: 800, height: 600 }, [], 24)).toEqual({
+      top: 24,
+      right: 24,
+      bottom: 24,
+      left: 24,
+    });
   });
 });
 

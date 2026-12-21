@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { readCrate } from "@flowgraph/serato";
@@ -129,6 +129,61 @@ async function inFreshTab(page: Page, errors: string[], check: (fresh: Page) => 
   }
 }
 
+/**
+ * Asserts each node is wholly on the canvas and under none of its chrome.
+ *
+ * The minimap, the tool rail, the zoom cluster, the framing buttons and the
+ * legend all float over the canvas; a track placed under one of them can be
+ * neither seen nor clicked. Polled, because a placement that had to go off
+ * screen brings itself into view with a short animation.
+ */
+async function expectClearOfChrome(page: Page, nodes: Locator[]) {
+  await expect
+    .poll(async () => {
+      const canvas = await page.locator(".react-flow").boundingBox();
+      const chrome = await page
+        .locator(".react-flow__minimap, .canvas-chrome")
+        .evaluateAll((elements) =>
+          elements.map((element) => {
+            const box = element.getBoundingClientRect();
+            const name =
+              element.getAttribute("aria-label") ??
+              (element.classList.contains("react-flow__minimap") ? "minimap" : element.className);
+            return { name, x: box.x, y: box.y, width: box.width, height: box.height };
+          }),
+        );
+      const problems: string[] = [];
+      for (const node of nodes) {
+        const box = await node.boundingBox();
+        const label = (await node.textContent())?.slice(0, 24) ?? "a node";
+        if (box === null || canvas === null) {
+          problems.push(`${label} has no box`);
+          continue;
+        }
+        if (
+          box.x < canvas.x ||
+          box.y < canvas.y ||
+          box.x + box.width > canvas.x + canvas.width ||
+          box.y + box.height > canvas.y + canvas.height
+        ) {
+          problems.push(`${label} is not wholly on the canvas`);
+        }
+        for (const piece of chrome) {
+          if (
+            box.x < piece.x + piece.width &&
+            box.x + box.width > piece.x &&
+            box.y < piece.y + piece.height &&
+            box.y + box.height > piece.y
+          ) {
+            problems.push(`${label} is under ${piece.name}`);
+          }
+        }
+      }
+      return problems;
+    })
+    .toEqual([]);
+}
+
 const UNDO = "ControlOrMeta+z";
 const REDO = "ControlOrMeta+Shift+z";
 
@@ -214,6 +269,11 @@ test.describe("planning a set from a Serato library", () => {
 
     const canvasNodes = page.locator(".react-flow__node");
     await expect(canvasNodes).toHaveCount(2);
+    // In view and out from under the minimap and the controls.
+    await expectClearOfChrome(page, [
+      canvasNodes.filter({ hasText: LOCAL_TRACK.title }),
+      canvasNodes.filter({ hasText: STREAMING_TRACK.title }),
+    ]);
 
     await page.reload();
     // The assertion that matters: the canvas was rebuilt from the database,
@@ -251,17 +311,50 @@ test.describe("planning a set from a Serato library", () => {
       [OPUS, LOSING_IT].map((entry) => nodes.filter({ hasText: entry.title }).boundingBox()),
     );
     expect(boxes[0]!.x === boxes[1]!.x && boxes[0]!.y === boxes[1]!.y).toBe(false);
+    await expectClearOfChrome(
+      page,
+      [OPUS, LOSING_IT].map((entry) => nodes.filter({ hasText: entry.title })),
+    );
 
     const saved = page.getByText("Saved", { exact: true }).first();
     await expect(saved).toBeVisible({ timeout: 15_000 });
 
     await page.getByRole("button", { name: "Undo Place 2 tracks" }).click();
+    // Framed first: with no visible room beside the two already there, the
+    // block landed off screen and the camera moved to it, and the canvas only
+    // renders the nodes in view.
+    await page.getByRole("button", { name: "Fit graph to view" }).click();
     await expect(nodes).toHaveCount(2);
     await expect(saved).toBeVisible({ timeout: 15_000 });
 
     // The undo reached the server: a fresh load shows the two from before.
     await page.reload();
     await expect(page.locator(".react-flow__node")).toHaveCount(2);
+  });
+
+  test("a track added beside others lands clear of the minimap and the controls", async () => {
+    // The Desktop Chrome profile is 1280x720, and with the set timeline open
+    // that leaves a canvas about 400px tall: short enough that a row below
+    // its middle is under the minimap, which is where a place used to step
+    // when the middle was taken.
+    const [, , OPUS] = FIXTURE_TRACKS;
+    const nodes = page.locator(".react-flow__node");
+    const saved = page.getByText("Saved", { exact: true }).first();
+    const fit = page.getByRole("button", { name: "Fit graph to view" });
+    await expect(nodes).toHaveCount(2);
+    // Framed, so the two already there sit in the middle and the new one has
+    // to find somewhere else.
+    await fit.click();
+
+    await page.getByRole("button", { name: `Add ${OPUS.title} to canvas` }).click();
+    await expect(nodes.filter({ hasText: OPUS.title })).toHaveCount(1);
+    await expectClearOfChrome(page, [nodes.filter({ hasText: OPUS.title })]);
+
+    await expect(saved).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: `Undo Place ${OPUS.title}` }).click();
+    await fit.click();
+    await expect(nodes).toHaveCount(2);
+    await expect(saved).toBeVisible({ timeout: 15_000 });
   });
 
   test("connecting two tracks creates a transition that survives a reload", async () => {
