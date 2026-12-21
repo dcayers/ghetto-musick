@@ -773,6 +773,40 @@ test.describe("planning a set from a Serato library", () => {
     );
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
+
+    // Publish is the palette's own, not the bottom panel's: listed once while
+    // the panel is open, and still there — and still publishing — once it is
+    // collapsed and its button is gone.
+    const publishCommand = palette.getByRole("menuitem", { name: /^Publish the set/ });
+    await page.keyboard.press(chord);
+    await page.keyboard.type("publish");
+    await expect(publishCommand).toHaveCount(1);
+    // The chord, not Escape: Escape in the field clears the query first.
+    await page.keyboard.press(chord);
+    await expect(palette).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Collapse set timeline" }).click();
+    await expect(page.getByRole("button", { name: /^publish /i })).toHaveCount(0);
+    await expect(page.getByText("Saved", { exact: true }).first()).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.keyboard.press(chord);
+    await page.keyboard.type("publish");
+    await expect(publishCommand).toBeEnabled();
+    // The command names the version it will make, as the button does.
+    const next = Number((await publishCommand.textContent())?.match(/as version (\d+)/)?.[1]);
+    expect(next).toBeGreaterThan(0);
+    await publishCommand.click();
+    await expect(palette).toHaveCount(0);
+    await expect(
+      page.getByText(new RegExp(`published version ${next} of rooftop`, "i")).first(),
+    ).toBeVisible();
+
+    // Back as it was for the steps after: the panel open, its button counting on.
+    await page.getByRole("button", { name: "Show set timeline" }).click();
+    await expect(
+      page.getByRole("button", { name: new RegExp(`^publish .* as version ${next + 1}$`, "i") }),
+    ).toBeVisible();
   });
 
   test("the list view shows the open set as a table, and reorders and removes from the keyboard", async () => {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, History, Stamp, X } from "lucide-react";
 
 import { Bpm, CamelotKey, SourceDot, TechniqueMark, Truncate, cx } from "./primitives.js";
@@ -59,8 +59,19 @@ function issueCount(summary: { errorCount: number; warningCount: number }): stri
   return parts.length === 0 ? "no issues" : parts.join(", ");
 }
 
-/** The timeline's publish and history controls, plus the history dialog. */
-export function SetPublishControls() {
+const publishKey = (setId: string | null) => ["publish-set", setId] as const;
+
+/**
+ * Publishing the open set: whether it can be published now, and doing it.
+ *
+ * Shared by the timeline's button and the palette's command, which are
+ * mounted independently — the palette always, the button only while a
+ * timeline is showing. The mutation is keyed so either one sees a publish the
+ * other started (`useIsMutating`), and the button reads "publishing…" while a
+ * palette publish is in flight. Its callbacks live in the mutation's own
+ * options, so they run even if the caller unmounts before the server answers.
+ */
+function usePublishSet() {
   const source = useWorkspace((state) => state.source);
   const setId = useWorkspace((state) => state.setId);
   const setName = useWorkspace((state) => state.set.name);
@@ -79,12 +90,8 @@ export function SetPublishControls() {
   });
   const latest = versions.data?.[0] ?? null;
 
-  const [viewing, setViewing] = useState<number | null>(null);
-  // The version being exported. The history closes first: one modal at a
-  // time, and the export dialog is its own two-phase flow.
-  const [exporting, setExporting] = useState<number | null>(null);
-
   const publish = useMutation({
+    mutationKey: publishKey(setId),
     mutationFn: () => publishSet(setId!),
     onSuccess: (detail) => {
       queryClient.setQueryData(versionKey(setId, detail.version.number), detail);
@@ -104,6 +111,7 @@ export function SetPublishControls() {
       announceFailure(error instanceof Error ? error.message : "Could not publish the set.");
     },
   });
+  const isPublishing = useIsMutating({ mutationKey: publishKey(setId) }) > 0;
 
   // A publish while an edit is still in flight would snapshot the server's
   // order, not the one on screen. Waiting for "saved" makes the two the same.
@@ -113,19 +121,35 @@ export function SetPublishControls() {
       ? "add tracks first"
       : saveState !== "saved"
         ? "waiting for changes to save"
-        : publish.isPending
+        : isPublishing
           ? "publishing…"
           : null;
 
-  const nextNumber = (latest?.number ?? 0) + 1;
-  const publishLabel =
-    publishBlocker === null
-      ? `Publish ${setName} as version ${nextNumber}`
-      : `Publish — ${publishBlocker}`;
+  return {
+    setId,
+    setName,
+    isAvailable,
+    versions,
+    latest,
+    nextNumber: (latest?.number ?? 0) + 1,
+    publishBlocker,
+    publish: publish.mutate,
+  };
+}
 
-  // The palette's Publish, blocked for the same reasons and in the same words
-  // as the button. Registered here because the mutation lives here.
-  const publishNow = publish.mutate;
+/**
+ * The palette's "Publish the set", blocked for the same reasons and in the
+ * same words as the timeline's button.
+ *
+ * Registered from the always-mounted palette, not from the button: the button
+ * is absent whenever the bottom panel is collapsed or the Timeline/List view
+ * has it step aside, and a DJ who can reach publishing from the palette only
+ * sometimes cannot rely on it at all. Publishing has no dialog of its own, so
+ * running the command does exactly what pressing the button does.
+ */
+export function useSetPublishCommands() {
+  const { setName, nextNumber, publishBlocker, publish } = usePublishSet();
+
   useRegisterCommands(
     "set-publish",
     useMemo(
@@ -142,12 +166,28 @@ export function SetPublishControls() {
               : publishBlocker === DEMO_HINT
                 ? "Sign in to publish"
                 : publishBlocker.charAt(0).toUpperCase() + publishBlocker.slice(1),
-          run: () => publishNow(),
+          run: () => publish(),
         },
       ],
-      [publishBlocker, setName, nextNumber, publishNow],
+      [publishBlocker, setName, nextNumber, publish],
     ),
   );
+}
+
+/** The timeline's publish and history controls, plus the history dialog. */
+export function SetPublishControls() {
+  const { setId, setName, isAvailable, versions, latest, nextNumber, publishBlocker, publish } =
+    usePublishSet();
+
+  const [viewing, setViewing] = useState<number | null>(null);
+  // The version being exported. The history closes first: one modal at a
+  // time, and the export dialog is its own two-phase flow.
+  const [exporting, setExporting] = useState<number | null>(null);
+
+  const publishLabel =
+    publishBlocker === null
+      ? `Publish ${setName} as version ${nextNumber}`
+      : `Publish — ${publishBlocker}`;
 
   const count = versions.data?.length ?? 0;
   const historyLabel = !isAvailable
@@ -162,7 +202,7 @@ export function SetPublishControls() {
         icon={Stamp}
         label={publishLabel}
         isDisabled={publishBlocker !== null}
-        onPress={() => publish.mutate()}
+        onPress={() => publish()}
       />
       <IconButton
         icon={History}
