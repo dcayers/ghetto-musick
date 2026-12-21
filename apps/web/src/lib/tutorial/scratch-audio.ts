@@ -3,6 +3,7 @@
 // security policy would refuse to load as a module.
 import workletUrl from "./scratch-worklet.js?url&no-inline";
 
+import { heardTime, scheduleClick } from "./audio-clock.js";
 import { makeAhh } from "./sample.js";
 import { DEGREES_PER_SECOND_AT_33 } from "./scratch-engine.js";
 
@@ -48,13 +49,7 @@ export async function createScratchAudio(): Promise<ScratchAudio> {
       return ctx.currentTime;
     },
     resume: () => ctx.resume(),
-    heardTime(perfMs) {
-      const stamp = ctx.getOutputTimestamp();
-      if (stamp.contextTime !== undefined && stamp.performanceTime !== undefined && stamp.performanceTime > 0) {
-        return stamp.contextTime + (perfMs - stamp.performanceTime) / 1000;
-      }
-      return ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0) + (perfMs - performance.now()) / 1000;
-    },
+    heardTime: (perfMs) => heardTime(ctx, perfMs),
     setRecord(degrees, degreesPerSecond, gain) {
       node.port.postMessage({
         position: (degrees / DEGREES_PER_SECOND_AT_33) * ctx.sampleRate,
@@ -68,17 +63,7 @@ export async function createScratchAudio(): Promise<ScratchAudio> {
     scheduleGate(events) {
       if (events.length) node.port.postMessage({ faderEvents: events });
     },
-    click(time, accent) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.frequency.value = accent ? 1600 : 1100;
-      gain.gain.setValueAtTime(0.0001, time);
-      gain.gain.exponentialRampToValueAtTime(0.3, time + 0.002);
-      gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.05);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(time);
-      osc.stop(time + 0.06);
-    },
+    click: (time, accent) => scheduleClick(ctx, time, accent),
     close() {
       void ctx.close();
     },

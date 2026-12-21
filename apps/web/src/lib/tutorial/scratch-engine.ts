@@ -20,7 +20,7 @@ export const DEGREES_PER_SECOND_AT_33 = 200;
  * messages or picture parts; the deck profile resolves each role to the
  * control that plays it on the deck being used.
  */
-export type LessonRole = "platter" | "crossfader" | "channelFader";
+export type LessonRole = "platter" | "crossfader" | "channelFader" | "bassEq" | "highEq";
 
 /**
  * Where a control should be: 0 to 1 along its scale, "faderRest" for just

@@ -170,6 +170,9 @@ export const RANE_ONE: DeckProfile = {
   layout: LAYOUT,
   // Measured with the probe: 3,600 ticks a turn, a tenth of a degree each.
   platter: { kind: "wrapping-tick-counter", ticksPerTurn: 3600 },
+  // The mixer on its own: both channel strips and the crossfader, with room
+  // above the panel for a lesson to name each channel.
+  mixerView: { x: 596, y: 74, w: 262, h: 618 },
   decks: [
     {
       id: "1",
@@ -178,14 +181,14 @@ export const RANE_ONE: DeckProfile = {
       view: { x: 88, y: 84, w: 768, h: 612 },
       // Deck 1 is silent with the crossfader at its right-hand end.
       silentEnd: 1,
-      roles: { platter: "deck1.platter", crossfader: "mixer.crossfader", channelFader: "ch1.fader" },
+      roles: { platter: "deck1.platter", crossfader: "mixer.crossfader", channelFader: "ch1.fader", bassEq: "ch1.low", highEq: "ch1.high" },
     },
     {
       id: "2",
       label: "2 (right)",
       view: { x: 596, y: 84, w: 774, h: 612 },
       silentEnd: 0,
-      roles: { platter: "deck2.platter", crossfader: "mixer.crossfader", channelFader: "ch2.fader" },
+      roles: { platter: "deck2.platter", crossfader: "mixer.crossfader", channelFader: "ch2.fader", bassEq: "ch2.low", highEq: "ch2.high" },
     },
   ],
 };

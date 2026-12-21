@@ -6,7 +6,10 @@ import type { DeckMirror } from "../../lib/tutorial/deck-mirror.js";
 import { exampleOpenness, mountOverlay } from "../../lib/tutorial/lesson-overlay.js";
 import type { LessonOverlay } from "../../lib/tutorial/lesson-overlay.js";
 import type { LessonRunner, RunnerSnapshot } from "../../lib/tutorial/lesson-runner.js";
+import { stepStatuses } from "../../lib/tutorial/step-status.js";
+import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import { drawTrace, readPlotStyle } from "../../lib/tutorial/trace-plot.js";
+import { Swatch } from "./tutorial-controls.js";
 
 /**
  * What moves: the picture of the deck, the crossfader close up, and the
@@ -17,11 +20,7 @@ import { drawTrace, readPlotStyle } from "../../lib/tutorial/trace-plot.js";
  * render. React owns only what changes when a lesson, a deck or a mode does.
  */
 
-export interface StepStatus {
-  readonly text: string;
-  /** "met": in place. "wanted": not yet, with what to do. "unknown": not moved yet, so not known. */
-  readonly state: "" | "met" | "wanted" | "unknown";
-}
+export type { StepStatus };
 
 /** The crossfader drawn large: the fader hand moves too little to follow on the whole picture. */
 const ZOOM = { left: 30, right: 470, y: 38 };
@@ -134,24 +133,10 @@ export function LessonStage({
       });
 
       // Beside each step with a target: ready, not yet (with what to do), or not seen yet.
-      const statuses: StepStatus[] = snap.lesson.steps.map(() => ({ text: "", state: "" }));
-      if (picture && snap.mode === "idle") {
-        const checks = picture.check();
-        for (const target of runner.stepTargets()) {
-          const check = checks.find((c) => c.part === target.part);
-          const was = statuses[target.index];
-          if (!check || !was) continue;
-          const [text, state]: [string, StepStatus["state"]] = !check.known
-            ? ["Move it a little so FlowGraph can see where it is.", "unknown"]
-            : check.met
-              ? ["Ready.", "met"]
-              : [target.hint, "wanted"];
-          statuses[target.index] = {
-            text: was.text ? `${was.text} ${text}` : text,
-            state: was.state === "wanted" || state === "wanted" ? "wanted" : was.state === "unknown" || state === "unknown" ? "unknown" : "met",
-          };
-        }
-      }
+      const statuses =
+        picture && snap.mode === "idle"
+          ? stepStatuses(snap.lesson.steps.length, runner.stepTargets(), picture.check())
+          : stepStatuses(snap.lesson.steps.length, [], []);
       const key = statuses.map((s) => `${s.state}:${s.text}`).join("|");
       if (key !== statusKey) {
         statusKey = key;
@@ -235,8 +220,4 @@ export function LessonStage({
       </div>
     </div>
   );
-}
-
-function Swatch({ className, thick = false }: { className: string; thick?: boolean }) {
-  return <span aria-hidden="true" className={`inline-block w-4 rounded-full ${thick ? "h-1.5" : "h-0.5"} ${className}`} />;
 }
