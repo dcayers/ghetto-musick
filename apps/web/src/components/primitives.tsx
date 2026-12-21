@@ -402,6 +402,7 @@ export function Panel({
   className,
   flush = false,
   headerId,
+  wrapActions = false,
 }: {
   title?: ReactNode;
   actions?: ReactNode;
@@ -409,6 +410,13 @@ export function Panel({
   className?: string;
   flush?: boolean;
   headerId?: string;
+  /**
+   * Let the actions drop to a second row rather than squeeze the title. The
+   * title keeps a 12rem basis; the actions wrap only when they and that
+   * basis no longer share one line. Source order — and so tab order — is
+   * unchanged.
+   */
+  wrapActions?: boolean;
 }) {
   return (
     <section
@@ -419,11 +427,25 @@ export function Panel({
       )}
     >
       {(title || actions) && (
-        <header className="border-border-quiet flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3">
-          <h2 id={headerId} className="text-ink min-w-0 text-title font-medium">
+        <header
+          className={cx(
+            "border-border-quiet flex shrink-0 items-center border-b px-3",
+            wrapActions
+              ? "min-h-10 flex-wrap gap-x-2 gap-y-1 py-1.5"
+              : "h-10 justify-between gap-2",
+          )}
+        >
+          <h2
+            id={headerId}
+            className={cx("text-ink min-w-0 text-title font-medium", wrapActions && "flex-[1_1_12rem]")}
+          >
             {title}
           </h2>
-          {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
+          {actions && (
+            <div className={cx("flex shrink-0 items-center gap-1", wrapActions && "ml-auto")}>
+              {actions}
+            </div>
+          )}
         </header>
       )}
       {children}
