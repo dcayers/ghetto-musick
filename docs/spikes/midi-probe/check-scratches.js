@@ -254,5 +254,64 @@ for (const bpm of TEMPOS) {
   check("two-click with the crossfader reporting only every 8 ms: still complete", sum.complete, ratings(sum));
 }
 
+// ---------------------------------------------------------------- orbit
+
+const orbit = lessonById("orbit");
+const flare = lessonById("flare");
+const oneClick = { places: [0.5], length: 0.1 };
+/** A record that rests `top` beats at the top of each push and `bottom` beats before each next push, both centred on the turn, so the clicks are still kept. */
+const restingRecord = ({ top = 0, bottom = 0 } = {}) => ease([[0, 0], [bottom / 2, 0], [0.5 - top / 2, 1], [0.5 + top / 2, 1], [1 - bottom / 2, 0], [1, 0]].filter(([t], i, all) => i === 0 || t > all[i - 1][0]), 1);
+{
+  check("orbit plan: 16 orbits, a click in each half, turns open", orbit.turnarounds().length === 32 && ["high", "low"].every((k) => orbit.strokeExpect[k].clicks === 1 && orbit.strokeExpect[k].openAtTurn));
+}
+for (const bpm of TEMPOS) {
+  // The difference from lesson 5: the same hands, stopping at every turn.
+  const hands = { bpm, record: restingRecord({ top: 0.24, bottom: 0.24 }), fader: flareHand(oneClick) };
+  const asFlare = score(flare, hands);
+  const asOrbit = score(orbit, hands);
+  check(`flares that stop at every turn, at ${bpm}: complete in lesson 5, not here, told to keep moving`, asFlare.sum.complete && asFlare.result.fader.right === 16 && !asOrbit.sum.complete && asOrbit.result.fader.right <= 1 && /stops at the turns/.test(asOrbit.sum.focus), `${stat(asOrbit.sum, "turnRest").value}; ${asOrbit.sum.focus}`);
+}
+{
+  const { sum, result } = score(orbit, { record: restingRecord({ top: 0.3 }), fader: flareHand(oneClick) });
+  check("a stop at the top of each push only: named", result.fader.right === 0 && /top of the push/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(orbit, { record: restingRecord({ bottom: 0.3 }), fader: flareHand(oneClick) });
+  check("a stop between orbits only: named; the first has nothing to join", result.fader.right === 1 && /stops at the bottom/.test(sum.focus), sum.focus);
+}
+{
+  const { sum } = score(orbit, { record: restingRecord({ top: 0.08, bottom: 0.08 }), fader: flareHand(oneClick) });
+  check("a brief ease at the turns: still complete", sum.complete, `${stat(sum, "rounds").value}; ${stat(sum, "turnRest").value}`);
+}
+{
+  const { sum, result } = score(orbit, { fader: flareHand({ places: (s) => (s % 2 ? [] : [0.5]), length: 0.1 }) });
+  check("flares on the pushes only: no orbits, told the pull is missing its click", result.fader.right === 0 && !sum.complete && /pull is missing it/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(orbit, { fader: flareHand({ places: (s) => (s === 15 ? [] : [0.5]), length: 0.1 }) });
+  check("one missed click in the middle: 15 orbits, longest run 8, complete, told to carry on", result.fader.right === 15 && result.fader.longestRun === 8 && sum.complete && /longest run was 8/.test(sum.focus), `${stat(sum, "run").value}; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(orbit, { fader: flareHand() });
+  check("a two-click hand in the orbit lesson: not complete, told one click each way", result.fader.right <= 1 && !sum.complete && /One click on the push/.test(sum.focus), sum.focus);
+}
+{
+  const { sum } = score(orbit, { fader: () => OPEN });
+  check("a baby scratch in the orbit lesson: says the fader never crossed", !sum.complete && /never crossed/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(orbit, { fader: chirpHand });
+  check("a chirp hand in the orbit lesson: told to keep the turns open", result.fader.right <= 1 && /open as the record turns/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(orbit, { fader: flareHand({ places: (s) => [s % 2 ? 0.22 : 0.3], length: 0.1 }) });
+  check("clicks early in every stroke: orbits count, told to click later", result.fader.right >= 15 && /later/.test(sum.focus), `${stat(sum, "clickPlace").value}; ${sum.focus}`);
+}
+{
+  // Eight good beats, then the hand stops.
+  const { sum, result } = score(orbit, { record: (b) => (b < 8 ? orbit.position(b) : 0), fader: flareHand(oneClick) });
+  check("stopping after two bars: not complete", !sum.complete && result.fader.right <= 8, `${stat(sum, "rounds").value}; ${sum.focus}`);
+}
+
 console.log(failures ? `\n${failures} failed` : "\nAll checks passed");
 process.exitCode = failures ? 1 : 0;

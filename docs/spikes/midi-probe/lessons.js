@@ -189,6 +189,29 @@ export const LESSONS = [
     // Open, with two short shuts a third and two thirds of the way through each stroke.
     fader: { cycle: 1, open: [[0, 0.12], [0.2, 0.3], [0.38, 0.62], [0.7, 0.8], [0.88, 1]], style: "clicks", label: "Two-click flares" },
   }),
+  defineLesson({
+    id: "orbit",
+    number: 8,
+    name: "Orbit",
+    title: "Lesson 8 — Orbit",
+    blurb: "A flare forwards and a flare backwards, played as one move and repeated without a gap. The hands are the one-click flare's; what is new is that nothing stops for four bars.",
+    steps: [
+      CHANNEL_FADER_UP,
+      { text: "Rest the crossfader open, just inside the point where the sound starts.", targets: [FADER_RESTING_OPEN] },
+      "One orbit is a push with one click in its middle, and a pull with one click in its middle: four short sounds, starting as the click sounds.",
+      "Think of it as one round move. Do not stop at the top: the pull comes straight out of the push.",
+      "Do not stop at the bottom either. Each orbit runs into the next, sixteen in a row.",
+      "If one goes wrong, keep the record moving and pick it up on the next click.",
+    ],
+    highlight: FADER_LIT,
+    demoText: "Playing the example. The record never rests: push and pull run into each other, with one click of the fader in the middle of each.",
+    takeText: "Your turn: after the count-in, one orbit on every click for four bars. Keep the record moving through every turn.",
+    strokeDegrees: 70,
+    beats: 16,
+    record: BABY_RECORD,
+    // The one-click flare's lane; scored a push and a pull at a time, and for running on.
+    fader: { cycle: 1, open: [[0, 0.2], [0.3, 0.7], [0.8, 1]], style: "rounds", label: "Orbits" },
+  }),
 ];
 
 export const lessonById = (id) => LESSONS.find((l) => l.id === id) ?? null;
