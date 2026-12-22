@@ -356,7 +356,7 @@ const crabHand = ({ bpm = 90, taps = 4, apart = 80, open = 40, back = SHUT, star
 for (const bpm of TEMPOS) {
   const tap = (beat) => (beat >= 0 && beat * 2 - Math.floor(beat * 2) < 0.3 ? OPEN : SHUT);
   const { sum, result } = score(crab, { bpm, fader: tap });
-  check(`a transformer in the crab lesson at ${bpm}: no crabs, not complete`, result.fader.right === 0 && !sum.complete, `${stat(sum, "tapsEach").value}; ${sum.focus}`);
+  check(`a transformer in the crab lesson at ${bpm}: no crabs, not complete, and all 16 taps reported as seen`, result.fader.right === 0 && result.fader.seen.taps === 16 && !sum.complete, `${stat(sum, "tapsEach").value}; ${sum.focus} ${sum.note}`);
 }
 {
   const { sum, result } = score(crab, { bpm: 60, fader: crabHand({ bpm: 60, apart: 240, open: 60 }) });

@@ -618,15 +618,15 @@ function scoreBursts(faderSamples, strokes, timeline, lesson, beatMs, cal) {
       spread: taps < fewest && mine.length >= fewest,
       ranTogether: mine.length < fewest && wobbles.filter((w) => inStroke(w.beat)).length >= fewest,
       length: taps > 1 ? best.at(-1).at - best[0].at : null,
-      gaps: gapsOf(best.map((o) => o.at)),
-      reports: taps ? faderSamples.filter((s) => s.beat >= best[0].at && s.beat <= best.at(-1).to).length : 0,
+      all: mine,
     };
   });
   const right = judged.filter((s) => s.right);
   const tapped = judged.filter((s) => s.taps);
-  const gaps = judged.flatMap((s) => s.gaps);
   const count = (fn) => judged.filter(fn).length;
-  const seen = tapped.reduce((sum, s) => sum + s.taps, 0);
+  const seen = judged.flatMap((s) => s.all);
+  const gaps = gapsOf(seen.map((o) => o.at));
+  const reports = seen.map((o) => faderSamples.filter((s) => s.beat >= o.at && s.beat <= o.to).length);
   const lane = lesson.fader.open;
   return {
     expected: lesson.turnarounds().length,
@@ -638,11 +638,11 @@ function scoreBursts(faderSamples, strokes, timeline, lesson, beatMs, cal) {
     tooMany: count((s) => s.taps > most + 1),
     spread: count((s) => s.spread),
     ranTogether: count((s) => s.ranTogether),
-    tapsEach: tapped.length ? seen / tapped.length : null,
+    tapsEach: tapped.length ? mean(tapped.map((s) => s.taps)) : null,
     burstMs: right.length ? mean(right.map((s) => s.length)) * beatMs : null,
     idealBurstMs: (lane.at(-1)[0] - lane[0][0]) * beatMs,
-    // What reached the page, to check the deck by rather than the hand.
-    seen: { taps: seen, closestMs: gaps.length ? Math.min(...gaps) * beatMs : null, reportsPerTap: seen ? tapped.reduce((sum, s) => sum + s.reports, 0) / seen : null },
+    // Everything that reached the page, in a cluster or not, to check the deck by rather than the hand.
+    seen: { taps: seen.length, closestMs: gaps.length ? Math.min(...gaps) * beatMs : null, reportsPerTap: seen.length ? mean(reports) : null },
   };
 }
 
@@ -999,7 +999,7 @@ export function summarise(r) {
         add("run", STAT_LABELS.run, `${f.longestRun}`, `all ${f.expected}, without a break`, f.expected - f.longestRun, "", f.expected / 4, f.expected / 2);
         if (f.turnRestMs !== null) {
           const rest = Math.round(f.turnRestMs / 5) * 5;
-          add("turnRest", STAT_LABELS.turnRest, rest <= 10 ? "none" : `${rest} ms longer than the example`, "none: the record turns and goes", f.turnRestMs, "ms", 40, 90);
+          add("turnRest", STAT_LABELS.turnRest, rest <= 10 ? "none" : `${rest} ms longer than the example`, "no stop at all", f.turnRestMs, "ms", 40, 90);
         }
       } else add("flares", f.label, of, `all ${f.expected}`, f.expected - f.right, "", 2, 6);
       if (several && f.clickGapMs !== null) {
@@ -1086,7 +1086,7 @@ export function summarise(r) {
       if (f.tooMany > f.tooFew) return `One tap per finger, then leave the fader shut until the next stroke. Some strokes had more than ${f.most + 1} taps.`;
       if (f.ranTogether >= f.tooFew / 2) return "The fader moved for each finger but the taps ran together. Let your thumb push it all the way back to silence after every finger. If you heard them apart, show the page where the sound starts.";
       if (f.spread >= f.tooFew / 2) return "The taps are too far apart to be one crab. Bring them together into one quick roll at the start of the stroke.";
-      return `Some strokes had fewer than ${f.fewest} taps. Roll your fingers across the fader one after another, so each one knocks it open.`;
+      return `${f.tooFew > f.strokes / 2 ? "Most" : "Some"} strokes had fewer than ${f.fewest} taps. Roll your fingers across the fader one after another, so each one knocks it open.`;
     },
     tapsEach: () => (f.tapsEach < f.fewest ? "Get one more finger into the roll, each with its own tap." : "One tap per finger, then leave the fader shut until the next stroke."),
     burstLength: () => "Roll your fingers a little quicker, so the taps come as one burst.",
