@@ -1110,6 +1110,102 @@ export const TRANSITIONS = [
       { title: "Crossfader: outgoing side at the bottom, incoming side at the top", lanes: [["crossfader", []]] },
     ],
   }),
+  defineTransition({
+    id: "genre-flip",
+    number: 9,
+    technique: "genre-flip",
+    name: "Genre flip",
+    title: "Transition 9 — Genre flip",
+    blurb:
+      "FlowGraph's Genre flip recipe over 8 bars, for a jump between two styles that would sound wrong played together. Nothing is blended. The old track is stopped dead, so its record winds down and takes its groove with it. After a breath of quiet, the new track lands straight on its drop.",
+    bars: 8,
+    riff: true,
+    rest: { "out.fader": 1, "in.fader": 1 },
+    lead: 2,
+    steps: [
+      { text: "Set up the drop: in Serato, put the incoming track's hot cue 1 on its drop, set that deck's pads to hot cues, and leave the track playing. The page hears the pad but cannot see the cue, so check it on the screen. Set the outgoing deck's Stop Time knob so its record takes about a second to stop." },
+      {
+        text: "Both channel faders start up.",
+        targets: [
+          { lane: "out.fader", at: 1, within: 0.2, hint: "Push the outgoing channel fader up." },
+          { lane: "in.fader", at: 1, within: 0.2, hint: "Push the incoming channel fader up." },
+        ],
+      },
+      { text: "The crossfader starts all the way over on the outgoing track's side, so only that track is heard.", targets: [{ lane: "crossfader", at: 0, within: 0.04, hint: "Slide the crossfader all the way to the outgoing track's side." }] },
+      { text: "Bars 1 to 3: count the phrase, with one hand by the outgoing deck's Start/Stop.", during: [2, 8] },
+      { text: "Start of bar 4: press Start/Stop on the outgoing deck. The record winds down to nothing.", during: [12, 12] },
+      { text: "Start of bar 5, the drop: hit pad 1 on the incoming deck and throw the crossfader all the way across, in the same moment.", during: [16, 16] },
+      { text: "Bars 5 to 8: hands off. The new style has the floor.", during: [20, 32] },
+    ],
+    note: "Bar 1 is the first bar after the count-in. Bar 5 is where the incoming track drops.",
+    lanes: {
+      crossfader: [
+        [0, 0],
+        [15.97, 0],
+        [16.03, 1],
+        [32, 1],
+      ],
+    },
+    presses: [
+      {
+        key: "brake",
+        control: "out.startStop",
+        on: true,
+        at: 12,
+        label: "Stop the old track",
+        target: "on the first beat of bar 4",
+        advice: {
+          missing: "On the first beat of bar 4, press Start/Stop on the outgoing deck. The picture rings it when it is time.",
+          late: "Press Start/Stop sooner, on the first beat of bar 4, so the record has wound down before the drop.",
+          early: "Let the old track play until the first beat of bar 4, then press Start/Stop.",
+          extra: "Press Start/Stop once: a second press starts the old track again.",
+        },
+      },
+      {
+        key: "drop",
+        control: "in.pad1",
+        on: true,
+        at: 16,
+        // The pad sets the new track's beat, so it is held closer than a button that only switches something.
+        bands: [0.25, 1],
+        label: "Drop the new track",
+        target: "on the first beat of bar 5",
+        advice: {
+          missing: "On the first beat of bar 5, hit pad 1 on the incoming deck, so the new track starts on its drop. The picture rings it when it is time.",
+          late: "Hit the pad sooner: right on the first beat of bar 5. Keep counting through the quiet.",
+          early: "Hold the pad until the first beat of bar 5. The quiet bar feels long, so keep counting through it.",
+          extra: "Hit the pad once: each press starts the drop again.",
+        },
+      },
+    ],
+    moves: [],
+    pairs: [],
+    cuts: [
+      {
+        key: "cut",
+        lane: "crossfader",
+        at: 16,
+        label: "Cut",
+        target: "on the first beat of bar 5",
+        advice: {
+          alreadyOver: "Start with the crossfader all the way over on the outgoing track's side, so the new track stays silent until the drop.",
+          notMoved: "On the first beat of bar 5, throw the crossfader all the way across to the incoming track's side.",
+          notFinished: "Throw the crossfader all the way across, so only the new track is left.",
+          late: "Throw the crossfader sooner, in the same moment as you hit the pad, so the drop is not missed.",
+          early: "Hold the crossfader until the first beat of bar 5. Before that it lets the new track into the quiet.",
+          slow: "Throw the crossfader across faster, in one go.",
+        },
+      },
+    ],
+    bands: { ramp: [2, 4], swap: [0.5, 1.5], length: [0.35, 0.7], press: [0.5, 1.5], cut: [0.25, 1], clean: [0.25, 1] },
+    advice: {},
+    nextStep: "The stop and the drop both landed. Try it with the decks the other way round, at the other tempo, or in Serato with two tracks from different styles.",
+    highlight: ["out.startStop", "in.pad1", "mixer.crossfader", "out.fader", "in.fader"],
+    plot: [
+      { title: "Outgoing deck's Start/Stop, incoming deck's pad 1", lanes: [], presses: [["out.startStop", "Start/Stop"], ["in.pad1", "Pad 1"]] },
+      { title: "Crossfader: outgoing side at the bottom, incoming side at the top", lanes: [["crossfader", []]] },
+    ],
+  }),
 ];
 
 export const transitionById = (id) => TRANSITIONS.find((t) => t.id === id) ?? null;

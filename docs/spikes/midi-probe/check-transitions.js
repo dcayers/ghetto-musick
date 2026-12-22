@@ -288,7 +288,21 @@ for (const [what, extra] of [["an unknown button", { presses: [{ key: "x", contr
   check("backspin, record left turning: not complete, told to pull it back", !noSpin.complete && stat(noSpin, "spinTiming").value === "not pulled back" && /pull the outgoing record back/.test(noSpin.focus), noSpin.focus);
 }
 
-// more-lessons
+// ---------------------------------------------------------------- genre flip
+
+{
+  const flip = transitionById("genre-flip");
+  const run = (opts) => score(flip, play(flip, opts));
+  check("genre flip example: 8 bars, old track stopped at bar 4, new one dropped and cut in at bar 5", flip.beats === 32 && flip.presses.map((p) => `${p.control} ${p.at}`).join() === "out.startStop 12,in.pad1 16" && near(run().result.cuts[0].offset, 0, 0.05));
+  const late = run({ hands: { crossfader: shift(flip, "crossfader", 0.6) }, presses: { drop: 0.6 } }).sum;
+  check("genre flip, drop half a beat late with both hands: close, complete, told to count", late.complete && stat(late, "dropTiming").rating === 1 && stat(late, "cutTiming").rating === 1 && /counting/.test(late.focus), late.focus);
+  const again = run({ extra: [{ beat: 13, control: "out.startStop", on: true }] }).sum;
+  check("genre flip, Start/Stop pressed twice: says a second press starts it again", stat(again, "brakeExtra").value === "1 extra" && /starts the old track again/.test(again.focus), again.focus);
+  const wrong = run({ presses: { brake: null }, extra: [{ beat: 12, control: "in.startStop", on: true }] }).sum;
+  check("genre flip, the other deck stopped: says so", !wrong.complete && stat(wrong, "brakeTiming").value === "pressed on the other deck", wrong.focus);
+  const noCut = run({ hands: { crossfader: () => 0 } }).sum;
+  check("genre flip, crossfader never thrown: not complete, told to throw it", !noCut.complete && /throw the crossfader all the way across/.test(noCut.focus), noCut.focus);
+}
 
 // ---------------------------------------------------------------- the page's own sound, as numbers
 
