@@ -325,6 +325,130 @@ export const TRANSITIONS = [
       { title: "Outgoing fader", lanes: [["out.fader", []]] },
     ],
   }),
+  defineTransition({
+    id: "filter-sweep",
+    number: 3,
+    technique: "filter-sweep",
+    name: "Filter sweep",
+    title: "Transition 3 — Filter sweep",
+    blurb:
+      "FlowGraph's Filter sweep recipe over 16 bars, which it suggests when two tracks' keys are close but not a clean match. Turning a channel's filter right takes away its bass and body and leaves its top. The incoming track comes in as only its top. Then, over eight bars, its filter comes back to the middle as the old track's goes right, so the two never play in full at the same time.",
+    bars: 16,
+    steps: [
+      {
+        text: "Set up: the track going out has its channel fader up and its filter at the middle, where it does nothing.",
+        targets: [
+          { lane: "out.fader", at: 1, within: 0.2, hint: "Push this channel fader up." },
+          { lane: "out.filter", at: EQ_CENTRE, within: 0.08, hint: "Turn this filter to the middle." },
+        ],
+      },
+      {
+        text: "The track coming in starts with its channel fader down and its filter turned all the way right, so only its top will be heard.",
+        targets: [
+          { lane: "in.fader", at: 0, within: 0.08, hint: "Pull this channel fader all the way down." },
+          { lane: "in.filter", at: 1, within: 0.08, hint: "Turn this filter all the way right." },
+        ],
+      },
+      { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
+      { text: "Bars 1 to 4: slide the incoming channel fader up, slowly and evenly, so it is all the way up by the end of bar 4. Only its hats come through.", during: [0, 16] },
+      { text: "Bars 5 to 12, with both hands: turn the outgoing filter from the middle all the way right while you turn the incoming filter from all the way right back to the middle. Go slowly and evenly, so the new track's bass arrives as the old one's goes.", during: [16, 48] },
+      { text: "Bars 13 to 16: slide the outgoing channel fader down, evenly, so it is gone by the end of bar 16.", during: [48, 64] },
+    ],
+    note: PHRASE,
+    lanes: {
+      "in.fader": [
+        [0, 0],
+        [16, 1],
+        [64, 1],
+      ],
+      "out.filter": [
+        [0, EQ_CENTRE],
+        [16, EQ_CENTRE],
+        [48, 1],
+        [64, 1],
+      ],
+      "in.filter": [
+        [0, 1],
+        [16, 1],
+        [48, EQ_CENTRE],
+        [64, EQ_CENTRE],
+      ],
+      "out.fader": [
+        [0, 1],
+        [48, 1],
+        [64, 0],
+      ],
+    },
+    moves: [
+      {
+        key: "inFader",
+        lane: "in.fader",
+        from: 0,
+        to: 16,
+        label: "Incoming fader up",
+        target: "half up at the start of bar 3",
+        advice: {
+          alreadyThere: "Start with the incoming channel fader all the way down, and bring it up over the first four bars.",
+          notMoved: "Bring the incoming channel fader up over bars 1 to 4. The picture's yellow mark shows where it should be on each beat.",
+          notFinished: "Take the incoming channel fader all the way up by the end of bar 4.",
+        },
+      },
+      {
+        key: "outFilter",
+        lane: "out.filter",
+        from: 16,
+        to: 48,
+        label: "Outgoing filter right",
+        target: "halfway right at the start of bar 9",
+        advice: {
+          alreadyThere: "Start with the outgoing filter at the middle, and turn it all the way right over bars 5 to 12.",
+          notMoved: "Over bars 5 to 12, turn the outgoing filter from the middle all the way right.",
+          notFinished: "Turn the outgoing filter all the way right by the end of bar 12.",
+        },
+      },
+      {
+        key: "inFilter",
+        lane: "in.filter",
+        from: 16,
+        to: 48,
+        label: "Incoming filter back",
+        target: "halfway back at the start of bar 9",
+        advice: {
+          alreadyThere: "Start with the incoming filter all the way right, and bring it back to the middle over bars 5 to 12.",
+          notMoved: "Over bars 5 to 12, turn the incoming filter from all the way right back to the middle.",
+          notFinished: "Bring the incoming filter all the way back to the middle by the end of bar 12.",
+        },
+      },
+      {
+        key: "outFader",
+        lane: "out.fader",
+        from: 48,
+        to: 64,
+        label: "Outgoing fader down",
+        target: "half down at the start of bar 15",
+        advice: {
+          alreadyThere: "Keep the outgoing channel fader up until bar 13, then take it down over the last four bars.",
+          notMoved: "Take the outgoing channel fader down over bars 13 to 16.",
+          notFinished: "Take the outgoing channel fader all the way down by the end of bar 16.",
+        },
+      },
+    ],
+    // The two filters turn together, but over eight bars, so each is timed on its own like a fade rather than as a swap.
+    bands: { ramp: [3, 6], length: [0.35, 0.7] },
+    advice: {
+      inFader: { late: "Start bringing the incoming fader up as bar 1 begins.", early: "Wait for bar 1 before bringing the incoming fader up.", slow: "Bring the incoming fader up a little faster: all the way by the end of bar 4.", quick: "Bring the incoming fader up more slowly, spread over all four bars." },
+      outFilter: { late: "Start turning the outgoing filter right as bar 5 begins, at the same moment as the incoming one.", early: "Keep the outgoing filter at the middle until bar 5.", slow: "Turn the outgoing filter a little faster: all the way right by the end of bar 12.", quick: "Turn the outgoing filter more slowly, spread over all eight bars, keeping pace with the incoming one." },
+      inFilter: { late: "Start turning the incoming filter back as bar 5 begins, at the same moment as the outgoing one.", early: "Keep the incoming filter all the way right until bar 5.", slow: "Turn the incoming filter back a little faster: at the middle by the end of bar 12.", quick: "Turn the incoming filter back more slowly, spread over all eight bars, keeping pace with the outgoing one." },
+      outFader: { late: "Start taking the outgoing fader down as bar 13 begins.", early: "Hold the outgoing fader up until bar 13.", slow: "Take the outgoing fader down a little faster: gone by the end of bar 16.", quick: "Take the outgoing fader down more slowly, spread over all four bars." },
+    },
+    nextStep: "Every move was close to the example. Try it with the decks the other way round, at the other tempo, or with two of your own tracks in Serato whose keys are close but not a clean match.",
+    highlight: ["out.fader", "in.fader", "out.filter", "in.filter", "mixer.crossfader"],
+    plot: [
+      { title: "Incoming fader", lanes: [["in.fader", []]] },
+      { title: "Filters (sweep)", lanes: [["out.filter", []], ["in.filter", [5, 4]]] },
+      { title: "Outgoing fader", lanes: [["out.fader", []]] },
+    ],
+  }),
 ];
 
 export const transitionById = (id) => TRANSITIONS.find((t) => t.id === id) ?? null;

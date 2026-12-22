@@ -10,7 +10,7 @@ import { scoreAttempt, summarise } from "./scratch-engine.js";
 import { LESSONS, lessonById } from "./lessons.js";
 import { EQ_CENTRE, controlFor, defineTransition, scoreTransition, summariseTransition } from "./transition-engine.js";
 import { TRANSITIONS, transitionById } from "./transitions.js";
-import { eqDb, faderGain, makeLoop } from "./loops.js";
+import { eqDb, faderGain, filterSetting, makeLoop } from "./loops.js";
 
 let failures = 0;
 const check = (label, ok, detail = "") => {
@@ -331,7 +331,7 @@ const flareHand = ({ places = [0.5], length = 0.1, skipEvery = 0 } = {}) => (bea
 // ---------------------------------------------------------------- transition lessons
 
 const blend = transitionById("blend");
-check("transition lessons defined", TRANSITIONS.map((t) => t.id).join() === "blend,long-blend" && blend.technique === "blend" && blend.beats === 64);
+check("transition lessons defined", TRANSITIONS.map((t) => t.id).join() === "blend,long-blend,filter-sweep" && blend.technique === "blend" && blend.beats === 64);
 check("every transition lesson draws each of its lanes once on the graph", TRANSITIONS.every((t) => {
   const drawn = t.plot.flatMap((row) => row.lanes.map(([key]) => key));
   return drawn.length === t.laneKeys.length && t.laneKeys.every((k) => drawn.includes(k));
@@ -489,11 +489,68 @@ check("long blend: the step on screen follows the bars", long.stepAt(10) === 3 &
 }
 
 {
+// The filter sweep: the blend's faders, with the two filters crossing over bars 5 to 12 instead of a bass swap.
+const sweep = transitionById("filter-sweep");
+const sweepTake = (hands = {}, opts = {}) => blendTake(hands, { ...opts, of: sweep });
+const scoreSweep = (lanes, bpm = 120) => {
+  const result = scoreTransition(lanes, sweep, bpm);
+  return { result, sum: summariseTransition(result, sweep) };
+};
+const sweepShift = (key, by) => (b) => sweep.at(key, b - by);
+const half = (EQ_CENTRE + 1) / 2;
+check("filter sweep example: 16 bars, fader up over 4, filters cross over bars 5-12, fader down over 4", sweep.technique === "filter-sweep" && sweep.beats === 64 && sweep.at("in.fader", 8) === 0.5 && sweep.at("in.filter", 16) === 1 && sweep.at("out.filter", 16) === EQ_CENTRE && Math.abs(sweep.at("out.filter", 32) - half) < 1e-9 && Math.abs(sweep.at("in.filter", 32) - half) < 1e-9 && sweep.at("out.filter", 48) === 1 && sweep.at("in.filter", 48) === EQ_CENTRE && sweep.at("out.fader", 56) === 0.5);
+check("filter sweep: the step on screen follows the bars", sweep.stepAt(8) === 3 && sweep.stepAt(30) === 4 && sweep.stepAt(56) === 5 && sweep.stepAt(-6) === -1);
+for (const bpm of [120, 126]) {
+  const { sum } = scoreSweep(sweepTake({}, { bpm, twitch: true }), bpm);
+  check(`filter sweep as the example at ${bpm}: complete, all on target, the sweeps read 8 bars`, sum.complete && sum.stats.every((s) => s.rating === 0) && tstat(sum, "outFilterLength").value === "8 bars, about right" && tstat(sum, "inFilterLength").value === "8 bars, about right" && sum.focus === sweep.nextStep, `${sum.headline} ${sum.stats.map((s) => `${s.key}=${s.value}`).join(", ")}`);
+}
+{
+  const { sum } = scoreSweep(sweepTake({ "out.filter": () => EQ_CENTRE }));
+  check("filter sweep, outgoing filter never turned: not complete, focus is to turn it right", !sum.complete && tstat(sum, "outFilterTiming").value === "not moved" && /outgoing filter from the middle all the way right/.test(sum.focus), sum.focus);
+}
+{
+  const { result, sum } = scoreSweep(sweepTake({ "in.filter": () => EQ_CENTRE }));
+  check("filter sweep, incoming filter left at the middle from the start: already there, focus is to start it right", result.moves.find((m) => m.key === "inFilter").alreadyThere && !sum.complete && /incoming filter all the way right/.test(sum.focus), sum.focus);
+}
+{
+  const { sum } = scoreSweep(sweepTake({ "in.filter": sweepShift("in.filter", 5) }));
+  check("filter sweep, incoming filter 5 beats behind: close, still complete, focus is to start with the outgoing one", tstat(sum, "inFilterTiming").rating === 1 && tstat(sum, "inFilterTiming").value === "5 beats late" && sum.complete && /same moment as the outgoing one/.test(sum.focus), `${tstat(sum, "inFilterTiming").value}; ${sum.focus}`);
+}
+{
+  const { sum } = scoreSweep(sweepTake({ "out.filter": sweepShift("out.filter", 7) }));
+  check("filter sweep, outgoing filter 7 beats late: to work on, not complete", tstat(sum, "outFilterTiming").rating === 2 && !sum.complete && /outgoing filter right as bar 5 begins/.test(sum.focus), `${tstat(sum, "outFilterTiming").value}; ${sum.focus}`);
+}
+{
+  // Swept over bars 7 to 10: halfway on time, in half the time.
+  const { sum } = scoreSweep(sweepTake({ "out.filter": (b) => EQ_CENTRE + (1 - EQ_CENTRE) * Math.min(1, Math.max(0, (b - 24) / 16)) }));
+  const len = tstat(sum, "outFilterLength");
+  check("filter sweep, outgoing filter swept in 4 bars: on time, quick, focus is all eight bars", tstat(sum, "outFilterTiming").rating === 0 && len.value === "4 bars, quick" && /all eight bars/.test(sum.focus), `${len.value}; ${sum.focus}`);
+}
+{
+  const { sum } = scoreSweep(sweepTake({ "out.filter": (b) => Math.min(sweep.at("out.filter", b), 0.76) }));
+  check("filter sweep, outgoing filter stopped halfway: not done, says how far, focus is to finish it", /^got \d+% of the way$/.test(tstat(sum, "outFilterTiming").value) && !sum.complete && /all the way right by the end of bar 12/.test(sum.focus), `${tstat(sum, "outFilterTiming").value}; ${sum.focus}`);
+}
+{
+  // The low-pass way, the other common filter move, is not this lesson's.
+  const { sum } = scoreSweep(sweepTake({ "out.filter": (b) => EQ_CENTRE * (1 - Math.min(1, Math.max(0, (b - 16) / 32))) }));
+  check("filter sweep, outgoing filter turned left instead: got 0% of the way, focus says right", tstat(sum, "outFilterTiming").value === "got 0% of the way" && !sum.complete && /all the way right/.test(sum.focus), `${tstat(sum, "outFilterTiming").value}; ${sum.focus}`);
+}
+{
+  const { sum } = scoreSweep(blendTake());
+  check("a blend played into the filter sweep: not complete, the filters not moved", !sum.complete && tstat(sum, "outFilterTiming").value === "not moved" && tstat(sum, "inFilterTiming").value === "not moved", sum.headline);
+}
+}
+
+{
   const a = makeLoop(48000, 120, "out");
   const b = makeLoop(48000, 120, "in");
   const peak = (x) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
   check("loops: two bars long, finite, not clipping, the same each time", a.length === 192000 && b.length === 192000 && a.every(Number.isFinite) && b.every(Number.isFinite) && peak(a) < 1 && peak(b) < 1 && makeLoop(48000, 120, "in").every((v, i) => v === b[i]), `peaks ${peak(a).toFixed(2)}, ${peak(b).toFixed(2)}`);
   check("mixer law: fader silent at the bottom, EQ flat at the centre and cut at the left", faderGain(0) === 0 && faderGain(1) === 1 && eqDb(EQ_CENTRE, EQ_CENTRE) === 0 && eqDb(0, EQ_CENTRE) === -30 && Math.abs(eqDb(1, EQ_CENTRE) - 6) < 1e-9);
+  const f = (p) => filterSetting(p, EQ_CENTRE);
+  const lows = [0, 0.1, 0.2, 0.3, 0.4].map((p) => f(p).frequency);
+  const highs = [0.6, 0.7, 0.8, 0.9, 1].map((p) => f(p).frequency);
+  check("filter law: off at the centre, low-pass closing to the left, high-pass opening to the right", f(EQ_CENTRE).type === "lowpass" && f(EQ_CENTRE).frequency === 20000 && f(EQ_CENTRE + 0.02).frequency === 20000 && f(0).type === "lowpass" && Math.abs(f(0).frequency - 80) < 1e-6 && f(1).type === "highpass" && Math.abs(f(1).frequency - 6000) < 1e-6 && lows.every((v, i) => i === 0 || v > lows[i - 1]) && highs.every((v, i) => i === 0 || v > highs[i - 1]), `${lows.map(Math.round)} / ${highs.map(Math.round)}`);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");

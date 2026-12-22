@@ -460,13 +460,37 @@ middle. The timing bands for the fades are 3 and 6 beats, against the blend's 2
 and 4, because the fades are twice as long. The swap's bands are the blend's:
 on target within ½ beat, close within 1½ beats.
 
+## Lesson 3: Filter sweep (16 bars)
+
+FlowGraph suggests a filter sweep when two tracks' keys are close but not a
+clean match ("diagonal" in `apps/web/src/lib/suggest-technique.ts`), and its
+sample filter sweeps are 16 bars. The filter covers the seam: the two tracks
+never play in full at the same time. On the Rane One each channel's filter
+(CC 26) is off at its centre detent, a low-pass to the left and a high-pass to
+the right. This lesson uses the right side only.
+
+| Bars | Move |
+| --- | --- |
+| 1–4 | Incoming channel fader from the bottom to the top, evenly. Only its top is heard |
+| 5–12 | Both hands at once: outgoing filter from the middle to fully right, incoming filter from fully right back to the middle |
+| 13–16 | Outgoing channel fader from the top to the bottom, evenly |
+
+Before starting: outgoing fader up with its filter at the middle, incoming
+fader down with its filter fully right, crossfader in the middle. The two
+filters turn together but over eight bars, so each is timed on its own like a
+fade (on target within 3 beats, close within 6), not as a swap. Advice for
+one that runs late or early says to turn it with the other one. There is no
+pair: two sweeps both 5 beats late would read as two "close" moves, not as
+"together".
+
 ## What was built
 
 - **Lessons as data** (`transitions.js`). Each lesson names its FlowGraph
   technique and bars, and gives lanes of key points, one per control, named by
   role (`out.fader`, `in.low`, …), not by channel. A "Decks" picker says which
   deck goes out, so the same lesson runs 1 → 2 or 2 → 1. A "Lesson" picker
-  switches between recipes (the address ends `#blend` or `#long-blend`). Each
+  switches between recipes (the address ends `#blend`, `#long-blend` or
+  `#filter-sweep`). Each
   lesson also lists its graph's rows.
 - **Engine** (`transition-engine.js`, no browser code). For each move it finds
   when the take was 15%, 50% and 80% of the way there, compared with the
@@ -503,7 +527,8 @@ on target within ½ beat, close within 1½ beats.
     the current step lit in the list.
   - The graph has a row per group of controls: three for the blend (incoming
     fader, both bass EQs, outgoing fader), four for the long blend (the high
-    EQs added). It has bar numbers, the example in yellow, the take in blue, and the take
+    EQs added), three for the filter sweep (the two filters crossing in the
+    middle row). Up is a fader up or a knob turned right. It has bar numbers, the example in yellow, the take in blue, and the take
     before at that tempo in grey.
   - Takes are kept in this browser under `transition-lesson-takes-v1`, with a
     takes table that shows what got closer since the take before.
@@ -512,10 +537,15 @@ on target within ½ beat, close within 1½ beats.
   bass on D and a plucked line, so it's heard while its bass is cut. They play
   through the page's own mixer: a fader is gain squared, and a bass EQ is a
   220 Hz low shelf, 0 dB at the centre, −30 dB fully left and +6 dB fully right.
-  A high EQ is a 3 kHz high shelf on the same law. A control the lesson doesn't
-  use stays at the middle in the example, and follows your mixer in your turn.
+  A high EQ is a 3 kHz high shelf on the same law. A filter knob is one
+  filter whose type changes (`filterSetting`): off within 0.03 of the centre,
+  a low-pass closing from 20 kHz to 80 Hz to the left, and a high-pass opening
+  from 20 Hz to 6 kHz to the right, both on a log scale. A control the lesson
+  doesn't use stays at the middle in the example, and follows your mixer in
+  your turn, so your real filters and EQs change the page's sound in every
+  lesson.
   - In the example, that mixer follows the example. In your turn, it follows
-    your faders and EQs, so you hear the blend you make.
+    your faders and knobs, so you hear the blend you make.
   - "Play the two tracks in this page" turns it off for practising with Serato.
   - Clicks play in the count-in only, unless "Keep clicking" is ticked.
 - **Tempos**: steady 100 and club 124 BPM. The tracks are already beatmatched:
@@ -523,9 +553,10 @@ on target within ½ beat, close within 1½ beats.
 
 ## How it was checked
 
-- `node docs/spikes/midi-probe/check-engine.js`: 93 checks, all passing: 59
+- `node docs/spikes/midi-probe/check-engine.js`: 106 checks, all passing: 59
   for the scratch lessons (64 when an older engine is passed in), 22 for the
-  blend and 12 for the long blend and both lessons together. They play
+  blend, 12 for the long blend and the lessons together, and 13 for the
+  filter sweep and its filter law. They play
   simulated takes that are sent only when a 7-bit value changes, as the mixer
   sends them. The first sample of each lane is a seed, as the page sends it.
   For the blend:
@@ -561,6 +592,27 @@ on target within ½ beat, close within 1½ beats.
   - swap 1.09 beats early: close, complete;
   - outgoing fader down in 4 bars: "4 bars, quick", told to use all eight;
   - a 16-bar blend played against the long blend: not complete.
+
+  For the filter sweep:
+  - the example's shape (both filters halfway at bar 9), and the step on
+    screen at each bar;
+  - the example with twitching faders at 120 and 126: complete, everything on
+    target, both sweeps "8 bars";
+  - outgoing filter never turned: "not moved", told to turn it right;
+  - incoming filter left at the middle from the start: told to start it fully
+    right;
+  - incoming filter 5 beats behind the outgoing one: "close", still complete,
+    told to start it with the outgoing one;
+  - outgoing filter 7 beats late: to work on, not complete;
+  - outgoing filter swept in 4 bars around bar 9: on time, "4 bars, quick",
+    told to use all eight;
+  - outgoing filter stopped halfway: says how far, told to finish it;
+  - outgoing filter turned left (the low-pass way) instead: "got 0% of the
+    way", and the advice says right;
+  - a blend played against the filter sweep: not complete, both filters "not
+    moved";
+  - the filter law: off at the centre and just off it, low-pass at 80 Hz fully
+    left, high-pass at 6 kHz fully right, and rising steadily on each side.
 - In the browser pane, with simulated MIDI and the page's sound and clicks
   off (the master gain read 0 throughout):
   - The step targets go green when the controls are put where they should
@@ -591,8 +643,28 @@ on target within ½ beat, close within 1½ beats.
       highs against the example.
     - The Lesson picker switched to the blend (three rows, its own empty
       takes) and back.
+  - Filter sweep, decks 1 → 2 at 100, a simulated take as the example with
+    the incoming filter 5 beats behind:
+    - The setup steps showed "Turn this filter all the way right." with the
+      incoming filter at 100 of 127, and "✓ Ready." once it was at 127. Both
+      filter knobs were lit on the picture.
+    - At bar 2 the incoming channel's filter was a high-pass at 6 kHz, so
+      only its hats came through. At bar 9 the clock read "now: outgoing
+      filter right, incoming filter back". The outgoing filter was a
+      high-pass at 275 Hz and the incoming one, running behind, at 736 Hz.
+      At beat 60 the incoming filter was off and the outgoing one was at
+      6 kHz with its fader nearly down.
+    - It finished after bar 16 and was complete: everything on target except
+      "Incoming filter back: 5 beats late, close", which was the thing to work
+      on. All four lengths read about right. The graph's middle row showed the
+      two filter lines crossing at bar 9, with the take's incoming line behind
+      the example's.
+    - The Lesson picker lists all three lessons, and switched to the blend
+      and back.
   - No console errors. `pnpm exec eslint docs/spikes` is clean.
   - The takes the tests made were removed from the pane's storage afterwards.
+    One blend take already in the pane's storage (an empty one at 100 BPM) was
+    left as it was.
 
 ## Not yet tried on the real hardware
 
@@ -613,13 +685,24 @@ on target within ½ beat, close within 1½ beats.
 - **The long blend's highs.** Whether a 4-bar turn of the high EQ is easy to
   keep even by hand. Also whether the page's 3 kHz shelf sounds enough like
   the Rane One's high EQ for the highs to be heard coming in.
+- **The filter sweep on the Rane One.** Played around with on 22 December
+  2026, and it seemed to work. The page read the faders, both filters and the
+  crossfader, and all three setup steps reached "✓ Ready.". No full take was
+  played, so its timing and scoring are still only tested with simulated
+  takes. Still open:
+  - Whether its filter fully right leaves enough of the incoming track to hear
+    in bars 1–4. If it leaves almost nothing, the start could be three
+    quarters right instead.
+  - Whether the detent makes "back to the middle" easy to land. The target
+    allows 0.08 either side.
+  - Whether turning two knobs opposite ways at an even pace over eight bars
+    is fair for a third lesson.
+  - How closely the page's filter curve matches the Rane One's.
 
 ## Next recipes
 
 These are data plus a few words of advice each, unless noted:
 
-- **Filter sweep**: a lane on `filter`. The filter knob's centre is "off", so
-  it needs its own place words.
 - **Cut**: a crossfader move on a phrase boundary. This needs the crossfader
   cut-in from the scratch lessons.
 - **Echo out** and **loop build**: these need the FX and loop buttons, which
