@@ -4,7 +4,7 @@ import { mountMirror } from "./deck-mirror.js";
 import { PARTS, bbox, deckSvg } from "./layout.js";
 import { LESSONS, lessonById } from "./lessons.js";
 import { makeAhh } from "./sample.js";
-import { DEGREES_PER_SECOND_AT_33, FADER_STATS, RATINGS, STAT_LABELS, TICKS_PER_DEGREE, createTickCounter, faderTimeline, isFaderOpen, scoreAttempt, summarise } from "./scratch-engine.js";
+import { DEGREES_PER_SECOND_AT_33, RATINGS, TICKS_PER_DEGREE, createTickCounter, faderTimeline, isFaderOpen, scoreAttempt, statKeys, statLabel, summarise } from "./scratch-engine.js";
 
 /**
  * The scratch lessons.
@@ -639,6 +639,15 @@ function drawPlot(beat) {
       g.arc(x(t.beat), y(Math.max(plot.lo, Math.min(plot.hi, t.deg))), 3.5, 0, Math.PI * 2);
       g.fill();
     }
+    // Where a stroke broke into parts: a ring, so it is not taken for a turn.
+    g.strokeStyle = "#5fd0ff";
+    g.lineWidth = 1.5;
+    for (const t of state.result.parts?.breaks ?? []) {
+      if (t.beat < 0 || t.beat > lesson.beats) continue;
+      g.beginPath();
+      g.arc(x(t.beat), y(Math.max(plot.lo, Math.min(plot.hi, t.deg))), 5, 0, Math.PI * 2);
+      g.stroke();
+    }
   }
 
   // Fader lane.
@@ -729,6 +738,7 @@ function renderLesson() {
     }),
   );
   $("faderSetup").hidden = !lesson.fader;
+  $("breakKey").hidden = !lesson.strokeParts;
   renderCal();
 }
 
@@ -804,6 +814,7 @@ function renderSummary() {
     box.appendChild(table);
   }
   box.appendChild(el("p", `${sum.complete ? "Work on next" : "To finish a take"}: ${sum.focus}`, "focus"));
+  if (sum.note) box.appendChild(el("p", sum.note, "note"));
   const cal = state.result.fader?.cal;
   if (cal?.guess) box.appendChild(el("p", `The fader numbers assume the sound starts ${Math.round(cal.cutIn * 100)}% in from the end. If you listen through the mixer, show the page where it really starts (above).`, "note"));
 }
@@ -820,9 +831,8 @@ function change(stat, before) {
 
 function renderTakes() {
   const mine = takesOf(lesson.id);
-  const faderKeys = lesson.fader ? FADER_STATS[lesson.fader.style] : [];
-  const keys = [...faderKeys, "landed", "timing", "evenness", "tempo", "stroke", "return"];
-  const label = (k) => (k === faderKeys[0] && k === "strokesRight" ? lesson.fader.label : STAT_LABELS[k]);
+  const keys = statKeys(lesson);
+  const label = (k) => statLabel(lesson, k);
   $("takesHead").replaceChildren(...["Take", "Tempo", "Result", ...keys.map(label)].map((t) => el("th", t)));
   const body = $("takesBody");
   body.innerHTML = "";
