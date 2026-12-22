@@ -9,7 +9,7 @@ import type { LaneKey, TransitionResult, TransitionStat, TransitionSummary } fro
  * Kept as the scratch takes are (`takes.ts`): in this browser, filed by deck
  * profile and then by lesson, behind guarded storage calls. They have a key
  * of their own because a transition take is a different record (lanes of
- * fader and EQ places, not a platter trace), and the two kinds must never be
+ * fader and knob places, not a platter trace), and the two kinds must never be
  * read as each other.
  */
 

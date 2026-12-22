@@ -433,6 +433,7 @@ export const TRANSITIONS = [
         },
       },
     ],
+    pairs: [],
     // The two filters turn together, but over eight bars, so each is timed on its own like a fade rather than as a swap.
     bands: { ramp: [3, 6], length: [0.35, 0.7] },
     advice: {

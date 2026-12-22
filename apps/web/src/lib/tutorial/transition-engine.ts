@@ -20,7 +20,7 @@ import type { LessonRole, Rating } from "./scratch-engine.js";
  * EQ of the one coming in. The deck profile says which control plays each.
  */
 
-/** Where an EQ knob's centre detent sits: it sends 64 of 127. */
+/** Where an EQ or filter knob's centre detent sits: it sends 64 of 127. */
 export const EQ_CENTRE = 64 / 127;
 
 /** A move counts as started, half done and done at these shares of the way. */
@@ -32,7 +32,7 @@ const DONE = 0.8;
 
 /** The track going out, or the one coming in. */
 export type Side = "out" | "in";
-export type LaneControl = "fader" | "low" | "high";
+export type LaneControl = "fader" | "low" | "high" | "filter";
 export type LaneKey = `${Side}.${LaneControl}`;
 
 /** What a transition lesson may point at: a lane's control, or the mixer's crossfader. */
@@ -45,6 +45,7 @@ export const LANE_ROLES: Readonly<Record<LaneControl, LessonRole>> = {
   fader: "channelFader",
   low: "bassEq",
   high: "highEq",
+  filter: "filter",
 };
 
 /** A lane's side and the role its control plays on that side's deck. */
@@ -106,8 +107,8 @@ export type Band = readonly [good: number, close: number];
 export interface Bands {
   /** A fade's halfway point, in beats. */
   ramp: Band;
-  /** The swap's halfway point and how far apart its two knobs were, in beats. */
-  swap: Band;
+  /** The swap's halfway point and how far apart its two knobs were, in beats. A lesson with pairs needs it. */
+  swap?: Band;
   /** A fade's length, as a share of the example's. */
   length: Band;
 }
@@ -264,6 +265,7 @@ export function defineTransition(spec: TransitionSpec): Transition {
       if ((keys[i] as KeyPoint)[0] < (keys[i - 1] as KeyPoint)[0]) throw new Error(`Lane "${key}" goes back in time`);
     }
   }
+  if (spec.pairs.length > 0 && !spec.bands.swap) throw new Error(`Lesson "${spec.id}" has a pair and no band to time it by`);
   const keysOf = (lane: LaneKey): readonly KeyPoint[] => {
     const keys = lanes[lane];
     if (!keys) throw new Error(`The lesson has no lane "${lane}"`);
@@ -448,19 +450,20 @@ export function summariseTransition(r: TransitionResult, lesson: Transition): Tr
     const spec = lesson.pairs.find((x) => x.key === p.key);
     const a = spec && move(spec.out);
     const b = spec && move(spec.in);
-    if (!spec || !a || !b) continue;
+    const swap = bands.swap; // always there for a lesson with pairs: defineTransition refuses one without
+    if (!spec || !a || !b || !swap) continue;
     if (!a.done || !b.done || p.offset === null || p.overlap === null) {
       const which = [a, b].filter((m) => !m.done).map((m) => m.label.toLowerCase());
-      add(`${p.key}Timing`, p.label, `${which.join(" and ")}: not done`, spec.target, Infinity, "beats", bands.swap, {
+      add(`${p.key}Timing`, p.label, `${which.join(" and ")}: not done`, spec.target, Infinity, "beats", swap, {
         missing: true,
         move: !a.done ? a.key : b.key,
       });
       continue;
     }
-    add(`${p.key}Timing`, p.label, whenText(p.offset, bands.swap[0]), spec.target, Math.abs(p.offset), "beats", bands.swap);
+    add(`${p.key}Timing`, p.label, whenText(p.offset, swap[0]), spec.target, Math.abs(p.offset), "beats", swap);
     const o = p.overlap;
-    const overlapText = Math.abs(o) <= bands.swap[0] ? "together" : o > 0 ? `both in for ${beatsText(o)}` : `neither in for ${beatsText(o)}`;
-    add(`${p.key}Overlap`, `${p.label}: together`, overlapText, "at the same moment", Math.abs(o), "beats", bands.swap, { counts: false });
+    const overlapText = Math.abs(o) <= swap[0] ? "together" : o > 0 ? `both in for ${beatsText(o)}` : `neither in for ${beatsText(o)}`;
+    add(`${p.key}Overlap`, `${p.label}: together`, overlapText, "at the same moment", Math.abs(o), "beats", swap, { counts: false });
   }
   for (const m of r.moves) {
     if (paired.has(m.key) || m.length === null) continue;

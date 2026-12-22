@@ -483,6 +483,9 @@ one that runs late or early says to turn it with the other one. There is no
 pair: two sweeps both 5 beats late would read as two "close" moves, not as
 "together".
 
+The app's Tutorials page has this lesson too, ported from here. The app's
+`transition-parity.test.ts` holds the two to the same words and scores.
+
 ## What was built
 
 - **Lessons as data** (`transitions.js`). Each lesson names its FlowGraph
@@ -540,7 +543,10 @@ pair: two sweeps both 5 beats late would read as two "close" moves, not as
   A high EQ is a 3 kHz high shelf on the same law. A filter knob is one
   filter whose type changes (`filterSetting`): off within 0.03 of the centre,
   a low-pass closing from 20 kHz to 80 Hz to the left, and a high-pass opening
-  from 20 Hz to 6 kHz to the right, both on a log scale. A control the lesson
+  from 20 Hz to 6 kHz to the right, both on a log scale. When the type changes
+  its frequency jumps instead of gliding: a high-pass gliding down from 20 kHz
+  cut the track out for about 50 ms as the knob left the middle (measured on
+  a 440 Hz tone rendered offline, along with the fix). A control the lesson
   doesn't use stays at the middle in the example, and follows your mixer in
   your turn, so your real filters and EQs change the page's sound in every
   lesson.

@@ -31,7 +31,7 @@ import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./
  *
  * Two kinds, picked from one row each. A scratch lesson listens to a platter
  * (and the crossfader, where the lesson uses it). A transition lesson listens
- * to the mixer's channel faders and EQs over 16 or 32 bars. Either way:
+ * to the mixer's channel faders and knobs over 16 or 32 bars. Either way:
  * "Watch the example" plays the move on a picture of the deck, "Your turn"
  * counts in, records what the hands do, draws it over the example, and shows
  * the numbers for that take. Takes are kept in this browser, per deck and per

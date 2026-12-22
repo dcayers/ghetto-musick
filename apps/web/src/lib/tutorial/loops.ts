@@ -104,3 +104,32 @@ export function eqDb(place: number, centre: number): number {
   const p = Math.max(0, Math.min(1, place));
   return p <= centre ? -30 * (1 - p / centre) : (6 * (p - centre)) / (1 - centre);
 }
+
+/** One filter, as Web Audio names it. */
+export interface FilterSetting {
+  readonly type: "lowpass" | "highpass";
+  /** In Hz. */
+  readonly frequency: number;
+}
+
+/**
+ * A filter knob's place as a filter, like the mixer's one-knob filter: off in
+ * a small band round the centre detent, a low-pass closing from 20 kHz to
+ * 80 Hz as it turns left, and a high-pass opening from 20 Hz to 6 kHz as it
+ * turns right. Off is a low-pass at 20 kHz, so the page can keep one filter
+ * and change its type. The real mixer's curve may differ; the page only
+ * needs the bass to go when the knob goes right.
+ */
+export function filterSetting(place: number, centre: number): FilterSetting {
+  const p = Math.max(0, Math.min(1, place));
+  const dead = 0.03;
+  if (p < centre - dead) {
+    const closed = (centre - dead - p) / (centre - dead);
+    return { type: "lowpass", frequency: 20000 * (80 / 20000) ** closed };
+  }
+  if (p > centre + dead) {
+    const open = (p - centre - dead) / (1 - centre - dead);
+    return { type: "highpass", frequency: 20 * (6000 / 20) ** open };
+  }
+  return { type: "lowpass", frequency: 20000 };
+}

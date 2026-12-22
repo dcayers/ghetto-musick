@@ -6,10 +6,10 @@ import type { TransitionLive } from "./transition-runner.js";
 
 /**
  * A transition drawn over the bars: left to right is the bars, numbered, with
- * a stronger line every four (a phrase); up is a fader up, or an EQ turned
- * up. One row per group of controls. The example is one line, the take on
+ * a stronger line every four (a phrase); up is a fader up, or a knob turned
+ * right. One row per group of controls. The example is one line, the take on
  * show another, and the take before it a thin faint third. Where a row has
- * both tracks' EQs, the incoming track's lines are dashed.
+ * both tracks' knobs, the incoming track's lines are dashed.
  *
  * A canvas, because it redraws every frame while a take is played. It draws
  * with the same tokens as the scratch trace (`readPlotStyle`).

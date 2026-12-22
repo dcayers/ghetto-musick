@@ -172,11 +172,11 @@ export function TransitionStage({
           />
           <ul className="text-ink-subtle mt-2 flex flex-wrap gap-x-4 gap-y-1 text-label">
             <li>Left to right is the bars; a stronger line every four.</li>
-            <li>Up is a fader up, or an EQ turned up.</li>
+            <li>Up is a fader up, or a knob turned right.</li>
             {dashed && (
               <li className="flex items-center gap-1.5">
                 <span aria-hidden="true" className="border-ink-muted inline-block w-4 border-t-2 border-dashed" />
-                the incoming track's EQ
+                the incoming track's knob
               </li>
             )}
             <li className="flex items-center gap-1.5">

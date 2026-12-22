@@ -164,8 +164,12 @@ function mixTo(beat) {
     ch.low.gain.setTargetAtTime(eqDb(place("low"), EQ_CENTRE), ctx.currentTime, 0.015);
     ch.high.gain.setTargetAtTime(eqDb(place("high"), EQ_CENTRE), ctx.currentTime, 0.015);
     const f = filterSetting(place("filter"), EQ_CENTRE);
-    if (ch.filter.type !== f.type) ch.filter.type = f.type;
-    ch.filter.frequency.setTargetAtTime(f.frequency, ctx.currentTime, 0.015);
+    if (ch.filter.type !== f.type) {
+      // Jump to the new type's frequency: gliding there from the old type's would cut the track out on the way.
+      ch.filter.type = f.type;
+      ch.filter.frequency.cancelScheduledValues(ctx.currentTime);
+      ch.filter.frequency.setValueAtTime(f.frequency, ctx.currentTime);
+    } else ch.filter.frequency.setTargetAtTime(f.frequency, ctx.currentTime, 0.015);
   }
 }
 

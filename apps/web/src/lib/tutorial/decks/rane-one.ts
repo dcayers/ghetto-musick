@@ -181,14 +181,14 @@ export const RANE_ONE: DeckProfile = {
       view: { x: 88, y: 84, w: 768, h: 612 },
       // Deck 1 is silent with the crossfader at its right-hand end.
       silentEnd: 1,
-      roles: { platter: "deck1.platter", crossfader: "mixer.crossfader", channelFader: "ch1.fader", bassEq: "ch1.low", highEq: "ch1.high" },
+      roles: { platter: "deck1.platter", crossfader: "mixer.crossfader", channelFader: "ch1.fader", bassEq: "ch1.low", highEq: "ch1.high", filter: "ch1.filter" },
     },
     {
       id: "2",
       label: "2 (right)",
       view: { x: 596, y: 84, w: 774, h: 612 },
       silentEnd: 0,
-      roles: { platter: "deck2.platter", crossfader: "mixer.crossfader", channelFader: "ch2.fader", bassEq: "ch2.low", highEq: "ch2.high" },
+      roles: { platter: "deck2.platter", crossfader: "mixer.crossfader", channelFader: "ch2.fader", bassEq: "ch2.low", highEq: "ch2.high", filter: "ch2.filter" },
     },
   ],
 };

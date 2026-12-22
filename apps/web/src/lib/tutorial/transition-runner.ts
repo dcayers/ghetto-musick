@@ -19,7 +19,7 @@ import { TRANSITIONS, transitionById } from "./transitions.js";
  * no drawing and no React, every MIDI message handed in, `tick` once a frame.
  *
  * What differs is what is listened to and what is played. A take records the
- * places of the channel faders and EQs the lesson names, over the bars, and
+ * places of the channel faders and knobs the lesson names, over the bars, and
  * the page plays two tracks of its own through a small mixer that follows
  * the example (while watching) or those real controls (during a take).
  *
@@ -35,7 +35,7 @@ export const TRANSITION_TEMPOS: readonly { readonly bpm: number; readonly label:
 ];
 
 /** How near the moving example counts as on it, while it is drawn on the picture. */
-const GUIDE_WITHIN: Readonly<Record<LaneControl, number>> = { fader: 0.12, low: 0.08, high: 0.08 };
+const GUIDE_WITHIN: Readonly<Record<LaneControl, number>> = { fader: 0.12, low: 0.08, high: 0.08, filter: 0.08 };
 
 const SIDES: readonly Side[] = ["out", "in"];
 
@@ -268,7 +268,7 @@ export function createTransitionRunner({
         if (mode === "demo") return used ? lesson.at(key, Math.max(0, beat)) : EQ_CENTRE;
         return livePlace(addressOf(side, control)) ?? (used ? lesson.startAt(key) : EQ_CENTRE);
       };
-      const channel: ChannelMix = { fader: placeOf("fader"), low: placeOf("low"), high: placeOf("high") };
+      const channel: ChannelMix = { fader: placeOf("fader"), low: placeOf("low"), high: placeOf("high"), filter: placeOf("filter") };
       engine.mix(side, channel);
     }
   };
