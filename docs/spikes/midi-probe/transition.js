@@ -2,7 +2,7 @@
 import { createDeckState, messageOf } from "./deck-state.js";
 import { mountMirror } from "./deck-mirror.js";
 import { PARTS, bbox } from "./layout.js";
-import { crossfaderGain, eqDb, faderGain, filterSetting, makeLoop, makeRoom, newTrack, pressLoop, trackPlace } from "./loops.js";
+import { crossfaderGain, eqDb, faderGain, filterSetting, makeLoop, makeRiff, makeRoom, newTrack, pressLoop, trackPlace } from "./loops.js";
 import { DEGREES_PER_SECOND_AT_33, TICKS_PER_DEGREE } from "./scratch-engine.js";
 import { EQ_CENTRE, GUESS_CUT_IN, RATINGS, controlFor, otherSide, pulledBack, scoreTransition, spinExample, summariseTransition } from "./transition-engine.js";
 import { TRANSITIONS, transitionById } from "./transitions.js";
@@ -15,7 +15,8 @@ import { TRANSITIONS, transitionById } from "./transitions.js";
  * you in and records what your channel faders and knobs do over the bars;
  * the same two tracks play through your moves, so you hear the blend you
  * make. Some lessons also use the FX paddles, the loop buttons, the
- * crossfader or a record, and the page's sound follows those too. Each take is scored against the example and kept in this browser.
+ * crossfader or a record, and the page's sound follows those too. Each take is
+ * scored against the example and kept in this browser.
  *
  * The lessons are data, in transitions.js; the scoring is transition-engine.js.
  *
@@ -110,7 +111,7 @@ async function ensureAudio() {
  * Started a bar before bar 1, so the outgoing track is already playing
  * through the count-in.
  */
-function createMixer(context, { bpm, startAt, effect = null, volume }) {
+function createMixer(context, { bpm, startAt, effect = null, riff = false, volume }) {
   const beatSec = 60 / bpm;
   const beatAt = (time) => (time - startAt) / beatSec;
   const master = context.createGain();
@@ -120,6 +121,7 @@ function createMixer(context, { bpm, startAt, effect = null, volume }) {
   for (const role of ["out", "in"]) {
     // Twice over, so a loop can start anywhere in the track and still run on.
     const once = makeLoop(context.sampleRate, bpm, role);
+    if (riff && role === "out") makeRiff(context.sampleRate, bpm).forEach((v, i) => (once[i] += v));
     const twice = new Float32Array(once.length * 2);
     twice.set(once);
     twice.set(once, once.length);
@@ -313,11 +315,17 @@ function addEffect(context, kind, from, to, beatSec) {
 const WET = { echo: 0.9, reverb: 1.6 };
 const DUCK = { echo: 0.25, reverb: 0.7 };
 
-const volume = () => ($("music").checked ? 0.8 : 0);
+/**
+ * The page's level: a little lower with the riff on top, so an echo or a
+ * tight loop does not clip, and lower again with a crossfader throw, where
+ * both kicks can land together at full.
+ */
+const level = () => (lesson.cuts ? 0.55 : lesson.riff ? 0.7 : 0.8);
+const volume = () => ($("music").checked ? level() : 0);
 
 function startMusic() {
   stopMusic();
-  mixer = createMixer(ctx, { bpm: state.bpm, startAt: state.startCtx, effect: lesson.effect, volume: volume() });
+  mixer = createMixer(ctx, { bpm: state.bpm, startAt: state.startCtx, effect: lesson.effect, riff: lesson.riff, volume: volume() });
 }
 
 function stopMusic() {
@@ -546,10 +554,11 @@ function whereIn(beat) {
   if (beat < 0) return { text: `Count-in ${Math.floor(beat) + COUNT_IN + 1}`, doing: "" };
   if (beat >= lesson.beats) return { text: "Done", doing: "" };
   const bar = Math.floor(beat / 4) + 1;
-  const moving = lesson.moves.filter((m) => beat >= m.from - 1 && beat <= m.to + 0.5).map((m) => m.label.toLowerCase());
+  const quick = quickMoves();
+  const moving = lesson.moves.filter((m) => !quick.some((q) => q.key === m.key) && beat >= m.from - 1 && beat <= m.to + 0.5).map((m) => m.label.toLowerCase());
   let doing = moving.length ? `now: ${[...new Set(moving)].join(", ")}` : "";
   // A press, a cut or a spin is over in a moment, so it is counted in.
-  const next = quickMoves().filter((q) => beat >= q.at - 4 && beat < q.at + 0.5);
+  const next = quick.filter((q) => beat >= q.at - 4 && beat < q.at + 0.5);
   if (next.length) {
     const left = Math.ceil(next[0].at - beat);
     const names = next.filter((q) => q.at === next[0].at).map((q) => q.label.toLowerCase()).join(" and ");
@@ -1159,7 +1168,7 @@ async function renderOffline({ bpm = 100, solo = null, sampleRate = 44100, befor
   const beatSec = 60 / bpm;
   const seconds = (lesson.beats + COUNT_IN) * beatSec;
   const offline = new OfflineAudioContext(1, Math.ceil(seconds * sampleRate), sampleRate);
-  const mix = createMixer(offline, { bpm, startAt: COUNT_IN * beatSec, effect: lesson.effect, volume: 0.8 });
+  const mix = createMixer(offline, { bpm, startAt: COUNT_IN * beatSec, effect: lesson.effect, riff: lesson.riff, volume: level() });
   if (solo) {
     const other = mix.channels[solo === "out" ? "in" : "out"];
     other.dry.disconnect();

@@ -10,7 +10,7 @@
  */
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { controlFor, defineTransition, otherSide, pulledBack, scoreTransition, spinExample, summariseTransition } from "./transition-engine.js";
+import { EQ_CENTRE, controlFor, defineTransition, otherSide, pulledBack, scoreTransition, spinExample, summariseTransition } from "./transition-engine.js";
 import { TRANSITIONS, transitionById } from "./transitions.js";
 import { crossfaderGain, makeRoom, newTrack, pressLoop, trackPlace } from "./loops.js";
 
@@ -114,7 +114,7 @@ for (const lesson of NEW) {
     check(`${lesson.id} as the example at ${bpm}, with twitching faders: complete, all on target`, sum.complete && sum.stats.every((s) => s.rating === 0) && sum.focus === lesson.nextStep, `${sum.headline} ${values(sum)}`);
   }
   {
-    // Everything late by a beat and a quarter, which is slow but close enough.
+    // Everything late by nearly a beat, which is slow but close enough.
     const hands = Object.fromEntries(lesson.laneKeys.map((k) => [k, shift(lesson, k, 0.9)]));
     const presses = Object.fromEntries(own.presses.map((p) => [p.key, 0.9]));
     const records = Object.fromEntries(own.spins.map((s) => [s.control, (b) => Math.min(b, s.from + 0.9) * 100 - spinExample(s, b - 0.9)]));
@@ -183,6 +183,61 @@ for (const [what, extra] of [["an unknown button", { presses: [{ key: "x", contr
   check("echo out, no FX button lit: still complete, but the thing to work on", lit([]).complete && /No FX button was lit/.test(lit([]).focus), lit([]).focus);
   const held = run({ presses: { echoOff: -6 } }).sum;
   check("echo out, paddle held down and let go at bar 5: told to leave it on", !held.complete && /push it up instead/.test(held.focus), held.focus);
+}
+
+// ---------------------------------------------------------------- loop build
+
+{
+  const build = transitionById("loop-build");
+  const run = (opts) => score(build, play(build, opts));
+  check("loop build example: 16 bars, loop at bar 5, halved at bars 9, 11 and 12, drop at bar 13, loop off at bar 14", build.beats === 64 && build.presses.map((p) => p.at).join() === "16,32,40,44,52" && build.at("in.fader", 26) === 0.5 && build.at("out.fader", 47) === 1 && build.at("out.fader", 49) === 0 && build.at("in.low", 49) === EQ_CENTRE);
+  const late = run({ presses: { halve1: 1, halve2: 1, halve3: 1 } });
+  check("loop build, all three halvings a beat late: three late presses, not one missed", late.sum.complete && ["halve1", "halve2", "halve3"].every((k) => stat(late.sum, `${k}Timing`).value === "1 beat late") && !stat(late.sum, "halve3Extra"), values(late.sum));
+  const two = run({ presses: { halve2: null } }).sum;
+  check("loop build, the middle halving missed: that one, and only that one", !two.complete && stat(two, "halve2Timing").value === "not pressed" && stat(two, "halve1Timing").rating === 0 && stat(two, "halve3Timing").rating === 0 && /bar 11/.test(two.focus), two.focus);
+  const four = run({ extra: [{ beat: 45, control: "out.loopHalve", on: true }] }).sum;
+  check("loop build, halved once too often: complete, says one too many", four.complete && stat(four, "halve3Extra").value === "1 extra" && stat(four, "halve3Extra").label === "Loop halve: extra presses" && /1 press more/.test(four.focus) && /three times in all/.test(four.focus), four.focus);
+  const stuck = run({ presses: { loopOff: null } }).sum;
+  check("loop build, loop left on: told to let it go", !stuck.complete && /not left looping/.test(stuck.focus), stuck.focus);
+  const never = run({ presses: { loopOn: null } }).sum;
+  check("loop build, loop never started: the first press is the missing one", stat(never, "loopOnTiming").value === "not pressed" && stat(never, "loopOffTiming").rating === 0 && /first beat of bar 5/.test(never.focus), values(never));
+  const letGo = run({ extra: [16.2, 32.2, 40.2, 44.2, 52.2].map((beat, i) => ({ beat, control: i % 4 ? "out.loopHalve" : "out.loop", on: false })) }).sum;
+  check("loop build, buttons let go after each press: makes no difference", letGo.complete && letGo.stats.every((s) => s.rating === 0), values(letGo));
+  const bassIn = run({ hands: { "in.low": () => EQ_CENTRE } }).sum;
+  check("loop build, incoming bass in from the start: told to hold it for the drop", !bassIn.complete && /bass EQ stays all the way left/.test(bassIn.focus), bassIn.focus);
+}
+
+// ---------------------------------------------------------------- cut
+
+{
+  const cut = transitionById("cut");
+  const run = (hand, opts = {}) => score(cut, play(cut, { hands: hand ? { crossfader: hand } : {}, ...opts }));
+  const thrown = (from, beats) => (b) => (b - from) / beats;
+  check("cut example: 8 bars, the crossfader across on the first beat of bar 5", cut.beats === 32 && cut.at("crossfader", 15.9) === 0 && cut.at("crossfader", 16.1) === 1 && near(run().result.cuts[0].offset, 0, 0.05));
+  const hands = run(thrown(15.95, 0.2)).sum;
+  check("cut, a real hand's throw of a tenth of a second: on time and clean", hands.complete && hands.stats.every((s) => s.rating === 0), values(hands));
+  const late = run(shift(cut, "crossfader", 0.6)).sum;
+  check("cut, half a beat late: close, complete, told to cut sooner", late.complete && stat(late, "cutTiming").rating === 1 && stat(late, "cutTiming").value === "0.5 beats late" && /sooner/.test(late.focus), `${stat(late, "cutTiming").value}; ${late.focus}`);
+  const later = run(shift(cut, "crossfader", 1.5)).sum;
+  check("cut, 1.5 beats late: to work on, not complete", !later.complete && stat(later, "cutTiming").value === "1.5 beats late", later.headline);
+  const early = run(shift(cut, "crossfader", -4)).sum;
+  check("cut, a bar early: not complete, told to hold", !early.complete && stat(early, "cutTiming").value === "4 beats early" && /Hold the crossfader/.test(early.focus), early.focus);
+  const slow = run(thrown(16, 3)).sum;
+  check("cut, slid across over 3 beats: on time, both heard, told to throw it faster", slow.complete && stat(slow, "cutTiming").rating === 0 && stat(slow, "cutClean").value === "both heard for 2.75 beats" && /faster/.test(slow.focus), values(slow));
+  const half = run((b) => (b < 16 ? 0 : 0.5)).sum;
+  check("cut, stopped halfway: not complete, told to go all the way", !half.complete && half.headline.startsWith("0 of 1 moves made") && stat(half, "cutTiming").value === "stopped part of the way" && /all the way across/.test(half.focus), half.focus);
+  const over = run(() => 1).sum;
+  check("cut, crossfader on the wrong side from the start: says so", !over.complete && stat(over, "cutTiming").value === "already over at the start" && /outgoing track's side/.test(over.focus), over.focus);
+  const nudge = run((b) => (b < 16 && b > 6 && b < 7 ? 0.04 : cut.at("crossfader", b))).sum;
+  check("cut, the fader leaned on but short of where the sound starts: not a cut", nudge.complete && stat(nudge, "cutTiming").rating === 0, values(nudge));
+  const leak = run((b) => (b > 6 && b < 7 ? 0.2 : cut.at("crossfader", b))).result;
+  check("cut, let in for a moment earlier: the cut is still the one nearest the beat", near(leak.cuts[0].offset, 0, 0.05), JSON.stringify(leak.cuts[0]));
+  // The same slow throw, on a mixer where the sound starts a third of the way in.
+  const wide = run(thrown(16, 3), { cutIn: { out: 0.33, in: 0.33 } });
+  check("cut, timed by where each track is heard, not by the fader's place", near(wide.result.cuts[0].offset, 1, 0.05) && near(wide.result.cuts[0].both, 1, 0.1), JSON.stringify(wide.result.cuts[0]));
+  // Nothing known before the throw: its first message is already part of the way.
+  const unseen = summariseTransition(scoreTransition({ crossfader: [{ beat: 16.02, value: 0.4 }, { beat: 16.06, value: 1 }] }, cut, 120), cut);
+  check("cut, crossfader never seen before the throw: still counted", unseen.complete && stat(unseen, "cutTiming").value === "on time", values(unseen));
 }
 
 // more-lessons

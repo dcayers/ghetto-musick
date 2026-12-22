@@ -516,8 +516,9 @@ export function summariseTransition(r, lesson) {
   const ranked = [...stats].sort((a, b) => (b.missing ? 3 : b.rating) - (a.missing ? 3 : a.rating) || order.indexOf(a.key) - order.indexOf(b.key));
   const worst = ranked[0];
   let focus;
-  const wrongDeck = events.some((e) => e.otherDeck);
-  if (r.moves.every((m) => !m.touched) && events.every((e) => !e.touched && !e.done) && !wrongDeck) {
+  // Something was heard from the deck, if only a paddle or the crossfader in the wrong place, or the wrong deck's button.
+  const heard = r.moves.some((m) => m.touched) || events.some((e) => e.touched || e.done || e.otherDeck || e.alreadyOn || e.alreadyOver);
+  if (!heard) {
     focus = "Nothing came through from the mixer. Check that the picture moves when you move a fader, and that the decks are the right way round.";
   } else if (worst?.say && (worst.missing || worst.rating > 0)) {
     focus = worst.say;
@@ -548,7 +549,7 @@ export function summariseTransition(r, lesson) {
   const made = r.moves.filter((m) => m.done).length + events.filter((e) => e.done).length;
   const headline = complete
     ? "Complete: every move landed close to the example."
-    : made === 0
+    : made === 0 && !(events.length && heard)
       ? "Nothing moved on the mixer during that take."
       : `${made} of ${r.moves.length + events.length} moves made${counted.some((s) => !s.missing && s.rating === 2) ? ", and some were far from the example" : ""}.`;
   return { complete, headline, focus, stats };

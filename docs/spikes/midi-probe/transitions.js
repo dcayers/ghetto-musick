@@ -20,7 +20,8 @@ import { EQ_CENTRE, defineTransition } from "./transition-engine.js";
  * Lessons 4 on also use presses, cuts and spins (see transition-engine.js).
  * Their targets may say `off: true` for a paddle that should start off, their
  * plots may have a row of `presses` ([control, name]) or a `record`, and
- * `effect` is what the page's own sound plays when the paddle is on.
+ * `effect` is what the page's own sound plays when the paddle is on. `riff`
+ * lays a tune over the page's outgoing track, so what is done to it is heard.
  * "crossfader" is a lane like the rest, from the outgoing track's end (0) to
  * the incoming track's (1).
  * No browser code here.
@@ -469,6 +470,7 @@ export const TRANSITIONS = [
     blurb:
       "FlowGraph's Echo out recipe over 8 bars, which it suggests when two tracks' keys or tempos are too far apart to play together. Instead of blending, the old track is caught in an echo and taken away. The echo rings on by itself while the new track starts, and covers the join.",
     bars: 8,
+    riff: true,
     effect: "echo",
     rest: { "fx.depth": 0.7 },
     lead: 2,
@@ -575,7 +577,7 @@ export const TRANSITIONS = [
     advice: {
       swap: {
         late: "Swap the faders a touch sooner: right on the first beat of bar 5.",
-        early: "Wait for the first beat of bar 5 before you swap the faders.",
+        early: "Wait for the first beat of bar 5 before you swap the faders: the outgoing one stays up and the incoming one down until then.",
         together: "The new track came in before the old one went, so for a moment both played. Drop the outgoing fader in the same moment, or a hair first.",
         gap: "The old track went before the new one came in, so for a moment there was only the echo. Move both faders in the same moment.",
       },
@@ -586,6 +588,252 @@ export const TRANSITIONS = [
       { title: "Outgoing FX paddle", lanes: [], presses: [["out.paddle", "Paddle"]] },
       { title: "Channel faders (swap)", lanes: [["out.fader", []], ["in.fader", [5, 4]]] },
     ],
+  }),
+  defineTransition({
+    id: "loop-build",
+    number: 5,
+    technique: "loop-build",
+    name: "Loop build",
+    title: "Transition 5 — Loop build",
+    blurb:
+      "FlowGraph's Loop build recipe over 16 bars, which it suggests when the change of key lifts the energy. Loop the old track, then halve the loop again and again, so it repeats faster and faster while the new track plays under it. Then let go: the loop drops away and the new track's bass arrives in the same moment.",
+    bars: 16,
+    riff: true,
+    lead: 2,
+    steps: [
+      { text: "Set up the loop: in Serato, set the outgoing deck's auto loop to 4 beats and leave it off. The page hears the loop buttons but cannot see the size, so check it on the screen." },
+      {
+        text: "The outgoing channel fader starts up. The incoming one starts all the way down, with its bass EQ turned all the way left.",
+        targets: [
+          { lane: "out.fader", at: 1, within: 0.2, hint: "Push the outgoing channel fader up." },
+          { lane: "in.fader", at: 0, within: 0.08, hint: "Pull the incoming channel fader all the way down." },
+          { lane: "in.low", at: 0, within: 0.08, hint: "Turn the incoming bass EQ all the way left." },
+        ],
+      },
+      { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
+      { text: "Start of bar 5: press Loop On/Off on the outgoing deck. The same bar now repeats.", during: [16, 16] },
+      { text: "Bars 6 to 8: slide the incoming channel fader up, evenly, so it is all the way up by the end of bar 8. Its bass stays out.", during: [20, 32] },
+      { text: "Start of bar 9: press x1/2 once, for a 2-beat loop.", during: [32, 32] },
+      { text: "Start of bar 11: press x1/2 again, for 1 beat. Start of bar 12: once more, for half a beat.", during: [40, 44] },
+      { text: "Start of bar 13, the drop: pull the outgoing channel fader all the way down and turn the incoming bass EQ up to the middle, in one go with both hands.", during: [48, 48] },
+      { text: "Start of bar 14: press Loop On/Off again to let the old track go, now that nobody hears it.", during: [52, 52] },
+    ],
+    note: "Bar 1 is the first bar after the count-in. Bar 13 is where the incoming track drops.",
+    lanes: {
+      "in.fader": [
+        [0, 0],
+        [20, 0],
+        [32, 1],
+        [64, 1],
+      ],
+      "out.fader": [
+        [0, 1],
+        [47.875, 1],
+        [48.125, 0],
+        [64, 0],
+      ],
+      "in.low": [
+        [0, 0],
+        [47.875, 0],
+        [48.125, EQ_CENTRE],
+        [64, EQ_CENTRE],
+      ],
+    },
+    presses: [
+      {
+        key: "loopOn",
+        control: "out.loop",
+        on: true,
+        at: 16,
+        label: "Loop on",
+        target: "on the first beat of bar 5",
+        advice: {
+          missing: "On the first beat of bar 5, press Loop On/Off on the outgoing deck. The picture rings it when it is time.",
+          late: "Press the loop a touch sooner: right on the first beat of bar 5.",
+          early: "Wait for the first beat of bar 5 before you press the loop.",
+          extra: "Each press turns the loop on or off, so press it once at bar 5 and once at bar 14.",
+        },
+      },
+      {
+        key: "halve1",
+        control: "out.loopHalve",
+        on: true,
+        at: 32,
+        label: "Halve to 2 beats",
+        group: "Loop halve",
+        target: "on the first beat of bar 9",
+        advice: {
+          missing: "On the first beat of bar 9, press the outgoing deck's loop x1/2 button, for the first time. The picture rings it when it is time.",
+          late: "Halve the loop to 2 beats a touch sooner: right on the first beat of bar 9.",
+          early: "Hold the loop until the first beat of bar 9 before you halve it to 2 beats.",
+          extra: "Halve it three times in all: at bars 9, 11 and 12. If it gets too short, x2 puts it back.",
+        },
+      },
+      {
+        key: "halve2",
+        control: "out.loopHalve",
+        on: true,
+        at: 40,
+        label: "Halve to 1 beat",
+        group: "Loop halve",
+        target: "on the first beat of bar 11",
+        advice: {
+          missing: "On the first beat of bar 11, press the outgoing deck's loop x1/2 button, for the second time. The picture rings it when it is time.",
+          late: "Halve the loop to 1 beat a touch sooner: right on the first beat of bar 11.",
+          early: "Hold the loop until the first beat of bar 11 before you halve it to 1 beat.",
+          extra: "Halve it three times in all: at bars 9, 11 and 12. If it gets too short, x2 puts it back.",
+        },
+      },
+      {
+        key: "halve3",
+        control: "out.loopHalve",
+        on: true,
+        at: 44,
+        label: "Halve to half a beat",
+        group: "Loop halve",
+        target: "on the first beat of bar 12",
+        advice: {
+          missing: "On the first beat of bar 12, press the outgoing deck's loop x1/2 button, for the third time. The picture rings it when it is time.",
+          late: "Halve the loop to half a beat a touch sooner: right on the first beat of bar 12.",
+          early: "Hold the loop until the first beat of bar 12 before you halve it to half a beat.",
+          extra: "Halve it three times in all: at bars 9, 11 and 12. If it gets too short, x2 puts it back.",
+        },
+      },
+      {
+        key: "loopOff",
+        control: "out.loop",
+        on: true,
+        at: 52,
+        // Nobody hears the old track by now, so there is room.
+        bands: [2, 4],
+        label: "Loop off",
+        group: "Loop On/Off",
+        target: "at the start of bar 14",
+        advice: {
+          missing: "After the drop, at the start of bar 14, press Loop On/Off once more, so the old track is not left looping.",
+          late: "Let the loop go sooner: at the start of bar 14, as soon as the old track's fader is down.",
+          early: "Keep the loop running until the old track's fader is down at bar 13, then let it go.",
+          extra: "Each press turns the loop on or off, so press it once at bar 5 and once at bar 14.",
+        },
+      },
+    ],
+    moves: [
+      {
+        key: "inFader",
+        lane: "in.fader",
+        from: 20,
+        to: 32,
+        label: "Incoming fader up",
+        target: "half up in the middle of bar 7",
+        advice: {
+          alreadyThere: "Start with the incoming channel fader all the way down, and bring it up over bars 6 to 8.",
+          notMoved: "Bring the incoming channel fader up over bars 6 to 8, while the loop repeats.",
+          notFinished: "Take the incoming channel fader all the way up by the end of bar 8.",
+        },
+      },
+      {
+        key: "outFader",
+        lane: "out.fader",
+        from: 47.875,
+        to: 48.125,
+        label: "Outgoing fader down",
+        target: "on the first beat of bar 13",
+        advice: {
+          alreadyThere: "Keep the outgoing channel fader up until bar 13: the loop is the build.",
+          notMoved: "On the first beat of bar 13, pull the outgoing channel fader all the way down.",
+          notFinished: "Pull the outgoing channel fader all the way down at bar 13, not just part of the way.",
+        },
+      },
+      {
+        key: "inBass",
+        lane: "in.low",
+        from: 47.875,
+        to: 48.125,
+        label: "Incoming bass in",
+        target: "on the first beat of bar 13",
+        advice: {
+          alreadyThere: "Keep the incoming bass EQ all the way left until bar 13, so its bass lands as the drop.",
+          notMoved: "On the first beat of bar 13, turn the incoming bass EQ up to the middle.",
+          notFinished: "Bring the incoming bass EQ all the way up to the middle at bar 13.",
+        },
+      },
+    ],
+    pairs: [{ key: "drop", out: "outFader", in: "inBass", label: "Drop", target: "on the first beat of bar 13" }],
+    bands: { ramp: [2, 4], swap: [0.5, 1.5], length: [0.35, 0.7], press: [0.5, 1.5] },
+    advice: {
+      inFader: { late: "Start bringing the incoming fader up as bar 6 begins.", early: "Wait for bar 6 before bringing the incoming fader up.", slow: "Bring the incoming fader up a little faster: all the way by the end of bar 8.", quick: "Bring the incoming fader up more slowly, spread over bars 6 to 8." },
+      drop: {
+        late: "Make the drop a touch sooner: right on the first beat of bar 13.",
+        early: "Hold the build until the first beat of bar 13: the outgoing fader stays up and the incoming bass EQ stays all the way left until then.",
+        together: "The new track's bass came in while the loop was still going. Pull the outgoing fader down in the same moment, or a hair first.",
+        gap: "The loop went before the new track's bass came in, so the drop had a hole in it. Move the fader and the knob in the same moment.",
+      },
+    },
+    nextStep: "Every move was close to the example. Try it with the decks the other way round, at the other tempo, or with two of your own tracks in Serato where the second one lifts the energy.",
+    highlight: ["out.loop", "out.loopHalve", "out.fader", "in.fader", "in.low", "mixer.crossfader"],
+    plot: [
+      { title: "Outgoing deck's loop buttons", lanes: [], presses: [["out.loop", "On/Off"], ["out.loopHalve", "x1/2"]] },
+      { title: "Incoming fader", lanes: [["in.fader", [5, 4]]] },
+      { title: "Drop: outgoing fader, incoming bass EQ", lanes: [["out.fader", []], ["in.low", [5, 4]]] },
+    ],
+  }),
+  defineTransition({
+    id: "cut",
+    number: 6,
+    technique: "cut",
+    name: "Cut",
+    title: "Transition 6 — Cut",
+    blurb:
+      "FlowGraph's Cut recipe over 8 bars: one move. Both tracks are already running with their channel faders up, and the crossfader keeps the new one silent. On the first beat of a phrase, throw the crossfader across in one go. Nothing covers a cut, so all of it is the timing.",
+    bars: 8,
+    riff: true,
+    rest: { "out.fader": 1, "in.fader": 1 },
+    steps: [
+      {
+        text: "Both channel faders start up.",
+        targets: [
+          { lane: "out.fader", at: 1, within: 0.2, hint: "Push the outgoing channel fader up." },
+          { lane: "in.fader", at: 1, within: 0.2, hint: "Push the incoming channel fader up." },
+        ],
+      },
+      { text: "The crossfader starts all the way over on the outgoing track's side, so only that track is heard.", targets: [{ lane: "crossfader", at: 0, within: 0.04, hint: "Slide the crossfader all the way to the outgoing track's side." }] },
+      { text: "Bars 1 to 4: count the phrase. Four bars of four beats, with your hand ready on the crossfader.", during: [4, 8] },
+      { text: "Start of bar 5: throw the crossfader all the way across, in one go, on the first beat.", during: [16, 16] },
+      { text: "Bars 5 to 8: hands off. The new track has the floor.", during: [22, 32] },
+    ],
+    note: "Bar 1 is the first bar after the count-in. Bar 5 is where the incoming track starts its phrase.",
+    lanes: {
+      crossfader: [
+        [0, 0],
+        [15.97, 0],
+        [16.03, 1],
+        [32, 1],
+      ],
+    },
+    moves: [],
+    pairs: [],
+    cuts: [
+      {
+        key: "cut",
+        lane: "crossfader",
+        at: 16,
+        label: "Cut",
+        target: "on the first beat of bar 5",
+        advice: {
+          alreadyOver: "Start with the crossfader all the way over on the outgoing track's side, so the new track stays silent until the cut.",
+          notMoved: "On the first beat of bar 5, throw the crossfader all the way across to the incoming track's side.",
+          notFinished: "Throw the crossfader all the way across, so the old track is gone and only the new one is left.",
+          late: "Cut sooner: the crossfader should land on the first beat of bar 5, not after it. Start the throw as you say \"one\".",
+          early: "Hold the crossfader until the first beat of bar 5. Count the last bar out loud: one, two, three, four, cut.",
+          slow: "Throw the crossfader across faster. For part of the way both tracks are heard at once, and a cut has none of that.",
+        },
+      },
+    ],
+    bands: { ramp: [2, 4], swap: [0.5, 1.5], length: [0.35, 0.7], cut: [0.25, 1], clean: [0.25, 1] },
+    advice: {},
+    nextStep: "The cut landed on the beat and was clean. Try it with the decks the other way round, at the other tempo, or with two of your own tracks in Serato, cutting on a drop.",
+    highlight: ["mixer.crossfader", "out.fader", "in.fader"],
+    plot: [{ title: "Crossfader: outgoing side at the bottom, incoming side at the top", lanes: [["crossfader", []]] }],
   }),
 ];
 

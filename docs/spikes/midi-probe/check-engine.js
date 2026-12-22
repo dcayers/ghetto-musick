@@ -331,7 +331,7 @@ const flareHand = ({ places = [0.5], length = 0.1, skipEvery = 0 } = {}) => (bea
 // ---------------------------------------------------------------- transition lessons
 
 const blend = transitionById("blend");
-check("transition lessons defined", TRANSITIONS.map((t) => t.id).join() === "blend,long-blend,filter-sweep,echo-out" && blend.technique === "blend" && blend.beats === 64);
+check("transition lessons defined", TRANSITIONS.map((t) => t.id).join() === "blend,long-blend,filter-sweep,echo-out,loop-build,cut" && blend.technique === "blend" && blend.beats === 64);
 check("every transition lesson draws each of its lanes once on the graph", TRANSITIONS.every((t) => {
   const drawn = t.plot.flatMap((row) => row.lanes.map(([key]) => key));
   return drawn.length === t.laneKeys.length && t.laneKeys.every((k) => drawn.includes(k));

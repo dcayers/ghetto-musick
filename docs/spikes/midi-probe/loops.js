@@ -79,6 +79,30 @@ export function makeLoop(sampleRate, bpm, which) {
   return out;
 }
 
+/**
+ * A riff to lay over the outgoing loop, the same length: a different note on
+ * every beat of the bar, so a loop getting shorter, an echo or a record
+ * running down is heard as a tune changing. The loop on its own is the same
+ * on every beat.
+ */
+export function makeRiff(sampleRate, bpm) {
+  const beat = 60 / bpm;
+  const out = new Float32Array(Math.round(8 * beat * sampleRate));
+  const notes = [440, 523.25, 659.25, 783.99, 440, 587.33, 659.25, 493.88]; // A minor, a bar and its answer
+  notes.forEach((hz, b) => {
+    // On the beat and again three quarters through it, softer.
+    for (const [at, level] of [[b, 0.17], [b + 0.75, 0.1]]) {
+      const from = Math.round(at * beat * sampleRate);
+      const n = Math.min(out.length - from, Math.round(0.45 * sampleRate));
+      for (let i = 0; i < n; i++) {
+        const t = i / sampleRate;
+        out[from + i] += level * Math.min(1, t / 0.003) * Math.exp(-t * 8) * (Math.sin(TAU * hz * t) + 0.4 * Math.sin(TAU * 2 * hz * t) + 0.2 * Math.sin(TAU * 3 * hz * t));
+      }
+    }
+  });
+  return out;
+}
+
 /** A channel fader's place (0 to 1) as a gain: a curve like an audio taper, silent at the bottom. */
 export const faderGain = (place) => Math.max(0, Math.min(1, place)) ** 2;
 
