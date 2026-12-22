@@ -142,6 +142,31 @@ export const LESSONS = [
     // Open, with a short shut in the middle of each stroke.
     fader: { cycle: 1, open: [[0, 0.2], [0.3, 0.7], [0.8, 1]], style: "clicks", label: "Flares" },
   }),
+  defineLesson({
+    id: "tear",
+    number: 6,
+    name: "Tear",
+    title: "Lesson 6 — Tear",
+    blurb: "A baby scratch with the pull torn in two. The record hand stops for a moment halfway back, so each scratch sounds as three: one push and two short pulls. The fader does nothing.",
+    steps: [
+      {
+        text: "Leave the crossfader open. The middle is fine.",
+        targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.4, hint: "Slide the crossfader towards the middle." }],
+      },
+      "Push as the click sounds, in one smooth move, just as in the baby scratch.",
+      "Halfway to the next click, pull back half the way and let the record almost stop. Then pull the other half, and be back at the start as the next click sounds.",
+      "Keep your fingers on the record through the stop: ease off and pull again. Make the two halves the same size.",
+      "Say it as you play: push, pull-pull.",
+    ],
+    highlight: ["platter", "mixer.crossfader"],
+    demoText: "Playing the example. Watch the yellow marker on its way back: it stops for a moment halfway. The yellow line below has a small step there.",
+    takeText: "Your turn: after the count-in, push on each click, then pull back in two equal parts with a short stop between them.",
+    strokeDegrees: 70,
+    beats: 8,
+    // The push is the baby scratch's. The pull stops for a sixteenth of a beat or so, exactly halfway.
+    record: { cycle: 1, keys: [[0, 0], [0.5, 1], [0.72, 0.5], [0.78, 0.5], [1, 0]], label: "Tears" },
+    fader: null,
+  }),
 ];
 
 export const lessonById = (id) => LESSONS.find((l) => l.id === id) ?? null;

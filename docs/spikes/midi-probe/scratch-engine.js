@@ -50,6 +50,10 @@ export function createTickCounter() {
  *   "clicks"  short shuts in the middle of each stroke from an open fader (flare)
  * label names the main fader number ("Chirps", "Forwards").
  *
+ * A stroke whose keys stop on the way (two keys at the same place, or a key
+ * between two moves the same way) is a stroke in parts, as in a tear.
+ * record.label names the number that counts them.
+ *
  * Everything else in spec (name, steps, which controls to highlight) is
  * carried through for the page. Position is in degrees from where the record
  * started; time is in beats from the first click after the count-in.
@@ -115,7 +119,46 @@ export function defineLesson(spec) {
     fader.label ??= "Chirps";
     Object.assign(lesson, faderPlan(lesson));
   }
+  const parts = partsPlan(keys, slopes, cycleTurns, record.cycle);
+  if (parts) lesson.strokeParts = parts;
   return lesson;
+}
+
+/**
+ * The breaks the example's record makes on its way through a stroke, for
+ * each kind of stroke ("high" ends a push, "low" ends a pull): where each
+ * falls in the stroke's time (`at`) and in its travel (`share`), both 0 to 1.
+ * Null when every stroke is one smooth move, so those lessons carry nothing.
+ */
+function partsPlan(keys, slopes, cycleTurns, cycle) {
+  const plan = {};
+  const last = keys.length - 1;
+  cycleTurns.forEach((turn, n) => {
+    const next = cycleTurns[n + 1] ?? cycleTurns[0];
+    const kind = next.kind;
+    const from = keys.findIndex(([beat]) => beat === turn.at);
+    const until = next.at > turn.at ? next.at : next.at + cycle;
+    // Walk the stroke's segments; a break is wherever one move ends and another the same way begins.
+    const breaks = [];
+    const start = keys[from][1];
+    let end = start;
+    let movedUntil = null;
+    let i = from;
+    for (let lap = 0; keys[i][0] + lap < until; ) {
+      if (slopes[i]) {
+        if (movedUntil !== null) breaks.push({ at: (movedUntil + keys[i][0] + lap) / 2, place: keys[i][1] });
+        movedUntil = keys[i + 1][0] + lap;
+        end = keys[i + 1][1];
+      }
+      i++;
+      if (i === last) {
+        i = 0;
+        lap += cycle;
+      }
+    }
+    plan[kind] = breaks.map((b) => ({ at: (b.at - turn.at) / (until - turn.at), share: (b.place - start) / (end - start) }));
+  });
+  return Object.values(plan).some((breaks) => breaks.length) ? plan : null;
 }
 
 /**
@@ -441,6 +484,110 @@ function scoreFader(samples, made, timeline, lesson, beatMs, cal) {
   return { style, label: lesson.fader.label, cal, moved: timeline.changes.length > 0, ...scored };
 }
 
+/** How much slower than the parts on either side the record has to go for the stroke to count as broken there. */
+const BREAK_DIP = 0.5;
+/** A dip that does not reach that, but is more than an unsteady hand. */
+const SHALLOW_DIP = 0.8;
+/** Each part has to carry at least this much of the stroke, so a hand easing into or out of a turn is not a part. */
+const LEAST_PART = 0.15;
+
+/**
+ * Where one stroke, from beat a to beat b, slows down and picks up again.
+ *
+ * Speed is taken over about 24 ms, which rides over the platter's tenth of a
+ * degree steps and still sees a 40 ms stop. At each moment it is compared
+ * with the slower of the fastest moments before and after it. A smooth
+ * stroke never drops below 1 on that scale; a full stop between two parts is
+ * 0. The deepest dip splits the stroke, and each side is looked at again.
+ */
+function findBreaks(samples, a, b, beatMs) {
+  const step = 4 / beatMs;
+  const half = 3; // steps each side
+  const count = Math.floor((b - a) / step) + 1;
+  if (count < 10) return { breaks: [], shallow: false };
+  let k = 0;
+  const degAt = (beat) => {
+    while (k > 0 && samples[k].beat > beat) k--;
+    while (k < samples.length - 1 && samples[k + 1].beat <= beat) k++;
+    const s = samples[k];
+    const n = samples[k + 1];
+    // The platter says nothing while it rests, so a gap in the messages is a slow stretch, not a missing one.
+    return n && n.beat > s.beat && beat > s.beat ? s.deg + ((n.deg - s.deg) * (beat - s.beat)) / (n.beat - s.beat) : s.deg;
+  };
+  const deg = Array.from({ length: count }, (_, i) => degAt(a + i * step));
+  const way = Math.sign(deg[count - 1] - deg[0]);
+  const travel = Math.abs(deg[count - 1] - deg[0]);
+  const speed = deg.map((_, i) => {
+    const from = Math.max(0, i - half);
+    const to = Math.min(count - 1, i + half);
+    return Math.max(0, (way * (deg[to] - deg[from])) / (to - from));
+  });
+  const found = [];
+  let shallow = false;
+  const split = (from, to) => {
+    if (to - from < 4) return;
+    const before = [];
+    const after = [];
+    for (let i = from, m = 0; i <= to; i++) before[i] = m = Math.max(m, speed[i]);
+    for (let i = to, m = 0; i >= from; i--) after[i] = m = Math.max(m, speed[i]);
+    const dip = (i) => speed[i] / Math.max(1e-9, Math.min(before[i], after[i]));
+    const isPart = (x, y) => Math.abs(deg[y] - deg[x]) >= LEAST_PART * travel;
+    let low = -1;
+    for (let i = from + 1; i < to; i++) if (isPart(from, i) && isPart(i, to) && (low === -1 || dip(i) < dip(low))) low = i;
+    if (low === -1) return;
+    if (dip(low) > BREAK_DIP) {
+      if (dip(low) <= SHALLOW_DIP) shallow = true;
+      return;
+    }
+    // A stop lasts a while, so time the break at the middle of its slowest stretch. Only the bottom of
+    // the dip counts: a slow part eases in for longer than a quick one, and would pull the middle its way.
+    const bottom = dip(low) + 0.1;
+    let left = low;
+    let right = low;
+    while (left > from + 1 && dip(left - 1) <= bottom) left--;
+    while (right < to - 1 && dip(right + 1) <= bottom) right++;
+    const mid = Math.round((left + right) / 2);
+    found.push(mid);
+    split(from, left);
+    split(right, to);
+  };
+  split(0, count - 1);
+  const breaks = found.sort((x, y) => x - y).map((i) => ({ beat: a + i * step, deg: deg[i], at: (i * step) / (b - a), share: Math.abs(deg[i] - deg[0]) / travel }));
+  return { breaks, shallow: shallow && !breaks.length };
+}
+
+/**
+ * Strokes in parts (tear): judged on the record alone, against the player's
+ * own strokes. A stroke the lesson breaks is right when it comes in the
+ * lesson's number of parts. A break in a stroke that should be whole is
+ * extra, and counts against the number as an extra tap does.
+ */
+function scoreParts(samples, made, lesson, beatMs) {
+  const judged = strokesOf(samples, made, lesson).map(({ a, b, kind }) => ({ want: lesson.strokeParts[kind], ...findBreaks(samples, a, b, beatMs), from: a, to: b }));
+  const torn = judged.filter((s) => s.want.length);
+  const right = torn.filter((s) => s.breaks.length === s.want.length);
+  const degreesOf = (s) => {
+    // Each part's size, from the shares of the stroke's travel.
+    const edges = [0, ...s.breaks.map((x) => x.share), 1];
+    return edges.slice(1).map((e, i) => (e - edges[i]) * lesson.strokeDegrees);
+  };
+  const apart = right.map((s) => Math.max(...degreesOf(s)) - Math.min(...degreesOf(s)));
+  return {
+    label: lesson.record.label ?? "Strokes in parts",
+    expected: lesson.turnarounds().filter((t) => lesson.strokeParts[t.kind === "high" ? "low" : "high"].length).length,
+    right: right.length,
+    whole: torn.filter((s) => s.breaks.length < s.want.length).length,
+    tooMany: torn.filter((s) => s.breaks.length > s.want.length).length,
+    shallow: torn.filter((s) => s.shallow).length,
+    extra: judged.filter((s) => !s.want.length && s.breaks.length).length,
+    apartDegrees: apart.length ? mean(apart) : null,
+    firstShare: right.length ? mean(right.map((s) => s.breaks[0].share)) : null,
+    breakPlace: right.length ? mean(right.map((s) => mean(s.breaks.map((x) => x.at)))) : null,
+    idealBreakPlace: mean(Object.values(lesson.strokeParts).flat().map((x) => x.at)),
+    breaks: judged.flatMap((s) => s.breaks.map((x) => ({ beat: x.beat, deg: x.deg }))),
+  };
+}
+
 /** Least-squares line through [{ x, y }]. */
 function fitLine(points) {
   const mx = mean(points.map((p) => p.x));
@@ -469,7 +616,8 @@ function fitLine(points) {
  * around the line.
  *
  * fader: { samples: [{ beat, value }], cal } for a lesson that uses the
- * crossfader; the result then carries a `fader` section.
+ * crossfader; the result then carries a `fader` section. A lesson whose
+ * strokes come in parts gets a `parts` section.
  */
 export function scoreAttempt(samples, lesson, beatMs, fader = null) {
   const made = findTurnarounds(samples);
@@ -525,6 +673,7 @@ export function scoreAttempt(samples, lesson, beatMs, fader = null) {
   if (lesson.fader && fader) {
     result.fader = scoreFader(samples, made, faderTimeline(fader.samples, fader.cal), lesson, beatMs, fader.cal);
   }
+  if (lesson.strokeParts) result.parts = scoreParts(samples, made, lesson, beatMs);
   if (timed.length) {
     const m = mean(result.offsets);
     result.meanOffsetMs = m;
@@ -550,6 +699,12 @@ export const FADER_STATS = {
   taps: ["taps", "tapTiming", "tapLength"],
   clicks: ["flares", "clickPlace", "turnsOpen"],
 };
+/** The numbers for strokes in parts, in order; the first takes its label from the lesson. */
+export const PARTS_STATS = ["torn", "partSizes", "breakPlace"];
+/** The numbers for the record hand, which every lesson shows after its own. */
+export const RECORD_STATS = ["landed", "timing", "evenness", "tempo", "stroke", "return"];
+/** Every number a lesson shows, in order: what it teaches first. */
+export const statKeys = (lesson) => [...(lesson.strokeParts ? PARTS_STATS : []), ...(lesson.fader ? FADER_STATS[lesson.fader.style] : []), ...RECORD_STATS];
 export const STAT_LABELS = {
   cut: "Fader shut",
   reopen: "Fader open again",
@@ -559,6 +714,8 @@ export const STAT_LABELS = {
   flares: "Flares",
   clickPlace: "Click place",
   turnsOpen: "Turns heard",
+  partSizes: "Part sizes",
+  breakPlace: "Break place",
   landed: "Strokes in time",
   timing: "Timing",
   evenness: "Evenness",
@@ -566,6 +723,9 @@ export const STAT_LABELS = {
   stroke: "Stroke size",
   return: "Return point",
 };
+/** What to call a number in this lesson: the ones that count its scratch are named by the lesson. */
+export const statLabel = (lesson, key) =>
+  key === PARTS_STATS[0] ? (lesson.record.label ?? "Strokes in parts") : lesson.fader && key === FADER_STATS[lesson.fader.style][0] ? lesson.fader.label : STAT_LABELS[key];
 
 /**
  * A saved fader result in today's shape. Chirp takes saved before there were
@@ -647,11 +807,24 @@ export function summarise(r) {
     }
     stats.push(...recordStats);
   }
+  const p = r.parts;
+  if (p) {
+    const recordStats = stats.splice(0);
+    const miss = Math.max(1, p.expected / 8);
+    add("torn", p.label, p.extra ? `${p.right} of ${p.expected}, ${p.extra} extra` : `${p.right} of ${p.expected}`, `all ${p.expected}`, p.expected - p.right + p.extra, "", miss, 3 * miss);
+    if (p.apartDegrees !== null) add("partSizes", STAT_LABELS.partSizes, `${Math.round(p.apartDegrees)}° apart`, "the same size", p.apartDegrees, "°", 12, 24);
+    if (p.breakPlace !== null) {
+      const off = Math.abs(p.breakPlace - p.idealBreakPlace);
+      const pct = Math.round(p.breakPlace * 100);
+      add("breakPlace", STAT_LABELS.breakPlace, off <= 0.08 ? `halfway (${pct}%)` : `${pct}% of the way through`, "halfway through the stroke", off * 100, "%", 12, 25);
+    }
+    stats.push(...recordStats);
+  }
 
   const stat = (key) => stats.find((x) => x.key === key);
   const inTime = r.matched >= r.expected * 0.75;
-  const faderDone = !f || f.right - (f.extra ?? 0) >= f.expected * 0.75;
-  const complete = inTime && faderDone && !r.pulledBackFirst && (!stat("tempo") || stat("tempo").distance <= 5);
+  const mostly = (skill) => !skill || skill.right - (skill.extra ?? 0) >= skill.expected * 0.75;
+  const complete = inTime && mostly(f) && mostly(p) && !r.pulledBackFirst && (!stat("tempo") || stat("tempo").distance <= 5);
 
   const drift = r.playedBpm === null ? 0 : r.endOffsetMs - r.startOffsetMs;
   const drifted = Math.abs(drift) >= 90 && Math.abs(r.playedBpm - r.bpm) >= 1;
@@ -695,6 +868,17 @@ export function summarise(r) {
     },
     clickPlace: () => (f.clickPlace < f.idealClickPlace ? "Click a little later, nearer the middle of the stroke." : "Click a little sooner, nearer the middle of the stroke."),
     turnsOpen: () => "Keep the fader open as the record turns. The click goes in the middle of the stroke, not at the end.",
+    torn: () => {
+      if (p.extra > p.expected - p.right) return "Keep the push in one smooth move. Only the pull is broken in two.";
+      if (p.tooMany > p.whole) return "Break each pull once: some came in more than two parts.";
+      if (p.shallow > p.whole / 2) return "You slowed down halfway, but the record kept moving. Bring it almost to a stop for a moment, then finish the pull.";
+      return `${p.right ? "Some" : "The"} pulls came back in one piece. Pull halfway, stop for a moment, then pull the rest.`;
+    },
+    partSizes: () => {
+      if (Math.abs(p.firstShare - 0.5) <= 0.05) return "Some breaks come early and some late. Stop the record at the same spot in every pull.";
+      return p.firstShare > 0.5 ? "The first part of the pull is the longer one. Stop sooner, and leave half the way for the second." : "The second part of the pull is the longer one. Pull further before you stop.";
+    },
+    breakPlace: () => (p.breakPlace > p.idealBreakPlace ? "Make the first part of the pull quicker, so the break falls halfway." : "Take a little longer over the first part of the pull, so the break falls halfway."),
   };
 
   let focus;
@@ -702,7 +886,7 @@ export function summarise(r) {
   else if (!inTime) focus = `Only ${r.matched} of ${r.expected} strokes could be lined up with the clicks. Try a slower tempo and count along.`;
   else {
     // The stat furthest from its target; earlier in this list wins a tie. In a fader lesson the fader comes first.
-    const worst = [...(f ? FADER_STATS[f.style] : []), "tempo", "timing", "evenness", "stroke", "return"]
+    const worst = [...(p ? PARTS_STATS : []), ...(f ? FADER_STATS[f.style] : []), "tempo", "timing", "evenness", "stroke", "return"]
       .map(stat)
       .filter(Boolean)
       .reduce((a, b) => (b.rating > a.rating ? b : a));
