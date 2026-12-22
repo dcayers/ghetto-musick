@@ -31,13 +31,13 @@ import type {
  * A to-do list as much as a default: each entry disappears from here when the
  * schema grows the column and the adapter starts reading it. `genre`,
  * `durationSeconds`, and `source` left this list when the Serato import landed
- * — they now come from the API.
+ * — they now come from the API — and `energy` left it when the DJ's own 1–5
+ * rating got a column.
  *
- * `energy` and `rating` await audio analysis and a rating control; `year` has
- * no source, since Serato does not store one.
+ * `rating` awaits a control of its own; `year` has no source, since Serato
+ * does not store one.
  */
 const TRACK_FIELDS_WITHOUT_COLUMNS = {
-  energy: null,
   year: null,
   rating: null,
   comment: "",
@@ -61,6 +61,9 @@ export function adaptTrack(dto: TrackDto): WorkspaceTrack {
     album: dto.album,
     genre: dto.genre,
     durationSeconds: dto.durationSeconds,
+    // The DJ's own rating, or null while they have not given one. Never
+    // derived: an unrated track draws no energy anywhere.
+    energy: dto.energy,
     // `local` / `streaming` / `missing`, or null for a track with neither a
     // file nor a provider — one typed in by hand.
     source: dto.source,

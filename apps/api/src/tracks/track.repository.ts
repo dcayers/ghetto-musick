@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@flowgraph/db";
 import type { TrackWithFile } from "./track-dto.js";
-import type { CreateTrackInput, ListTracksQuery } from "@flowgraph/contracts";
+import type { CreateTrackInput, ListTracksQuery, UpdateTrackInput } from "@flowgraph/contracts";
 import { newId } from "@flowgraph/contracts";
 
 /**
@@ -37,6 +37,26 @@ export class TrackRepository {
       where: { id: trackId, workspaceId, deletedAt: null },
       include: { localFile: { select: { missing: true } } },
     });
+  }
+
+  /**
+   * Applies a PATCH, or returns null when the track is not in this workspace.
+   *
+   * `updateMany` rather than `update` so the workspace is part of the write's
+   * own predicate — plan §16.2, scoped at the query — instead of a read that
+   * authorises a write issued a moment later.
+   */
+  async update(
+    workspaceId: string,
+    trackId: string,
+    input: UpdateTrackInput,
+  ): Promise<TrackWithFile | null> {
+    const { count } = await this.prisma.track.updateMany({
+      where: { id: trackId, workspaceId, deletedAt: null },
+      data: { energy: input.energy, version: { increment: 1 } },
+    });
+    if (count === 0) return null;
+    return this.findById(workspaceId, trackId);
   }
 
   /**

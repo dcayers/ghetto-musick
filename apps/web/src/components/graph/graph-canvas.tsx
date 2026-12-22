@@ -279,7 +279,11 @@ function project(input: ProjectionInput): {
     selected: selectedTrackIds.has(track.id),
     focusable: true,
     ariaRole: "button",
-    ariaLabel: `${track.title} by ${track.artist}${track.bpm === null ? "" : `, ${Math.round(track.bpm)} BPM`}${track.keySignature ? `, key ${track.keySignature}` : ""}`,
+    // Energy joins the name once the DJ has rated the track, in the library
+    // row's wording. A node is a button, so the dots drawn inside it are not
+    // in the accessibility tree: without this clause a rating could be seen
+    // on the canvas and not heard there.
+    ariaLabel: `${track.title} by ${track.artist}${track.bpm === null ? "" : `, ${Math.round(track.bpm)} BPM`}${track.keySignature ? `, key ${track.keySignature}` : ""}${track.energy === null ? "" : `, energy ${Math.round(track.energy)} of 5`}`,
     data: {
       trackId: track.id,
       simplified,
@@ -406,6 +410,10 @@ function sameProjectedShape(a: CanvasNode, b: CanvasNode): boolean {
     a.position.x === b.position.x &&
     a.position.y === b.position.y &&
     (a.selected ?? false) === (b.selected ?? false) &&
+    // The name is authored too, from the track's own fields. Left out, a node
+    // kept the name it was first drawn with: a track rated or re-imported
+    // afterwards changed on screen and went on being announced as it was.
+    a.ariaLabel === b.ariaLabel &&
     a.data.trackId === b.data.trackId &&
     a.data.simplified === b.data.simplified &&
     a.data.inActiveSet === b.data.inActiveSet &&
@@ -446,6 +454,9 @@ function adoptProjection(current: CanvasNode[], projected: CanvasNode[]): Canvas
       ...existing,
       position: node.position,
       selected: node.selected ?? false,
+      // Conditional because the property is optional: an explicit `undefined`
+      // is not the same as leaving it off, and only one of them typechecks.
+      ...(node.ariaLabel !== undefined ? { ariaLabel: node.ariaLabel } : {}),
       data: node.data,
     };
   });

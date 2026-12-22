@@ -6,6 +6,7 @@ import { Artwork, Bpm, CamelotKey, SourceDot, Truncate, cx } from "../primitives
 import {
   CueStatusPill,
   DetailWaveform,
+  EnergyRating,
   Field,
   IconButton,
   LevelSlider,
@@ -33,12 +34,17 @@ import { useWorkspace } from "../../state/workspace.js";
  * four collapsible sections. The caller owns the surrounding `Panel` and the
  * track/transition switch; this is only the scroll container.
  *
- * Everything here reads. There is no endpoint that writes track metadata back
- * to the library — Principle 3 makes that a write FlowGraph has not earned —
- * so rating, favourite, comment, markers and stems are rendered as values with
- * their origin, not as controls. They were controls backed by local state,
- * which meant every edit was discarded the moment the selection changed, with
- * no message and a "Manual" provenance pill sitting beside it.
+ * Almost everything here reads. There is no endpoint that writes track
+ * metadata back to the library — Principle 3 makes that a write FlowGraph has
+ * not earned — so rating, favourite, comment, markers and stems are rendered
+ * as values with their origin, not as controls. They were controls backed by
+ * local state, which meant every edit was discarded the moment the selection
+ * changed, with no message and a "Manual" provenance pill sitting beside it.
+ *
+ * Energy is the exception, and the reason is in that paragraph: it is not
+ * library metadata. Serato has no such field, so there is nothing to write
+ * back to and nothing a re-import could overwrite. It is the DJ's own rating,
+ * stored by FlowGraph, and its control is a real one.
  */
 
 /* ---------------------------------------------------------------- labels -- */
@@ -283,6 +289,7 @@ function SuggestionItem({
 
 function InspectorBody({ track }: { track: WorkspaceTrack }) {
   const tracks = useWorkspace((state) => state.tracks);
+  const setTrackEnergy = useWorkspace((state) => state.setTrackEnergy);
 
   const [position, setPosition] = useState(0);
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
@@ -421,6 +428,21 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
             {track.year}
           </Field>
           <Field label="Duration">{formatDuration(track.durationSeconds)}</Field>
+          <Field
+            label="Energy"
+            aside={
+              <EnergyRating
+                value={track.energy}
+                onChange={(energy) => setTrackEnergy(track.id, energy)}
+              />
+            }
+          >
+            {/* The count in words beside the dots: five 10px dots are quick
+                to press and slow to count. */}
+            <span className="text-ink-subtle tabular-nums">
+              {track.energy === null ? "Not rated" : `${track.energy} of 5`}
+            </span>
+          </Field>
           <Field label="Rating" aside={<ProvenanceMark source={track.provenance.rating} />}>
             <StarRating value={track.rating} unavailableReason={NOT_STORED_REASON} />
           </Field>

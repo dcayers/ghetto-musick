@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Body,
   Param,
   Query,
@@ -32,6 +33,7 @@ import {
 } from "@riktajs/swagger";
 import {
   createTrackSchema,
+  updateTrackSchema,
   listTracksQuerySchema,
   trackIdParamSchema,
   trackSchema,
@@ -39,6 +41,7 @@ import {
   errorResponseSchema,
   validator,
   type CreateTrackInput,
+  type UpdateTrackInput,
   type ListTracksQuery,
 } from "@flowgraph/contracts";
 import { TrackNotFoundError, type TrackService } from "./track.service.js";
@@ -53,6 +56,7 @@ import { TRACK_SERVICE, WORKSPACE_CONTEXT } from "../tokens.js";
 // Pre-widened at module scope so the decorator positions below stay shallow —
 // see `validator` for why (TS2589 with Zod 4 + Rikta's generic overloads).
 const bodySchema = validator(createTrackSchema);
+const updateBodySchema = validator(updateTrackSchema);
 const querySchema = validator(listTracksQuerySchema);
 const paramSchema = validator(trackIdParamSchema);
 
@@ -174,6 +178,54 @@ export class TrackController {
         // Deliberately 404, not 403: a track in another workspace must be
         // indistinguishable from one that does not exist, or the response
         // code itself becomes a cross-workspace existence oracle.
+        throw new NotFoundException(`Track ${params.trackId} not found`);
+      }
+      throw error;
+    }
+  }
+
+  @Patch("/:trackId")
+  @ApiOperation({
+    summary: "Rate a track's energy",
+    description:
+      "Sets the caller's own energy rating for a track, 1 (lowest) to 5 " +
+      "(peak), or clears it with null. Energy is the only editable field: " +
+      "the rest of a track's metadata comes from Serato and is overwritten " +
+      "by a re-import, which never touches the rating. Stored transition " +
+      "scores are snapshots and are not recomputed.",
+  })
+  @ApiParam({ name: "trackId", type: "string", description: "Track UUID." })
+  @ApiBody({ description: "The rating, or null to clear it.", schema: updateTrackSchema })
+  @ApiOkResponse({ description: "The track, with its new rating.", schema: trackSchema })
+  @ApiBadRequestResponse({
+    description: "Malformed track id, or a rating outside 1-5.",
+    schema: errorResponseSchema,
+  })
+  @ApiNotFoundResponse({
+    description: "No such track in the caller's workspace.",
+    schema: errorResponseSchema,
+  })
+  @ApiUnauthorizedResponse({
+    description: "No valid session cookie.",
+    schema: errorResponseSchema,
+  })
+  @ApiForbiddenResponse({
+    description: "Authenticated, but the account has no workspace.",
+    schema: errorResponseSchema,
+  })
+  async update(
+    @Param(paramSchema) params: { trackId: string },
+    @Body(updateBodySchema) body: UpdateTrackInput,
+    @Req() request: FastifyRequest,
+  ) {
+    const { workspaceId } = await this.requireWorkspace(request);
+
+    try {
+      return await this.tracks.update(workspaceId, params.trackId, body);
+    } catch (error) {
+      if (error instanceof TrackNotFoundError) {
+        // 404, not 403, for the reason `getById` gives: another workspace's
+        // track must look exactly like one that does not exist.
         throw new NotFoundException(`Track ${params.trackId} not found`);
       }
       throw error;

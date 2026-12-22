@@ -21,7 +21,13 @@ export interface ScorableTrack {
   readonly bpm?: number | null;
   readonly keySignature?: string | null;
   readonly tags?: readonly string[];
-  /** Perceived intensity, 1–10, if known. */
+  /**
+   * The DJ's own energy rating, 1–5, if they have given one.
+   *
+   * Five steps is the scale the product stores and draws. The energy
+   * component decays by `|delta| / 5`, so the widest step there is — 1 to 5 —
+   * scores 0.2 rather than 0.
+   */
   readonly energy?: number | null;
 }
 

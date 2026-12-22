@@ -518,6 +518,13 @@ model Track {
   genre           String?
   durationSeconds Int?
 
+  // The DJ's own rating of how intense the track is, 1 (lowest) to 5 (peak),
+  // or null while they have not rated it. A person sets it — nothing measures
+  // it, since audio analysis is deferred — so a Serato re-import never
+  // touches it, exactly as it never touches tags. The 1–5 range is a check
+  // constraint in the migration (plan §7.4), which Prisma cannot express.
+  energy Int? @db.SmallInt
+
   // Provider identity for a track with no local audio — plan §7.1's
   // `TrackSource`, reduced to the two columns its uniqueness constraint
   // actually needs. Serato stores it in the `pfil` slot as
