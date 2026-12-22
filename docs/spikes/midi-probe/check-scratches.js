@@ -29,16 +29,18 @@ const FADER_GAP_MS = 1000 / 370;
  * A take played by a simulated hand. record(beat) and fader(beat) give the
  * record's degrees and the crossfader (deck 1's way round) at that beat;
  * lateMs shifts both, tempo scales the hand's speed, wobble adds an unsteady
- * hand of that many degrees. faderGapMs is the shortest time between two
- * crossfader messages.
+ * hand of that many degrees. The fader takes rampMs to slide between its
+ * resting place and the silent end, as a hand does. faderGapMs is the
+ * shortest time between two crossfader messages.
  */
-function play(lesson, { bpm = 90, record = null, fader = null, lateMs = 0, tempo = 1, stroke = 1, wobble = 0, deck = 1, faderGapMs = FADER_GAP_MS } = {}) {
+function play(lesson, { bpm = 90, record = null, fader = null, lateMs = 0, tempo = 1, stroke = 1, wobble = 0, deck = 1, rampMs = 15, faderGapMs = FADER_GAP_MS } = {}) {
   const beatMs = 60000 / bpm;
   const samples = [];
   const faderSamples = [];
   let lastDeg = null;
   let lastValue = null;
   let lastFaderMs = -Infinity;
+  let at = null;
   for (let ms = -0.15 * beatMs; ms <= (lesson.beats + 0.3) * beatMs; ms += 1) {
     const beat = ms / beatMs;
     const own = (beat - lateMs / beatMs) * tempo;
@@ -47,8 +49,12 @@ function play(lesson, { bpm = 90, record = null, fader = null, lateMs = 0, tempo
     const deg = Math.round((still ? 0 : (record ?? lesson.position)(own) * stroke + shake) * 10) / 10;
     if (deg !== lastDeg) samples.push({ beat, deg });
     lastDeg = deg;
+    if (fader) {
+      const to = fader(own);
+      const most = (SHUT - OPEN) / rampMs;
+      at = at === null ? to : at + Math.max(-most, Math.min(most, to - at));
+    }
     if (fader && ms - lastFaderMs >= faderGapMs) {
-      const at = fader(own);
       const value = Math.round((deck === 1 ? at : 1 - at) * 127) / 127;
       if (value !== lastValue) {
         faderSamples.push({ beat, value });
@@ -177,6 +183,75 @@ for (const bpm of TEMPOS) {
 {
   const { sum } = score(tear, { lateMs: -110 });
   check("good tears played early: tears on target, timing is the thing to work on", stat(sum, "torn").rating === 0 && /^Timing/.test(sum.focus), sum.focus);
+}
+
+// ---------------------------------------------------------------- two-click flare
+
+const two = lessonById("two-click-flare");
+/** A flare hand: open, clicked shut for `length` beats at each of `places` through every half-beat stroke; places(stroke) may vary them. */
+const flareHand = ({ places = [0.32, 0.68], length = 0.08 } = {}) => (beat) => {
+  if (beat < 0) return OPEN;
+  const stroke = Math.floor(beat * 2);
+  const u = (beat * 2 - stroke) / 2;
+  return (typeof places === "function" ? places(stroke) : places).some((p) => Math.abs(u - p * 0.5) < length / 2) ? SHUT : OPEN;
+};
+const chirpHand = (beat) => {
+  if (beat < 0) return OPEN;
+  const since = beat - Math.round(beat * 2) / 2;
+  return since >= -0.1 && since < 0 ? SHUT : OPEN;
+};
+{
+  const e = two.strokeExpect;
+  check("two-click plan: two clicks a third and two thirds through each stroke, turns open", ["high", "low"].every((k) => e[k].clicks === 2 && Math.abs(e[k].clickPlaces[0] - 0.32) < 0.01 && Math.abs(e[k].clickPlaces[1] - 0.68) < 0.01 && e[k].openAtTurn), JSON.stringify(e.high.clickPlaces));
+  check("the one-click flare shows no click spacing", !statKeys(lessonById("flare")).includes("clickGap") && statKeys(two).includes("clickGap"));
+}
+for (const bpm of TEMPOS) {
+  const { sum, result } = score(two, { bpm, fader: flareHand({ places: [0.5], length: 0.1 }) });
+  check(`a one-click flare in the two-click lesson at ${bpm}: none count, not complete, told two`, result.fader.right === 0 && !sum.complete && /most had only one/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(two, { fader: flareHand({ places: [0.25, 0.5, 0.75], length: 0.05 }) });
+  check("three clicks per stroke: reported as extra, not complete", result.fader.extraClicks >= 14 && !sum.complete && /some strokes had more/.test(sum.focus), `${result.fader.extraClicks} with extra; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(two, { fader: flareHand({ places: (s) => (s % 4 === 3 ? [0.32] : [0.32, 0.68]) }) });
+  check("one stroke in four missing its second click: 12 of 16, close, still complete", result.fader.right === 12 && stat(sum, "flares").rating === 1 && sum.complete, `${stat(sum, "flares").value}`);
+}
+{
+  const { sum, result } = score(two, { fader: flareHand({ places: [0.4, 0.6], length: 0.05 }) });
+  check("both clicks bunched in the middle: counted, told to leave more room", result.fader.right === 16 && stat(sum, "clickGap").rating === 1 && /more room/.test(sum.focus), `${stat(sum, "clickGap").value}; ${sum.focus}`);
+}
+{
+  const { sum } = score(two, { fader: flareHand({ places: [0.2, 0.8] }) });
+  check("clicks near the ends of the stroke: told to bring them closer", stat(sum, "clickGap").rating === 2 && /closer together/.test(sum.focus), `${stat(sum, "clickGap").value}; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(two, { fader: flareHand({ places: (s) => (s % 2 ? [0.2, 0.78] : [0.41, 0.59]), length: 0.05 }) });
+  check("uneven spacing, wide then narrow: it does not average out", Math.abs(result.fader.clickGapMs - result.fader.idealClickGapMs) < 10 && stat(sum, "clickGap").rating === 2 && /same gap in every stroke/.test(sum.focus), `${stat(sum, "clickGap").value}; ${sum.focus}`);
+}
+{
+  const { sum } = score(two, { fader: flareHand({ places: [0.18, 0.5] }) });
+  check("both clicks early in the stroke: place is the thing to work on", stat(sum, "clickPlace").rating >= 1 && /later/.test(sum.focus), `${stat(sum, "clickPlace").value}; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(two, { fader: flareHand({ places: [0.5], length: 0.26 }) });
+  check("two clicks run into one (fader not back open between them): counted as one, told why", result.fader.oneFewer === 16 && /run into one/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(two, { fader: chirpHand });
+  check("a chirp hand in the two-click lesson: told to keep the turns open", result.fader.right === 0 && !sum.complete && /open as the record turns/.test(sum.focus), sum.focus);
+}
+{
+  const { sum } = score(two, { fader: () => OPEN });
+  check("two-click with the fader never moved: says it never crossed", !sum.complete && /never crossed/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(two, { fader: flareHand(), cal: { closedEnd: 1, cutIn: 0.25 } });
+  check("two-click with the cut-in set past where the hand rests: silent throughout, not complete", result.fader.right === 0 && !sum.complete, sum.focus);
+}
+{
+  const { sum } = score(two, { fader: flareHand(), faderGapMs: 8 });
+  check("two-click with the crossfader reporting only every 8 ms: still complete", sum.complete, ratings(sum));
 }
 
 console.log(failures ? `\n${failures} failed` : "\nAll checks passed");

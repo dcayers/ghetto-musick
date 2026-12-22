@@ -47,7 +47,8 @@ export function createTickCounter() {
  * sits before the first click. style says how the fader is scored:
  *   "cuts"    shut at the end of a stroke, or for a whole stroke (chirp, forwards)
  *   "taps"    short openings on the beat grid from a shut fader (transformer)
- *   "clicks"  short shuts in the middle of each stroke from an open fader (flare)
+ *   "clicks"  short shuts in the middle of each stroke from an open fader (flare); the lane
+ *             says how many, and two or more are also scored for the space between them
  * label names the main fader number ("Chirps", "Forwards").
  *
  * A stroke whose keys stop on the way (two keys at the same place, or a key
@@ -204,6 +205,8 @@ function faderPlan(lesson) {
       }
     }
     strokeExpect[turns[i].kind] = { heard, shutAtEnd, cutBeats, reopenBeats, clicks: clicks.length, clickPlace: clicks.length ? mean(clicks.map((c) => (c - a) / (b - a))) : null, openAtTurn: faderOpen(b) };
+    // With more than one click in a stroke, the space between them matters too.
+    if (lesson.fader.style === "clicks" && clicks.length > 1) strokeExpect[turns[i].kind].clickPlaces = clicks.map((c) => (c - a) / (b - a));
   }
   const all = Object.values(strokeExpect);
   const cuts = all.filter((e) => e.cutBeats !== null).map((e) => e.cutBeats);
@@ -438,14 +441,18 @@ function scoreTaps(timeline, lesson, beatMs) {
   };
 }
 
+/** The spaces between neighbours: [2, 5, 9] gives [3, 4]. */
+const gapsOf = (xs) => xs.slice(1).map((x, i) => x - xs[i]);
+
 /**
  * Clicks (flare): the fader rests open and is clicked shut for a moment in
  * the middle of each stroke, with the turns left open. Judged against the
- * player's own strokes: where in each stroke the click fell.
+ * player's own strokes: where in each stroke the clicks fell and, when there
+ * is more than one, how far apart.
  */
-function scoreClicks(strokes, timeline, lesson) {
+function judgeClicks(strokes, timeline, lesson) {
   const shut = shutStretches(timeline, lesson.beats + 0.3);
-  const judged = strokes.map(({ a, b, kind }) => {
+  return strokes.map(({ a, b, kind }) => {
     const want = lesson.strokeExpect[kind];
     const len = b - a;
     const clicks = shut.filter((st) => {
@@ -454,18 +461,25 @@ function scoreClicks(strokes, timeline, lesson) {
       return st.to > a && st.from < b && centre > a + 0.15 * len && centre < b - 0.15 * len && st.to - st.from < 0.6 * len;
     });
     const openTurn = timeline.openAt(b);
+    const places = clicks.map((c) => ((c.from + c.to) / 2 - a) / len);
+    const all = clicks.length === want.clicks && want.clicks > 0;
     return {
       right: clicks.length === want.clicks && openTurn,
       clicks: clicks.length,
       want: want.clicks,
       openTurn,
-      place: clicks.length === 1 ? ((clicks[0].from + clicks[0].to) / 2 - a) / len : null,
-      idealPlace: want.clickPlace,
+      place: all ? mean(places) : null,
+      gaps: all && want.clicks > 1 ? gapsOf(places) : null,
+      idealGaps: want.clickPlaces ? gapsOf(want.clickPlaces) : null,
+      len,
     };
   });
+}
+
+function scoreClicks(judged, lesson, beatMs) {
   const placed = judged.filter((s) => s.place !== null);
   const count = (fn) => judged.filter(fn).length;
-  return {
+  const scored = {
     expected: lesson.turnarounds().length,
     strokes: judged.length,
     right: count((s) => s.right),
@@ -475,12 +489,26 @@ function scoreClicks(strokes, timeline, lesson) {
     clickPlace: placed.length ? mean(placed.map((s) => s.place)) : null,
     idealClickPlace: mean(Object.values(lesson.strokeExpect).filter((e) => e.clickPlace !== null).map((e) => e.clickPlace)),
   };
+  const several = Math.max(...Object.values(lesson.strokeExpect).map((e) => e.clicks));
+  if (several > 1) {
+    const spaced = judged.filter((s) => s.gaps);
+    Object.assign(scored, {
+      clicksWanted: several,
+      oneFewer: count((s) => s.clicks === s.want - 1),
+      // Each stroke's own miss, so a wide pair and a narrow pair do not cancel out.
+      clickGapOff: spaced.length ? mean(spaced.map((s) => mean(s.gaps.map((g, i) => Math.abs(g - s.idealGaps[i]))))) : null,
+      clickGapMs: spaced.length ? mean(spaced.map((s) => mean(s.gaps) * s.len)) * beatMs : null,
+      idealClickGapMs: spaced.length ? mean(spaced.map((s) => mean(s.idealGaps) * s.len)) * beatMs : null,
+    });
+  }
+  return scored;
 }
 
 function scoreFader(samples, made, timeline, lesson, beatMs, cal) {
   const style = lesson.fader.style;
   const strokes = strokesOf(samples, made, lesson);
-  const scored = style === "taps" ? scoreTaps(timeline, lesson, beatMs) : style === "clicks" ? scoreClicks(strokes, timeline, lesson) : scoreCuts(strokes, timeline, lesson, beatMs);
+  const scored =
+    style === "taps" ? scoreTaps(timeline, lesson, beatMs) : style === "clicks" ? scoreClicks(judgeClicks(strokes, timeline, lesson), lesson, beatMs) : scoreCuts(strokes, timeline, lesson, beatMs);
   return { style, label: lesson.fader.label, cal, moved: timeline.changes.length > 0, ...scored };
 }
 
@@ -693,18 +721,25 @@ const against = (ms) => (Math.abs(ms) <= 30 ? "on the click" : `about ${Math.rou
 
 export const RATINGS = ["on target", "close", "to work on"];
 
-/** The fader numbers each style of lesson shows, in order; the first is the lesson's own (its label comes from the lesson). */
+/**
+ * The fader numbers each style of lesson shows, in order; the first is the
+ * lesson's own (its label comes from the lesson). A number marked in
+ * `ONLY_SOME` shows only where the lesson asks for it.
+ */
 export const FADER_STATS = {
   cuts: ["strokesRight", "cut", "reopen"],
   taps: ["taps", "tapTiming", "tapLength"],
-  clicks: ["flares", "clickPlace", "turnsOpen"],
+  clicks: ["flares", "clickGap", "clickPlace", "turnsOpen"],
+};
+const ONLY_SOME = {
+  clickGap: (lesson) => Object.values(lesson.strokeExpect).some((e) => e.clicks > 1),
 };
 /** The numbers for strokes in parts, in order; the first takes its label from the lesson. */
 export const PARTS_STATS = ["torn", "partSizes", "breakPlace"];
 /** The numbers for the record hand, which every lesson shows after its own. */
 export const RECORD_STATS = ["landed", "timing", "evenness", "tempo", "stroke", "return"];
 /** Every number a lesson shows, in order: what it teaches first. */
-export const statKeys = (lesson) => [...(lesson.strokeParts ? PARTS_STATS : []), ...(lesson.fader ? FADER_STATS[lesson.fader.style] : []), ...RECORD_STATS];
+export const statKeys = (lesson) => [...(lesson.strokeParts ? PARTS_STATS : []), ...(lesson.fader ? FADER_STATS[lesson.fader.style].filter((k) => ONLY_SOME[k]?.(lesson) ?? true) : []), ...RECORD_STATS];
 export const STAT_LABELS = {
   cut: "Fader shut",
   reopen: "Fader open again",
@@ -712,6 +747,7 @@ export const STAT_LABELS = {
   tapTiming: "Tap timing",
   tapLength: "Tap length",
   flares: "Flares",
+  clickGap: "Click spacing",
   clickPlace: "Click place",
   turnsOpen: "Turns heard",
   partSizes: "Part sizes",
@@ -775,6 +811,7 @@ export function summarise(r) {
   }
 
   const f = faderOf(r);
+  const several = (f?.clicksWanted ?? 1) > 1;
   const fromTurn = (ms) => {
     const rounded = Math.round(Math.abs(ms) / 5) * 5;
     return rounded <= 10 ? "on the turn" : `${rounded} ms ${ms < 0 ? "before" : "after"} the turn`;
@@ -798,10 +835,14 @@ export function summarise(r) {
       if (f.tapLengthMs !== null) add("tapLength", STAT_LABELS.tapLength, `open ${Math.round(f.tapLengthMs / 5) * 5} ms`, `about ${Math.round(f.idealTapLengthMs / 5) * 5} ms`, Math.abs(f.tapLengthMs - f.idealTapLengthMs), "ms", 40, 80);
     } else {
       add("flares", f.label, of, `all ${f.expected}`, f.expected - f.right, "", 2, 6);
+      if (several && f.clickGapMs !== null) {
+        const near = (ms) => Math.round(ms / 5) * 5;
+        add("clickGap", STAT_LABELS.clickGap, `${near(f.clickGapMs)} ms apart`, `about ${near(f.idealClickGapMs)} ms, the same every time`, f.clickGapOff * 100, "%", 10, 18);
+      }
       if (f.clickPlace !== null) {
         const pct = Math.round(f.clickPlace * 100);
         const value = Math.abs(f.clickPlace - f.idealClickPlace) <= 0.08 ? `the middle (${pct}%)` : `${pct}% of the way through`;
-        add("clickPlace", STAT_LABELS.clickPlace, value, "the middle of each stroke", Math.abs(f.clickPlace - f.idealClickPlace) * 100, "%", 12, 25);
+        add("clickPlace", STAT_LABELS.clickPlace, value, several ? "both clicks around the middle" : "the middle of each stroke", Math.abs(f.clickPlace - f.idealClickPlace) * 100, "%", 12, 25);
       }
       add("turnsOpen", STAT_LABELS.turnsOpen, `${f.turnsOpen} of ${f.strokes}`, "every turn", f.strokes - f.turnsOpen, "", 2, 6);
     }
@@ -860,13 +901,27 @@ export function summarise(r) {
     tapTiming: () => (f.tapMs > 0 ? "Tap a touch sooner: right on the beat." : "Wait for the beat before you tap."),
     tapLength: () => (f.tapLengthMs > f.idealTapLengthMs ? "Make each tap shorter: open and straight back shut." : "Hold each tap open a touch longer, so it sounds."),
     flares: () => {
+      if (several) {
+        if (!f.moved) return "The fader never crossed the point where sound starts. Click it shut twice in each stroke: two quick taps towards the silent end, coming back open after each.";
+        if (f.strokes - f.turnsOpen > f.strokes / 2) return "Keep the fader open as the record turns. Both clicks go inside the stroke, not at its ends.";
+        if (f.extraClicks > f.noClick) return "Two clicks per stroke: some strokes had more.";
+        if (f.oneFewer > f.noClick / 2) return `Two clicks per stroke: ${f.oneFewer > f.strokes / 2 ? "most" : "some"} had only one. Let the fader come right back open between the two, or they run into one.`;
+        return "Click the fader shut twice in every stroke, the pushes and the pulls.";
+      }
       if (!f.moved) return "The fader never crossed the point where sound starts. Click it shut once in the middle of each stroke: a quick tap towards the silent end and straight back.";
       // Shutting at the turns is the chirp habit; it comes first when it is most of the take.
       if (f.strokes - f.turnsOpen > f.strokes / 2) return "Keep the fader open as the record turns. The click goes in the middle of the stroke, not at the end.";
       if (f.extraClicks > f.noClick) return "One click per stroke: some strokes had more than one.";
       return "Click the fader shut once in the middle of every stroke, the pushes and the pulls.";
     },
-    clickPlace: () => (f.clickPlace < f.idealClickPlace ? "Click a little later, nearer the middle of the stroke." : "Click a little sooner, nearer the middle of the stroke."),
+    clickGap: () => {
+      if (Math.abs(f.clickGapMs - f.idealClickGapMs) <= 0.05 * f.idealClickGapMs) return "Some pairs of clicks are wide and some are narrow. Keep the same gap in every stroke.";
+      return f.clickGapMs < f.idealClickGapMs ? "Leave more room between the two clicks, so the three sounds in each stroke are the same length." : "Bring the two clicks closer together, so the three sounds in each stroke are the same length.";
+    },
+    clickPlace: () => {
+      if (several) return `Start the first click a little ${f.clickPlace < f.idealClickPlace ? "later" : "sooner"}, so the two sit evenly inside the stroke.`;
+      return f.clickPlace < f.idealClickPlace ? "Click a little later, nearer the middle of the stroke." : "Click a little sooner, nearer the middle of the stroke.";
+    },
     turnsOpen: () => "Keep the fader open as the record turns. The click goes in the middle of the stroke, not at the end.",
     torn: () => {
       if (p.extra > p.expected - p.right) return "Keep the push in one smooth move. Only the pull is broken in two.";

@@ -167,6 +167,28 @@ export const LESSONS = [
     record: { cycle: 1, keys: [[0, 0], [0.5, 1], [0.72, 0.5], [0.78, 0.5], [1, 0]], label: "Tears" },
     fader: null,
   }),
+  defineLesson({
+    id: "two-click-flare",
+    number: 7,
+    name: "Two-click flare",
+    title: "Lesson 7 — Two-click flare",
+    blurb: "The flare with a second click. The fader rests open and clicks shut twice inside each stroke, so every push and every pull sounds as three short, even pieces.",
+    steps: [
+      CHANNEL_FADER_UP,
+      { text: "Rest the crossfader open, just inside the point where the sound starts.", targets: [FADER_RESTING_OPEN] },
+      "Record hand: the baby scratch, as in the flare. Push as the click sounds, pull back halfway to the next.",
+      "Fader hand: click the fader shut twice in each stroke, about a third and two thirds of the way through. It has to come right back open between the two, or they sound as one.",
+      "Count the sounds: three on the push, three on the pull, all the same length. Leave the fader open as the record turns.",
+    ],
+    highlight: FADER_LIT,
+    demoText: "Playing the example. The yellow block on the crossfader clicks shut twice inside every push and every pull; the turns stay open. Below, each stroke is three yellow pieces.",
+    takeText: "Your turn: after the count-in, baby scratch on the clicks and click the fader shut twice, evenly, inside each stroke.",
+    strokeDegrees: 70,
+    beats: 8,
+    record: BABY_RECORD,
+    // Open, with two short shuts a third and two thirds of the way through each stroke.
+    fader: { cycle: 1, open: [[0, 0.12], [0.2, 0.3], [0.38, 0.62], [0.7, 0.8], [0.88, 1]], style: "clicks", label: "Two-click flares" },
+  }),
 ];
 
 export const lessonById = (id) => LESSONS.find((l) => l.id === id) ?? null;
