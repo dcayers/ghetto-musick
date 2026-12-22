@@ -1030,6 +1030,86 @@ export const TRANSITIONS = [
       { title: "Outgoing fader", lanes: [["out.fader", []]] },
     ],
   }),
+  defineTransition({
+    id: "backspin",
+    number: 8,
+    technique: "backspin",
+    name: "Backspin",
+    title: "Transition 8 — Backspin",
+    blurb:
+      "FlowGraph's Backspin recipe over 4 bars, the shortest of them. Pull the old record back hard, so it whirls away in reverse, and throw the crossfader across while it is still going. The whirl hides the join, so two tracks that do not fit can still follow each other. One hand has the record and the other the crossfader.",
+    bars: 4,
+    riff: true,
+    rest: { "out.fader": 1, "in.fader": 1 },
+    lead: 1,
+    steps: [
+      {
+        text: "Both channel faders start up.",
+        targets: [
+          { lane: "out.fader", at: 1, within: 0.2, hint: "Push the outgoing channel fader up." },
+          { lane: "in.fader", at: 1, within: 0.2, hint: "Push the incoming channel fader up." },
+        ],
+      },
+      { text: "The crossfader starts all the way over on the outgoing track's side, so only that track is heard.", targets: [{ lane: "crossfader", at: 0, within: 0.04, hint: "Slide the crossfader all the way to the outgoing track's side." }] },
+      { text: "Bar 1: let the record turn. Hold one hand over it, near the edge, with the other on the crossfader.", during: [1, 4] },
+      { text: "Bar 2, beat 3: pull the outgoing record back hard, more than a full turn. The motor pulls the other way, so keep it going back until the bar is over.", during: [6, 6] },
+      { text: "Start of bar 3: throw the crossfader all the way across, in one go, while the record is still going back.", during: [8, 8] },
+      { text: "Bars 3 and 4: let go of the old record. The new track has the floor.", during: [10, 16] },
+    ],
+    note: "Bar 1 is the first bar after the count-in. Bar 3 is where the incoming track starts its phrase. The page hears how far and how fast the record turns, so the pull is timed from when it starts to go back.",
+    lanes: {
+      crossfader: [
+        [0, 0],
+        [7.97, 0],
+        [8.03, 1],
+        [16, 1],
+      ],
+    },
+    moves: [],
+    pairs: [],
+    spins: [
+      {
+        key: "spin",
+        control: "out.platter",
+        from: 6,
+        to: 8,
+        degrees: 450,
+        label: "Pull back",
+        target: "on beat 3 of bar 2",
+        advice: {
+          missing: "On beat 3 of bar 2, pull the outgoing record back hard. The picture rings it when it is time.",
+          small: "Pull the record back further: more than a full turn, in one long pull, so there is a whirl to hide the cut.",
+          late: "Pull the record back sooner, on beat 3 of bar 2, so the whirl has two beats before the cut.",
+          early: "Let the record play until beat 3 of bar 2, then pull it back.",
+        },
+      },
+    ],
+    cuts: [
+      {
+        key: "cut",
+        lane: "crossfader",
+        at: 8,
+        label: "Cut",
+        target: "on the first beat of bar 3",
+        advice: {
+          alreadyOver: "Start with the crossfader all the way over on the outgoing track's side, so the new track stays silent until the cut.",
+          notMoved: "On the first beat of bar 3, throw the crossfader all the way across to the incoming track's side.",
+          notFinished: "Throw the crossfader all the way across, so the old track is gone and only the new one is left.",
+          late: "Cut sooner: the crossfader should land on the first beat of bar 3, while the record is still going back.",
+          early: "Hold the crossfader until the first beat of bar 3, so the whirl is heard first.",
+          slow: "Throw the crossfader across faster. For part of the way both tracks are heard at once.",
+        },
+      },
+    ],
+    bands: { ramp: [2, 4], swap: [0.5, 1.5], length: [0.35, 0.7], cut: [0.25, 1], clean: [0.25, 1], spin: [0.5, 1.5], size: [0.5, 0.85] },
+    advice: {},
+    nextStep: "The pull and the cut both landed. Try it with the decks the other way round, at the other tempo, or with two of your own tracks in Serato that do not fit together.",
+    highlight: ["out.platter", "mixer.crossfader", "out.fader", "in.fader"],
+    plot: [
+      { title: "Outgoing record: up is how far back it has been pulled", lanes: [], record: "out.platter" },
+      { title: "Crossfader: outgoing side at the bottom, incoming side at the top", lanes: [["crossfader", []]] },
+    ],
+  }),
 ];
 
 export const transitionById = (id) => TRANSITIONS.find((t) => t.id === id) ?? null;

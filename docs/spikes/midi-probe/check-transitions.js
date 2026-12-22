@@ -260,6 +260,34 @@ for (const [what, extra] of [["an unknown button", { presses: [{ key: "x", contr
   check("reverb tail, the other deck's paddle: says so", /other deck/.test(wrongEnd.focus), wrongEnd.focus);
 }
 
+// ---------------------------------------------------------------- backspin
+
+{
+  const back = transitionById("backspin");
+  const run = (opts) => score(back, play(back, opts));
+  const perBeat = 100; // degrees a beat at 120 bpm
+  const pull = (from, degrees, beats = 2) => ({ "out.platter": (b) => Math.min(b, from) * perBeat - spinExample({ from, to: from + beats, degrees }, b) });
+  check("backspin example: 4 bars, pulled back on beat 3 of bar 2, cut on bar 3", back.beats === 16 && back.spins[0].from === 6 && near(run().result.spins[0].offset, 0, 0.1) && near(run().result.spins[0].degrees, 450, 2) && near(run().result.cuts[0].offset, 0, 0.05));
+  const motor = run({ records: { "out.platter": (b) => (b < 8 ? Math.min(b, 6) * perBeat - spinExample(back.spins[0], b) : 6 * perBeat - 450 + (b - 8) * perBeat) } }).sum;
+  check("backspin, the motor picks the record up again after the pull: makes no difference", motor.complete && motor.stats.every((s) => s.rating === 0), values(motor));
+  const held = run({ records: { "out.platter": (b) => (b < 4 ? b : 4) * perBeat - spinExample(back.spins[0], b) } }).sum;
+  check("backspin, the record held still first: timed from when it goes back", held.complete && stat(held, "spinTiming").rating === 0, values(held));
+  const late = run({ records: pull(7, 450) }).sum;
+  check("backspin, pulled a beat late: close, told to pull sooner", late.complete && stat(late, "spinTiming").value === "1 beat late" && /sooner/.test(late.focus), late.focus);
+  const early = run({ records: pull(2, 450) }).sum;
+  check("backspin, pulled a bar early: not complete, told to wait", !early.complete && stat(early, "spinTiming").value === "4 beats early" && /Let the record play/.test(early.focus), early.focus);
+  const nudge = run({ records: pull(6, 50) }).sum;
+  check("backspin, only nudged: not a spin, told to pull further", !nudge.complete && stat(nudge, "spinTiming").value === "only 50° back" && /further/.test(nudge.focus), nudge.focus);
+  const short = run({ records: pull(6, 200) }).sum;
+  check("backspin, half a turn: complete, told to pull further", short.complete && stat(short, "spinSize").value === "0.5 turns back" && stat(short, "spinSize").rating === 1 && /further/.test(short.focus), values(short));
+  const far = run({ records: pull(6, 1200) }).sum;
+  check("backspin, three turns: further than the example is no fault", far.complete && stat(far, "spinSize").rating === 0, values(far));
+  const noCut = run({ hands: { crossfader: () => 0 } }).sum;
+  check("backspin, crossfader never thrown: not complete, told to throw it", !noCut.complete && /throw the crossfader all the way across/.test(noCut.focus), noCut.focus);
+  const noSpin = run({ records: { "out.platter": (b) => b * perBeat } }).sum;
+  check("backspin, record left turning: not complete, told to pull it back", !noSpin.complete && stat(noSpin, "spinTiming").value === "not pulled back" && /pull the outgoing record back/.test(noSpin.focus), noSpin.focus);
+}
+
 // more-lessons
 
 // ---------------------------------------------------------------- the page's own sound, as numbers

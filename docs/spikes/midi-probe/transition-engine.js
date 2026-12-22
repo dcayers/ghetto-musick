@@ -406,7 +406,7 @@ const turnsText = (degrees) => {
 };
 
 /**
- * The numbers for presses, cuts and spins, each with `say`: what to work on
+ * The numbers for presses, spins and cuts, each with `say`: what to work on
  * if it is the one chosen. `add` is summariseTransition's.
  */
 function eventStats(r, lesson, add) {
@@ -430,6 +430,16 @@ function eventStats(r, lesson, add) {
       add(`${p.key}Lit`, "FX button lit", none ? "none" : p.lit.map((n) => `FX ${n}`).join(", "), "the one with your effect", none ? Infinity : 0, "state", [0, 0], { counts: false, say: "No FX button was lit when the paddle came on, so Serato had nothing to play. Light the FX button your effect is on, then take it again." });
     }
   }
+  for (const s of r.spins ?? []) {
+    const spec = lesson.spins.find((x) => x.key === s.key);
+    if (!s.done) {
+      add(`${s.key}Timing`, s.label, s.touched && s.degrees > 5 ? `only ${s.degrees}° back` : "not pulled back", spec.target, Infinity, "beats", bands.spin, { ...missing, say: s.touched && s.degrees > 5 ? spec.advice.small : spec.advice.missing });
+      continue;
+    }
+    add(`${s.key}Timing`, s.label, whenText(s.offset, bands.spin[0]), spec.target, Math.abs(s.offset), "beats", bands.spin, { say: s.offset > 0 ? spec.advice.late : spec.advice.early });
+    // Further than the example is no fault.
+    add(`${s.key}Size`, `${s.label}: how far`, turnsText(s.degrees), `about ${turnsText(spec.degrees)}`, Math.max(0, spec.degrees - s.degrees) / 360, "turns", bands.size, { counts: false, say: spec.advice.small });
+  }
   for (const c of r.cuts ?? []) {
     const spec = lesson.cuts.find((x) => x.key === c.key);
     if (!c.done) {
@@ -440,16 +450,6 @@ function eventStats(r, lesson, add) {
     }
     add(`${c.key}Timing`, c.label, whenText(c.offset, bands.cut[0]), spec.target, Math.abs(c.offset), "beats", bands.cut, { say: c.offset > 0 ? spec.advice.late : spec.advice.early });
     add(`${c.key}Clean`, `${c.label}: in one go`, c.both <= bands.clean[0] ? "clean" : `both heard for ${beatsText(c.both)}`, "no overlap", c.both, "beats", bands.clean, { counts: false, say: spec.advice.slow });
-  }
-  for (const s of r.spins ?? []) {
-    const spec = lesson.spins.find((x) => x.key === s.key);
-    if (!s.done) {
-      add(`${s.key}Timing`, s.label, s.touched && s.degrees > 5 ? `only ${s.degrees}° back` : "not pulled back", spec.target, Infinity, "beats", bands.spin, { ...missing, say: s.touched && s.degrees > 5 ? spec.advice.small : spec.advice.missing });
-      continue;
-    }
-    add(`${s.key}Timing`, s.label, whenText(s.offset, bands.spin[0]), spec.target, Math.abs(s.offset), "beats", bands.spin, { say: s.offset > 0 ? spec.advice.late : spec.advice.early });
-    // Further than the example is no fault.
-    add(`${s.key}Size`, `${s.label}: how far`, turnsText(s.degrees), `about ${turnsText(spec.degrees)}`, Math.max(0, spec.degrees - s.degrees) / 360, "turns", bands.size, { counts: false, say: spec.advice.small });
   }
 }
 
