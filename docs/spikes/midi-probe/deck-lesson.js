@@ -248,7 +248,7 @@ function renderFind() {
   else if (answered) {
     const how = item.first ? "" : item.wrongs.length ? `, after ${item.wrongs.length} other${item.wrongs.length === 1 ? "" : "s"}` : ", with the hint";
     const pressed = item.part.endsWith(".scroll") && note?.id?.endsWith("scrollPress");
-    lines(box, [`Found in ${seconds(item.ms)}${how}.`, "found"], actionOf(item.part).after && [actionOf(item.part).after], pressed && ["You pressed it, which loads a track. Eject it before you go on."]);
+    lines(box, [`Found in ${seconds(item.ms)}${how}.`, "found"], actionOf(item.part).after && [actionOf(item.part).after], actionOf(item.part).about && [actionOf(item.part).about], pressed && ["You pressed it, which loads a track. Eject it before you go on."]);
   } else if (note?.type === "unknown") lines(box, ["The page heard a button it has no name for.", "result"], ["That happens with Shift held down, or with the pads out of Hot Cue mode. It does not count."], round.lit && [where]);
   else if (note?.type === "putback") lines(box, [`${sentence(nameOf(note.part))}: putting things back does not count.`], round.lit && [where]);
   else if (item.wrongs.length) {

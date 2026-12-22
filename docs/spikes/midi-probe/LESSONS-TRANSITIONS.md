@@ -184,6 +184,14 @@ fourth argument is new and optional.
 - The picture rings a button or record from two beats before it is due, and
   widens to take in a deck when the lesson uses one.
 - The clock counts a press, cut or spin in: "in 2: cut".
+- **Deck Contour.** Every lesson that moves the channel faders asks for that
+  front-panel knob in the middle, and the picture takes in the front panel to
+  show it. Found on the real deck: with the knob on fast (127, saved by Serato
+  as an upfader curve of 10000) a track stays loud until its fader is nearly
+  down. The page would have scored a perfect blend that sounded like a cut,
+  since it sees where the fader is and not how loud the track is. At 64
+  (Serato: 5000) the volume follows the fader. The knob's place is unknown
+  until it is turned, so the step first asks for a small move.
 - The graph has rows for presses and for the record.
 - Takes keep `presses` and a thinned `platters` trace, in the same storage key
   as before. Older takes read as they did.
@@ -206,8 +214,9 @@ fourth argument is new and optional.
   first three lessons: all scored exactly as before.
 - `node docs/spikes/midi-probe/check-engine.js` passes. Only its list of
   lesson ids changed.
-- **The app's parity test has one failure, as expected**: "the same lessons in
-  the same order", until these six are ported. The other 127 pass.
+- **The app's parity test fails, as expected, until these are ported**: "the
+  same lessons in the same order", and two for each of the first three lessons,
+  whose steps now include Deck Contour. Their lanes, moves and advice agree.
 - In the browser pane, with simulated MIDI and all sound off: each lesson's
   example from start to finish, one take from deck 1 to 2 and one from 2 to 1.
   No console errors.

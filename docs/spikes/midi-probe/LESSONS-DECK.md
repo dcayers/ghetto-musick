@@ -34,6 +34,8 @@ other pages belong to other sessions.
 - **The control is not lit** until the player presses "Show me where" (or H),
   or moves a wrong control. Then it gets a yellow ring, the rest of the
   picture dims, and the page says in words where it is.
+- **What it does**, for the two contour knobs, once found: their names do not
+  say, and Deck Contour changes how every fade sounds.
 - **A wrong move is named**: "That was Channel 1 EQ high." The same control on
   the other side is called that: "Right control, wrong deck."
 - **Numbers**: how many were found first time, and the typical (median) time,

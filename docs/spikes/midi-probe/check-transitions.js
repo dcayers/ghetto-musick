@@ -99,6 +99,12 @@ if (process.argv[2]) {
 
 const NEW = TRANSITIONS.filter((t) => !OLD.includes(t.id));
 check("numbers run 1 upwards and ids are FlowGraph's techniques", TRANSITIONS.every((t, i) => t.number === i + 1 && t.title.startsWith(`Transition ${i + 1} — `) && t.id === t.technique && TECHNIQUES.includes(t.id)));
+for (const lesson of TRANSITIONS) {
+  // On fast, a channel fader moved just right still sounds like a cut, and nothing in the score would show it.
+  const fades = lesson.laneKeys.some((k) => k.endsWith(".fader"));
+  const contour = lesson.steps.filter((s) => s.targets?.some((t) => t.part === "front.deckContour" && t.at === 0.5));
+  check(`${lesson.id}: ${fades ? "moves the channel faders, so its setup asks for Deck Contour in the middle" : "leaves the channel faders alone, so it does not ask for Deck Contour"}`, contour.length === (fades ? 1 : 0) && contour.every((s) => !s.during));
+}
 for (const lesson of NEW) {
   const own = { presses: lesson.presses ?? [], cuts: lesson.cuts ?? [], spins: lesson.spins ?? [] };
   const drawn = lesson.plot.flatMap((row) => (row.presses ?? []).map(([control]) => control));

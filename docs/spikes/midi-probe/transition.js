@@ -644,10 +644,11 @@ function dueNow(beat) {
   return [...new Set(out)];
 }
 
-/** The part of the unit to show: the mixer, and any of the lesson's controls that are on a deck. */
+/** The part of the unit to show: the mixer, any of the lesson's controls that are on a deck, and the front panel if a step asks for a control there. */
 function viewOf(parts) {
   let [x0, y0, x1, y1] = [596, 92, 858, 692];
   for (const id of parts) {
+    if (id.startsWith("front.")) y1 = 800;
     if (!id.startsWith("deck")) continue;
     const b = bbox(PARTS[id]);
     x0 = Math.min(x0, b.x - 24);
@@ -676,7 +677,7 @@ function buildDeck() {
   mirror = mountMirror($("deck"), deckState, { flipped });
   const svg = $("deck").querySelector("svg");
   const lit = new Set(lesson.highlight.map(partOf));
-  const view = viewOf(lit);
+  const view = viewOf([...lit, ...stepTargets().map((t) => t.part)]);
   svg.setAttribute("viewBox", view.join(" "));
   $("layout").classList.toggle("wide", view[2] > 300);
   for (const g of svg.querySelectorAll(".part")) g.classList.toggle("focus", lit.has(g.dataset.part));

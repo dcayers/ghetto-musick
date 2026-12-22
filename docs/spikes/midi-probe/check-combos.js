@@ -195,6 +195,7 @@ check("the example's lanes never jump or go off the scale", CHAINS.every((c) => 
 })));
 check("a gap too short for its resets is refused", /too short/.test(throws(() => defineChain({ id: "x", legs: ["long-blend", "filter-sweep"], gapBars: 4 }, transitionById))));
 check("steps: setup, first, in between, second, each playing step with its beats", CHAINS.every((c) => new Set(c.steps.map((s) => s.group)).size === 4 && c.steps.every((s) => s.group === "Before you start" || s.during)), bs.steps.map((s) => s.text).slice(-6).join(" | "));
+check("steps: Deck Contour is asked for once, before starting", CHAINS.every((c) => c.steps.filter((s) => s.targets?.some((t) => t.part === "front.deckContour")).map((s) => s.group).join() === "Before you start"));
 check("steps: a control only the second transition uses is set to the middle first", bs.steps.some((s) => /both filters at the middle/.test(s.text)) && chainById("sweep-blend").steps.some((s) => /both bass EQs at the middle/.test(s.text)));
 
 for (const chain of CHAINS) {

@@ -127,6 +127,7 @@ check("two lessons, in order", DECK_LESSONS.map((l) => `${l.number} ${l.id}`).jo
 {
   const parts = find.areas.flatMap(areaParts);
   const mapped = new Set(map.controls.map((c) => c.part));
+  check("the two contour knobs say what they do", ["front.deckContour", "front.xfContour"].every((p) => parts.includes(p) && actionOf(p).about));
   check("every part asked for is on the picture, in the map, named and described", parts.every((p) => PARTS[p] && mapped.has(p) && nameOf(p) !== p && whereOf(p) && actionOf(p).how), parts.length);
   check("no part is in two areas", new Set(parts).size === parts.length);
   check("no two parts asked for share a name", new Set(parts.map(nameOf)).size === parts.length);

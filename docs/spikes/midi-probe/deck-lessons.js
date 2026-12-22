@@ -23,7 +23,7 @@ const PRESS = { how: "Press it once.", after: "" };
 const TOGGLE = { how: "Press it once.", after: "Press it again to put it back.", toggle: true };
 const MODE = { how: "Press it once.", after: "Now press Hot Cue on that deck, so the pads are back in Hot Cue mode.", undo: "modeHotCue" };
 
-/** What to do with each control, and how to undo it, by role. `toggle` marks a button that needs a second press to put it back. */
+/** What to do with each control, and how to undo it, by role. `toggle` marks a button that needs a second press to put it back, and `about` says what a control does when its name does not. */
 const ACTIONS = {
   "channel.level": TURN,
   "channel.high": TURN,
@@ -65,8 +65,12 @@ const ACTIONS = {
   "fx.depth": TURN,
   "fx.beat": { how: "Turn it a few clicks.", after: "Turn it back to where it was." },
   "fx.tap": PRESS,
-  "front.deckContour": TURN,
-  "front.xfContour": TURN,
+  "front.deckContour": {
+    how: "Turn it a little.",
+    after: "Turn it back to where it was, or to the middle if you are not sure.",
+    about: "It sets how the volume follows both channel faders. In the middle it follows them steadily, which suits blends. On fast, a track stays loud until its fader is nearly down, which suits quick cuts.",
+  },
+  "front.xfContour": { ...TURN, about: "It sets how sharply the crossfader cuts a deck in and out: sharp for scratching, gradual for mixing. The channel faders have a contour knob of their own." },
   "front.cueMix": TURN,
   "front.cueLevel": TURN,
   "front.mic1Level": TURN,

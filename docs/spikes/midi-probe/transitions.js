@@ -32,6 +32,16 @@ const PHRASE = "The example counts the bars from where the track coming in start
 /** What the page can and cannot know about the effects: the same for every lesson that uses a paddle. */
 const FX_NOTE = "The mixer tells the page when a paddle switches the effects on and which FX buttons are lit, but not which effect Serato has on them, so choosing the effect is up to you.";
 
+/**
+ * For every lesson that moves the channel faders. With the knob on fast, a
+ * fader moved just as the example has it still sounds like a cut near the
+ * bottom, and the page cannot hear that: it only sees where the fader is.
+ */
+const CONTOUR_STEP = {
+  text: "Set Deck Contour, the knob on the front edge of the unit, to the middle, so the volume follows the channel faders steadily. On fast, a track stays loud until its fader is nearly down.",
+  targets: [{ part: "front.deckContour", at: 0.5, within: 0.12, hint: "Turn Deck Contour to the middle." }],
+};
+
 export const TRANSITIONS = [
   defineTransition({
     id: "blend",
@@ -57,6 +67,7 @@ export const TRANSITIONS = [
           { lane: "in.low", at: 0, within: 0.08, hint: "Turn this bass EQ all the way left." },
         ],
       },
+      CONTOUR_STEP,
       { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
       { text: "Bars 1 to 4: slide the incoming channel fader up, slowly and evenly, so it is all the way up by the end of bar 4.", during: [0, 16] },
       { text: "Start of bar 9: swap the basses in one go. The outgoing bass EQ goes all the way left as the incoming one comes up to the middle. Use both hands, on the first beat of the bar.", during: [32, 32] },
@@ -188,6 +199,7 @@ export const TRANSITIONS = [
           { lane: "in.low", at: 0, within: 0.08, hint: "Turn this bass EQ all the way left." },
         ],
       },
+      CONTOUR_STEP,
       { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
       { text: "Bars 1 to 8: slide the incoming channel fader up, slowly and evenly, so it is all the way up by the end of bar 8. Only its middle is heard.", during: [0, 32] },
       { text: "Bars 9 to 12: turn the incoming high EQ up to the middle, so its hats and top line join.", during: [32, 48] },
@@ -360,6 +372,7 @@ export const TRANSITIONS = [
           { lane: "in.filter", at: 1, within: 0.08, hint: "Turn this filter all the way right." },
         ],
       },
+      CONTOUR_STEP,
       { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
       { text: "Bars 1 to 4: slide the incoming channel fader up, slowly and evenly, so it is all the way up by the end of bar 4. Only its hats come through.", during: [0, 16] },
       { text: "Bars 5 to 12, with both hands: turn the outgoing filter from the middle all the way right while you turn the incoming filter from all the way right back to the middle. Go slowly and evenly, so the new track's bass arrives as the old one's goes.", during: [16, 48] },
@@ -490,6 +503,7 @@ export const TRANSITIONS = [
           { lane: "in.fader", at: 0, within: 0.08, hint: "Pull the incoming channel fader all the way down." },
         ],
       },
+      CONTOUR_STEP,
       { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
       { text: "Start of bar 4: push the outgoing FX paddle up, so it locks on. The echo builds under the last bar.", during: [12, 12] },
       { text: "Start of bar 5: swap the channel faders in one go. The outgoing one drops all the way down as the incoming one goes all the way up. Use both hands, on the first beat of the bar.", during: [16, 16] },
@@ -610,6 +624,7 @@ export const TRANSITIONS = [
           { lane: "in.low", at: 0, within: 0.08, hint: "Turn the incoming bass EQ all the way left." },
         ],
       },
+      CONTOUR_STEP,
       { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
       { text: "Start of bar 5: press Loop On/Off on the outgoing deck. The same bar now repeats.", during: [16, 16] },
       { text: "Bars 6 to 8: slide the incoming channel fader up, evenly, so it is all the way up by the end of bar 8. Its bass stays out.", during: [20, 32] },
@@ -864,6 +879,7 @@ export const TRANSITIONS = [
           { lane: "in.low", at: 0, within: 0.08, hint: "Turn the incoming bass EQ all the way left." },
         ],
       },
+      CONTOUR_STEP,
       { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
       { text: "Bars 1 to 8: slide the incoming channel fader up, slowly and evenly, so it is all the way up by the end of bar 8.", during: [0, 32] },
       { text: "Start of bar 13: swap the bass in one go. Turn the outgoing bass EQ all the way left as you turn the incoming one up to the middle.", during: [48, 48] },

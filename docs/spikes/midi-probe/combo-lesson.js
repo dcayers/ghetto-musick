@@ -501,7 +501,7 @@ function buildDeck() {
     if (state.run.usesFader) overlay.zoom = buildZoom();
     else for (const x of [overlay.cut, overlay.fader]) x.remove();
   } else {
-    svg.setAttribute("viewBox", "596 92 262 600"); // the mixer
+    svg.setAttribute("viewBox", "596 92 262 708"); // the mixer, and the front panel under it for the setup steps
     overlay = { tags: ["out", "in"].map((lane) => ({ lane, text: svgEl("text", { class: "roleTag", x: PARTS[partOf(`${lane}.fader`)].x, y: 108 }, svg) })) };
   }
 }
