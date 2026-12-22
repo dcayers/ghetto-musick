@@ -77,6 +77,33 @@ export async function listTracks(params?: {
 }
 
 /**
+ * Sets the caller's energy rating for a track, 1–5, or clears it with null.
+ *
+ * The one field of a track the web app writes: everything else on the row is
+ * Serato's, and a re-import would overwrite an edit to it.
+ */
+export async function updateTrackEnergy(
+  trackId: string,
+  energy: number | null,
+): Promise<TrackPage["items"][number]> {
+  const { data, error, response } = await api.PATCH("/v1/tracks/{trackId}", {
+    params: { path: { trackId } },
+    body: { energy },
+  });
+
+  if (error || !data) {
+    throw new ApiError(
+      typeof error === "object" && error && "message" in error
+        ? String((error as { message: unknown }).message)
+        : "Failed to save the energy rating",
+      response.status,
+    );
+  }
+
+  return data;
+}
+
+/**
  * Every track in the workspace, up to `MAX_LIBRARY_TRACKS`.
  *
  * The library filters and sorts client-side over the full list, so it needs

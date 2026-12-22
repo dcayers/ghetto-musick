@@ -1,4 +1,9 @@
-import type { CreateTrackInput, ListTracksQuery, TrackDto } from "@flowgraph/contracts";
+import type {
+  CreateTrackInput,
+  ListTracksQuery,
+  TrackDto,
+  UpdateTrackInput,
+} from "@flowgraph/contracts";
 import type { TrackRepository } from "./track.repository.js";
 import { toTrackDto } from "./track-dto.js";
 
@@ -32,6 +37,21 @@ export class TrackService {
 
   async getById(workspaceId: string, trackId: string): Promise<TrackDto> {
     const track = await this.repository.findById(workspaceId, trackId);
+    if (!track) {
+      throw new TrackNotFoundError(trackId);
+    }
+    return toTrackDto(track);
+  }
+
+  /**
+   * Changes what the user may change about a track — today, its energy rating.
+   *
+   * No stored transition score is recomputed. A score is a snapshot of the
+   * moment a transition was drawn (plan §10.2), so a rating given afterwards
+   * shows up in the transitions drawn from then on, not in history.
+   */
+  async update(workspaceId: string, trackId: string, input: UpdateTrackInput): Promise<TrackDto> {
+    const track = await this.repository.update(workspaceId, trackId, input);
     if (!track) {
       throw new TrackNotFoundError(trackId);
     }

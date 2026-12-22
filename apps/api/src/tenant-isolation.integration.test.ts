@@ -54,6 +54,20 @@ describe("tenant isolation", () => {
       expect(await repository.countForWorkspace(theirs)).toBe(0);
       expect(await repository.countForWorkspace(mine)).toBe(1);
     });
+
+    it("does not rate another workspace's track", async () => {
+      const repository = new TrackRepository(db());
+      const trackId = await seedTrack(db(), mine, { title: "Private" });
+
+      expect(await repository.update(theirs, trackId, { energy: 5 })).toBeNull();
+      // Nothing changed: not the rating, and not the version the owner's next
+      // write will be checked against.
+      const row = await db().track.findUniqueOrThrow({ where: { id: trackId } });
+      expect(row.energy).toBeNull();
+      expect(row.version).toBe(1);
+      // The owner can, so the null above is scoping.
+      expect((await repository.update(mine, trackId, { energy: 5 }))?.energy).toBe(5);
+    });
   });
 
   describe("graphs", () => {

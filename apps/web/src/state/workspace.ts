@@ -30,7 +30,7 @@ import {
   renameSet as renameSetRequest,
   reorderSetItem as reorderSetItemRequest,
 } from "../lib/set-api.js";
-import { ApiError } from "../lib/api.js";
+import { ApiError, updateTrackEnergy as updateTrackEnergyRequest } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
 import {
   GraphConflictError,
@@ -549,6 +549,18 @@ interface WorkspaceState {
    * never shows one the server does not have.
    */
   renameSet: (name: string) => Promise<boolean>;
+  /**
+   * Rates a track's energy, 1–5, or clears the rating with null.
+   *
+   * Optimistic, unlike `renameSet`: the dots, the waveform tint and the set's
+   * energy curve are the feedback for the click, so they move with it. A
+   * refused write puts back the last rating the server confirmed and says so.
+   *
+   * Not an undo step. History holds edits to the plan — nodes, transitions,
+   * the set — and deliberately not `tracks`. A rating is one click to change
+   * back, on the control that made it.
+   */
+  setTrackEnergy: (trackId: string, energy: number | null) => void;
 }
 
 /* ------------------------------------------------------------ persistence -- */
@@ -2092,6 +2104,82 @@ function openSet(adapted: AdaptedSet, verb: "Opened" | "Created"): void {
     );
 }
 
+/* ---------------------------------------------------------- track energy -- */
+
+/**
+ * One track's energy write: what the server last confirmed, and what the DJ
+ * has asked for since.
+ */
+interface EnergyWrite {
+  /** The rating to fall back to if the write is refused. */
+  confirmed: number | null;
+  /** The latest rating asked for. Sent next if it differs from the one in flight. */
+  wanted: number | null;
+}
+
+/**
+ * Energy writes in flight, by track id.
+ *
+ * A rating moves one arrow-key press at a time, so several can be made before
+ * the first answer is back. Each track sends one request at a time and, when
+ * it lands, sends the latest value if that has moved on — so the server ends
+ * on the rating the DJ ended on, whatever order the network answers in. The
+ * transition PATCH is serialized per row for the same reason.
+ */
+const energyWrites = new Map<string, EnergyWrite>();
+
+function applyTrackEnergy(trackId: string, energy: number | null): void {
+  useWorkspace.setState((state) => ({
+    tracks: state.tracks.map((track) =>
+      track.id === trackId && track.energy !== energy ? { ...track, energy } : track,
+    ),
+  }));
+}
+
+/** "saved" again, unless another kind of write is still waiting its turn. */
+function settleEnergySaveState(): void {
+  if (energyWrites.size > 0) return;
+  useWorkspace.setState((state) =>
+    state.saveState === "saving"
+      ? { saveState: pendingPositions.size > 0 ? "unsaved" : "saved" }
+      : {},
+  );
+}
+
+async function flushTrackEnergy(trackId: string): Promise<void> {
+  const write = energyWrites.get(trackId);
+  if (write === undefined) return;
+
+  const sending = write.wanted;
+  try {
+    write.confirmed = (await updateTrackEnergyRequest(trackId, sending)).energy;
+  } catch (error) {
+    // Everything asked for since is dropped with it: those ratings were made
+    // on top of one the server never took.
+    energyWrites.delete(trackId);
+    applyTrackEnergy(trackId, write.confirmed);
+    settleEnergySaveState();
+    const state = useWorkspace.getState();
+    const title = state.tracks.find((track) => track.id === trackId)?.title ?? "that track";
+    state.announceFailure(
+      `Could not save the energy rating for ${title}, so it is back to ${
+        write.confirmed === null ? "not rated" : `${write.confirmed} of 5`
+      }. ${error instanceof Error ? error.message : ""}`.trim(),
+    );
+    return;
+  }
+
+  if (write.wanted !== sending) {
+    await flushTrackEnergy(trackId);
+    return;
+  }
+  energyWrites.delete(trackId);
+  // The server's answer, in case it differs from what was sent. Only now that
+  // nothing newer is waiting: a late answer must not paint over a later click.
+  applyTrackEnergy(trackId, write.confirmed);
+  settleEnergySaveState();
+}
+
 /**
  * Writes a set's new name into the open set and into every snapshot of it.
  *
@@ -3159,6 +3247,27 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       get().announceFailure(error instanceof Error ? error.message : "Could not rename the set.");
       return false;
     }
+  },
+
+  setTrackEnergy: (trackId, energy) => {
+    const state = get();
+    const track = state.tracks.find((entry) => entry.id === trackId);
+    if (track === undefined || track.energy === energy) return;
+
+    const live = state.source === "live";
+    applyTrackEnergy(trackId, energy);
+    set({ saveState: live ? "saving" : "unsaved" });
+    // The demo has no server: the rating lives in this tab, like its other edits.
+    if (!live) return;
+
+    const inFlight = energyWrites.get(trackId);
+    if (inFlight !== undefined) {
+      // Picked up when the request in flight lands.
+      inFlight.wanted = energy;
+      return;
+    }
+    energyWrites.set(trackId, { confirmed: track.energy, wanted: energy });
+    void flushTrackEnergy(trackId);
   },
 
   announce: (message) =>

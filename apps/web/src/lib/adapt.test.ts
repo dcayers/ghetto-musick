@@ -42,6 +42,7 @@ const trackDto: TrackDto = {
   album: null,
   genre: null,
   durationSeconds: null,
+  energy: null,
   source: null,
   version: 1,
   createdAt: "2026-09-05T00:00:00.000Z",
@@ -79,14 +80,20 @@ describe("adaptTrack", () => {
     });
   });
 
+  it("carries the DJ's energy rating, and leaves an unrated track unrated", () => {
+    expect(adaptTrack({ ...trackDto, energy: 4 }).energy).toBe(4);
+    // Null stays null. An energy derived from the id would sit beside the
+    // user's real ratings looking like one of them.
+    expect(adaptTrack(trackDto).energy).toBeNull();
+  });
+
   it("leaves every field without a column null rather than deriving one", () => {
     const track = adaptTrack(trackDto);
 
-    // Not a style preference: a genre or energy derived from the id would sit
+    // Not a style preference: a year or rating derived from the id would sit
     // beside the user's real titles looking like their own metadata. This list
     // shrinks as the schema grows — `genre`, `durationSeconds`, and `source`
-    // left it when the Serato import landed.
-    expect(track.energy).toBeNull();
+    // left it when the Serato import landed, and `energy` when it got a column.
     expect(track.year).toBeNull();
     expect(track.rating).toBeNull();
     expect(track.hasStems).toBe(false);

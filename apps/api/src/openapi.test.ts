@@ -222,6 +222,23 @@ describe("nullable fields survive conversion", () => {
     expect(schemaAt("/v1/tracks", "post", "201").properties?.bpm?.nullable).toBe(true);
   });
 
+  it("keeps 'null clears the rating' in the energy PATCH body", () => {
+    // The one request body where null is an instruction rather than an
+    // absence. Without the flag the generated client types `energy: number`
+    // and a rating, once given, could not be taken back from the web app.
+    const body = bodyAt("/v1/tracks/{trackId}", "patch");
+
+    expect(body.properties?.energy).toEqual({
+      type: "integer",
+      minimum: 1,
+      maximum: 5,
+      nullable: true,
+    });
+    expect(schemaAt("/v1/tracks/{trackId}", "patch", "200").properties?.energy?.nullable).toBe(
+      true,
+    );
+  });
+
   it("keeps a non-nullable score non-nullable beside a nullable one", () => {
     // `transitionSchema.score` is nullable; `transitionSuggestionSchema.score`
     // is not. Both are `score: number` on responses of the same document.

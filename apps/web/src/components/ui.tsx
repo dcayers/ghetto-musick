@@ -1,6 +1,8 @@
 import { type HTMLAttributes, type ReactNode } from "react";
 import {
   Button,
+  Radio,
+  RadioGroup,
   Slider,
   SliderTrack,
   SliderThumb,
@@ -8,8 +10,8 @@ import {
   Tooltip,
   TooltipTrigger,
 } from "react-aria-components";
-import { ChevronDown, Star } from "lucide-react";
-import { cx, Waveform, waveformTint } from "./primitives.js";
+import { ChevronDown, Star, X } from "lucide-react";
+import { cx, energyColor, Waveform, waveformTint } from "./primitives.js";
 import { useWorkspace } from "../state/workspace.js";
 import {
   formatDuration,
@@ -395,6 +397,97 @@ export function LevelSlider({
         )}
       </SliderTrack>
     </Slider>
+  );
+}
+
+/** The steps of the energy scale, lowest first. */
+const ENERGY_STEPS = [1, 2, 3, 4, 5] as const;
+
+/**
+ * What each step is called, for the names a screen reader and a tooltip read.
+ *
+ * Only the two ends get a word. The middle steps are positions on a scale the
+ * DJ defines for their own library, and naming them would be FlowGraph's
+ * opinion of their music.
+ */
+function energyStepLabel(step: number): string {
+  if (step === 1) return "Energy 1 of 5, lowest";
+  if (step === ENERGY_STEPS.length) return "Energy 5 of 5, peak";
+  return `Energy ${step} of ${ENERGY_STEPS.length}`;
+}
+
+/**
+ * The energy rating as a control: five dots to pick from, and a way back to
+ * unrated.
+ *
+ * The same five dots `EnergyDots` draws everywhere else, so the control and
+ * the mark it changes cannot disagree about what "3" looks like: the count is
+ * the value, and every filled dot takes the colour of the level.
+ *
+ * A radio group, because that is what it is — one choice out of five — and it
+ * brings the keyboard with it: Tab reaches the group once, the arrow keys step
+ * the rating. A radio cannot be unchecked, though, and "not rated" is a real
+ * state, so clearing is its own button beside the group rather than a second
+ * meaning for a click on the selected dot.
+ *
+ * Each dot sits in a target of the full control height. The dot is the
+ * picture; the target is what the pointer hits.
+ */
+export function EnergyRating({
+  value,
+  onChange,
+}: {
+  value: number | null;
+  onChange: (value: number | null) => void;
+}) {
+  const color = value === null ? undefined : energyColor(value);
+
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <RadioGroup
+        aria-label="Energy"
+        orientation="horizontal"
+        // An empty string is React Aria's "nothing selected". `null` would
+        // make the group uncontrolled, and it would then keep showing a
+        // rating the store had already put back.
+        value={value === null ? "" : String(value)}
+        onChange={(next) => onChange(Number(next))}
+        className="inline-flex items-center"
+      >
+        {ENERGY_STEPS.map((step) => {
+          const filled = value !== null && step <= value;
+          return (
+            <Radio
+              key={step}
+              value={String(step)}
+              aria-label={energyStepLabel(step)}
+              className="group rounded-control grid h-target w-6 cursor-pointer place-items-center"
+            >
+              <span
+                aria-hidden="true"
+                className={cx(
+                  "size-2.5 rounded-full transition-transform group-hover:scale-125",
+                  // The ring is what an unfilled dot shows on hover: there is
+                  // no fill to brighten, and a dot that does not answer the
+                  // pointer does not read as something to press.
+                  !filled && "group-hover:ring-ink-muted group-hover:ring-1",
+                )}
+                style={{ background: filled ? color : "var(--color-energy-empty)" }}
+              />
+            </Radio>
+          );
+        })}
+      </RadioGroup>
+      {/* Always in the layout, so rating a track does not shift the dots under
+          the pointer; inert while there is nothing to clear. */}
+      <IconButton
+        icon={X}
+        size={13}
+        label="Clear the energy rating"
+        isDisabled={value === null}
+        onPress={() => onChange(null)}
+      />
+    </span>
   );
 }
 

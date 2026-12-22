@@ -49,6 +49,7 @@ export function toTrackDto(track: TrackWithFile): TrackDto {
     album: track.album,
     genre: track.genre,
     durationSeconds: track.durationSeconds,
+    energy: track.energy,
     source: trackSource(track),
     tags: track.tags,
     version: track.version,

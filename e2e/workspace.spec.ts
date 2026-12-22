@@ -281,6 +281,73 @@ test.describe("planning a set from a Serato library", () => {
     await expect(page.locator(".react-flow__node")).toHaveCount(2);
   });
 
+  test("a track's energy is rated from the inspector, drawn on the canvas, and survives a reload", async () => {
+    // Serato has no energy field, so an imported track arrives unrated and the
+    // rating is the first thing about a track the user writes rather than
+    // imports. End to end because it crosses every seam a rating has: an
+    // optimistic store write, a PATCH, a column, and a reload that rebuilds
+    // the dots from the database.
+    const trackPath = /^\/v1\/tracks\/[^/]+$/;
+    const select = () =>
+      page
+        .getByRole("grid", { name: "Tracks" })
+        .getByRole("row", { name: new RegExp(`^${LOCAL_TRACK.title} by`) })
+        .click();
+    const node = page.locator(".react-flow__node").filter({ hasText: LOCAL_TRACK.title });
+    // What the canvas draws, and what it says. A node is a button, so its dots
+    // are not in the accessibility tree and the rating has to be in its name
+    // as well — two claims, and each can be wrong without the other.
+    const dots = (name: string) => node.locator(`[aria-label="${name}"]`);
+    const energy = page.getByRole("radiogroup", { name: "Energy" });
+    const step = (level: number) => energy.getByRole("radio", { name: `Energy ${level} of 5` });
+    // The dot a person presses. The radio itself is a visually hidden input
+    // under it, which is what a screen reader and the keyboard reach.
+    const dot = (level: number) =>
+      energy
+        .locator("label")
+        .filter({ has: page.getByRole("radio", { name: `Energy ${level} of 5` }) });
+    const clear = page.getByRole("button", { name: "Clear the energy rating" });
+
+    await select();
+    await expect(energy.getByRole("radio", { checked: true })).toHaveCount(0);
+    await expect(clear).toBeDisabled();
+    await expect(dots("Energy unknown")).toBeVisible();
+    await expect(node).not.toHaveAttribute("aria-label", /energy/);
+
+    const rated = writeLanded(page, "PATCH", trackPath);
+    await dot(4).click();
+    await expect(step(4)).toBeChecked();
+    // The canvas answers the click, not the server: the node is a second
+    // surface reading the same track, and it has the rating already.
+    await expect(dots("Energy 4 of 5")).toBeVisible();
+    await expect(node).toHaveAttribute("aria-label", /, energy 4 of 5$/);
+    await expect(clear).toBeEnabled();
+    await rated;
+
+    await page.reload();
+    await select();
+    await expect(step(4)).toBeChecked();
+    await expect(dots("Energy 4 of 5")).toBeVisible();
+    await expect(node).toHaveAttribute("aria-label", /, energy 4 of 5$/);
+
+    // From the keyboard: the group is one tab stop and the arrows step it.
+    const stepped = writeLanded(page, "PATCH", trackPath);
+    await step(4).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(step(5)).toBeChecked();
+    await expect(dots("Energy 5 of 5")).toBeVisible();
+    await stepped;
+
+    // And back to unrated, which a radio alone cannot do. Left that way, so
+    // the steps after this one see the library as the import left it.
+    const cleared = writeLanded(page, "PATCH", trackPath);
+    await clear.click();
+    await expect(energy.getByRole("radio", { checked: true })).toHaveCount(0);
+    await expect(dots("Energy unknown")).toBeVisible();
+    await expect(node).not.toHaveAttribute("aria-label", /energy/);
+    await cleared;
+  });
+
   test("several selected tracks are placed together, and one undo takes them all back", async () => {
     const [, , OPUS, LOSING_IT] = FIXTURE_TRACKS;
     const tracks = page.getByRole("grid", { name: "Tracks" });

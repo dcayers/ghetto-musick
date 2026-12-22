@@ -107,12 +107,17 @@ describe("Serato import", () => {
     // tags is one you learn not to run.
     await service.applyManifests(workspaceId, [local()]);
     const before = await db().track.findFirstOrThrow({ where: { workspaceId } });
-    await db().track.update({ where: { id: before.id }, data: { tags: ["opener", "peak"] } });
+    await db().track.update({
+      where: { id: before.id },
+      data: { tags: ["opener", "peak"], energy: 4 },
+    });
 
     await service.applyManifests(workspaceId, [local({ bpm: 130 })]);
 
     const after = await db().track.findFirstOrThrow({ where: { workspaceId } });
     expect(after.tags).toEqual(["opener", "peak"]);
+    // The energy rating is the user's, and Serato has no opinion on it.
+    expect(after.energy).toBe(4);
     expect(Number(after.bpm)).toBe(130);
   });
 

@@ -39,7 +39,33 @@ export const createTrackSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(100)).max(50).default([]),
 });
 
-export const updateTrackSchema = createTrackSchema.partial();
+/**
+ * The DJ's energy rating: a whole step from 1 (lowest) to 5 (peak).
+ *
+ * Five steps because every energy mark in the product is five dots, and a
+ * rating the marks cannot draw is a rating nobody can read back. A person
+ * sets it; nothing measures it.
+ */
+export const TRACK_ENERGY_MIN = 1;
+export const TRACK_ENERGY_MAX = 5;
+export const trackEnergySchema = z.number().int().min(TRACK_ENERGY_MIN).max(TRACK_ENERGY_MAX);
+
+/**
+ * What a PATCH may change: the energy rating, and nothing else yet.
+ *
+ * Title, artist, tempo, key and length come from Serato, and a re-import
+ * overwrites them (plan §4.3). An edit to one of those here would be undone
+ * by the next import without a word, so they stay read-only until there is a
+ * rule for which side wins. Energy has no Serato source — the user is its
+ * only writer — so it is the one field that is safe to edit today.
+ *
+ * `energy` is required rather than optional, which is what makes an empty or
+ * misspelled PATCH a 400 instead of a 200 that changed nothing. An explicit
+ * `null` clears the rating.
+ */
+export const updateTrackSchema = z.object({
+  energy: trackEnergySchema.nullable(),
+});
 
 export const trackIdParamSchema = z.object({
   trackId: uuidSchema,
@@ -76,6 +102,8 @@ export const trackSchema = z.object({
   album: z.string().nullable(),
   genre: z.string().nullable(),
   durationSeconds: z.number().int().nullable(),
+  /** The DJ's own rating, 1–5, or null while the track is unrated. */
+  energy: trackEnergySchema.nullable(),
   source: trackSourceSchema.nullable(),
   tags: z.array(z.string()),
   version: z.number().int(),

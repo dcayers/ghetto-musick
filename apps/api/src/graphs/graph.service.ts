@@ -254,9 +254,10 @@ export class GraphService {
 /**
  * Prisma row to the domain's minimal scorable shape.
  *
- * `bpm` is Decimal on the way out and must become a number; energy has no
- * column yet (it arrives with audio analysis), so it is explicitly null
- * rather than defaulted — the scorer treats unknown as inapplicable, not bad.
+ * `bpm` is Decimal on the way out and must become a number. `energy` is the
+ * DJ's own 1–5 rating and is null until they give one, which is passed
+ * through as null rather than defaulted — the scorer treats unknown as
+ * inapplicable, not bad.
  */
 function toScorable(track: Track): ScorableTrack {
   return {
@@ -264,7 +265,7 @@ function toScorable(track: Track): ScorableTrack {
     bpm: track.bpm === null ? null : Number(track.bpm),
     keySignature: track.keySignature,
     tags: track.tags,
-    energy: null,
+    energy: track.energy,
   };
 }
 

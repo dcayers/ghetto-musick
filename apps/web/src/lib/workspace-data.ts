@@ -80,16 +80,17 @@ export interface WorkspaceTrack extends ScorableTrack {
   /**
    * 1–5, matching the dot scale the whole UI renders, or null when unknown.
    *
-   * `ScorableTrack.energy` documents 1–10, and this narrowing is deliberate:
-   * every energy affordance in the app is a five-dot control, so widening the
-   * values would break the thing that renders them. `scoreTransition` decays
-   * the energy component by `|delta| / 5`, so a 1–5 scale bottoms out at 0.2
-   * instead of 0 — the component's usable range is compressed, not wrong, and
-   * it carries only 0.1 of the weighted mean either way.
+   * Five steps everywhere — the database's check constraint, the contract and
+   * `ScorableTrack.energy` agree — because every energy affordance in the app
+   * is five dots. `scoreTransition` decays the energy component by
+   * `|delta| / 5`, so the widest step, 1 to 5, bottoms out at 0.2 instead of
+   * 0: the component's usable range is compressed, not wrong, and it carries
+   * only 0.1 of the weighted mean either way.
    *
-   * Null for a live track: there is no energy column yet, and the domain
-   * already types it `number | null | undefined`, so an unscored track simply
-   * drops that component from the weighted mean.
+   * On a live track it is the DJ's own rating, set in the inspector, and null
+   * until they give one. The domain already types it
+   * `number | null | undefined`, so an unrated track simply drops that
+   * component from the weighted mean.
    */
   readonly energy: number | null;
   /** Serato stores one; the inspector has no row for it yet. */

@@ -44,6 +44,7 @@ function track(id: string, over: Partial<Track> = {}): Track & { localFile: { mi
     album: null,
     genre: "House",
     durationSeconds: 300,
+    energy: null,
     sourceProvider: null,
     sourceExternalId: null,
     tags: [],
