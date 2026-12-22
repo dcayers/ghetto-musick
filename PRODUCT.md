@@ -47,8 +47,8 @@ scorecard names one thing to work on next, and every take is compared with the
 ones before it. There are two kinds of lesson. Scratch lessons (baby scratch,
 chirp, forwards and releases, transformer, flare) listen to a platter and the
 crossfader. Transition lessons play one of FlowGraph's own recipes on the mixer:
-the Blend over 16 bars and the Long blend over 32, scored on when each fader
-and EQ move was made, bar by bar.
+the Blend over 16 bars, the Long blend over 32 and the Filter sweep over 16,
+scored on when each fader, EQ and filter move was made, bar by bar.
 
 ## Positioning
 
@@ -85,7 +85,7 @@ away:
 4. **Review after the gig.** Marking what worked, adjusting scores. Reading and
    annotation rather than construction.
 5. **Practice, at the decks.** Tutorial mode. Both hands are on the record and
-   the crossfader, or on two channels' faders and EQs, the screen is glanced at
+   the crossfader, or on two channels' faders and knobs, the screen is glanced at
    from standing distance, and Serato may be running beside it. Whatever must be read during a take has to be read
    without touching the computer.
 
@@ -110,7 +110,7 @@ with typed recipes · linear sets built from graph paths, versioned as snapshots
 internal cues and markers · deterministic transition scoring and set validation ·
 AI-generated set preview requiring explicit confirmation before persistence · job
 status, retry, and audit trail · tutorial mode: scratch lessons and transition
-lessons (Blend, Long blend) played on the DJ's own deck, read over Web MIDI
+lessons (Blend, Long blend, Filter sweep) played on the DJ's own deck, read over Web MIDI
 through a swappable deck profile (the Rane One is the first), with an example, a
 count-in, a scorecard and saved takes.
 
@@ -120,7 +120,7 @@ performance (tutorial mode only listens to the deck; it never sends to it, and
 the only sound it makes is its own: a synthesised click, a scratch sound, and
 two synthesised practice tracks for the transition lessons, which can be turned
 off to blend real tracks in Serato) · transition lessons for the other recipes
-(only Blend and Long blend exist), cueing drills and a learn-the-controls mode ·
+(only Blend, Long blend and Filter sweep exist), cueing drills and a learn-the-controls mode ·
 a second deck
 profile · automatic writing to original audio files · stems generation at scale · collaborative
 editing, public sharing, marketplace, billing, mobile-native apps · other DJ
@@ -147,7 +147,7 @@ directly):
 - Tutorial mode is read-only toward the hardware: FlowGraph never opens a MIDI
   output and never sends a message to the deck.
 - Lessons name roles (the platter of a deck, the crossfader, a channel fader, a
-  bass EQ, a high EQ). A transition lesson names them by side: the track going
+  bass EQ, a high EQ, a filter). A transition lesson names them by side: the track going
   out and the track coming in. A deck profile resolves those roles to one
   deck's MIDI messages, so no lesson and no screen is written for a particular
   deck.

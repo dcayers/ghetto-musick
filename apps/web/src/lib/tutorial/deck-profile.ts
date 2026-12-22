@@ -11,8 +11,8 @@ import type { LessonRole } from "./scratch-engine.js";
  *   has been moved by hand, read here in the probe's own format;
  * - the **picture layout**: our own schematic of the unit, where each part
  *   sits;
- * - the **roles** lessons ask for (the platter of a deck, its channel fader
- *   and EQs, the crossfader), each resolved to one of the map's controls.
+ * - the **roles** lessons ask for (the platter of a deck, its channel fader,
+ *   EQs and filter, the crossfader), each resolved to one of the map's controls.
  *
  * Lessons name roles and never a channel or a controller number, so a second
  * deck mapped with the probe runs the same lessons by adding a profile.
@@ -238,12 +238,13 @@ export interface ResolvedDeck {
   readonly channelFader: CcAddress;
   readonly bassEq: CcAddress;
   readonly highEq: CcAddress;
+  readonly filter: CcAddress;
   readonly ticksPerDegree: number;
   /** The picture part a role is drawn on. */
   readonly partOf: (role: LessonRole) => string;
 }
 
-export const LESSON_ROLES: readonly LessonRole[] = ["platter", "crossfader", "channelFader", "bassEq", "highEq"];
+export const LESSON_ROLES: readonly LessonRole[] = ["platter", "crossfader", "channelFader", "bassEq", "highEq", "filter"];
 
 function ccOf(profile: DeckProfile, deck: PlayableDeck, role: LessonRole): CcAddress {
   const controlId = deck.roles[role];
@@ -277,6 +278,7 @@ export function resolveDeck(profile: DeckProfile, deckId: string): ResolvedDeck 
     channelFader: ccOf(profile, deck, "channelFader"),
     bassEq: ccOf(profile, deck, "bassEq"),
     highEq: ccOf(profile, deck, "highEq"),
+    filter: ccOf(profile, deck, "filter"),
   };
   return {
     deck,

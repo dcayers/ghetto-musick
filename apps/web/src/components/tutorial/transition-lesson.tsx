@@ -16,7 +16,7 @@ import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./
  *
  * "Watch the example" plays the transition once on the picture of the mixer,
  * with two tracks of FlowGraph's own. "Your turn" counts in and records what
- * the real channel faders and EQs do.
+ * the real channel faders and knobs do.
  */
 
 const OPTION_LABELS: readonly { key: keyof TransitionOptions; label: string }[] = [

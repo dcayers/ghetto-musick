@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { resolveBlend } from "./deck-profile.js";
 import { RANE_ONE } from "./decks/rane-one.js";
-import { eqDb, faderGain, makeLoop } from "./loops.js";
+import { eqDb, faderGain, filterSetting, makeLoop } from "./loops.js";
 import { EQ_CENTRE, RATINGS, laneRole, scoreTransition, summariseTransition } from "./transition-engine.js";
 import type { LaneKey, LaneSample, Side, TakeLanes, Transition, TransitionResult } from "./transition-engine.js";
 import { TRANSITIONS, transitionById } from "./transitions.js";
@@ -49,6 +49,7 @@ interface SpikeLoops {
   makeLoop(sampleRate: number, bpm: number, which: string): Float32Array;
   faderGain(place: number): number;
   eqDb(place: number, centre: number): number;
+  filterSetting(place: number, centre: number): { type: string; frequency: number };
 }
 
 // Worked out at run time, so neither TypeScript nor Vite tries to pull the spike into the app.
@@ -116,12 +117,12 @@ function expectSame(lesson: Transition, lanes: TakeLanes, bpm: number): Transiti
   return ours;
 }
 
-/** Hands that apply to any blend: both lessons have the faders and the bass swap. */
+/** Hands that apply to any lesson: all have the faders. Those for the bass swap are left out where there is none. */
 function commonTakes(lesson: Transition): Record<string, Hands> {
   const still: Hands = {};
   for (const key of lesson.laneKeys) still[key] = () => lesson.startAt(key);
   const lastQuarter = lesson.beats * 0.75;
-  return {
+  const takes: Record<string, Hands> = {
     "the example": {},
     "the swap 2 beats late": { "out.low": shift(lesson, "out.low", 2), "in.low": shift(lesson, "in.low", 2) },
     "the swap 1.5 beats late, on the edge of close": { "out.low": shift(lesson, "out.low", 1.5), "in.low": shift(lesson, "in.low", 1.5) },
@@ -139,6 +140,7 @@ function commonTakes(lesson: Transition): Record<string, Hands> {
     "the outgoing fader down in half the time": { "out.fader": (b) => Math.min(1, Math.max(0, 1 - (b - lastQuarter) / (lesson.beats / 8))) },
     "nothing moved": still,
   };
+  return Object.fromEntries(Object.entries(takes).filter(([, hands]) => Object.keys(hands).every((key) => lesson.laneKeys.includes(key as LaneKey))));
 }
 
 describe("the transition lessons agree with the spike's", () => {
@@ -247,6 +249,31 @@ describe("the same scorecard as the spike's transition engine", () => {
       expect(summariseTransition(result, long).complete).toBe(false);
     });
   });
+
+  describe("the filter sweep's filters", () => {
+    const sweep = lessonOf("filter-sweep");
+    const swept = (from: number, beats: number, to: number): Hand => (b) => EQ_CENTRE + (to - EQ_CENTRE) * Math.min(1, Math.max(0, (b - from) / beats));
+    const takes: Record<string, { hands: Hands; complete: boolean; focus: RegExp }> = {
+      "outgoing filter never turned": { hands: { "out.filter": () => EQ_CENTRE }, complete: false, focus: /outgoing filter from the middle all the way right/ },
+      "incoming filter left at the middle from the start": { hands: { "in.filter": () => EQ_CENTRE }, complete: false, focus: /Start with the incoming filter all the way right/ },
+      "incoming filter 5 beats behind": { hands: { "in.filter": shift(sweep, "in.filter", 5) }, complete: true, focus: /same moment as the outgoing one/ },
+      "outgoing filter 7 beats late": { hands: { "out.filter": shift(sweep, "out.filter", 7) }, complete: false, focus: /outgoing filter right as bar 5 begins/ },
+      "outgoing filter swept in 4 bars": { hands: { "out.filter": swept(24, 16, 1) }, complete: true, focus: /all eight bars/ },
+      "outgoing filter stopped halfway": { hands: { "out.filter": (b) => Math.min(0.76, sweep.at("out.filter", b)) }, complete: false, focus: /all the way right by the end of bar 12/ },
+      "outgoing filter turned left instead": { hands: { "out.filter": swept(16, 32, 0) }, complete: false, focus: /all the way right/ },
+    };
+    for (const [name, { hands, complete, focus }] of Object.entries(takes)) {
+      it(`${name}: same scorecard as the spike's engine, and the advice that fits`, () => {
+        const summary = summariseTransition(expectSame(sweep, play(sweep, hands, { bpm: 124 }), 124), sweep);
+        expect(summary.complete).toBe(complete);
+        expect(summary.focus).toMatch(focus);
+      });
+    }
+    it("a blend played into the filter sweep: same scorecard as the spike's engine", () => {
+      const result = expectSame(sweep, play(lessonOf("blend")), 120);
+      expect(summariseTransition(result, sweep).complete).toBe(false);
+    });
+  });
 });
 
 describe("the first take played on the real mixer", () => {
@@ -315,11 +342,12 @@ describe("the practice tracks and the page's mixer agree with the spike's", () =
     }
   }
 
-  it("the same fader curve and EQ shelf", () => {
+  it("the same fader curve, EQ shelf and filter", () => {
     for (let i = -10; i <= 137; i++) {
       const at = i / 127;
       expect(faderGain(at)).toBe(spikeLoops.faderGain(at));
       expect(eqDb(at, EQ_CENTRE)).toBe(spikeLoops.eqDb(at, EQ_CENTRE));
+      expect(filterSetting(at, EQ_CENTRE)).toEqual(spikeLoops.filterSetting(at, EQ_CENTRE));
     }
   });
 });

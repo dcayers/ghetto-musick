@@ -2,7 +2,7 @@
 import { createDeckState, messageOf } from "./deck-state.js";
 import { mountMirror } from "./deck-mirror.js";
 import { PARTS } from "./layout.js";
-import { eqDb, faderGain, makeLoop } from "./loops.js";
+import { eqDb, faderGain, filterSetting, makeLoop } from "./loops.js";
 import { EQ_CENTRE, RATINGS, controlFor, scoreTransition, summariseTransition } from "./transition-engine.js";
 import { TRANSITIONS, transitionById } from "./transitions.js";
 
@@ -11,7 +11,7 @@ import { TRANSITIONS, transitionById } from "./transitions.js";
  *
  * "Watch the example" plays two tracks made in this page and does the
  * recipe's moves on the picture of the mixer, bar by bar. "Your turn" counts
- * you in and records what your channel faders and EQs do over the bars;
+ * you in and records what your channel faders and knobs do over the bars;
  * the same two tracks play through your moves, so you hear the blend you
  * make. Each take is scored against the example and kept in this browser.
  *
@@ -26,7 +26,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const TAKES_KEY = "transition-lesson-takes-v1";
 const MAX_TAKES = 40; // per lesson
 const FLIP_KEY = "rane-one-live-flip-v1"; // the live check's record of parts drawn the other way round
-const GUIDE_WITHIN = { fader: 0.12, low: 0.08, mid: 0.08, high: 0.08 }; // how near the moving example counts as on it
+const GUIDE_WITHIN = { fader: 0.12, low: 0.08, mid: 0.08, high: 0.08, filter: 0.08 }; // how near the moving example counts as on it
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
@@ -92,8 +92,8 @@ async function ensureAudio() {
 }
 
 /**
- * Both tracks, each through a bass shelf, a treble shelf and a channel gain,
- * into one output.
+ * Both tracks, each through a bass shelf, a treble shelf, a filter and a
+ * channel gain, into one output.
  * Started a bar before bar 1, so the outgoing track is already playing
  * through the count-in.
  */
@@ -116,11 +116,15 @@ function startMusic() {
     const high = ctx.createBiquadFilter();
     high.type = "highshelf";
     high.frequency.value = 3000;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 20000;
+    filter.Q.value = 1;
     const gain = ctx.createGain();
     gain.gain.value = 0;
-    source.connect(low).connect(high).connect(gain).connect(master);
+    source.connect(low).connect(high).connect(filter).connect(gain).connect(master);
     source.start(state.startCtx - COUNT_IN * state.beatSec);
-    channels[role] = { source, low, high, gain };
+    channels[role] = { source, low, high, filter, gain };
   }
   mixer = { master, channels };
 }
@@ -159,6 +163,13 @@ function mixTo(beat) {
     ch.gain.gain.setTargetAtTime(faderGain(place("fader")), ctx.currentTime, 0.015);
     ch.low.gain.setTargetAtTime(eqDb(place("low"), EQ_CENTRE), ctx.currentTime, 0.015);
     ch.high.gain.setTargetAtTime(eqDb(place("high"), EQ_CENTRE), ctx.currentTime, 0.015);
+    const f = filterSetting(place("filter"), EQ_CENTRE);
+    if (ch.filter.type !== f.type) {
+      // Jump to the new type's frequency: gliding there from the old type's would cut the track out on the way.
+      ch.filter.type = f.type;
+      ch.filter.frequency.cancelScheduledValues(ctx.currentTime);
+      ch.filter.frequency.setValueAtTime(f.frequency, ctx.currentTime);
+    } else ch.filter.frequency.setTargetAtTime(f.frequency, ctx.currentTime, 0.015);
   }
 }
 
@@ -577,8 +588,8 @@ function renderControls() {
   $("tempo").disabled = busy;
   const text = {
     idle: "Set the mixer as the steps say, then watch the example or take your turn.",
-    demo: "Playing the example. The yellow marks move the faders and turn the EQs as the example does.",
-    take: "Your turn. After the count-in, follow the yellow marks with your own faders and EQs.",
+    demo: "Playing the example. The yellow marks move the faders and turn the knobs as the example does.",
+    take: "Your turn. After the count-in, follow the yellow marks with your own faders and knobs.",
   }[state.mode];
   $("now").textContent = text;
   $("midi").textContent = state.midi + state.mapNote;
@@ -692,7 +703,7 @@ window.__transition = {
   lesson: () => lesson.id,
   takes: () => takes,
   targets: () => mirror?.check() ?? null,
-  mixer: () => mixer && { master: mixer.master.gain.value, out: mixer.channels.out.gain.gain.value, in: mixer.channels.in.gain.gain.value, outLow: mixer.channels.out.low.gain.value, inLow: mixer.channels.in.low.gain.value, outHigh: mixer.channels.out.high.gain.value, inHigh: mixer.channels.in.high.gain.value },
+  mixer: () => mixer && { master: mixer.master.gain.value, out: mixer.channels.out.gain.gain.value, in: mixer.channels.in.gain.gain.value, outLow: mixer.channels.out.low.gain.value, inLow: mixer.channels.in.low.gain.value, outHigh: mixer.channels.out.high.gain.value, inHigh: mixer.channels.in.high.gain.value, outFilter: `${mixer.channels.out.filter.type} ${Math.round(mixer.channels.out.filter.frequency.value)}`, inFilter: `${mixer.channels.in.filter.type} ${Math.round(mixer.channels.in.filter.frequency.value)}` },
   frame: (beat) => {
     applyTargets(beat);
     renderClock(beat);

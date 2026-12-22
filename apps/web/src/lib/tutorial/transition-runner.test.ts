@@ -353,8 +353,8 @@ describe("the example, and the page's own mixer", () => {
 
     // Through the count-in the outgoing track plays alone, with its bass; the incoming one is down, bass out.
     runTo(r, beatZero, beatSec, -1);
-    expect(sound.log.mix.out).toEqual({ fader: 1, low: EQ_CENTRE, high: EQ_CENTRE });
-    expect(sound.log.mix.in).toEqual({ fader: 0, low: 0, high: EQ_CENTRE });
+    expect(sound.log.mix.out).toEqual({ fader: 1, low: EQ_CENTRE, high: EQ_CENTRE, filter: EQ_CENTRE });
+    expect(sound.log.mix.in).toEqual({ fader: 0, low: 0, high: EQ_CENTRE, filter: EQ_CENTRE });
     expect(faderGain(sound.log.mix.in?.fader ?? 1)).toBe(0);
     expect(eqDb(sound.log.mix.in?.low ?? 1, EQ_CENTRE)).toBe(-30);
 
@@ -382,7 +382,7 @@ describe("the example, and the page's own mixer", () => {
 
   const lessonBeats = (runner: TransitionRunner) => runner.getSnapshot().lesson.beats;
 
-  it("in a take, the page's mixer follows the real faders and EQs", async () => {
+  it("in a take, the page's mixer follows the real faders, EQs and filters", async () => {
     const r = rig({ lessonId: "blend" });
     setUp(r);
     const beatSec = 60 / 100;
@@ -390,14 +390,33 @@ describe("the example, and the page's own mixer", () => {
     await r.runner.start("take");
     const beatZero = start + 0.2 + COUNT_IN * beatSec;
     runTo(r, beatZero, beatSec, 2);
-    expect(r.sound.log.mix.in).toEqual({ fader: 0, low: 0, high: EQ_CENTRE });
+    expect(r.sound.log.mix.in).toEqual({ fader: 0, low: 0, high: EQ_CENTRE, filter: EQ_CENTRE });
     // The example is at beat 2, but the hand has pushed the incoming fader to the top and cut its highs.
     send(r.runner, "in.fader", 127, (beatZero + 2 * beatSec) * 1000);
     r.runner.onMidi(cc(r.runner.blend.in.highEq.channel, r.runner.blend.in.highEq.number, 0), (beatZero + 2 * beatSec) * 1000);
+    // The blend has no filter moves, but the player's own filter is still heard.
+    send(r.runner, "in.filter", 127, (beatZero + 2 * beatSec) * 1000);
     runTo(r, beatZero, beatSec, 2.1);
-    expect(r.sound.log.mix.in).toEqual({ fader: 1, low: 0, high: 0 });
+    expect(r.sound.log.mix.in).toEqual({ fader: 1, low: 0, high: 0, filter: 1 });
     r.runner.stop();
     expect(r.sound.log.playing).toBe(false);
+  });
+
+  it("sweeps the filters in the filter sweep's example, on the mixer and on the picture", async () => {
+    const r = rig({ lessonId: "filter-sweep" });
+    const beatSec = 60 / 100;
+    const beatZero = r.sound.audio.currentTime + 0.2 + COUNT_IN * beatSec;
+    await r.runner.start("demo");
+    runTo(r, beatZero, beatSec, 8);
+    expect(r.sound.log.mix.out).toMatchObject({ low: EQ_CENTRE, filter: EQ_CENTRE });
+    expect(r.sound.log.mix.in).toMatchObject({ low: EQ_CENTRE, filter: 1 });
+    runTo(r, beatZero, beatSec, 32);
+    expect(r.sound.log.mix.out?.filter).toBeCloseTo(0.75, 1);
+    expect(r.sound.log.mix.in?.filter).toBeCloseTo(0.75, 1);
+    runTo(r, beatZero, beatSec, 49);
+    expect(r.sound.log.mix.out?.filter).toBe(1);
+    expect(r.sound.log.mix.in?.filter).toBe(EQ_CENTRE);
+    expect(r.runner.guideTargets(49).find((t) => t.part === "ch1.filter")).toEqual({ part: "ch1.filter", at: 1, within: 0.08 });
   });
 
   it("turns the page's tracks off for someone blending in their DJ software, and remembers it", async () => {
