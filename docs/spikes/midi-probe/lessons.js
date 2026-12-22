@@ -212,6 +212,30 @@ export const LESSONS = [
     // The one-click flare's lane; scored a push and a pull at a time, and for running on.
     fader: { cycle: 1, open: [[0, 0.2], [0.3, 0.7], [0.8, 1]], style: "rounds", label: "Orbits" },
   }),
+  defineLesson({
+    id: "crab",
+    number: 9,
+    name: "Crab",
+    title: "Lesson 9 — Crab",
+    blurb: "Three or four very quick taps in one stroke, one per finger. The fingers roll across the crossfader against the thumb, and the sound comes out as a fast stutter.",
+    steps: [
+      CHANNEL_FADER_UP,
+      { text: "Start with the crossfader shut: all the way to the end where this deck is silent.", targets: [FADER_RESTING_SHUT] },
+      "Record hand: as in the transformer. Push forward slowly over one whole click, and pull back over the next.",
+      "Fader hand: let your thumb hold the fader shut, like a spring. As the click sounds, roll your fingers across the fader one after another. Each finger knocks it open, and the thumb pushes it back.",
+      "Do one roll at the start of each stroke, then leave the fader shut until the next click.",
+      "Start slowly, with every tap apart from the next. Three clear taps count; the fourth finger and the speed come later.",
+    ],
+    highlight: FADER_LIT,
+    demoText: "Playing the example. The record moves slowly; on every click the yellow block on the crossfader taps open four times, very quickly, then rests shut. Below, each cluster of yellow pieces is one crab.",
+    takeText: "Your turn: after the count-in, move the record slowly over a whole click each way, and roll your fingers across the fader once as each click sounds.",
+    strokeDegrees: 70,
+    beats: 8,
+    // The transformer's record: forward over one beat, back over the next.
+    record: { cycle: 2, keys: [[0, 0], [1, 1], [2, 0]] },
+    // Shut, with four quick taps from the start of each stroke.
+    fader: { cycle: 1, open: [[0, 0.06], [0.12, 0.18], [0.24, 0.3], [0.36, 0.42]], rest: "shut", style: "bursts", label: "Crabs", count: [3, 4] },
+  }),
 ];
 
 export const lessonById = (id) => LESSONS.find((l) => l.id === id) ?? null;

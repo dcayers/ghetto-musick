@@ -67,7 +67,7 @@ const stat = (sum, key) => sum.stats.find((s) => s.key === key);
 
 // ---------------------------------------------------------------- lessons as data
 
-check("lessons defined in order", LESSONS.map((l) => l.id).join() === "baby,chirp,forwards,transformer,flare,tear,two-click-flare,orbit", LESSONS.map((l) => l.id).join());
+check("lessons defined in order", LESSONS.map((l) => l.id).join() === "baby,chirp,forwards,transformer,flare,tear,two-click-flare,orbit,crab", LESSONS.map((l) => l.id).join());
 let worst = 0;
 for (let b = 0; b < 8; b += 0.001) {
   worst = Math.max(worst, Math.abs(baby.position(b) - (70 * (1 - Math.cos(2 * Math.PI * b))) / 2), Math.abs(baby.velocity(b) - 70 * Math.PI * Math.sin(2 * Math.PI * b)));

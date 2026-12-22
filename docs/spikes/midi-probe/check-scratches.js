@@ -31,9 +31,11 @@ const FADER_GAP_MS = 1000 / 370;
  * lateMs shifts both, tempo scales the hand's speed, wobble adds an unsteady
  * hand of that many degrees. The fader takes rampMs to slide between its
  * resting place and the silent end, as a hand does. faderGapMs is the
- * shortest time between two crossfader messages.
+ * shortest time between two crossfader messages. With everyStep the deck is
+ * taken to walk through every one of its 128 steps in turn, the worst reading
+ * of that rate: the reported fader then lags behind a quick hand.
  */
-function play(lesson, { bpm = 90, record = null, fader = null, lateMs = 0, tempo = 1, stroke = 1, wobble = 0, deck = 1, rampMs = 15, faderGapMs = FADER_GAP_MS } = {}) {
+function play(lesson, { bpm = 90, record = null, fader = null, lateMs = 0, tempo = 1, stroke = 1, wobble = 0, deck = 1, rampMs = 15, faderGapMs = FADER_GAP_MS, everyStep = false } = {}) {
   const beatMs = 60000 / bpm;
   const samples = [];
   const faderSamples = [];
@@ -55,7 +57,8 @@ function play(lesson, { bpm = 90, record = null, fader = null, lateMs = 0, tempo
       at = at === null ? to : at + Math.max(-most, Math.min(most, to - at));
     }
     if (fader && ms - lastFaderMs >= faderGapMs) {
-      const value = Math.round((deck === 1 ? at : 1 - at) * 127) / 127;
+      let value = Math.round((deck === 1 ? at : 1 - at) * 127) / 127;
+      if (everyStep && lastValue !== null) value = Math.round(127 * lastValue + Math.sign(Math.round(127 * (value - lastValue)))) / 127;
       if (value !== lastValue) {
         faderSamples.push({ beat, value });
         lastFaderMs = ms;
@@ -311,6 +314,101 @@ for (const bpm of TEMPOS) {
   // Eight good beats, then the hand stops.
   const { sum, result } = score(orbit, { record: (b) => (b < 8 ? orbit.position(b) : 0), fader: flareHand(oneClick) });
   check("stopping after two bars: not complete", !sum.complete && result.fader.right <= 8, `${stat(sum, "rounds").value}; ${sum.focus}`);
+}
+
+// ---------------------------------------------------------------- crab
+
+const crab = lessonById("crab");
+/** A crab hand: shut, with `taps` openings of `open` ms from the start of each one-beat stroke, `apart` ms from start to start. `back` is how far shut the fader comes between them. */
+const crabHand = ({ bpm = 90, taps = 4, apart = 80, open = 40, back = SHUT, starts = null, lead = 0 } = {}) => (beat) => {
+  if (beat < -0.2) return SHUT;
+  const ms = 60000 / bpm;
+  const stroke = Math.floor(beat + lead / ms);
+  const t = (beat - stroke) * ms + lead;
+  const at = starts ?? Array.from({ length: typeof taps === "function" ? taps(stroke) : taps }, (_, i) => i * apart);
+  if (stroke < 0 || !at.length) return SHUT;
+  if (at.some((from) => t >= from && t < from + open)) return OPEN;
+  return t < at.at(-1) ? back : SHUT;
+};
+{
+  check("crab plan: resting shut, 8 strokes of one beat, four taps from the start of each", !crab.faderOpen(-1) && crab.turnarounds().length === 8 && crab.faderTaps.length === 32 && crab.faderOpen(1) && !crab.faderOpen(1.5));
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ taps: 3 }) });
+  check("three fingers: every crab counts, complete", result.fader.right === 8 && sum.complete && stat(sum, "tapsEach").value === "3", `${ratings(sum)}`);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ apart: 50, open: 25 }), rampMs: 8 });
+  check("a quick crab, a tap every 50 ms: counted, and quicker than the example is on target", result.fader.right === 8 && stat(sum, "burstLength").rating === 0, `${stat(sum, "burstLength").value}; ${sum.note}`);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ taps: 2 }) });
+  check("two fingers: not counted, told each finger taps", result.fader.right === 0 && !sum.complete && /fewer than 3 taps/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ taps: 5 }) });
+  check("five taps (a bounce looks like a finger): let through, but shown", result.fader.right === 8 && stat(sum, "tapsEach").rating === 1, `${stat(sum, "tapsEach").value}; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ taps: 8, apart: 80 }) });
+  check("the fader rattled all through the stroke: too many, not complete", result.fader.tooMany >= 6 && !sum.complete && /One tap per finger/.test(sum.focus), `${stat(sum, "tapsEach").value}; ${sum.focus}`);
+}
+for (const bpm of TEMPOS) {
+  const tap = (beat) => (beat >= 0 && beat * 2 - Math.floor(beat * 2) < 0.3 ? OPEN : SHUT);
+  const { sum, result } = score(crab, { bpm, fader: tap });
+  check(`a transformer in the crab lesson at ${bpm}: no crabs, not complete`, result.fader.right === 0 && !sum.complete, `${stat(sum, "tapsEach").value}; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(crab, { bpm: 60, fader: crabHand({ bpm: 60, apart: 240, open: 60 }) });
+  check("four taps spread over the whole stroke: not a crab, told to bring them together", result.fader.right === 0 && !sum.complete && /too far apart/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(crab, { bpm: 60, fader: crabHand({ bpm: 60, starts: [0, 60, 380, 440], open: 30 }) });
+  check("uneven: a long hole in the middle of the roll breaks it in two", result.fader.right === 0 && result.fader.spread === 8 && /too far apart/.test(sum.focus), sum.focus);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ starts: [0, 50, 160, 210], open: 30 }) });
+  check("a little uneven: still a crab, and nothing claimed about its evenness", result.fader.right === 8 && sum.complete && !sum.stats.some((s) => /tap.*even/i.test(s.label)));
+}
+{
+  const { sum } = score(crab, { bpm: 60, fader: crabHand({ bpm: 60, apart: 170, open: 60 }) });
+  check("a slow roll: counted, told to roll quicker", sum.complete && stat(sum, "burstLength").rating === 2 && /quicker/.test(sum.focus), `${stat(sum, "burstLength").value}; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ taps: (s) => (s % 4 === 3 ? 1 : 4) }) });
+  check("one stroke in four with a single tap: 6 of 8, close, complete", result.fader.right === 6 && stat(sum, "bursts").rating === 1 && sum.complete);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ back: 0.92 }) });
+  check("the fader never gets back to silence between fingers: seen as one opening, told they ran together", result.fader.right === 0 && result.fader.ranTogether >= 7 && /ran together/.test(sum.focus), `${result.fader.ranTogether} ran together; ${sum.focus}`);
+}
+{
+  const { sum, result } = score(crab, { fader: crabHand({ lead: 60 }) });
+  check("a crab whose first finger leads the turn by 60 ms: still whole", result.fader.right === 8 && sum.complete, `${stat(sum, "tapsEach").value}`);
+}
+{
+  const { sum, result } = score(crab, { fader: () => SHUT });
+  check("crab with the fader left shut: no taps, says it never crossed", result.fader.right === 0 && /never crossed/.test(sum.focus) && /saw no taps/.test(sum.note), sum.note);
+  const open = score(crab, { fader: () => OPEN });
+  check("crab with the fader left open: told to rest it shut", open.result.fader.right === 0 && !open.sum.complete && /Rest it shut/.test(open.sum.focus), open.sum.focus);
+}
+{
+  // How slow could the deck's reports be before a crab is miscounted? For the notes.
+  const limit = (apart, open) => {
+    let last = 0;
+    for (let gap = 1; gap <= 60; gap++) {
+      const { result } = score(crab, { fader: crabHand({ apart, open }), rampMs: 8, faderGapMs: gap });
+      if (result.fader.right < 8 || result.fader.seen.taps < 32) break;
+      last = gap;
+    }
+    return last;
+  };
+  const found = [[120, 60], [80, 40], [50, 25], [40, 20]].map(([apart, open]) => `every ${apart} ms: ${limit(apart, open)} ms`);
+  check("every tap is counted with reports as slow as seen on the hardware, even at a tap every 40 ms", limit(40, 20) >= 3, `slowest reports that still count them all, by tap: ${found.join(", ")}`);
+}
+for (const [apart, open] of [[80, 40], [60, 30], [50, 25]]) {
+  const { result } = score(crab, { fader: crabHand({ apart, open }), rampMs: 8, everyStep: true });
+  check(`even if the deck sends every step in turn, a crab with a tap every ${apart} ms is counted`, result.fader.right === 8, `${result.fader.seen.taps} of 32 taps seen`);
 }
 
 console.log(failures ? `\n${failures} failed` : "\nAll checks passed");

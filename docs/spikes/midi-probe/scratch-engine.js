@@ -51,6 +51,8 @@ export function createTickCounter() {
  *             says how many, and two or more are also scored for the space between them
  *   "rounds"  the same clicks, but the unit is a push and its pull together, joined to
  *             the next without the record stopping (orbit)
+ *   "bursts"  a quick cluster of openings in each stroke, from a shut fader (crab);
+ *             fader.count is the [fewest, most] taps the lesson asks for in one
  * label names the main fader number ("Chirps", "Forwards").
  *
  * A stroke whose keys stop on the way (two keys at the same place, or a key
@@ -394,15 +396,8 @@ function shutStretches(timeline, end) {
   return out;
 }
 
-/**
- * Taps (transformer): the fader rests shut and is tapped open on a beat
- * grid. Each of the lesson's taps is paired with the nearest opening the
- * player made, up to a quarter beat away; these are judged against the
- * clicks, since the taps are the rhythm.
- */
-function scoreTaps(timeline, lesson, beatMs) {
-  const end = lesson.beats + 0.3;
-  const shut = shutStretches(timeline, end);
+/** Stretches where the fader was open: [{ at, to }], the other half of shutStretches. */
+function openStretches(timeline, end) {
   const openings = [];
   let openFrom = timeline.openAt(-Infinity) ? -Infinity : null;
   for (const c of timeline.changes) {
@@ -413,6 +408,19 @@ function scoreTaps(timeline, lesson, beatMs) {
     }
   }
   if (openFrom !== null) openings.push({ at: openFrom, to: end });
+  return openings;
+}
+
+/**
+ * Taps (transformer): the fader rests shut and is tapped open on a beat
+ * grid. Each of the lesson's taps is paired with the nearest opening the
+ * player made, up to a quarter beat away; these are judged against the
+ * clicks, since the taps are the rhythm.
+ */
+function scoreTaps(timeline, lesson, beatMs) {
+  const end = lesson.beats + 0.3;
+  const shut = shutStretches(timeline, end);
+  const openings = openStretches(timeline, end);
   // A tap on the click after the last bar is the next bar's first, so it is neither matched nor extra.
   const inTake = openings.filter((o) => o.at >= -0.3 && o.at < lesson.beats - 0.1);
   const used = new Set();
@@ -570,7 +578,76 @@ function scoreRounds(samples, made, judged, lesson, beatMs) {
   };
 }
 
-function scoreFader(samples, made, timeline, lesson, beatMs, cal) {
+/** Two taps whose starts are further apart than this, in beats, are not in the same burst. */
+const BURST_GAP_BEATS = 0.2;
+/** A burst may start this much before its stroke does, in beats: the fingers often lead the turn. */
+const BURST_LEAD_BEATS = 0.15;
+
+/**
+ * Bursts (crab): several very quick openings, one per finger, in each stroke.
+ *
+ * The crossfader sends a 7-bit number, at most about one every 2.7 ms on what
+ * has been seen (FINDINGS.md), and nobody has checked what it sends when it
+ * is tapped this fast. So the score rests only on what survives a few lost
+ * or late reports: how many separate openings there were in a cluster. How
+ * evenly they were spaced is not judged.
+ *
+ * When fingers run together the fader still wobbles without getting back to
+ * silence. Those wobbles are counted too, not as taps, but to tell a hand
+ * that did not roll from one whose taps never came apart.
+ */
+function scoreBursts(faderSamples, strokes, timeline, lesson, beatMs, cal) {
+  const [fewest, most] = lesson.fader.count;
+  const openings = openStretches(timeline, lesson.beats + 0.3);
+  // 7-bit steps; a turn needs to come back two of them, so a fader twitching at rest is not a wobble.
+  const wobbles = findTurnarounds(faderSamples.map((s) => ({ beat: s.beat, deg: s.value * 127 })), { hysteresis: 1.5, plateau: 0 }).filter((t) => t.kind === (cal.closedEnd === 1 ? "low" : "high"));
+  const judged = strokes.map(({ a, b }) => {
+    const inStroke = (beat) => beat >= a - BURST_LEAD_BEATS && beat < b - BURST_LEAD_BEATS;
+    const mine = openings.filter((o) => inStroke(o.at));
+    let best = [];
+    let run = [];
+    for (const o of mine) {
+      run = run.length && o.at - run.at(-1).at <= BURST_GAP_BEATS ? [...run, o] : [o];
+      if (run.length > best.length) best = run;
+    }
+    const taps = best.length;
+    return {
+      taps,
+      // One over is let through: a fader bouncing off its end can look like one more finger.
+      right: taps >= fewest && taps <= most + 1,
+      spread: taps < fewest && mine.length >= fewest,
+      ranTogether: mine.length < fewest && wobbles.filter((w) => inStroke(w.beat)).length >= fewest,
+      length: taps > 1 ? best.at(-1).at - best[0].at : null,
+      gaps: gapsOf(best.map((o) => o.at)),
+      reports: taps ? faderSamples.filter((s) => s.beat >= best[0].at && s.beat <= best.at(-1).to).length : 0,
+    };
+  });
+  const right = judged.filter((s) => s.right);
+  const tapped = judged.filter((s) => s.taps);
+  const gaps = judged.flatMap((s) => s.gaps);
+  const count = (fn) => judged.filter(fn).length;
+  const seen = tapped.reduce((sum, s) => sum + s.taps, 0);
+  const lane = lesson.fader.open;
+  return {
+    expected: lesson.turnarounds().length,
+    strokes: judged.length,
+    right: right.length,
+    fewest,
+    most,
+    tooFew: count((s) => s.taps < fewest),
+    tooMany: count((s) => s.taps > most + 1),
+    spread: count((s) => s.spread),
+    ranTogether: count((s) => s.ranTogether),
+    tapsEach: tapped.length ? seen / tapped.length : null,
+    burstMs: right.length ? mean(right.map((s) => s.length)) * beatMs : null,
+    idealBurstMs: (lane.at(-1)[0] - lane[0][0]) * beatMs,
+    // What reached the page, to check the deck by rather than the hand.
+    seen: { taps: seen, closestMs: gaps.length ? Math.min(...gaps) * beatMs : null, reportsPerTap: seen ? tapped.reduce((sum, s) => sum + s.reports, 0) / seen : null },
+  };
+}
+
+function scoreFader(samples, made, faderSamples, lesson, beatMs, cal) {
+  const timeline = faderTimeline(faderSamples, cal);
   const style = lesson.fader.style;
   const strokes = strokesOf(samples, made, lesson);
   const score = {
@@ -578,6 +655,7 @@ function scoreFader(samples, made, timeline, lesson, beatMs, cal) {
     taps: () => scoreTaps(timeline, lesson, beatMs),
     clicks: () => scoreClicks(judgeClicks(strokes, timeline, lesson), lesson, beatMs),
     rounds: () => scoreRounds(samples, made, judgeClicks(strokes, timeline, lesson), lesson, beatMs),
+    bursts: () => scoreBursts(faderSamples, strokes, timeline, lesson, beatMs, cal),
   };
   const scored = score[style]();
   return { style, label: lesson.fader.label, cal, moved: timeline.changes.length > 0, ...scored };
@@ -770,7 +848,7 @@ export function scoreAttempt(samples, lesson, beatMs, fader = null) {
   };
   if (strokeBeats !== 0.5) result.strokeBeats = strokeBeats;
   if (lesson.fader && fader) {
-    result.fader = scoreFader(samples, made, faderTimeline(fader.samples, fader.cal), lesson, beatMs, fader.cal);
+    result.fader = scoreFader(samples, made, fader.samples, lesson, beatMs, fader.cal);
   }
   if (lesson.strokeParts) result.parts = scoreParts(samples, made, lesson, beatMs);
   if (timed.length) {
@@ -802,6 +880,7 @@ export const FADER_STATS = {
   taps: ["taps", "tapTiming", "tapLength"],
   clicks: ["flares", "clickGap", "clickPlace", "turnsOpen"],
   rounds: ["rounds", "run", "turnRest", "clickGap", "clickPlace", "turnsOpen"],
+  bursts: ["bursts", "tapsEach", "burstLength"],
 };
 const ONLY_SOME = {
   clickGap: (lesson) => Object.values(lesson.strokeExpect).some((e) => e.clicks > 1),
@@ -820,6 +899,8 @@ export const STAT_LABELS = {
   tapLength: "Tap length",
   flares: "Flares",
   run: "In a row",
+  tapsEach: "Taps in each",
+  burstLength: "First tap to last",
   turnRest: "Stops at the turns",
   clickGap: "Click spacing",
   clickPlace: "Click place",
@@ -907,6 +988,11 @@ export function summarise(r) {
       add("taps", STAT_LABELS.taps, f.extra ? `${of}, ${f.extra} extra` : of, `all ${f.expected}, none extra`, f.expected - f.right + f.extra, "", 2, 6);
       if (f.tapMs !== null) add("tapTiming", STAT_LABELS.tapTiming, fromClick(f.tapMs), "on the beat and the half beat", Math.abs(f.tapMs), "ms", 40, 90);
       if (f.tapLengthMs !== null) add("tapLength", STAT_LABELS.tapLength, `open ${Math.round(f.tapLengthMs / 5) * 5} ms`, `about ${Math.round(f.idealTapLengthMs / 5) * 5} ms`, Math.abs(f.tapLengthMs - f.idealTapLengthMs), "ms", 40, 80);
+    } else if (f.style === "bursts") {
+      add("bursts", f.label, of, `all ${f.expected}`, f.expected - f.right, "", f.expected / 8, (3 * f.expected) / 8);
+      if (f.tapsEach !== null) add("tapsEach", STAT_LABELS.tapsEach, `${Math.round(f.tapsEach * 10) / 10}`, `${f.fewest} or ${f.most}`, Math.max(0, f.fewest - f.tapsEach, f.tapsEach - f.most), "", 0.5, 1);
+      // Quicker than the example is not a fault.
+      if (f.burstMs !== null) add("burstLength", STAT_LABELS.burstLength, `${Math.round(f.burstMs / 5) * 5} ms`, `${Math.round(f.idealBurstMs / 5) * 5} ms or quicker`, Math.max(0, f.burstMs - f.idealBurstMs), "ms", 40, 100);
     } else {
       if (f.style === "rounds") {
         add("rounds", f.label, of, `all ${f.expected}`, f.expected - f.right, "", f.expected / 8, (3 * f.expected) / 8);
@@ -995,6 +1081,15 @@ export function summarise(r) {
       if (f.extraClicks > f.noClick) return "One click per stroke: some strokes had more than one.";
       return "Click the fader shut once in the middle of every stroke, the pushes and the pulls.";
     },
+    bursts: () => {
+      if (!f.moved && !f.ranTogether) return "The fader never crossed the point where sound starts. Rest it shut, and let each finger knock it open for a moment.";
+      if (f.tooMany > f.tooFew) return `One tap per finger, then leave the fader shut until the next stroke. Some strokes had more than ${f.most + 1} taps.`;
+      if (f.ranTogether >= f.tooFew / 2) return "The fader moved for each finger but the taps ran together. Let your thumb push it all the way back to silence after every finger. If you heard them apart, show the page where the sound starts.";
+      if (f.spread >= f.tooFew / 2) return "The taps are too far apart to be one crab. Bring them together into one quick roll at the start of the stroke.";
+      return `Some strokes had fewer than ${f.fewest} taps. Roll your fingers across the fader one after another, so each one knocks it open.`;
+    },
+    tapsEach: () => (f.tapsEach < f.fewest ? "Get one more finger into the roll, each with its own tap." : "One tap per finger, then leave the fader shut until the next stroke."),
+    burstLength: () => "Roll your fingers a little quicker, so the taps come as one burst.",
     rounds: () => {
       if (!f.moved) return "The fader never crossed the point where sound starts. Click it shut once in the middle of the push and once in the middle of the pull.";
       if (f.strokes - f.turnsOpen > f.strokes / 2) return "Keep the fader open as the record turns. The clicks go in the middle of the push and the pull, not at their ends.";
@@ -1043,5 +1138,12 @@ export function summarise(r) {
       .reduce((a, b) => (b.rating > a.rating ? b : a));
     focus = worst.rating === 0 ? "Everything is on target at this tempo. Do it again to prove it, or try the next tempo up." : `${worst.label}: ${advice[worst.key]()}`;
   }
-  return { complete, headline: complete ? "Take complete." : "Not a full take yet.", focus, stats };
+  const summary = { complete, headline: complete ? "Take complete." : "Not a full take yet.", focus, stats };
+  if (f?.seen) {
+    const { taps, closestMs, reportsPerTap } = f.seen;
+    summary.note = taps
+      ? `The page saw ${taps} tap${taps === 1 ? "" : "s"}${closestMs === null ? "" : `, the closest two ${Math.round(closestMs)} ms apart`}, with about ${Math.round(reportsPerTap)} fader report${Math.round(reportsPerTap) === 1 ? "" : "s"} for each. Taps this quick may not all reach it: if you heard more, trust your ears.`
+      : "The page saw no taps. If you heard them, show it where the sound starts (above).";
+  }
+  return summary;
 }

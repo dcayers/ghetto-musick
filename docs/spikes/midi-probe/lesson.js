@@ -814,6 +814,7 @@ function renderSummary() {
     box.appendChild(table);
   }
   box.appendChild(el("p", `${sum.complete ? "Work on next" : "To finish a take"}: ${sum.focus}`, "focus"));
+  if (sum.note) box.appendChild(el("p", sum.note, "note"));
   const cal = state.result.fader?.cal;
   if (cal?.guess) box.appendChild(el("p", `The fader numbers assume the sound starts ${Math.round(cal.cutIn * 100)}% in from the end. If you listen through the mixer, show the page where it really starts (above).`, "note"));
 }
