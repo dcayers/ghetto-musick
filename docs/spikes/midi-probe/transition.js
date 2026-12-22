@@ -291,7 +291,7 @@ function addEffect(context, kind, from, to, beatSec) {
     delay.connect(again).connect(delay);
   } else {
     const room = context.createConvolver();
-    const data = makeRoom(context.sampleRate, 4);
+    const data = makeRoom(context.sampleRate, 7);
     const buffer = context.createBuffer(1, data.length, context.sampleRate);
     buffer.copyToChannel(data, 0);
     room.buffer = buffer;
@@ -312,7 +312,7 @@ function addEffect(context, kind, from, to, beatSec) {
   return fx;
 }
 /** How loud each effect is with its depth full up, and how far that turns the track itself down. */
-const WET = { echo: 0.9, reverb: 1.6 };
+const WET = { echo: 0.9, reverb: 3.2 };
 const DUCK = { echo: 0.25, reverb: 0.7 };
 
 /**

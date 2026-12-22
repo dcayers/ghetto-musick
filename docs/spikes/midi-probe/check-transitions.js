@@ -240,6 +240,26 @@ for (const [what, extra] of [["an unknown button", { presses: [{ key: "x", contr
   check("cut, crossfader never seen before the throw: still counted", unseen.complete && stat(unseen, "cutTiming").value === "on time", values(unseen));
 }
 
+// ---------------------------------------------------------------- reverb tail
+
+{
+  const tail = transitionById("reverb-tail");
+  const run = (opts) => score(tail, play(tail, opts));
+  check("reverb tail example: 32 bars, paddle on at bar 17, depth up to bar 25, fader down, paddle off at bar 29", tail.beats === 128 && tail.presses.map((p) => `${p.on}${p.at}`).join() === "true64,false112" && tail.at("fx.depth", 64) === 0 && tail.at("fx.depth", 80) === 0.5 && tail.at("fx.depth", 95) > 0.95 && tail.at("out.fader", 95) === 1 && tail.at("out.fader", 97) === 0);
+  const late = run({ hands: { "out.fader": shift(tail, "out.fader", 2) } }).sum;
+  check("reverb tail, outgoing fader 2 beats late: timed as one quick move, not complete", !late.complete && stat(late, "outFaderTiming").value === "2 beats late" && !stat(late, "outFaderLength") && /first beat of bar 25/.test(late.focus), late.focus);
+  const depthLate = run({ hands: { "fx.depth": shift(tail, "fx.depth", 5) } }).sum;
+  check("reverb tail, depth 5 beats late: close, complete, told when to start", depthLate.complete && stat(depthLate, "depthTiming").rating === 1 && /as bar 17 begins/.test(depthLate.focus), depthLate.focus);
+  const jump = run({ hands: { "fx.depth": (b) => (b < 80 ? 0 : 1) } }).sum;
+  check("reverb tail, depth jumped halfway through: complete, told to spread it", jump.complete && /more slowly/.test(jump.focus), jump.focus);
+  const dry = run({ hands: { "fx.depth": () => 0 } }).sum;
+  check("reverb tail, depth never turned: not complete, told to turn it", !dry.complete && stat(dry, "depthTiming").value === "not moved" && /FX Depth from all the way left/.test(dry.focus), dry.focus);
+  const up = run({ hands: { "fx.depth": () => 1 } }).sum;
+  check("reverb tail, depth already up: told to start at the left", !up.complete || /FX Depth/.test(up.focus), up.focus);
+  const wrongEnd = run({ presses: { reverbOn: null, reverbOff: null }, extra: [{ beat: 64, control: "in.paddle", on: true }, { beat: 112, control: "in.paddle", on: false }] }).sum;
+  check("reverb tail, the other deck's paddle: says so", /other deck/.test(wrongEnd.focus), wrongEnd.focus);
+}
+
 // more-lessons
 
 // ---------------------------------------------------------------- the page's own sound, as numbers
