@@ -197,6 +197,10 @@ for (const [what, extra] of [["an unknown button", { presses: [{ key: "x", contr
   check("loop build, the middle halving missed: that one, and only that one", !two.complete && stat(two, "halve2Timing").value === "not pressed" && stat(two, "halve1Timing").rating === 0 && stat(two, "halve3Timing").rating === 0 && /bar 11/.test(two.focus), two.focus);
   const four = run({ extra: [{ beat: 45, control: "out.loopHalve", on: true }] }).sum;
   check("loop build, halved once too often: complete, says one too many", four.complete && stat(four, "halve3Extra").value === "1 extra" && stat(four, "halve3Extra").label === "Loop halve: extra presses" && /1 press more/.test(four.focus) && /three times in all/.test(four.focus), four.focus);
+  const undone = run({ extra: [{ beat: 16.5, control: "out.loop", on: true }] }).sum;
+  check("loop build, loop pressed twice at bar 5: it is off again, so not complete", !undone.complete && stat(undone, "loopOffExtra").value === "1 extra" && /turns the loop on or off/.test(undone.focus), undone.focus);
+  const redone = run({ extra: [{ beat: 16.5, control: "out.loop", on: true }, { beat: 16.9, control: "out.loop", on: true }] }).sum;
+  check("loop build, loop pressed three times at bar 5: on after all, complete", redone.complete && stat(redone, "loopOffExtra").value === "2 extra", redone.focus);
   const stuck = run({ presses: { loopOff: null } }).sum;
   check("loop build, loop left on: told to let it go", !stuck.complete && /not left looping/.test(stuck.focus), stuck.focus);
   const never = run({ presses: { loopOn: null } }).sum;
@@ -297,7 +301,7 @@ for (const [what, extra] of [["an unknown button", { presses: [{ key: "x", contr
   const late = run({ hands: { crossfader: shift(flip, "crossfader", 0.6) }, presses: { drop: 0.6 } }).sum;
   check("genre flip, drop half a beat late with both hands: close, complete, told to count", late.complete && stat(late, "dropTiming").rating === 1 && stat(late, "cutTiming").rating === 1 && /counting/.test(late.focus), late.focus);
   const again = run({ extra: [{ beat: 13, control: "out.startStop", on: true }] }).sum;
-  check("genre flip, Start/Stop pressed twice: says a second press starts it again", stat(again, "brakeExtra").value === "1 extra" && /starts the old track again/.test(again.focus), again.focus);
+  check("genre flip, Start/Stop pressed twice: not complete, says a second press starts it again", !again.complete && stat(again, "brakeExtra").value === "1 extra" && /starts the old track again/.test(again.focus), again.focus);
   const wrong = run({ presses: { brake: null }, extra: [{ beat: 12, control: "in.startStop", on: true }] }).sum;
   check("genre flip, the other deck stopped: says so", !wrong.complete && stat(wrong, "brakeTiming").value === "pressed on the other deck", wrong.focus);
   const noCut = run({ hands: { crossfader: () => 0 } }).sum;

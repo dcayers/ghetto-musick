@@ -405,6 +405,9 @@ const turnsText = (degrees) => {
   return `${turns} turn${turns === 1 ? "" : "s"} back`;
 };
 
+/** Buttons where each press turns something on or off. */
+const SWITCHES = ["loop", "startStop"];
+
 /**
  * The numbers for presses, spins and cuts, each with `say`: what to work on
  * if it is the one chosen. `add` is summariseTransition's.
@@ -422,8 +425,10 @@ function eventStats(r, lesson, add) {
       add(`${p.key}Timing`, p.label, value, spec.target, Infinity, "beats", b, { ...missing, say });
     }
     if (p.extra > 0) {
+      // One press too many on a button that switches on and off leaves it the wrong way round, so that take is not done.
+      const wrongWay = SWITCHES.includes(spec.control.split(".")[1]) && p.extra % 2 === 1;
       const say = `There ${p.extra === 1 ? "was 1 press" : `were ${p.extra} presses`} more than the example makes on that button. ${spec.advice.extra ?? "Press it once each time."}`;
-      add(`${p.key}Extra`, `${spec.group ?? p.label}: extra presses`, `${p.extra} extra`, "none", p.extra, "presses", [0, 1], { counts: false, say });
+      add(`${p.key}Extra`, `${spec.group ?? p.label}: extra presses`, `${p.extra} extra`, "none", p.extra, "presses", wrongWay ? [0, 0] : [0, 1], { counts: wrongWay, say });
     }
     if (p.lit) {
       const none = p.lit.length === 0;

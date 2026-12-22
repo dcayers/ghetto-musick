@@ -1123,7 +1123,7 @@ export const TRANSITIONS = [
     rest: { "out.fader": 1, "in.fader": 1 },
     lead: 2,
     steps: [
-      { text: "Set up the drop: in Serato, put the incoming track's hot cue 1 on its drop, set that deck's pads to hot cues, and leave the track playing. The page hears the pad but cannot see the cue, so check it on the screen. Set the outgoing deck's Stop Time knob so its record takes about a second to stop." },
+      { text: "Set up the drop: in Serato, put the incoming track's hot cue 1 on its drop, set that deck's pads to hot cues, and leave the track playing. The page hears the pad but cannot see the cue, so check it on the screen: hitting an empty pad would save a new cue there. Set the outgoing deck's Stop Time knob so its record takes about a second to stop." },
       {
         text: "Both channel faders start up.",
         targets: [
