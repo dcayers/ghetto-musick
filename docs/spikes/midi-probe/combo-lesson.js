@@ -6,7 +6,7 @@ import { eqDb, faderGain, filterSetting, makeLoop } from "./loops.js";
 import { makeAhh } from "./sample.js";
 import { DEGREES_PER_SECOND_AT_33, RATINGS, TICKS_PER_DEGREE, createTickCounter, faderTimeline } from "./scratch-engine.js";
 import { EQ_CENTRE, controlFor } from "./transition-engine.js";
-import { TRANSITIONS } from "./transitions.js";
+import { TRANSITIONS, transitionById } from "./transitions.js";
 import { defineChain, lessonFromRecipe, readRecipe, recipeFromAddress, recipeToAddress, scoreChain, scoreRoutine, summariseChain, summariseRoutine } from "./combo-engine.js";
 import { CHAINS, EXAMPLE_RECIPES, ROUTINES, SHORTEST, chainById, routineById } from "./combo-lessons.js";
 
@@ -997,15 +997,22 @@ function open(kind, id = "") {
 
 function makeLesson(recipe) {
   const made = lessonFromRecipe(recipe, TRANSITIONS, SHORTEST);
-  recipeSays(made.problem ?? made.note, Boolean(made.problem));
-  if (made.problem) return show(null, "");
+  recipeSays(made.problem ?? made.note, Boolean(made.problem), made.elsewhere);
+  if (!made.lesson) return show(null, "");
   const { lesson } = made;
   state.bpm = made.bpm;
   const run = defineChain({ id: lesson.id, name: `${lesson.name}, ${lesson.bars} bars at ${made.bpm}`, blurb: lesson.blurb, legs: [lesson] });
   return show(run, `own:${lesson.id}`);
 }
-function recipeSays(text, problem) {
+/** What came of a recipe; `elsewhere` is the lesson on the transition page to play instead. */
+function recipeSays(text, problem, elsewhere = null) {
   $("recipeSays").textContent = text;
+  if (elsewhere) {
+    const { name, bars } = transitionById(elsewhere.id);
+    const link = el("a", `Open the ${name.toLowerCase()} lesson, ${bars} bars at ${elsewhere.bpm} →`);
+    link.href = `./transition.html#${elsewhere.id}?bpm=${elsewhere.bpm}`;
+    $("recipeSays").append(" ", link);
+  }
   $("recipeSays").className = problem ? "problem" : "";
 }
 

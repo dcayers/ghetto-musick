@@ -53,6 +53,8 @@ function heldAt(samples, beat) {
 /** What the record hand does, from the lesson's own data. */
 function recordHand(lesson) {
   const cycle = lesson.record.cycle;
+  const torn = (kind) => lesson.strokeParts?.[kind]?.length;
+  if (cycle === 1 && torn("low") && !torn("high")) return "push on each click, then pull back in two equal parts with a short stop between them";
   if (cycle === 1) return "push on each click and pull back halfway to the next";
   if (cycle === 2) return "push slowly over one whole click and pull back over the next";
   if (cycle < 1) return `push and pull ${word(Math.round(1 / cycle))} times to each click`;
@@ -68,7 +70,13 @@ function faderHand(lesson) {
     return silentPull ? "shut the crossfader as each push ends, and open it for the next push" : "shut the crossfader just before each turn, and open it as the next stroke starts";
   }
   if (style === "taps") return "rest the crossfader shut and tap it open on each beat and halfway between";
-  if (style === "clicks") return "click the crossfader shut once in the middle of each stroke";
+  if (style === "clicks") {
+    const strokes = lesson.turnarounds().filter((t) => t.beat < lesson.fader.cycle).length;
+    const clicks = Math.round((lesson.fader.open.length - 1) / strokes);
+    return clicks === 1 ? "click the crossfader shut once in the middle of each stroke" : `click the crossfader shut ${word(clicks)} times inside each stroke, evenly spaced`;
+  }
+  if (style === "rounds") return "click the crossfader shut once in the middle of each stroke, without letting the record stop at the turns";
+  if (style === "bursts") return "rest the crossfader shut and roll your fingers across it as each stroke starts, for three or four quick taps";
   return rest === "shut" ? "rest the crossfader shut" : "rest the crossfader open";
 }
 
@@ -249,12 +257,15 @@ export function scoreRoutine(samples, routine, beatMs, fader) {
 /**
  * A short part has fewer strokes than the full lesson, so three missed out of
  * eight is worse than three out of sixteen. This is the same result with its
- * counts brought up to the full lesson's length, for the ratings.
+ * counts brought up to the full lesson's length, for the ratings. Only totals
+ * over the take grow with its length: times, places and what is asked of one
+ * stroke stay as they are.
  */
+const NOT_TOTALS = /(Ms|Place|Share)$|^(clicksWanted|clickGapOff|fewest|most|tapsEach)$/;
 function atFullLength(result, factor) {
   const scale = (o, keep) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "number" && !keep(k) ? v * factor : v]));
   const out = { ...result, matched: result.matched * factor, expected: result.expected * factor };
-  if (result.fader) out.fader = scale(result.fader, (k) => /(Ms|Place|Share)$/.test(k));
+  if (result.fader) out.fader = scale(result.fader, (k) => NOT_TOTALS.test(k));
   return out;
 }
 
@@ -266,7 +277,7 @@ function summarisePart(scored, part) {
     const judged = summarise(atFullLength(scored.result, factor));
     sum.stats = sum.stats.map((s, i) => ({ ...s, rating: judged.stats[i].rating }));
     // Which number is furthest off comes from the fair ratings; any count in the words comes from the take.
-    if (!/^Only /.test(judged.focus)) sum.focus = judged.focus.replace(/there were [\d.]+ taps/, `there were ${scored.result.fader?.extra} taps`);
+    if (!/^Only /.test(judged.focus)) sum.focus = judged.focus.replace(/there were [\d.]+ taps/, `there were ${scored.result.fader?.extra} taps`).replace(/longest run was \d+(\.\d+)?/, `longest run was ${scored.result.fader?.longestRun}`);
   }
   if (scored.heard !== null && scored.heard < 0.95) {
     const off = 1 - scored.heard;
@@ -406,6 +417,8 @@ export function defineChain(spec, lookup = () => null) {
   const legs = spec.legs.map((leg, index) => {
     const lesson = typeof leg === "string" ? lookup(leg) : leg;
     if (!lesson) throw new Error(`Chain "${spec.id}": there is no transition lesson "${leg}"`);
+    const needs = ownPageNeeds(lesson);
+    if (needs.length) throw new Error(`Chain "${spec.id}": the ${lesson.name.toLowerCase()} uses ${listText(needs)}, which only its own page follows`);
     const key = index % 2 ? swapRole : (k) => k;
     const start = at;
     at += lesson.beats + gapBeats;
@@ -733,9 +746,28 @@ function planStretch(source, bars) {
 const pairOf = (lesson, m) => lesson.pairs.find((p) => p.out === m.key || p.in === m.key) ?? null;
 const swapName = (lesson, m) => (pairOf(lesson, m)?.label ?? m.label).toLowerCase();
 
+/**
+ * What a transition lesson uses that this page does not follow: buttons,
+ * effects, the crossfader or a pulled record. Its own page listens to those,
+ * scores them and makes their sound, so a recipe for one is played there.
+ * Empty when the lesson is all channel faders, EQs and filters.
+ */
+export function ownPageNeeds(source) {
+  const out = [];
+  const controls = (source.presses ?? []).map((p) => p.control.split(".")[1]);
+  if (controls.includes("paddle") || source.laneKeys.includes("fx.depth")) out.push("the effects");
+  if (controls.some((c) => c.startsWith("loop"))) out.push("the loop buttons");
+  if (controls.some((c) => c !== "paddle" && !c.startsWith("loop"))) out.push("the deck's buttons");
+  if (source.spins?.length) out.push("the record");
+  if (source.cuts?.length || source.laneKeys.includes("crossfader")) out.push("the crossfader");
+  return out;
+}
+
 /** Why a transition lesson's moves cannot be fitted to other lengths. Empty when they can: what a new transition needs. */
 export function stretchProblems(source) {
   const out = [];
+  const timed = [...(source.presses ?? []), ...(source.cuts ?? []), ...(source.spins ?? [])];
+  if (timed.length) out.push(`${listText(timed.map((t) => `"${t.key}"`))} cannot be moved to another bar yet`);
   for (const key of source.laneKeys) {
     const [role, control] = key.split(".");
     if (!ROLE_NAMES[role] || !CONTROL_NAMES[control]) out.push(`"${key}" is not a channel fader, EQ or filter`);
@@ -898,6 +930,9 @@ export function recipeToAddress(recipe) {
  * @param shortest     { technique: { bars, why } } for a technique that stops
  *                     being itself below a length its moves would still fit
  * Returns { lesson, bpm, note } or { problem }, in words the page can show.
+ * A lesson that needs its own page comes back as { elsewhere: { id, bpm },
+ * note }, or with a problem instead of the note when the recipe's length is
+ * not the lesson's: those are not made longer or shorter yet.
  */
 export function lessonFromRecipe(recipe, transitions, shortest = {}) {
   const { technique, bars, bpm } = recipe;
@@ -917,6 +952,13 @@ export function lessonFromRecipe(recipe, transitions, shortest = {}) {
 
   // With more than one lesson for a technique, the one nearest in length.
   const source = fits.reduce((a, b) => (Math.abs(b.bars - bars) < Math.abs(a.bars - bars) ? b : a));
+  const needs = ownPageNeeds(source);
+  if (needs.length) {
+    const elsewhere = { id: source.id, bpm };
+    const why = `It uses ${listText(needs)}, so it is played on the transition lessons page`;
+    if (bars === source.bars) return { elsewhere, note: `${withA(name)} in ${plural(bars, "bar")} at ${bpm} is ${durationText(bars, bpm)}. ${why}.` };
+    return { elsewhere, problem: `The ${name} can only be practised at its lesson's own ${plural(source.bars, "bar")} so far, not ${bars}. ${why}.` };
+  }
   const cannot = stretchProblems(source);
   if (cannot.length) return { problem: `There is a ${name} lesson, but its moves cannot be fitted to a recipe yet: ${cannot.join("; ")}.` };
   const why = (n) => {

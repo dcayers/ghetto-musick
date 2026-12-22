@@ -7,7 +7,7 @@ import { scoreAttempt, summarise } from "./scratch-engine.js";
 import { LESSONS, lessonById } from "./lessons.js";
 import { EQ_CENTRE, scoreTransition, summariseTransition } from "./transition-engine.js";
 import { TRANSITIONS, transitionById } from "./transitions.js";
-import { defineChain, defineRoutine, durationText, lessonFromRecipe, partProblems, readRecipe, recipeFromAddress, recipeToAddress, scoreChain, scoreRoutine, stretchProblems, stretchTransition, summariseChain, summariseRoutine } from "./combo-engine.js";
+import { defineChain, defineRoutine, durationText, lessonFromRecipe, ownPageNeeds, partProblems, readRecipe, recipeFromAddress, recipeToAddress, scoreChain, scoreRoutine, stretchProblems, stretchTransition, summariseChain, summariseRoutine } from "./combo-engine.js";
 import { CHAINS, EXAMPLE_RECIPES, ROUTINES, SHORTEST, chainById, routineById } from "./combo-lessons.js";
 
 let failures = 0;
@@ -71,12 +71,28 @@ for (const routine of ROUTINES) {
 }
 for (const lesson of LESSONS) {
   // One part, the lesson's own length: the routine must be the lesson.
-  const alone = defineRoutine({ id: "alone", parts: [{ lesson: lesson.id, bars: 2 }], nextStep: "" }, lessonById);
+  const alone = defineRoutine({ id: "alone", parts: [{ lesson: lesson.id, bars: lesson.beats / 4 }], nextStep: "" }, lessonById);
   for (const lateMs of [0, 70, -90]) {
     const take = playRoutine(alone, { lateMs });
     const own = scoreAttempt(take.samples, lesson, take.beatMs, { samples: take.fader, cal });
     check(`a routine of only the ${lesson.id}, ${lateMs} ms late: scores exactly as the lesson does`, same(take.result.parts[0].result, own) && same(take.sum.sections[0].stats, summarise(own).stats) && take.sum.complete === summarise(own).complete);
   }
+}
+for (const lesson of LESSONS) {
+  // The example at other lengths: what is asked of one stroke must not grow or shrink with the part.
+  for (const bars of [1, 2, 4]) {
+    const { sum } = playRoutine(defineRoutine({ id: "alone", parts: [{ lesson: lesson.id, bars }], nextStep: "Next." }, lessonById));
+    check(`the ${lesson.id} as a part of ${bars} bar${bars === 1 ? "" : "s"}, as the example: complete, on target`, sum.complete && sum.sections[0].stats.every((s) => s.rating === 0), sum.focus);
+  }
+}
+{
+  const hands = (id) => defineRoutine({ id: "alone", parts: [{ lesson: id, bars: 2 }], nextStep: "" }, lessonById).steps.at(-1).text;
+  check("the steps say what the hands do in each scratch, not just the first five", /pull back in two equal parts/.test(hands("tear")) && /shut once in the middle/.test(hands("flare")) && /shut two times/.test(hands("two-click-flare")) && /without letting the record stop/.test(hands("orbit")) && /roll your fingers/.test(hands("crab")), hands("two-click-flare"));
+  // Two bars of an orbit is half its lesson; the run named in the advice has to be the one that was played.
+  const two = defineRoutine({ id: "alone", parts: [{ lesson: "orbit", bars: 2 }], nextStep: "" }, lessonById);
+  const { sum, result } = playRoutine(two, { open: (b) => (Math.floor(b) % 3 === 2 ? true : two.faderOpen(b)) });
+  const said = sum.focus.match(/longest run was (\d+)\. When/)?.[1];
+  check("a count named in a short part's advice is the take's own", said === String(result.parts[0].result.fader.longestRun), sum.focus);
 }
 {
   const { sum } = playRoutine(first, { lateMs: 60 });
@@ -229,7 +245,17 @@ for (const chain of CHAINS) {
 const tstat = (sum, key) => sum.stats.find((s) => s.key === key);
 const make = (technique, bars, bpm = 120) => lessonFromRecipe({ technique, bars, bpm }, TRANSITIONS, SHORTEST);
 
-check("every transition lesson there is can be stretched", TRANSITIONS.every((t) => stretchProblems(t).length === 0), TRANSITIONS.map((t) => `${t.id}: ${stretchProblems(t).join(", ") || "fits"}`).join("; "));
+const HERE = TRANSITIONS.filter((t) => !ownPageNeeds(t).length);
+const ELSEWHERE = TRANSITIONS.filter((t) => ownPageNeeds(t).length);
+check("every transition lesson of faders, EQs and filters can be stretched", HERE.map((t) => t.id).join() === "blend,long-blend,filter-sweep" && HERE.every((t) => stretchProblems(t).length === 0), HERE.map((t) => `${t.id}: ${stretchProblems(t).join(", ") || "fits"}`).join("; "));
+check("a lesson with anything timed that is not a mixer move is never stretched as if it had none", ELSEWHERE.every((t) => stretchProblems(t).length > 0), ELSEWHERE.map((t) => `${t.id}: ${ownPageNeeds(t).join(", ")}`).join("; "));
+for (const t of ELSEWHERE) {
+  const made = lessonFromRecipe({ technique: t.technique, bars: t.bars, bpm: 128 }, TRANSITIONS, SHORTEST);
+  check(`${t.id} at its own ${t.bars} bars: sent to its own page at the recipe's tempo, not scored here`, !made.lesson && !made.problem && same(made.elsewhere, { id: t.id, bpm: 128 }), made.note);
+  const longer = lessonFromRecipe({ technique: t.technique, bars: t.bars + 4, bpm: 128 }, TRANSITIONS, SHORTEST);
+  check(`${t.id} at ${t.bars + 4} bars: says only its own length can be practised`, !longer.lesson && /own \d+ bars so far/.test(longer.problem) && longer.elsewhere.id === t.id, longer.problem);
+  check(`${t.id} in a chain: refused with the reason`, /only its own page follows/.test(throws(() => defineChain({ id: "x", legs: ["blend", t.id], gapBars: 8 }, transitionById))));
+}
 /** Hands that go wrong in ways each lesson has a move for: nudged, rushed, stopped short, left alone. */
 const mistakes = {
   "as the example": (at) => at,
@@ -238,7 +264,7 @@ const mistakes = {
   "stopping short": (at) => (k, b) => 0.3 + 0.4 * at(k, b),
   "outgoing side never touched": (at) => (k, b) => (k.startsWith("out.") ? at(k, 0) : at(k, b)),
 };
-for (const original of TRANSITIONS) {
+for (const original of HERE) {
   const { lesson } = make(original.technique, original.bars);
   check(`${original.id} at its own ${original.bars} bars: the same lanes, moves, bands and words`, same(lesson.lanes, original.lanes) && same(lesson.moves, original.moves) && same(lesson.bands, original.bands) && same(lesson.steps, original.steps) && same(lesson.advice, original.advice));
   for (const [label, wrong] of Object.entries(mistakes)) {
@@ -296,7 +322,7 @@ for (const [technique, lengths] of [["blend", [8, 12, 16, 20, 24, 32, 64, 128]],
     const { problem = "", lesson } = lessonFromRecipe(recipe, TRANSITIONS, SHORTEST);
     return check(`refused plainly: ${JSON.stringify(recipe)}`, !lesson && re.test(problem), problem);
   };
-  says({ technique: "echo-out", bars: 8, bpm: 120 }, /no lesson for the echo out yet/);
+  says({ technique: "acapella-over", bars: 8, bpm: 120 }, /no lesson for the acapella over yet/);
   says({ technique: "custom", bars: 8, bpm: 120 }, /marked custom/);
   says({ technique: "constructor", bars: 8, bpm: 120 }, /not one of FlowGraph's techniques/);
   says({ bars: 8, bpm: 120 }, /does not name a technique/);

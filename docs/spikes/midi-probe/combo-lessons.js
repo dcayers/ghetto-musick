@@ -47,8 +47,8 @@ export const ROUTINES = [
     {
       id: "all-five",
       number: 3,
-      name: "All five scratches",
-      blurb: "Eight bars with every scratch you know. The longest parts are the ones that need the most settling into.",
+      name: "Five scratches",
+      blurb: "Eight bars with the first five scratches. The longest parts are the ones that need the most settling into.",
       parts: [
         { lesson: "baby", bars: 1 },
         { lesson: "forwards", bars: 1 },

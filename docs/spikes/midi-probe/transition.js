@@ -1,4 +1,4 @@
-/* global window, document, navigator, performance, fetch, localStorage, location, confirm, AudioContext, OfflineAudioContext, requestAnimationFrame, devicePixelRatio */
+/* global window, document, URLSearchParams, navigator, performance, fetch, localStorage, location, confirm, AudioContext, OfflineAudioContext, requestAnimationFrame, devicePixelRatio */
 import { createDeckState, messageOf } from "./deck-state.js";
 import { mountMirror } from "./deck-mirror.js";
 import { PARTS, bbox } from "./layout.js";
@@ -23,7 +23,13 @@ import { TRANSITIONS, transitionById } from "./transitions.js";
  * Read-only towards the hardware: it listens to MIDI and never sends any.
  */
 
-let lesson = transitionById(location.hash.slice(1)) ?? TRANSITIONS[0];
+/** The address picks the lesson, and may carry a tempo from the player's own set: #echo-out?bpm=128. */
+function fromAddress() {
+  const [id, query] = location.hash.slice(1).split("?");
+  const bpm = Number(new URLSearchParams(query).get("bpm"));
+  return { lesson: transitionById(id), bpm: bpm >= 60 && bpm <= 200 ? bpm : null };
+}
+let lesson = fromAddress().lesson ?? TRANSITIONS[0];
 const COUNT_IN = 4;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TAKES_KEY = "transition-lesson-takes-v1";
@@ -1134,6 +1140,18 @@ $("lessonPick").onchange = (e) => {
 $("watch").onclick = () => start("demo");
 $("take").onclick = () => start("take");
 $("stop").onclick = stop;
+/** Set the tempo, adding it to the picker if it is not one of the page's own. */
+function setTempo(bpm) {
+  if (![...$("tempo").options].some((o) => Number(o.value) === bpm)) {
+    $("tempo").querySelector("[data-own]")?.remove();
+    const own = el("option", `From your set · ${bpm}`);
+    own.value = String(bpm);
+    own.dataset.own = "";
+    $("tempo").append(own);
+  }
+  $("tempo").value = String(bpm);
+  state.bpm = bpm;
+}
 $("tempo").onchange = (e) => {
   state.bpm = Number(e.target.value);
 };
@@ -1152,8 +1170,10 @@ $("forget").onclick = () => {
   renderTakes();
 };
 window.addEventListener("hashchange", () => {
-  const next = transitionById(location.hash.slice(1));
-  if (!next || next === lesson || state.mode !== "idle") return;
+  const { lesson: next, bpm } = fromAddress();
+  if (!next || state.mode !== "idle") return;
+  if (bpm) setTempo(bpm);
+  if (next === lesson) return;
   lesson = next;
   renderLesson();
   buildDeck();
@@ -1206,6 +1226,7 @@ window.__transition = {
   tick: step,
 };
 
+if (fromAddress().bpm) setTempo(fromAddress().bpm);
 renderLesson();
 renderControls();
 await loadMap();

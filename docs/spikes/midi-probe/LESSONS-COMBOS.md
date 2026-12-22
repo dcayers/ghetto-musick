@@ -23,7 +23,8 @@ parts are drawn the other way round (`rane-one-live-flip-v1`).
 ### Scratch routines
 
 - Three routines: baby, chirp, transformer (4 bars); baby and flare turn about
-  (4 bars); all five scratches (8 bars).
+  (4 bars); the first five scratches (8 bars). Lessons 6 to 9 can be parts
+  too, but no routine uses them yet.
 - The record is cut into parts at the player's own low turn nearest each bar
   line, so a late change is not also marked as a bad stroke in both parts.
 - Each part is scored by its scratch's own scoring. The numbers for a short
@@ -62,6 +63,11 @@ parts are drawn the other way round (`rane-one-live-flip-v1`).
     never more than half of the shortest fade.
   - At the lesson's own length nothing changes: words, targets and scores are
     the original's.
+- Echo out, loop build, cut, reverb tail, backspin and genre flip use buttons,
+  effects, the crossfader or the record. This page neither records those nor
+  makes their sound, so it links to the lesson on the transitions page, set to
+  the recipe's tempo (`transition.html#echo-out?bpm=128`). Only at the
+  lesson's own length: they are not made longer or shorter yet.
 - It refuses, and says why, when the technique has no lesson or is unknown,
   when the length or the tempo is missing or out of range, when the length is
   not a whole number of four-bar phrases, and when there is no room for the
@@ -83,7 +89,8 @@ and says which one fails):
 
 **A transition**, to be named in `CHAINS`: lanes named `out.` or `in.` with
 `fader`, `low`, `mid`, `high` or `filter`. The crossfader and the effects
-cannot be lanes yet, so a crossfader cut or an echo out needs that added first.
+cannot be lanes, and button presses are not recorded, so `defineChain` refuses
+a lesson that uses them (`ownPageNeeds` says which).
 Nothing else has to change: the resets are worked out.
 
 **A transition that can also change length** (`stretchProblems` checks it):
@@ -103,15 +110,13 @@ a change here.
 - The page repeats sound, clock, crossfader and takes code from `lesson.js` and
   `transition.js`. Those pages export nothing.
 - The page also loads `sample.js` and `scratch-worklet.js`, unchanged.
-- No other page links here yet. `index.html`, `lesson.html` and
-  `transition.html` were read-only for this group.
 
 ## Left out
 
 - Setting where the sound starts on the crossfader. The scratch lessons page
   does that, and this page uses the answer. Until then it guesses, and says so.
-- Techniques with no lesson: cut, echo out, loop build, acapella over and genre
-  flip are refused.
+- Acapella over, which has no lesson, is refused.
+- Two in a row, or another length, for the transitions that need their own page.
 - Lengths that are not whole phrases, such as 6 or 10 bars.
 - Loading and cueing the next track during the gap. The page mentions it but
   cannot see it.
