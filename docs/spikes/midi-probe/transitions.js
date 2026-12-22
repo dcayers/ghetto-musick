@@ -16,10 +16,20 @@ import { EQ_CENTRE, defineTransition } from "./transition-engine.js";
  * the take is there, from a bar before it.
  * `plot` is the graph's rows, top to bottom: a title and its lanes, each with
  * a line dash (none for the outgoing track, dashed for the incoming).
+ *
+ * Lessons 4 on also use presses, cuts and spins (see transition-engine.js).
+ * Their targets may say `off: true` for a paddle that should start off, their
+ * plots may have a row of `presses` ([control, name]) or a `record`, and
+ * `effect` is what the page's own sound plays when the paddle is on.
+ * "crossfader" is a lane like the rest, from the outgoing track's end (0) to
+ * the incoming track's (1).
  * No browser code here.
  */
 
 const PHRASE = "The example counts the bars from where the track coming in starts its phrase. Bar 1 is the first bar after the count-in.";
+
+/** What the page can and cannot know about the effects: the same for every lesson that uses a paddle. */
+const FX_NOTE = "The mixer tells the page when a paddle switches the effects on and which FX buttons are lit, but not which effect Serato has on them, so choosing the effect is up to you.";
 
 export const TRANSITIONS = [
   defineTransition({
@@ -448,6 +458,133 @@ export const TRANSITIONS = [
       { title: "Incoming fader", lanes: [["in.fader", []]] },
       { title: "Filters (sweep)", lanes: [["out.filter", []], ["in.filter", [5, 4]]] },
       { title: "Outgoing fader", lanes: [["out.fader", []]] },
+    ],
+  }),
+  defineTransition({
+    id: "echo-out",
+    number: 4,
+    technique: "echo-out",
+    name: "Echo out",
+    title: "Transition 4 — Echo out",
+    blurb:
+      "FlowGraph's Echo out recipe over 8 bars, which it suggests when two tracks' keys or tempos are too far apart to play together. Instead of blending, the old track is caught in an echo and taken away. The echo rings on by itself while the new track starts, and covers the join.",
+    bars: 8,
+    effect: "echo",
+    rest: { "fx.depth": 0.7 },
+    lead: 2,
+    steps: [
+      {
+        text: "Set up the effect: in Serato, put an echo on one of the FX buttons, and light that button on the mixer. Turn FX Depth well up.",
+        targets: [{ part: "fx.depth", at: 0.75, within: 0.25, hint: "Turn FX Depth further up." }],
+      },
+      {
+        text: "The outgoing track's FX paddle starts off. Up locks it on; down holds it on only while you hold it.",
+        targets: [{ lane: "out.paddle", off: true, hint: "Switch this paddle off." }],
+      },
+      {
+        text: "The outgoing channel fader starts up, the incoming one all the way down.",
+        targets: [
+          { lane: "out.fader", at: 1, within: 0.2, hint: "Push the outgoing channel fader up." },
+          { lane: "in.fader", at: 0, within: 0.08, hint: "Pull the incoming channel fader all the way down." },
+        ],
+      },
+      { text: "Leave the crossfader in the middle, so both channels can be heard.", targets: [{ part: "mixer.crossfader", at: 0.5, within: 0.25, hint: "Slide the crossfader to the middle." }] },
+      { text: "Start of bar 4: push the outgoing FX paddle up, so it locks on. The echo builds under the last bar.", during: [12, 12] },
+      { text: "Start of bar 5: swap the channel faders in one go. The outgoing one drops all the way down as the incoming one goes all the way up. Use both hands, on the first beat of the bar.", during: [16, 16] },
+      { text: "Bars 5 and 6: hands off. The echo rings over the new track and dies away.", during: [19, 21] },
+      { text: "Start of bar 7: switch the paddle off, so the deck is clean for the next track.", during: [24, 24] },
+    ],
+    note: `The incoming track starts its phrase at bar 5. Bar 1 is the first bar after the count-in. ${FX_NOTE}`,
+    lanes: {
+      "out.fader": [
+        [0, 1],
+        [15.875, 1],
+        [16.125, 0],
+        [32, 0],
+      ],
+      "in.fader": [
+        [0, 0],
+        [15.875, 0],
+        [16.125, 1],
+        [32, 1],
+      ],
+    },
+    presses: [
+      {
+        key: "echoOn",
+        control: "out.paddle",
+        on: true,
+        at: 12,
+        label: "Echo on",
+        target: "on the first beat of bar 4",
+        advice: {
+          missing: "At the start of bar 4, push the outgoing channel's FX paddle up so it locks on. The picture rings it when it is time.",
+          alreadyOn: "Start with the paddle off, so the track plays clean until bar 4.",
+          late: "Switch the echo on sooner, on the first beat of bar 4, so it has a whole bar to fill before the fader drops.",
+          early: "Keep the track clean until the first beat of bar 4, then switch the echo on.",
+          extra: "Push the paddle up once, and leave it until bar 7.",
+        },
+      },
+      {
+        key: "echoOff",
+        control: "out.paddle",
+        on: false,
+        at: 24,
+        // The tail has gone by then, so a bar either way sounds the same.
+        bands: [2, 4],
+        label: "Echo off",
+        target: "at the start of bar 7",
+        advice: {
+          missing: "Once the echo has died away, at the start of bar 7, switch the paddle off. Left on, it catches the next track you play on that deck.",
+          late: "Switch the paddle off as soon as the echo has died away, at the start of bar 7.",
+          early: "Leave the paddle on until the start of bar 7, so the echo can ring out. If you held it down, push it up instead and it stays on by itself.",
+          extra: "Push the paddle up once, and leave it until bar 7.",
+        },
+      },
+    ],
+    moves: [
+      {
+        key: "outFader",
+        lane: "out.fader",
+        from: 15.875,
+        to: 16.125,
+        label: "Outgoing fader down",
+        target: "on the first beat of bar 5",
+        advice: {
+          alreadyThere: "Keep the outgoing channel fader up until bar 5, so there is something for the echo to catch.",
+          notMoved: "At the start of bar 5, pull the outgoing channel fader all the way down and leave only its echo.",
+          notFinished: "Pull the outgoing channel fader all the way down at bar 5, not just part of the way.",
+        },
+      },
+      {
+        key: "inFader",
+        lane: "in.fader",
+        from: 15.875,
+        to: 16.125,
+        label: "Incoming fader up",
+        target: "on the first beat of bar 5",
+        advice: {
+          alreadyThere: "Keep the incoming channel fader all the way down until bar 5, so the two tracks never play together.",
+          notMoved: "At the start of bar 5, push the incoming channel fader all the way up.",
+          notFinished: "Push the incoming channel fader all the way up at bar 5.",
+        },
+      },
+    ],
+    pairs: [{ key: "swap", out: "outFader", in: "inFader", label: "Fader swap", target: "on the first beat of bar 5" }],
+    bands: { ramp: [2, 4], swap: [0.5, 1.5], length: [0.35, 0.7], press: [0.5, 1.5] },
+    advice: {
+      swap: {
+        late: "Swap the faders a touch sooner: right on the first beat of bar 5.",
+        early: "Wait for the first beat of bar 5 before you swap the faders.",
+        together: "The new track came in before the old one went, so for a moment both played. Drop the outgoing fader in the same moment, or a hair first.",
+        gap: "The old track went before the new one came in, so for a moment there was only the echo. Move both faders in the same moment.",
+      },
+    },
+    nextStep: "Every move was close to the example. Try it with the decks the other way round, at the other tempo, or in Serato with two tracks that do not fit together.",
+    highlight: ["out.paddle", "out.fader", "in.fader", "mixer.crossfader", "fx.depth", "fx.1", "fx.2", "fx.3", "fx.4", "fx.5", "fx.6"],
+    plot: [
+      { title: "Outgoing FX paddle", lanes: [], presses: [["out.paddle", "Paddle"]] },
+      { title: "Channel faders (swap)", lanes: [["out.fader", []], ["in.fader", [5, 4]]] },
     ],
   }),
 ];

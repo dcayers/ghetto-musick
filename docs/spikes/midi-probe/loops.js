@@ -113,3 +113,57 @@ export function filterSetting(place, centre) {
   }
   return { type: "lowpass", frequency: 20000 };
 }
+
+/**
+ * How much of a track the crossfader lets through. `place` runs from the
+ * outgoing track's end (0) to the incoming track's (1), and `cutIn` is how
+ * far in from its silent end a track starts to be heard: a sharp contour, so
+ * both tracks are full on over all of the middle.
+ */
+export function crossfaderGain(place, role, cutIn) {
+  const p = Math.max(0, Math.min(1, place));
+  const fromSilent = role === "in" ? p : 1 - p;
+  return Math.max(0, Math.min(1, (fromSilent - cutIn) / 0.04));
+}
+
+const mod = (x, n) => ((x % n) + n) % n;
+
+/**
+ * Where a practice track is playing, as plain data: `place` is how far into
+ * the track it was, in beats, at beat `from` of the lesson; `loop` is a
+ * stretch it repeats, or null; a track that is not `running` holds its place.
+ */
+export const newTrack = (from) => ({ from, place: 0, loop: null, running: true });
+
+/** How far into the track it is at beat `now`. */
+export function trackPlace(track, now) {
+  const run = track.place + (track.running ? now - track.from : 0);
+  return track.loop ? track.loop.start + mod(run - track.loop.start, track.loop.length) : run;
+}
+
+const LOOP_FIRST = 4; // beats: the size the lesson asks for in Serato
+const LOOP_SHORTEST = 1 / 8;
+const LOOP_LONGEST = 8;
+
+/** The track after a loop button is pressed at beat `now`. A loop starts on the nearest beat, as with quantize on. */
+export function pressLoop(track, button, now) {
+  const place = trackPlace(track, now);
+  const next = { ...track, from: now, place };
+  if (button === "loop") return { ...next, loop: track.loop ? null : { start: Math.round(place), length: LOOP_FIRST } };
+  if (!track.loop) return next;
+  const length = track.loop.length * (button === "loopHalve" ? 0.5 : 2);
+  return length < LOOP_SHORTEST || length > LOOP_LONGEST ? next : { ...next, loop: { ...track.loop, length } };
+}
+
+/** The room the reverb plays in: noise dying away over `seconds`, darker than it starts, the same each time. */
+export function makeRoom(sampleRate, seconds) {
+  const out = new Float32Array(Math.round(sampleRate * seconds));
+  const rand = noise(11);
+  let soft = 0;
+  for (let i = 0; i < out.length; i++) {
+    const t = i / out.length;
+    soft += (rand() - soft) * (0.6 - 0.45 * t);
+    out[i] = soft * Math.min(1, i / (0.004 * sampleRate)) * Math.exp(-6.9 * t); // down 60 dB by the end
+  }
+  return out;
+}
