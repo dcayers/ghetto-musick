@@ -18,6 +18,7 @@ import { WorkspaceContextService } from "./auth/workspace-context.js";
 import { WorkspaceProvisioningService } from "./auth/workspace-provisioning.js";
 import {
   TRACK_SERVICE,
+  TRACK_AUDIO_SERVICE,
   HEALTH_SERVICE,
   WORKSPACE_CONTEXT,
   GRAPH_SERVICE,
@@ -28,6 +29,7 @@ import {
 } from "./tokens.js";
 import { TrackRepository } from "./tracks/track.repository.js";
 import { TrackService } from "./tracks/track.service.js";
+import { LocalAudioFiles, TrackAudioService } from "./tracks/track-audio.js";
 import { GraphRepository } from "./graphs/graph.repository.js";
 import { GraphService } from "./graphs/graph.service.js";
 import { SetRepository } from "./sets/set.repository.js";
@@ -75,6 +77,13 @@ function registerProviders(prisma: PrismaClient, auth: Auth, env: Env): void {
   const trackRepository = new TrackRepository(prisma);
 
   container.registerValue(TRACK_SERVICE, new TrackService(trackRepository));
+  // Reads the disk directly for the same reason the import does: the API is
+  // on the DJ's own machine (decision 18). A bridge registers its own
+  // `AudioFiles` here.
+  container.registerValue(
+    TRACK_AUDIO_SERVICE,
+    new TrackAudioService(trackRepository, new LocalAudioFiles()),
+  );
   container.registerValue(HEALTH_SERVICE, new HealthService(prisma));
   container.registerValue(GRAPH_SERVICE, new GraphService(new GraphRepository(prisma)));
   container.registerValue(SET_SERVICE, new SetService(new SetRepository(prisma)));

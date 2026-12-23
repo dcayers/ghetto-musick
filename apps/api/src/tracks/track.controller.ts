@@ -7,8 +7,10 @@ import {
   Param,
   Query,
   Req,
+  Res,
   Autowired,
   HttpCode,
+  HttpException,
   NotFoundException,
   UnauthorizedException,
   ForbiddenException,
@@ -16,6 +18,7 @@ import {
   // require adding it as a dependency, which ADR-0002 rule 7 forbids — Rikta
   // runs its own bundled copy, so an app-level pin has no effect anyway.
   type FastifyRequest,
+  type FastifyReply,
 } from "@riktajs/core";
 import {
   ApiTags,
@@ -26,6 +29,7 @@ import {
   ApiUnauthorizedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
+  ApiResponse,
   ApiSecurity,
   ApiBody,
   ApiQuery,
@@ -46,12 +50,17 @@ import {
 } from "@flowgraph/contracts";
 import { TrackNotFoundError, type TrackService } from "./track.service.js";
 import {
+  AudioRangeError,
+  TrackAudioUnavailableError,
+  type TrackAudioService,
+} from "./track-audio.js";
+import {
   UnauthenticatedError,
   NoWorkspaceError,
   type WorkspaceContext,
   type WorkspaceContextService,
 } from "../auth/workspace-context.js";
-import { TRACK_SERVICE, WORKSPACE_CONTEXT } from "../tokens.js";
+import { TRACK_AUDIO_SERVICE, TRACK_SERVICE, WORKSPACE_CONTEXT } from "../tokens.js";
 
 // Pre-widened at module scope so the decorator positions below stay shallow —
 // see `validator` for why (TS2589 with Zod 4 + Rikta's generic overloads).
@@ -77,6 +86,9 @@ const paramSchema = validator(trackIdParamSchema);
 export class TrackController {
   @Autowired(TRACK_SERVICE)
   private readonly tracks!: TrackService;
+
+  @Autowired(TRACK_AUDIO_SERVICE)
+  private readonly trackAudio!: TrackAudioService;
 
   @Autowired(WORKSPACE_CONTEXT)
   private readonly workspaces!: WorkspaceContextService;
@@ -179,6 +191,81 @@ export class TrackController {
         // indistinguishable from one that does not exist, or the response
         // code itself becomes a cross-workspace existence oracle.
         throw new NotFoundException(`Track ${params.trackId} not found`);
+      }
+      throw error;
+    }
+  }
+
+  @Get("/:trackId/audio")
+  @ApiOperation({
+    summary: "Stream a track's audio",
+    description:
+      "Sends the track's local audio file, for the workspace's own player. " +
+      "Honours a single `Range: bytes=` request with a 206, which is what " +
+      "lets a media element seek. Only a track imported with a local file " +
+      "has audio: a streaming entry, a file that is not on this computer " +
+      "right now, and a track in another workspace all answer 404.",
+  })
+  @ApiParam({ name: "trackId", type: "string", description: "Track UUID." })
+  @ApiOkResponse({ description: "The whole file, as audio bytes." })
+  @ApiResponse({ status: 206, description: "The requested byte range of the file." })
+  @ApiNotFoundResponse({
+    description: "No such track in the caller's workspace, or no audio for it.",
+    schema: errorResponseSchema,
+  })
+  @ApiResponse({
+    status: 416,
+    description: "The range starts past the end of the file.",
+    schema: errorResponseSchema,
+  })
+  @ApiBadRequestResponse({
+    description: "Malformed track id.",
+    schema: errorResponseSchema,
+  })
+  @ApiUnauthorizedResponse({
+    description: "No valid session cookie.",
+    schema: errorResponseSchema,
+  })
+  @ApiForbiddenResponse({
+    description: "Authenticated, but the account has no workspace.",
+    schema: errorResponseSchema,
+  })
+  async audio(
+    @Param(paramSchema) params: { trackId: string },
+    @Req() request: FastifyRequest,
+    @Res() reply: FastifyReply,
+  ) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    const range = request.headers.range;
+
+    try {
+      const audio = await this.trackAudio.open(workspaceId, params.trackId, range);
+
+      reply
+        .status(audio.partial ? 206 : 200)
+        .header("content-type", audio.contentType)
+        .header("content-length", audio.end - audio.start + 1)
+        .header("accept-ranges", "bytes")
+        .header("last-modified", audio.modifiedAt.toUTCString())
+        // The DJ's own file, sent to the DJ: never a shared cache's to keep.
+        .header("cache-control", "private, max-age=0, must-revalidate");
+      if (audio.partial) {
+        reply.header("content-range", `bytes ${audio.start}-${audio.end}/${audio.sizeBytes}`);
+      }
+      return await reply.send(audio.body);
+    } catch (error) {
+      if (error instanceof TrackNotFoundError) {
+        // 404, not 403, for the reason `getById` gives.
+        throw new NotFoundException(`Track ${params.trackId} not found`);
+      }
+      if (error instanceof TrackAudioUnavailableError) {
+        // Also 404: the caller already knows the track is theirs, so saying
+        // why there is no audio discloses nothing.
+        throw new NotFoundException(error.message);
+      }
+      if (error instanceof AudioRangeError) {
+        reply.header("content-range", `bytes */${error.sizeBytes}`);
+        throw new HttpException(error.message, 416);
       }
       throw error;
     }

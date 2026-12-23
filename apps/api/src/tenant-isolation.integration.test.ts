@@ -1,10 +1,12 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import { rankBetween, rankForMove } from "@flowgraph/domain";
+import { newId } from "@flowgraph/contracts";
 
 import { useDatabase, seedTrack, seedWorkspace } from "./testing/harness.js";
 import { GraphRepository } from "./graphs/graph.repository.js";
 import { SetRepository } from "./sets/set.repository.js";
 import { TrackRepository } from "./tracks/track.repository.js";
+import { hashPath } from "./imports/serato-source.js";
 
 /**
  * Plan §21.3: "Unauthorized workspace IDs never change query results or
@@ -67,6 +69,34 @@ describe("tenant isolation", () => {
       expect(row.version).toBe(1);
       // The owner can, so the null above is scoping.
       expect((await repository.update(mine, trackId, { energy: 5 }))?.energy).toBe(5);
+    });
+
+    it("does not locate another workspace's audio file", async () => {
+      const repository = new TrackRepository(db());
+      const path = "/Volumes/Music/private.mp3";
+      const trackId = await seedTrack(db(), mine, { title: "Private" });
+      await db().localFile.create({
+        data: {
+          id: newId(),
+          workspaceId: mine,
+          trackId,
+          seratoPath: "Music/private.mp3",
+          canonicalPath: path,
+          canonicalPathHash: hashPath(path),
+        },
+      });
+      const streaming = await seedTrack(db(), mine, { title: "Streaming" });
+
+      // The path is what the player's route opens, so this is the read that
+      // must not cross: another workspace gets "no such track", not a path.
+      expect(await repository.findAudioFile(theirs, trackId)).toBeNull();
+      expect(await repository.findAudioFile(mine, trackId)).toEqual({ canonicalPath: path });
+      // A track with no file is the owner's and has nothing to open.
+      expect(await repository.findAudioFile(mine, streaming)).toEqual({ canonicalPath: null });
+
+      // A deleted track's file is not served either.
+      await db().track.update({ where: { id: trackId }, data: { deletedAt: new Date() } });
+      expect(await repository.findAudioFile(mine, trackId)).toBeNull();
     });
   });
 
