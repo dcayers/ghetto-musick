@@ -47,6 +47,7 @@ import {
 import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
 import { PANEL_LIMITS, useWorkspace } from "../state/workspace.js";
+import { CardProgress } from "./playback-marks.js";
 
 /**
  * Set timeline — the ordered playback view under the canvas.
@@ -413,6 +414,7 @@ function TrackSlotWithLink({
         )}
         style={{ width: geo.cardWidth }}
       >
+        <CardProgress index={index} />
         <Button
           onPress={() => onSelectTrack(track.id)}
           aria-label={cardLabel(track, index + 1, total)}

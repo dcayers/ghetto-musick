@@ -21,19 +21,30 @@ import {
 } from "./workspace-data.js";
 
 /**
- * The set's layout. An item whose track the store does not hold is skipped,
- * as every view skips it, so its neighbours become adjacent.
+ * The set's tracks in running order, one per layout slot.
+ *
+ * An item whose track the store does not hold is skipped, as every view skips
+ * it, so its neighbours become adjacent. Exported because the player walks the
+ * same slots: it has to agree with the clock about which track is which.
  */
+export function resolvedSetTracks(
+  set: WorkspaceSet,
+  tracks: readonly WorkspaceTrack[],
+): WorkspaceTrack[] {
+  const byId = new Map(tracks.map((track) => [track.id, track]));
+  return set.items.flatMap((item) => {
+    const track = byId.get(item.trackId);
+    return track ? [track] : [];
+  });
+}
+
+/** The set's layout, over `resolvedSetTracks`. */
 export function setClock(
   set: WorkspaceSet,
   tracks: readonly WorkspaceTrack[],
   transitions: readonly WorkspaceTransition[],
 ): TimelineLayout {
-  const byId = new Map(tracks.map((track) => [track.id, track]));
-  const resolved = set.items.flatMap((item) => {
-    const track = byId.get(item.trackId);
-    return track ? [track] : [];
-  });
+  const resolved = resolvedSetTracks(set, tracks);
   return layoutTimeline(
     resolved.map((track, index) => {
       const next = resolved[index + 1];

@@ -40,6 +40,30 @@ export class TrackRepository {
   }
 
   /**
+   * Where a track's audio was recorded, for the player.
+   *
+   * Null when the track is not in this workspace; a null path when it is and
+   * has no file (a streaming entry, or one typed in by hand). The file row's
+   * own workspace is checked as well as the track's: the path is about to be
+   * opened, and a row that somehow pointed across workspaces must read as
+   * "no file" rather than be followed.
+   */
+  async findAudioFile(
+    workspaceId: string,
+    trackId: string,
+  ): Promise<{ canonicalPath: string | null } | null> {
+    const track = await this.prisma.track.findFirst({
+      where: { id: trackId, workspaceId, deletedAt: null },
+      select: { localFile: { select: { canonicalPath: true, workspaceId: true } } },
+    });
+    if (track === null) return null;
+    const file = track.localFile;
+    return {
+      canonicalPath: file !== null && file.workspaceId === workspaceId ? file.canonicalPath : null,
+    };
+  }
+
+  /**
    * Applies a PATCH, or returns null when the track is not in this workspace.
    *
    * `updateMany` rather than `update` so the workspace is part of the write's

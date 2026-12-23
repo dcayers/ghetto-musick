@@ -46,6 +46,8 @@ import {
 } from "../state/workspace.js";
 import { useHistoryShortcuts } from "../state/history-shortcuts.js";
 import { useRegisterCommands } from "../state/commands.js";
+import { usePlayback } from "../state/playback.js";
+import { playBlocker } from "../lib/playback/plan.js";
 
 /**
  * Application top navigation.
@@ -97,7 +99,6 @@ export function TopNav() {
   const view = useWorkspace((state) => state.view);
   const setView = useWorkspace((state) => state.setView);
   const saveState = useWorkspace((state) => state.saveState);
-  const announce = useWorkspace((state) => state.announce);
 
   const undo = useWorkspace((state) => state.undo);
   const redo = useWorkspace((state) => state.redo);
@@ -110,10 +111,30 @@ export function TopNav() {
   useHistoryShortcuts();
   useRegisterCommands("tutorials", TUTORIAL_COMMANDS);
 
-  // No audio engine behind this yet, so the transport flag is local. It still
-  // announces, because a button that changes only its own glyph gives a
-  // screen-reader user nothing to go on.
-  const [isPlaying, setIsPlaying] = useState(false);
+  // The transport lives in its own store (`state/playback.ts`); the bar only
+  // starts and pauses it. Everything else — the position, skipping, stop — is
+  // on the strip that appears under the bar while something is playing.
+  const isPlaying = usePlayback((state) => state.status === "playing");
+  const isStopped = usePlayback((state) => state.status === "stopped");
+  // Why Play cannot start: an empty set, or one with no local file in it. A
+  // string or null, so the selector is stable across the transport's ticks.
+  const playBlockedBy = usePlayback((state) => playBlocker(state.plan));
+  const togglePlayback = usePlayback((state) => state.toggle);
+  const cannotPlay = isStopped && playBlockedBy !== null;
+  const playbackCommands = useMemo(
+    () => [
+      {
+        id: "toggle-playback",
+        title: isPlaying ? "Pause playback" : "Play set",
+        group: "set" as const,
+        keywords: ["play", "pause", "listen", "audio", "transport", "hear"],
+        disabledReason: cannotPlay ? `Cannot play: ${playBlockedBy}` : null,
+        run: togglePlayback,
+      },
+    ],
+    [isPlaying, cannotPlay, playBlockedBy, togglePlayback],
+  );
+  useRegisterCommands("playback", playbackCommands);
 
   const save = SAVE_STATE[saveState];
 
@@ -209,8 +230,8 @@ export function TopNav() {
             At 390px it cannot hold them, and a readout clipped to "KEY" with
             no value reads as broken — §16 says adapt rather than squeeze. All
             of them survive elsewhere: the set's tempo and key are on every
-            node and card, Play is still unavailable, and Export is a desk-width
-            action for now. */}
+            node and card, Play is in the command palette, and Export is a
+            desk-width action for now. */}
         <dl className="hidden items-center gap-3 xl:flex">
           <div className="flex items-center gap-1.5">
             <dt className="text-ink-subtle text-section font-medium uppercase">
@@ -287,27 +308,25 @@ export function TopNav() {
         <ExportCrateButton className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors xl:flex" />
 
         <Button
-          onPress={() => {
-            const next = !isPlaying;
-            setIsPlaying(next);
-            announce(next ? `Playing ${activeSet.name}` : "Playback paused");
-          }}
+          onPress={togglePlayback}
+          isDisabled={cannotPlay}
           // Accessible name keeps the visible word first so voice control
-          // ("click Play") still targets it — WCAG 2.5.3.
-          aria-label={isPlaying ? "Pause playback" : "Play set"}
+          // ("click Play") still targets it — WCAG 2.5.3. When it cannot
+          // start, the name says why, as Publish does.
+          aria-label={
+            isPlaying ? "Pause playback" : cannotPlay ? `Play — ${playBlockedBy}` : "Play set"
+          }
           /*
-           * Demoted from a filled accent button to the same outline treatment
-           * Export uses.
+           * The same outline treatment Export uses, not a filled accent.
            *
-           * It was the single filled accent surface in the workspace — the
-           * loudest thing on screen — and it drives no audio: there is no
-           * transport behind it, and §3.4 puts playback out of scope. Violet
-           * means selection (The One Voice Rule), and this is neither selected
-           * nor the primary action. The control stays, because the roadmap is
-           * meant to stay visible; the emphasis does not, because emphasis is
-           * a claim about importance and this one was false.
+           * It plays the set's local files now, but it is still neither the
+           * selection nor the workspace's primary action, and violet means
+           * selection (The One Voice Rule). The store announces what the
+           * press did — which set, where a pause landed, what was skipped —
+           * because a button that changes only its own glyph gives a
+           * screen-reader user nothing to go on.
            */
-          className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors md:flex"
+          className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control hidden items-center gap-1.5 border px-2.5 py-1.5 text-body transition-colors disabled:opacity-50 md:flex"
         >
           {isPlaying ? (
             <Pause size={14} className="fill-current" aria-hidden="true" />

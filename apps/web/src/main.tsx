@@ -24,6 +24,7 @@ import { adaptGraph, adaptSet, adaptTrack } from "./lib/adapt.js";
 import { SignIn } from "./components/sign-in.js";
 import { WorkspaceLayout } from "./components/workspace-layout.js";
 import { TopNav } from "./components/top-nav.js";
+import { TransportBar } from "./components/transport-bar.js";
 import { LibraryPanel } from "./components/library/library-panel.js";
 import { GraphCanvas } from "./components/graph/graph-canvas.js";
 import { SetTimeline } from "./components/set-timeline.js";
@@ -365,7 +366,14 @@ function WorkspaceShell() {
 
   return (
     <WorkspaceLayout
-      nav={<TopNav />}
+      // The transport strip belongs with the bar: it is workspace chrome, shown
+      // over every view, and takes no height while nothing is playing.
+      nav={
+        <>
+          <TopNav />
+          <TransportBar />
+        </>
+      }
       library={<LibraryPanel />}
       graph={
         view === "graph" ? (
