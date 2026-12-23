@@ -911,13 +911,44 @@ function Canvas() {
     [trackIdByNodeId],
   );
 
+  /**
+   * One pick with the Connect tool, by pointer or by keyboard.
+   *
+   * The first pick names the track the transition starts from; the second
+   * draws it. Both routes come through here so the tool means the same thing
+   * whichever way a track is picked.
+   */
+  const pickForConnection = useCallback(
+    (trackId: string) => {
+      if (connectFrom === null) {
+        const state = useWorkspace.getState();
+        const title = state.tracks.find((track) => track.id === trackId)?.title ?? "this track";
+        // Selected as well, so the canvas shows which track is the start.
+        state.selectTrack(trackId);
+        setConnectFrom(trackId);
+        announce(
+          `Connecting from ${title}. Select the track it mixes into, or press Escape to cancel.`,
+        );
+        return;
+      }
+      if (trackId === connectFrom) {
+        // Stays armed: a second press on the start is a slip, not a cancel.
+        announce("A track cannot mix into itself. Select a different track.");
+        return;
+      }
+      setConnectFrom(null);
+      setTool("select");
+      connectTracks(connectFrom, trackId);
+    },
+    [connectFrom, announce, connectTracks],
+  );
+
   const handleToolChange = useCallback(
     (next: CanvasTool) => {
       setTool(next);
       if (next === "connect") {
-        // Armed even when nothing is selected yet: the first node the DJ picks
-        // becomes the source. Previously this stored null and the tool sat in a
-        // state its own announcement described but the code never implemented.
+        // With a track selected the tool starts from it; with none, the first
+        // track picked becomes the start (`pickForConnection`).
         const from = useWorkspace.getState().selectedTrackId;
         setConnectFrom(from);
         announce(
@@ -976,21 +1007,19 @@ function Canvas() {
        * Read off the focused node's own `data-id` instead, which is what
        * React Flow puts there and what its focus actually moves between.
        */
-      if (connectFrom !== null && (event.key === "Enter" || event.key === " ")) {
+      if (tool === "connect" && (event.key === "Enter" || event.key === " ")) {
         const nodeId = nodeIdAt(event.target, trackIdByNodeId);
-        const targetTrackId = nodeId ? trackIdByNodeId.get(nodeId) : undefined;
-        if (targetTrackId) {
+        const pickedTrackId = nodeId ? trackIdByNodeId.get(nodeId) : undefined;
+        if (pickedTrackId) {
           event.preventDefault();
           event.stopPropagation();
-          const from = connectFrom;
-          setConnectFrom(null);
-          setTool("select");
-          connectTracks(from, targetTrackId);
+          pickForConnection(pickedTrackId);
           return;
         }
       }
 
-      if (event.key === "Escape" && connectFrom !== null) {
+      // Escape leaves the tool whether or not a start has been picked yet.
+      if (event.key === "Escape" && tool === "connect") {
         event.stopPropagation();
         setConnectFrom(null);
         setTool("select");
@@ -1015,7 +1044,7 @@ function Canvas() {
       // can offer a recovery that actually restores them.
       state.removeNode(node.id, track?.title ?? null);
     },
-    [connectFrom, announce, trackIdByNodeId, connectTracks],
+    [tool, announce, trackIdByNodeId, pickForConnection],
   );
 
   const handleDrop = useCallback(
@@ -1131,14 +1160,10 @@ function Canvas() {
             // clear the multi-selection the same gesture just built.
             if (event.metaKey || event.ctrlKey || event.shiftKey) return;
 
-            // Completing an armed connection takes priority over selecting: the
-            // second half of the keyboard route arrives as an ordinary node
-            // activation, whether it came from Enter or from a pointer.
-            if (connectFrom !== null) {
-              const target = node.data.trackId;
-              setConnectFrom(null);
-              setTool("select");
-              connectTracks(connectFrom, target);
+            // With the Connect tool a click picks an end of the transition
+            // instead of selecting.
+            if (tool === "connect") {
+              pickForConnection(node.data.trackId);
               return;
             }
             selectTrack(node.data.trackId);
