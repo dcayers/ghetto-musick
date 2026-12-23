@@ -9,6 +9,7 @@ import {
   createLoopTrack,
   createNudgeReader,
   deckControl,
+  matchNow,
   nearestBeat,
   pickGoal,
   platterAfter,
@@ -79,11 +80,13 @@ const state = {
   unknownNotes: 0, // notes on the pads' channel that the map does not know
   goal: 0, // the tempo lesson: where the slider matches, in percent
   drift: [], // the tempo lesson: { beat, tempo, apart }
+  aids: null, // the tempo lesson: what helped during the take, { see, guide, sameKick }
   live: null, // the score so far, for the graph
   result: null,
   shownId: null,
   compare: null, // the take before at this tempo, drawn faintly
   message: "", // something to say while idle
+  waiting: null, // "Your turn" was pressed before the slider's place was known: { value, since }
   midi: "Connecting to MIDI…",
   mapNote: "",
 };
@@ -259,7 +262,7 @@ const RIGS = {
     const sliderNow = (beat) => (demo ? lesson.sliderAt(beat) : sliderPct(control("deck.tempo").now));
     const goal = demo ? lesson.example.goal : state.goal;
     const chase = createChase({ goal, slider: sliderNow(0) });
-    const own = playBuffer(loopBuffer("in"), sound.music, { at: state.startCtx });
+    const own = playBuffer(loopBuffer($("sameKick").checked ? "in" : "tick"), sound.music, { at: state.startCtx });
     own.source.playbackRate.value = 1 + chase.tempo() / 100;
     let last = 0;
     state.drift = [{ beat: 0, tempo: chase.tempo(), apart: 0 }];
@@ -323,17 +326,20 @@ function click(beatIndex) {
 
 // ---------------------------------------------------------------- running a lesson
 
+const SLIDER_REST = 600; // ms the slider has to be still before a waiting turn starts
+
 async function start(mode) {
-  if (mode === "take" && lesson.kind === "tempo" && control("deck.tempo").now === null) {
-    // Its place is unknown until it moves, and this lesson plays a track with it.
-    state.message = `Move deck ${state.deck}’s tempo slider a little first, so the page can see where it is.`;
-    renderControls();
-    return;
-  }
+  state.waiting = null;
   try {
-    await ensureAudio();
+    await ensureAudio(); // even if the turn has to wait: only a click may turn the sound on
   } catch (err) {
     $("now").textContent = `Could not start audio: ${err}`;
+    return;
+  }
+  if (mode === "take" && lesson.kind === "tempo" && control("deck.tempo").now === null) {
+    // Its place is unknown until it moves, and this lesson plays a track with it.
+    state.waiting = { value: null, since: 0 };
+    renderControls();
     return;
   }
   state.mode = mode;
@@ -347,6 +353,7 @@ async function start(mode) {
   state.platterLog = [];
   state.unknownNotes = 0;
   state.drift = [];
+  state.aids = { see: false, guide: false, sameKick: $("sameKick").checked };
   state.live = null;
   if (mode === "take") {
     state.result = null;
@@ -363,7 +370,18 @@ async function start(mode) {
   document.querySelector(".controls").scrollIntoView({ block: "start" });
 }
 
+/** Start the turn that was asked for once the slider has moved and come to rest. */
+function checkWaiting() {
+  if (!state.waiting) return;
+  const { now } = control("deck.tempo");
+  if (now === null) return;
+  const t = performance.now();
+  if (now !== state.waiting.value) state.waiting = { value: now, since: t };
+  else if (t - state.waiting.since > SLIDER_REST) start("take");
+}
+
 function stop() {
+  state.waiting = null;
   state.mode = "idle";
   stopSound();
   applyTargets(null);
@@ -377,6 +395,7 @@ function finishTake() {
   if (lesson.kind === "tempo") {
     take.result = scoreTempo(state.drift, lesson, state.bpm);
     take.goal = round3(state.goal);
+    take.aids = state.aids;
     take.drift = state.drift.map((s) => [round3(s.beat), round3(s.tempo), round3(s.apart)]);
   } else {
     take.result = scorePresses(state.events, lesson, state.bpm, (press) => (lesson.id === "start" ? platterAfter(state.platterLog, state.stamps.get(press.beat)) : null));
@@ -425,6 +444,7 @@ function whereIn(beat) {
 function step() {
   // The platter is read all the time, so its own speed is known before a take begins.
   if (deckState && performance.now() - platterStamp > 30) readPlatter(performance.now());
+  checkWaiting();
   let beat = null;
   if (state.mode !== "idle") {
     beat = beatHeardAt(performance.now());
@@ -453,6 +473,7 @@ function step() {
   mirror?.draw((c) => c.cat !== "platter" && (c.held || performance.now() - c.lastAt < 350));
   drawExample(beat);
   renderClock(beat);
+  drawMatch(beat);
   drawPlot(beat);
   renderStepStatus();
   $("matched").disabled = state.mode !== "take" || beat < 8;
@@ -662,6 +683,129 @@ function drawPlot(beat) {
   }
 }
 
+const STEADY = "#cfd6e6";
+const LINED_UP = "#5fbf6a";
+const BEATS_SHOWN = 1.5; // either side of now
+
+const GAUGE = 120; // the width of the tempo's part
+const GAUGE_MOST = 6; // percent, at either end of it
+
+/** How fast yours runs against the steady one. Up is slower, as on the slider, so the marker goes the way your hand does. */
+function drawTempoMarker(g, { top, bottom, tempo, rating }) {
+  const mid = (top + bottom) / 2;
+  const y = (pct) => mid + (Math.max(-GAUGE_MOST, Math.min(GAUGE_MOST, pct)) / GAUGE_MOST) * ((bottom - top) / 2);
+  const x0 = 4;
+  const x1 = 64;
+  const [good, close] = lesson.bands.tempo;
+  g.font = "12px -apple-system, Helvetica, Arial, sans-serif";
+  g.textAlign = "left";
+  g.fillStyle = "#9aa";
+  g.fillText("1. Tempo: slider", x0, 13);
+  g.fillText("slower", x1 + 8, top + 8);
+  g.fillText("faster", x1 + 8, bottom);
+  g.fillStyle = "#1c1f27";
+  g.fillRect(x0, top, x1 - x0, bottom - top);
+  g.fillStyle = "rgba(255, 210, 77, 0.22)";
+  g.fillRect(x0, y(-close), x1 - x0, y(close) - y(-close));
+  g.fillStyle = LINED_UP;
+  g.fillRect(x0, y(-good), x1 - x0, y(good) - y(-good));
+  g.fillText("match", x1 + 8, mid + 4);
+  if (tempo === null) return;
+  g.fillStyle = rating === 0 ? "#fff" : MINE;
+  g.fillRect(x0 - 4, y(tempo) - 2.5, x1 - x0 + 8, 5);
+}
+
+/**
+ * The tempo lesson, live, one part for each control. Left, the slider's: a
+ * marker for how fast yours runs, which moves with your hand, the same way.
+ * Right, the platter's: both tracks' beats running toward a line where they
+ * sound, the steady one's above and yours below; matched, each pair makes one
+ * unbroken line. The beats alone are not enough: the slider only changes how
+ * fast they slide apart, a few pixels a second, so it seems to do nothing.
+ * Under it, how far off you are and what to reach for.
+ */
+function drawMatch(beat) {
+  const tempo = lesson.kind === "tempo";
+  const see = tempo && $("see").checked;
+  $("matchBox").hidden = !see;
+  const taking = state.mode === "take" && beat !== null;
+  if (tempo && taking && beat >= 0) {
+    if (see) state.aids.see = true;
+    if ($("guide").checked) state.aids.guide = true;
+  }
+  const chase = beat !== null && beat >= 0 ? sound?.rig.chase : null;
+  const at = chase ? { tempo: chase.tempo(), apart: chase.apart() } : null;
+  const now = at && matchNow(at, lesson, state.bpm);
+  for (const role of ["deck.tempo", "deck.platter"]) partEls.get(partOf(role))?.classList.toggle("use", Boolean(see && taking && now?.use === role));
+  if (!see) return;
+
+  const canvas = $("match");
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * devicePixelRatio) || canvas.height !== Math.round(h * devicePixelRatio)) {
+    canvas.width = Math.round(w * devicePixelRatio);
+    canvas.height = Math.round(h * devicePixelRatio);
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const top = 38;
+  const bottom = h - 20;
+  const mid = (top + bottom) / 2;
+  drawTempoMarker(g, { top, bottom, tempo: at?.tempo ?? null, rating: now?.tempoRating });
+  const from = GAUGE + 16; // where the beats' part starts
+  const half = (w - from) / 2;
+  const centre = from + half;
+  const x = (away) => centre + (away / BEATS_SHOWN) * half;
+  const lined = now && Math.abs(now.gapMs) <= lesson.bands.apart[0];
+  const marks = (place, y0, y1, colour) => {
+    g.fillStyle = colour;
+    for (let k = Math.ceil(place - BEATS_SHOWN); k <= place + BEATS_SHOWN; k++) if (x(k - place) - 3 >= from) g.fillRect(x(k - place) - 3, y0, 6, y1 - y0);
+  };
+  // Fainter until the tempo is right: the slider comes first.
+  g.globalAlpha = beat === null ? 0.35 : now?.tempoRating ? 0.55 : 1;
+  marks(beat ?? 0.5, top, mid, lined ? LINED_UP : STEADY);
+  if (at || beat === null) marks((beat ?? 0.5) + (at?.apart ?? 0), mid, bottom, lined ? LINED_UP : MINE);
+  g.globalAlpha = 1;
+  g.fillStyle = "#fff";
+  g.fillRect(centre - 0.5, top - 4, 1, bottom - top + 8);
+  g.font = "12px -apple-system, Helvetica, Arial, sans-serif";
+  g.textAlign = "left";
+  g.fillStyle = STEADY;
+  g.fillText("Steady: the thump", from, 30);
+  g.fillStyle = MINE;
+  g.fillText(`Yours: ${$("sameKick").checked ? "the plucked line" : "the wooden tick"}`, from, h - 6);
+  g.fillStyle = "#9aa";
+  g.fillText("2. Beats: use the platter", from, 13);
+  g.textAlign = "right";
+  g.fillText("heard at the white line", w - 4, 30);
+
+  const say =
+    beat === null
+      ? "First bring the marker to the green with the slider. Then line the beats up with the platter."
+      : !now
+        ? "Yours joins after the count-in."
+        : state.mode === "demo"
+          ? now.rating === 0
+            ? "Matched."
+            : ""
+          : now.say;
+  const gap = now && Math.round(Math.abs(now.gapMs) / 10) * 10;
+  const numbers = !now
+    ? "If your mark reaches the white line first, yours is ahead."
+    : [
+        Math.abs(at.tempo) < 0.05 ? "Tempo: the same" : `Tempo: yours ${Math.abs(at.tempo).toFixed(1)}% ${at.tempo > 0 ? "fast" : "slow"}`,
+        gap === 0 ? "Beats: together" : `Beats: yours ${gap} ms ${now.gapMs > 0 ? "ahead" : "behind"}, gap ${now.trend}`,
+        now.rating === 1 ? "close enough to finish" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+  const cls = now?.rating === 0 ? "r0" : "";
+  if ($("matchSay").textContent !== say) $("matchSay").textContent = say;
+  if ($("matchSay").className !== cls) $("matchSay").className = cls;
+  if ($("matchNumbers").textContent !== numbers) $("matchNumbers").textContent = numbers;
+}
+
 /** A row per button with the example's presses and yours, then how far each of yours was from its beat. */
 function plotPresses(g, { x, row, top, left, right, shown, before }) {
   const events = state.mode === "take" ? state.events : shown?.presses ?? [];
@@ -727,7 +871,7 @@ function plotPresses(g, { x, row, top, left, right, shown, before }) {
 
 /** Two rows: how much faster or slower your track ran, and how far apart the beats were. */
 function plotTempo(g, { x, row, top, left, right, shown, before }) {
-  const blind = state.mode === "take" && !$("guide").checked;
+  const blind = state.mode === "take" && !$("guide").checked && !$("see").checked;
   row(top, TEMPO_ROW, "Your tempo against the steady track: above the line is faster");
   row(top + TEMPO_ROW, TEMPO_ROW, "Your beats against the steady ones, to the nearest beat: above the line is ahead");
   const mids = [0, 1].map((i) => top + i * TEMPO_ROW + 20 + (TEMPO_ROW - 24) / 2);
@@ -853,7 +997,10 @@ function renderTakes() {
     pick.onclick = () => showTake(take.id);
     const first = el("td");
     first.append(pick, el("div", new Date(take.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), "dim small"));
-    row.append(first, el("td", `${take.bpm}`), el("td", `${take.deck}`), el("td", sum.complete ? "complete" : "not yet", sum.complete ? "rating r0" : "dim"));
+    const speed = el("td", `${take.bpm}`);
+    // What helped, so a take by ear is not read as the same thing as one with the picture.
+    if (take.aids) speed.append(el("div", [take.aids.guide ? "with the answer" : take.aids.see ? "with the picture" : "by ear", take.aids.sameKick && "same kick"].filter(Boolean).join(", "), "dim small"));
+    row.append(first, speed, el("td", `${take.deck}`), el("td", sum.complete ? "complete" : "not yet", sum.complete ? "rating r0" : "dim"));
     for (const [key] of cols) {
       const st = sum.stats.find((s) => s.key === key);
       const cell = el("td");
@@ -869,21 +1016,23 @@ function renderTakes() {
 }
 
 function renderControls() {
-  const busy = state.mode !== "idle";
+  const busy = state.mode !== "idle" || state.waiting !== null;
   $("watch").disabled = busy || !deckState;
   $("take").disabled = busy || !deckState;
   $("stop").disabled = !busy;
-  for (const id of ["deckPick", "lessonPick", "tempo"]) $(id).disabled = busy;
+  for (const id of ["deckPick", "lessonPick", "tempo", "sameKick"]) $(id).disabled = busy;
   $("matched").hidden = lesson.kind !== "tempo";
+  $("now").classList.toggle("ask", state.waiting !== null);
   const tempo = lesson.kind === "tempo";
-  $("now").textContent =
-    state.mode === "demo"
+  $("now").textContent = state.waiting
+    ? `Move deck ${state.deck}’s tempo slider a little, then let go. Your turn starts as soon as the page sees where it is.`
+    : state.mode === "demo"
       ? tempo
         ? "Playing the example. The yellow mark on the tempo slider moves as the example’s hand does."
         : "Playing the example. Each button lights yellow as the example presses it."
       : state.mode === "take"
         ? tempo
-          ? "Your turn. After the count-in your track joins in at the wrong tempo. Bring it into line by ear."
+          ? "Your turn. After the count-in your track joins in at the wrong tempo. Bring it into line."
           : "Your turn. After the count-in, press each button as its beat arrives."
         : state.message || "Do what the first step says, then watch the example or take your turn.";
   $("midi").textContent = state.midi + state.mapNote;
@@ -900,9 +1049,10 @@ function renderLesson() {
   $("plot").style.height = `${plotHeight()}px`;
   $("plotKey").textContent = tempo ? "Left to right is the bars. Green is on target, yellow is close." : "Left to right is the bars. Yellow marks are the example’s presses, blue ones yours. A hollow dot is a wrong pad or a press that was undone.";
   $("musicLabel").textContent = tempo ? "Play both tracks in this page" : lesson.id === "loops" ? "Play the track in this page (your loop presses loop it)" : "Play the track that is already going";
+  for (const id of ["seeRow", "sameKickRow"]) $(id).hidden = !tempo;
   $("mineRow").hidden = !["start", "hot-cues"].includes(lesson.id);
   $("mineLabel").textContent = lesson.id === "start" ? "Play my deck’s sound in this page (a second track, started by your press)" : "Play my deck’s sound in this page (each pad has its own note)";
-  $("guideLabel").textContent = tempo ? "Show me the answer: where the slider should be, and my lines as I go" : "Show the next press on the picture during my turn";
+  $("guideLabel").textContent = tempo ? "Show me the answer: where the slider should be" : "Show the next press on the picture during my turn";
   $("guide").checked = !tempo;
   $("lessonSteps").replaceChildren(
     ...lesson.steps.map((step) => {
@@ -915,6 +1065,7 @@ function renderLesson() {
   state.result = null;
   state.shownId = null;
   state.message = "";
+  state.waiting = null;
   renderSummary();
   renderTakes();
   renderControls();

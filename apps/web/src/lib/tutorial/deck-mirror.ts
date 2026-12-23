@@ -170,7 +170,10 @@ export function mountMirror(
   state: DeckState,
   { flipped = new Set<string>(), platterMarks = true, ticksPerTurn = 3600 }: MirrorOptions = {},
 ): DeckMirror {
-  host.classList.add("deck-mirror");
+  // An element of its own to be styled by. A class put on the host itself is
+  // lost as soon as whoever owns the host sets its classes again.
+  const frame = document.createElement("div");
+  frame.className = "deck-mirror";
   const { view } = layout;
   const svg = make("svg", { viewBox: `${view.x} ${view.y} ${view.w} ${view.h}`, role: "img", "aria-label": layout.description });
 
@@ -265,7 +268,8 @@ export function mountMirror(
     views.set(id, v);
   }
 
-  host.replaceChildren(svg);
+  frame.append(svg);
+  host.replaceChildren(frame);
 
   /** `at` along the control's scale, as the picture draws it. */
   const drawn = (v: View, at: number) => (flipped.has(v.id) ? 1 - at : at);
@@ -333,8 +337,7 @@ export function mountMirror(
     },
 
     destroy() {
-      host.classList.remove("deck-mirror");
-      svg.remove();
+      frame.remove();
     },
   };
 }

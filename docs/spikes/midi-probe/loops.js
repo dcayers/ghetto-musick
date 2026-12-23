@@ -8,6 +8,10 @@
  * two bars long, on the same kick, so they stay in time with each other: the
  * lesson is the blend, not beatmatching.
  *
+ * "tick" is for the lesson that is beatmatching: a wooden tick and a plucked
+ * note on every beat, with no kick and no bass, so it cannot be mistaken for
+ * the "out" loop it is lined up with.
+ *
  * No DOM or Web Audio in here: makeLoop returns samples, so check-engine.js
  * can test it.
  */
@@ -26,7 +30,7 @@ function noise(seed) {
 /**
  * @param sampleRate  of the audio context
  * @param bpm         the lesson's tempo
- * @param which       "out" or "in"
+ * @param which       "out", "in" or "tick"
  * @returns Float32Array, mono, two bars long
  */
 export function makeLoop(sampleRate, bpm, which) {
@@ -63,8 +67,16 @@ export function makeLoop(sampleRate, bpm, which) {
   };
   const pluck = (hz) => (t) => 0.16 * Math.min(1, t / 0.002) * Math.exp(-t * 9) * (Math.sin(TAU * hz * t) + 0.3 * Math.sin(TAU * 2 * hz * t));
 
+  // A short knock well above the kick: two notes that are not in tune, as wood is.
+  const wood = (t) => 0.5 * Math.min(1, t / 0.0008) * Math.exp(-t * 55) * (Math.sin(TAU * 1180 * t) + 0.5 * Math.sin(TAU * 1930 * t));
+
   for (let b = 0; b < beats; b++) {
     const t = b * beat;
+    if (which === "tick") {
+      add(t, 0.12, wood);
+      add(t, 0.3, pluck([587.33, 739.99, 880, 739.99, 587.33, 739.99, 987.77, 880][b]));
+      continue;
+    }
     add(t, 0.5, kick);
     if (which === "out") {
       add(t + beat / 2, beat * 0.45, bass(55, 6)); // A, on the offbeat

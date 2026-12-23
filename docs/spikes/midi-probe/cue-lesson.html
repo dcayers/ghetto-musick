@@ -26,6 +26,7 @@
   .controls { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 14px; }
   .options { display: grid; gap: 4px; margin-top: 12px; }
   #now { min-height: 1.5em; margin-top: 12px; color: #fff; }
+  #now.ask { font-size: 20px; font-weight: 600; color: var(--example); }
   #clock { font-size: 26px; font-weight: 600; color: #fff; min-height: 1.4em; font-variant-numeric: tabular-nums; }
   #clock .doing { font-size: 16px; font-weight: normal; color: var(--example); margin-left: 12px; }
   #midi { margin-top: 6px; }
@@ -54,6 +55,11 @@
   #forget { margin-top: 12px; font-size: 13px; padding: 4px 10px; }
   .key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 13px; color: #999; }
   .swatch { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+  #matchBox { margin-bottom: 14px; }
+  #match { width: 100%; height: 200px; display: block; }
+  #matchSay { min-height: 3em; margin-top: 8px; font-size: 17px; color: #fff; }
+  #matchSay.r0 { color: var(--done); }
+  #matchNumbers { min-height: 1.5em; font-variant-numeric: tabular-nums; }
   #plot { width: 100%; height: 330px; display: block; } /* the page sets the height from the lesson's rows */
 
   #deck svg { width: 100%; height: auto; display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
@@ -81,6 +87,8 @@
   .note { color: #9ab; font-size: 13px; max-width: 70ch; }
   .part.example .ink { stroke: var(--example); fill: color-mix(in srgb, var(--example) 45%, transparent); stroke-width: 2.4; }
   .part.example .ink.thin { fill: none; }
+  .part.use { opacity: 1; }
+  .part.use .ink { stroke: var(--example); stroke-width: 2.4; }
   .exampleMark { stroke: var(--example); stroke-width: 4; stroke-linecap: round; visibility: hidden; }
   #serato { max-width: 80ch; margin-top: 10px; }
   #serato summary { cursor: pointer; color: #9ab; }
@@ -117,6 +125,11 @@
     </div>
   </div>
   <div>
+    <div class="box" id="matchBox" hidden>
+      <canvas id="match" aria-label="On the left, a marker for your tempo that moves with your slider: on the green, the tempos match. On the right, the two tracks' beats, moving right to left: the steady track's above, yours below. When they match, each pair makes one line."></canvas>
+      <div id="matchSay" aria-live="off"></div>
+      <div id="matchNumbers" class="dim" aria-live="off"></div>
+    </div>
     <div class="box">
       <canvas id="plot" aria-label="The lesson drawn over the bars: the example in yellow, your take in blue"></canvas>
       <div class="key">
@@ -130,7 +143,9 @@
       <label id="mineRow"><input type="checkbox" id="mine" checked> <span id="mineLabel"></span></label>
       <label><input type="checkbox" id="metronome" checked> Clicks in the count-in</label>
       <label><input type="checkbox" id="clickThrough"> Keep clicking through the lesson</label>
+      <label id="seeRow"><input type="checkbox" id="see" checked> Show me how the match is going, live</label>
       <label><input type="checkbox" id="guide"> <span id="guideLabel"></span></label>
+      <label id="sameKickRow"><input type="checkbox" id="sameKick"> Give both tracks the same kick, as real ones have (harder)</label>
     </div>
     <div id="midi" class="dim"></div>
   </div>

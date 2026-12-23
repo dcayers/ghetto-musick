@@ -123,6 +123,11 @@ Lessons are still data in `lessons.js`, and no scoring code names a lesson. Four
 - **Crab evenness**, for the reason above.
 - **A crab on a quick baby scratch.** The slow record leaves time to reset the fingers.
 
+## On the real deck so far (22 December 2026)
+
+- **Crab**: the example was listened to and sounds fine. **No take was played**, so whether the crossfader reports taps this fast is still not known.
+- **Tear, two-click flare, orbit**: **not played.** The limits marked as guesses above are still guesses.
+
 ## To try on the real deck
 
 Open `lesson.html` in Chrome with Serato running and the Rane One plugged in. Pick the lesson at the top. If you listen through the mixer, set "Sound starts here" first.

@@ -9,6 +9,7 @@ import type { LessonRunner, RunnerSnapshot } from "../../lib/tutorial/lesson-run
 import { stepStatuses } from "../../lib/tutorial/step-status.js";
 import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import { drawTrace, readPlotStyle } from "../../lib/tutorial/trace-plot.js";
+import { CrossfaderCloseUp, moveCloseUp } from "./crossfader-close-up.js";
 import { Swatch } from "./tutorial-controls.js";
 
 /**
@@ -21,10 +22,6 @@ import { Swatch } from "./tutorial-controls.js";
  */
 
 export type { StepStatus };
-
-/** The crossfader drawn large: the fader hand moves too little to follow on the whole picture. */
-const ZOOM = { left: 30, right: 470, y: 38 };
-const zoomX = (value: number) => ZOOM.left + value * (ZOOM.right - ZOOM.left);
 
 export function LessonStage({
   runner,
@@ -49,8 +46,6 @@ export function LessonStage({
   useEffect(() => {
     reportStatus.current = onStepStatus;
   }, [onStepStatus]);
-
-  const crossfaderPart = runner.resolved.crossfader.part;
 
   // The picture: built once for the deck profile.
   useEffect(() => {
@@ -112,14 +107,8 @@ export function LessonStage({
       overlay.current?.draw(lessonBeat);
 
       if (snap.lesson.fader) {
-        const part = runner.resolved.crossfader.part;
-        const exampleAt = runner.exampleFaderAt(exampleOpenness(snap.lesson, lessonBeat));
-        zoomExample.current?.setAttribute("x", String(zoomX(runner.drawn(part, exampleAt)) - 6));
-        const at = runner.live.crossfader;
-        if (at !== null && zoomMine.current) {
-          zoomMine.current.setAttribute("x", String(zoomX(runner.drawn(part, at)) - 4));
-          zoomMine.current.setAttribute("visibility", "visible");
-        }
+        const example = runner.exampleFaderAt(exampleOpenness(snap.lesson, lessonBeat));
+        moveCloseUp(runner, zoomExample.current, zoomMine.current, example, runner.live.crossfader);
       }
 
       drawTrace(plot, look, {
@@ -149,36 +138,12 @@ export function LessonStage({
     return () => cancelAnimationFrame(request);
   }, [runner]);
 
-  const deckLabel = runner.resolved.deck.label;
-  const cut = runner.drawn(crossfaderPart, cal.closedEnd === 1 ? 1 - cal.cutIn : cal.cutIn);
-  const silentEnd = runner.drawn(crossfaderPart, cal.closedEnd);
-  const silentFrom = Math.min(zoomX(cut), zoomX(silentEnd));
-  const silentTo = Math.max(zoomX(cut), zoomX(silentEnd));
-
   return (
     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
       <section aria-label="Your deck" className="border-border-quiet bg-surface rounded-panel min-w-0 border p-3">
         <div ref={deckHost} />
         {lesson.fader && (
-          <div className="lesson-closeup mt-2">
-            <svg
-              viewBox="0 0 500 70"
-              role="img"
-              aria-label={`The crossfader, close up: where deck ${deckLabel} is silent, where its sound starts, the example's fader and yours`}
-            >
-              <text x={ZOOM.left} y={14}>
-                CROSSFADER, CLOSE UP
-              </text>
-              <rect className="silent" x={silentFrom} y={ZOOM.y - 14} width={silentTo - silentFrom} height={28} rx={3} />
-              <line className="slot" x1={ZOOM.left} y1={ZOOM.y} x2={ZOOM.right} y2={ZOOM.y} />
-              <line className="lesson-cut-in" x1={zoomX(cut)} y1={ZOOM.y - 18} x2={zoomX(cut)} y2={ZOOM.y + 18} />
-              <text x={zoomX(cut)} y={66} textAnchor={silentEnd === 1 ? "end" : "start"}>
-                deck {deckLabel} silent past here
-              </text>
-              <rect ref={zoomExample} className="lesson-fader-example" x={0} y={ZOOM.y - 14} width={12} height={28} rx={2} />
-              <rect ref={zoomMine} className="lesson-fader-you" x={0} y={ZOOM.y - 11} width={8} height={22} rx={2} visibility="hidden" />
-            </svg>
-          </div>
+          <CrossfaderCloseUp host={runner} cal={cal} example={zoomExample} mine={zoomMine} />
         )}
         <ul className="text-ink-subtle mt-2 flex flex-wrap gap-x-4 gap-y-1 text-label">
           <li className="flex items-center gap-1.5">
@@ -210,6 +175,12 @@ export function LessonStage({
         <ul className="text-ink-subtle mt-2 flex flex-wrap gap-x-4 gap-y-1 text-label">
           <li>Left to right is time; a click falls on every numbered line.</li>
           <li>Up is the record moving forward.</li>
+          {lesson.strokeParts && (
+            <li className="flex items-center gap-1.5">
+              <span aria-hidden="true" className="inline-block size-2.5 rounded-full border-[1.5px] border-[color:var(--color-lesson-you)]" />
+              where your stroke broke in two
+            </li>
+          )}
           <li className="flex items-center gap-1.5">
             <span aria-hidden="true" className="border-ink-muted inline-block w-4 border-t border-dashed" />
             your take before

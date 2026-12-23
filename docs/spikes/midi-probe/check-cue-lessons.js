@@ -11,6 +11,7 @@ import {
   createNudgeReader,
   deckControl,
   definePressLesson,
+  matchNow,
   nearestBeat,
   pickGoal,
   platterAfter,
@@ -24,6 +25,7 @@ import {
 } from "./cue-engine.js";
 import { CUE_LESSONS, cueLessonById } from "./cue-lessons.js";
 import { PARTS } from "./layout.js";
+import { makeLoop } from "./loops.js";
 
 let failures = 0;
 const check = (label, ok, detail = "") => {
@@ -290,6 +292,50 @@ function chase(goal, slider, { beats = 128, nudge = () => 0, frame = 0.03 } = {}
   check("tempo: matched late is timed from when it stayed matched", near(slow.settledSec, 69, 1), slow.settledSec.toFixed(1));
   const passed = scoreTempo(chase(3, (b) => (b < 10 ? 0 : b < 20 ? 3 : b < 40 ? 6 : 3)), tempo, 100);
   check("tempo: passing through the match does not count as matching", near(passed.settledSec, 24, 1), passed.settledSec.toFixed(1));
+  const now = (t, ms, bpm = 100) => matchNow({ tempo: t, apart: (ms * bpm) / 60000 }, tempo, bpm);
+  check("live match: off tempo, says which way to slide, however the beats sit", now(3, 0).use === "deck.tempo" && /too fast.*tempo up, until/.test(now(3, 0).say) && /too slow.*tempo down, until/.test(now(-3, 200).say));
+  check("live match: nearly there, says a touch", /up a touch/.test(now(0.5, 0).say) && /down a touch/.test(now(-0.5, 0).say) && now(0.5, 0).rating === 1 && now(3, 0).rating === 2);
+  check("live match: tempo right, beats not, points at the platter and which way", now(0.1, 120).use === "deck.platter" && /ahead.*hold/.test(now(0.1, 120).say) && /behind.*push/.test(now(0, -120).say));
+  check("live match: both right is matched, with nothing to reach for", now(0.2, 20).use === null && now(0.2, -20).rating === 0 && /^Matched/.test(now(0, 0).say));
+  check("live match: says what the gap is doing, which is what the slider changes", now(3, 100).trend === "growing" && now(-3, -100).trend === "growing" && now(-3, 100).trend === "closing" && now(3, -100).trend === "closing" && now(0.1, 100).trend === "holding");
+  {
+    // The hunt seen on the deck: the slider pushed toward closing the gap, never left where the tempos match.
+    const c = createChase({ goal: 3, slider: 0 });
+    const samples = [{ beat: 0, tempo: c.tempo(), apart: 0 }];
+    let slider = 0;
+    for (let i = 1; i <= 128 * 8; i++) {
+      slider = Math.max(-8, Math.min(8, slider - Math.sign(c.apart()) * 0.03));
+      c.step(1 / 8, slider);
+      samples.push({ beat: i / 8, tempo: c.tempo(), apart: c.apart() });
+    }
+    const hunted = scoreTempo(samples, tempo, 100);
+    const h = summarise(hunted, tempo);
+    check("tempo: chasing the gap with the slider goes past the match again and again, and is told why", hunted.passes >= 4 && !h.complete && h.focus === tempo.advice.hunting, `${hunted.passes} passes`);
+    check("tempo: going a little too far and coming back is not hunting", scoreTempo(tempo.course, tempo, 124).passes <= 2);
+  }
+  check("live match: whole beats apart still line up, as they do to the ear", now(0, 600).rating === 0 && near(now(0, 1260).gapMs, 60, 0.001));
+  {
+    // The live picture and the score must not disagree: both use the same bands at the moment the take ends.
+    const ends = [[0.1, 10], [0.5, 10], [0.1, 60], [2, 10], [0.1, 200], [-0.7, -70]];
+    const agree = ends.every(([t, ms]) => {
+      const samples = Array.from({ length: 60 }, (_, i) => ({ beat: i / 8, tempo: i < 5 ? 4 : t, apart: ms / 600 }));
+      return summarise(scoreTempo(samples, tempo, 100), tempo).complete === (now(t, ms).rating <= 1);
+    });
+    check("live match: close enough on the picture is close enough in the score", agree);
+  }
+  {
+    // Yours has to be told from the steady track by ear: a knock on every beat, and none of the low end the thump has.
+    const rate = 48000;
+    const low = (x) => { let y = 0; return Math.sqrt(x.reduce((sum, v) => sum + (y += (v - y) * (1 - Math.exp((-2 * Math.PI * 150) / rate))) ** 2, 0) / x.length); };
+    for (const bpm of [100, 124]) {
+      const steady = makeLoop(rate, bpm, "out");
+      const mine = makeLoop(rate, bpm, "tick");
+      const beat = Math.round((60 / bpm) * rate);
+      const energy = (from, seconds) => mine.slice(Math.round(from), Math.round(from + seconds * rate)).reduce((sum, v) => sum + v * v, 0);
+      const onBeats = Array.from({ length: 8 }, (_, b) => energy(b * beat, 0.05) > 20 * energy((b + 0.75) * beat, 0.05));
+      check(`your track at ${bpm}: a knock on every beat, under a twentieth of the thump's low end, not clipping`, mine.length === steady.length && onBeats.every(Boolean) && low(mine) < low(steady) / 20 && mine.every((v) => Math.abs(v) < 1), `${(low(mine) / low(steady)).toFixed(3)} of the low end`);
+    }
+  }
   check("tempo: an empty take does not break", summarise(scoreTempo([], tempo, 100), tempo).complete === false);
 
   // The model against its own sum, whatever the frames: what is played is what the sliders and nudges asked for.

@@ -384,6 +384,31 @@ export function createChase({ goal, slider }) {
 export const nearestBeat = (beats) => beats - Math.round(beats);
 
 /**
+ * How the match stands at one moment, for the live picture: how far off the
+ * tempo and the beats are, by the same bands a take is scored with, and the
+ * one thing to do about it. The tempo comes first: nudging the beats together
+ * does not last while they are still sliding apart.
+ *
+ * @returns { rating, tempoRating, gapRating, gapMs, trend, use, say }  `trend` is what the gap is
+ *          doing, `use` the control to reach for, null once matched
+ */
+export function matchNow({ tempo, apart }, lesson, bpm) {
+  const gapMs = (nearestBeat(apart) * 60000) / bpm;
+  const tempoRating = band(Math.abs(tempo), lesson.bands.tempo);
+  const gapRating = band(Math.abs(gapMs), lesson.bands.apart);
+  const rating = Math.max(tempoRating, gapRating);
+  // The slider does not move the gap, only how fast it changes, so say which way it is going.
+  const trend = !tempoRating ? "holding" : gapMs * tempo >= 0 ? "growing" : "closing";
+  const now = { rating, tempoRating, gapRating, gapMs, trend };
+  if (tempoRating) {
+    const little = tempoRating === 1 ? " a touch" : "";
+    return { ...now, use: "deck.tempo", say: tempo > 0 ? `Yours is too fast. Slide the tempo up${little}, until the marker is on the green.` : `Yours is too slow. Slide the tempo down${little}, until the marker is on the green.` };
+  }
+  if (gapRating) return { ...now, use: "deck.platter", say: gapMs > 0 ? "Tempo right: leave the slider. Yours is ahead, so hold the record back lightly." : "Tempo right: leave the slider. Yours is behind, so push the record on lightly." };
+  return { ...now, use: null, say: "Matched. Press \"That’s matched\", or see how long it holds." };
+}
+
+/**
  * Score a take of the tempo lesson.
  *
  * @param samples [{ beat, tempo, apart }] in time order, a few a beat
@@ -399,10 +424,20 @@ export function scoreTempo(samples, lesson, bpm) {
   const close = lesson.bands.tempo[1];
   let settled = null;
   for (let i = samples.length - 1; i >= 0 && Math.abs(samples[i].tempo) <= close; i--) settled = samples[i].beat;
+  // How often the tempo went from clearly fast to clearly slow or back. The
+  // first sample is left out: the slider may have moved during the count-in.
+  let passes = 0;
+  let side = 0;
+  for (const s of samples.slice(1)) {
+    if (Math.abs(s.tempo) <= close) continue;
+    if (side && Math.sign(s.tempo) !== side) passes++;
+    side = Math.sign(s.tempo);
+  }
   return {
     lesson: lesson.id,
     bpm,
     beats: last.beat,
+    passes,
     moved: samples.some((s) => Math.abs(s.tempo - samples[0].tempo) > 0.1),
     tempo: last.tempo,
     apartMs: nearestBeat(mean) * beatMs,
@@ -599,7 +634,7 @@ export function summariseTempo(r, lesson) {
 
   const complete = tempoRating <= 1 && apartRating <= 1;
   const options = [
-    [tempoRating, fast ? advice.fast : advice.slow],
+    [tempoRating, r.passes >= 4 ? advice.hunting : fast ? advice.fast : advice.slow],
     [apartRating, r.apartMs > 0 ? advice.ahead : advice.behind],
     [Math.min(1, band(r.worst, bands.worst)), advice.worst],
     [Math.min(1, band(r.settledSec ?? Infinity, bands.time)), advice.time],

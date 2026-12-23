@@ -4,7 +4,7 @@ import { createDeckState, messageOf, place } from "./deck-state.js";
 import type { DeckState } from "./deck-state.js";
 import { LESSONS, lessonById } from "./lessons.js";
 import type { ScratchAudio } from "./scratch-audio.js";
-import { createTickCounter, isFaderOpen, scoreAttempt } from "./scratch-engine.js";
+import { GUESS_CUT_IN, createTickCounter, isFaderOpen, scoreAttempt } from "./scratch-engine.js";
 import type { FaderCal, FaderSample, Lesson, PlatterSample, ScoreResult } from "./scratch-engine.js";
 import { loadCutIns, loadSound, loadTakes, previousOf, saveCutIns, saveSound, saveTakes, takesOf, thin, withTakes } from "./takes.js";
 import type { CutInFile, SoundOptions, StorageLike, Take, TakeFile, TracePoint } from "./takes.js";
@@ -34,15 +34,6 @@ export const TEMPOS: readonly { readonly bpm: number; readonly label: string }[]
   { bpm: 75, label: "Medium" },
   { bpm: 90, label: "Fast" },
 ];
-
-/**
- * The mixer's contour knob decides where along the crossfader a deck's sound
- * starts, and MIDI does not report it. Until the player shows the page, it
- * guesses this far in from the end where the deck is silent. The page's own
- * scratch sound uses the same point, so the guess is right for anyone
- * listening to the page.
- */
-export const GUESS_CUT_IN = 0.05;
 
 /** How far inside the cut-in the example's fader hand rests when open. */
 const REST_INSIDE = 0.12;

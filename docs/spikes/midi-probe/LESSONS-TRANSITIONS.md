@@ -89,7 +89,7 @@ The paddle on is loose because FX Depth is still at nothing.
 
 | Move | When | On target | Close |
 |---|---|---|---|
-| Pull the outgoing record back | bar 2, beat 3 | ½ | 1½ |
+| Pull the outgoing record back | bar 2, beat 4 | ½ | 1½ |
 | How far (*shown*) | 1¼ turns | ½ turn short | 0.85 turn short |
 | Crossfader across | bar 3, beat 1 | ¼ | 1 |
 | Both tracks heard (*shown*) | not at all | ¼ | 1 |
@@ -97,6 +97,12 @@ The paddle on is loose because FX Depth is still at nothing.
 A pull is measured from the furthest forward the record had got. It is timed
 from 15° into the pull, so resting a hand on the record does not start it.
 Under 90° is a nudge, not a spin. Further than the example is no fault.
+
+**Why one beat before the cut.** The pull was first asked for on beat 3, two
+beats before the cut. On the real deck one hard pull went back 1½ turns in
+0.66 seconds, about a beat at 100 BPM, and then the motor had the record
+playing forwards again at full speed. Pulled on beat 3, the old track would be
+back for most of a beat before the cut. Measured from one take.
 
 ### Genre flip
 
@@ -121,6 +127,11 @@ more than a cut:
 
 The deck reports all three moves. The page cannot know that hot cue 1 is set,
 that it is on the drop, or that Serato is playing, and the setup step says so.
+The setup also asks for both records to be turning, and the page checks that
+from the platters. Its own tracks start out playing, so with a record standing
+still a press of Start/Stop starts the real record and stops the page's track.
+Two real takes had extra presses that fit this.
+
 Other DJs would flip styles in other ways, such as through a break or a tempo
 change. The lesson teaches one way that can be practised and heard.
 
@@ -224,6 +235,17 @@ fourth argument is new and optional.
   at 100 and 124 BPM. No effect, loop, spin or crossfader move cut it out,
   except the quiet bar the genre flip asks for. Nothing clips.
 
+## On the real deck so far (22 December 2026)
+
+| Lesson | Result |
+|---|---|
+| Echo out | Two takes. With FX 1 lit and Deck Contour in the middle, the echo rings on after the fader is down, so Serato's effects come after it. |
+| Cut | One take, on target: 0.24 beats early, 0.15 beats of overlap. |
+| Backspin | One take, with the pull asked for on beat 3. It led to the move to beat 4, which has **not been played since**. |
+| Genre flip | Two takes, both with extra presses. They led to the check that both records are turning, which has **not been played since**. |
+| Loop build | **No take.** The loop buttons are untested here. |
+| Reverb tail | **Not tried.** The echo suggests its tail will ring on too. |
+
 ## What only the real deck can show
 
 Do these in order, with Serato running and two tracks you can spare. Do not
@@ -250,10 +272,9 @@ press an empty pad: it would save a cue in your library.
 8. **Crossfader cut-in.** In the chirp lesson, use "Sound starts here" once for
    each deck. Then do three cuts. Does "on time" agree with your ear?
 9. **Reverb tail.** Repeat step 2 with a reverb. Is its tail gone by bar 29?
-10. **Backspin, the motor.** Pull the record back hard with the motor on. Does
-    it keep going back for two beats, or does the motor catch it? Does the page
-    say about 1¼ turns? If the motor wins, the pull may need to be two pulls,
-    or the target shorter.
+10. **Backspin, the motor.** Answered: the motor catches a hard pull after
+    about 0.66 s and 1½ turns. The pull was moved to one beat before the cut.
+    Still to try there.
 11. **Backspin, the messages.** During a fast pull, does the marker on the
     picture keep up and turn the right way? A very fast spin could be misread.
 12. **Genre flip.** Set the outgoing deck's Stop Time to about a second. Press

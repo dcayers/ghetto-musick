@@ -8,7 +8,7 @@
 import mapText from "../../../../../../docs/spikes/midi-probe/rane-one-map.json?raw";
 
 import { parseControlMap } from "../deck-profile.js";
-import type { BoxPart, DeckLayout, DeckPart, DeckProfile, LabelPlace, RoundPart } from "../deck-profile.js";
+import type { BoxPart, DeckButton, DeckLayout, DeckPart, DeckProfile, LabelPlace, RoundPart } from "../deck-profile.js";
 
 /**
  * The Rane One: the first deck profile.
@@ -162,6 +162,17 @@ const LAYOUT: DeckLayout = {
   ],
 };
 
+/** A paddle pushed up (lock) and pulled down (hold) sends the same note, so either of the map's two would do. */
+const deckButtons = (n: 1 | 2): Record<DeckButton, string> => ({
+  paddle: `ch${n}.paddleLock`,
+  loop: `deck${n}.loop`,
+  loopHalve: `deck${n}.loopHalve`,
+  loopDouble: `deck${n}.loopDouble`,
+  startStop: `deck${n}.startStop`,
+  cue: `deck${n}.cue`,
+  pad1: `deck${n}.pad1`,
+});
+
 export const RANE_ONE: DeckProfile = {
   id: "rane-one",
   name: "Rane One",
@@ -173,6 +184,16 @@ export const RANE_ONE: DeckProfile = {
   // The mixer on its own: both channel strips and the crossfader, with room
   // above the panel for a lesson to name each channel.
   mixerView: { x: 596, y: 74, w: 262, h: 618 },
+  panel: {
+    "fx.1": "fx.1",
+    "fx.2": "fx.2",
+    "fx.3": "fx.3",
+    "fx.4": "fx.4",
+    "fx.5": "fx.5",
+    "fx.6": "fx.6",
+    "front.deckContour": "front.deckContour",
+    "front.xfReverse": "front.xfReverse",
+  },
   decks: [
     {
       id: "1",
@@ -181,14 +202,16 @@ export const RANE_ONE: DeckProfile = {
       view: { x: 88, y: 84, w: 768, h: 612 },
       // Deck 1 is silent with the crossfader at its right-hand end.
       silentEnd: 1,
-      roles: { platter: "deck1.platter", crossfader: "mixer.crossfader", channelFader: "ch1.fader", bassEq: "ch1.low", highEq: "ch1.high", filter: "ch1.filter" },
+      roles: { platter: "deck1.platter", crossfader: "mixer.crossfader", channelFader: "ch1.fader", bassEq: "ch1.low", midEq: "ch1.mid", highEq: "ch1.high", filter: "ch1.filter", fxDepth: "fx.depth" },
+      buttons: deckButtons(1),
     },
     {
       id: "2",
       label: "2 (right)",
       view: { x: 596, y: 84, w: 774, h: 612 },
       silentEnd: 0,
-      roles: { platter: "deck2.platter", crossfader: "mixer.crossfader", channelFader: "ch2.fader", bassEq: "ch2.low", highEq: "ch2.high", filter: "ch2.filter" },
+      roles: { platter: "deck2.platter", crossfader: "mixer.crossfader", channelFader: "ch2.fader", bassEq: "ch2.low", midEq: "ch2.mid", highEq: "ch2.high", filter: "ch2.filter", fxDepth: "fx.depth" },
+      buttons: deckButtons(2),
     },
   ],
 };

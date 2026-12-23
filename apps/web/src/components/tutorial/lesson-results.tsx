@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 
 import type { RunnerSnapshot } from "../../lib/tutorial/lesson-runner.js";
-import { FADER_STATS, RATINGS, STAT_LABELS, summarise } from "../../lib/tutorial/scratch-engine.js";
-import type { Rating, StatKey } from "../../lib/tutorial/scratch-engine.js";
+import { RATINGS, statKeys, statLabel, summarise } from "../../lib/tutorial/scratch-engine.js";
+import type { Rating } from "../../lib/tutorial/scratch-engine.js";
 import { changeSince, previousOf } from "../../lib/tutorial/takes.js";
 import { cx } from "../primitives.js";
 import { Pill } from "../ui.js";
@@ -47,7 +47,8 @@ export function ScorecardView({
   number,
   headline,
   complete,
-  stats,
+  stats = [],
+  sections = [],
   focus,
   children,
 }: {
@@ -55,7 +56,9 @@ export function ScorecardView({
   number: number | null;
   headline: string;
   complete: boolean;
-  stats: readonly ShownStat[];
+  stats?: readonly ShownStat[];
+  /** The numbers in groups, for a lesson made of several parts. */
+  sections?: readonly { readonly title: string | null; readonly complete: boolean; readonly stats: readonly ShownStat[] }[];
   /** The one thing to work on. */
   focus: string;
   /** A note under the card. */
@@ -68,35 +71,21 @@ export function ScorecardView({
           {number ? `Take ${number}: ` : ""}
           {headline}
         </h2>
-        {stats.length > 0 && <Pill tone={complete ? "ok" : "neutral"}>{complete ? "Complete" : "Not yet"}</Pill>}
+        {(stats.length > 0 || sections.length > 0) && <Pill tone={complete ? "ok" : "neutral"}>{complete ? "Complete" : "Not yet"}</Pill>}
       </div>
 
-      {stats.length > 0 && (
-        <table className="mt-2 w-full border-collapse text-body">
-          <thead className="sr-only">
-            <tr>
-              <th scope="col">What</th>
-              <th scope="col">Your take</th>
-              <th scope="col">Target</th>
-              <th scope="col">How near</th>
-            </tr>
-          </thead>
-          <tbody>
-            {stats.map((stat) => (
-              <tr key={stat.key} className="border-border-quiet border-t">
-                <th scope="row" className="text-ink-muted py-1.5 pr-3 text-left font-normal">
-                  {stat.label}
-                </th>
-                <td className="text-ink py-1.5 pr-3 font-mono text-num">{stat.value}</td>
-                <td className="text-ink-subtle py-1.5 pr-3">target: {stat.target}</td>
-                <td className="py-1.5 text-right">
-                  <Pill tone={RATING_TONE[stat.rating]}>{RATINGS[stat.rating]}</Pill>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {stats.length > 0 && <StatTable stats={stats} />}
+      {sections.map((section) => (
+        <div key={section.title} className="mt-3">
+          {section.title && (
+            <h3 className="text-ink flex flex-wrap items-center gap-2 text-body font-medium">
+              {section.title}
+              <Pill tone={section.complete ? "ok" : "neutral"}>{section.complete ? "Complete" : "Not yet"}</Pill>
+            </h3>
+          )}
+          {section.stats.length > 0 ? <StatTable stats={section.stats} /> : <p className="text-ink-subtle mt-1 text-body">Not played.</p>}
+        </div>
+      ))}
 
       {/* The one thing to work on. Everything else on the card is context for it. */}
       <p className="border-border bg-surface-raised text-ink rounded-card mt-3 max-w-[60ch] border px-2.5 py-2 text-body">
@@ -106,6 +95,35 @@ export function ScorecardView({
 
       {children}
     </section>
+  );
+}
+
+function StatTable({ stats }: { stats: readonly ShownStat[] }) {
+  return (
+    <table className="mt-2 w-full border-collapse text-body">
+      <thead className="sr-only">
+        <tr>
+          <th scope="col">What</th>
+          <th scope="col">Your take</th>
+          <th scope="col">Target</th>
+          <th scope="col">How near</th>
+        </tr>
+      </thead>
+      <tbody>
+        {stats.map((stat) => (
+          <tr key={stat.key} className="border-border-quiet border-t">
+            <th scope="row" className="text-ink-muted py-1.5 pr-3 text-left font-normal">
+              {stat.label}
+            </th>
+            <td className="text-ink py-1.5 pr-3 font-mono text-num">{stat.value}</td>
+            <td className="text-ink-subtle py-1.5 pr-3">target: {stat.target}</td>
+            <td className="py-1.5 text-right">
+              <Pill tone={RATING_TONE[stat.rating]}>{RATINGS[stat.rating]}</Pill>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -285,7 +303,7 @@ function StatCell({ stat, moved }: { stat: ShownStat; moved: string }) {
         {stat.value}
         <span className="sr-only">, {RATINGS[stat.rating]}</span>
       </div>
-      {moved && <div className={cx("mt-0.5 text-meta", /\bcloser\b/.test(moved) ? "text-ok" : "text-ink-muted")}>{moved}</div>}
+      {moved && <div className={cx("mt-0.5 text-meta", /\b(closer|better|quicker|more)\b/.test(moved) ? "text-ok" : "text-ink-muted")}>{moved}</div>}
     </>
   );
 }
@@ -307,6 +325,7 @@ export function Scorecard({ snapshot }: { snapshot: RunnerSnapshot }) {
       stats={summary.stats}
       focus={summary.focus}
     >
+      {summary.note && <p className="text-ink-subtle mt-2 max-w-[60ch] text-label">{summary.note}</p>}
       {cal?.guess && (
         <p className="text-ink-subtle mt-2 max-w-[60ch] text-label">
           The fader numbers assume the sound starts {Math.round(cal.cutIn * 100)}% in from the end. If you listen through the mixer, show
@@ -327,10 +346,6 @@ export function TakesTable({
   onForget: () => void;
 }) {
   const { lesson, takes, shownId, mode, takesNote } = snapshot;
-  const faderKeys: readonly StatKey[] = lesson.fader ? FADER_STATS[lesson.fader.style] : [];
-  const keys: readonly StatKey[] = [...faderKeys, "landed", "timing", "evenness", "tempo", "stroke", "return"];
-  // The first fader number is the lesson's own: "Chirps", "Forwards".
-  const label = (key: StatKey): string => (key === "strokesRight" ? (lesson.fader?.label ?? "Strokes") : STAT_LABELS[key]);
 
   const rows = takes.map((take): TakeRow => {
     const summary = summarise(take.result);
@@ -349,7 +364,7 @@ export function TakesTable({
     <TakesTableView
       lessonName={lesson.name}
       rows={rows}
-      columns={keys.map((key) => ({ key, label: label(key) }))}
+      columns={statKeys(lesson).map((key) => ({ key, label: statLabel(lesson, key) }))}
       shownId={shownId}
       running={mode !== "idle"}
       takesNote={takesNote}

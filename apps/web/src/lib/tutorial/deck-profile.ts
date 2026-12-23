@@ -12,7 +12,8 @@ import type { LessonRole } from "./scratch-engine.js";
  * - the **picture layout**: our own schematic of the unit, where each part
  *   sits;
  * - the **roles** lessons ask for (the platter of a deck, its channel fader,
- *   EQs and filter, the crossfader), each resolved to one of the map's controls.
+ *   EQs and filter, the crossfader, its buttons), each resolved to one of the
+ *   map's controls.
  *
  * Lessons name roles and never a channel or a controller number, so a second
  * deck mapped with the probe runs the same lessons by adding a profile.
@@ -181,6 +182,16 @@ export interface PlatterEncoding {
   readonly ticksPerTurn: number;
 }
 
+/** A button of a deck a lesson can ask to be pressed. The FX paddle sits on the mixer strip, the rest on the deck. */
+export type DeckButton = "paddle" | "loop" | "loopHalve" | "loopDouble" | "startStop" | "cue" | "pad1";
+
+export const DECK_BUTTONS: readonly DeckButton[] = ["paddle", "loop", "loopHalve", "loopDouble", "startStop", "cue", "pad1"];
+
+/** A control that belongs to neither deck and that a lesson can point at: the FX buttons, and the knobs along the front. */
+export type PanelControl = "fx.1" | "fx.2" | "fx.3" | "fx.4" | "fx.5" | "fx.6" | "front.deckContour" | "front.xfReverse";
+
+export const PANEL_CONTROLS: readonly PanelControl[] = ["fx.1", "fx.2", "fx.3", "fx.4", "fx.5", "fx.6", "front.deckContour", "front.xfReverse"];
+
 /** One side of the unit a lesson can be played on. */
 export interface PlayableDeck {
   readonly id: string;
@@ -195,6 +206,8 @@ export interface PlayableDeck {
   readonly silentEnd: 0 | 1;
   /** Each role a lesson can name, as the id of a control in the map. */
   readonly roles: Readonly<Record<LessonRole, string>>;
+  /** Each button a lesson can ask for, as the id of a control in the map. */
+  readonly buttons: Readonly<Record<DeckButton, string>>;
 }
 
 export interface DeckProfile {
@@ -212,6 +225,8 @@ export interface DeckProfile {
   readonly layout: DeckLayout;
   readonly platter: PlatterEncoding;
   readonly decks: readonly PlayableDeck[];
+  /** The controls shared by both decks that a lesson can point at, as ids of controls in the map. */
+  readonly panel: Readonly<Record<PanelControl, string>>;
   /**
    * The part of the picture a transition lesson shows: the mixer, with both
    * decks' channels. A profile without one shows the whole picture.
@@ -230,6 +245,13 @@ export interface CcAddress {
   readonly number: number;
 }
 
+/** A button or switch a lesson listens for. */
+export interface ButtonAddress {
+  readonly controlId: string;
+  /** Where it is drawn. */
+  readonly part: string;
+}
+
 /** One playable deck with its roles looked up in the map. */
 export interface ResolvedDeck {
   readonly deck: PlayableDeck;
@@ -237,14 +259,17 @@ export interface ResolvedDeck {
   readonly crossfader: CcAddress;
   readonly channelFader: CcAddress;
   readonly bassEq: CcAddress;
+  readonly midEq: CcAddress;
   readonly highEq: CcAddress;
   readonly filter: CcAddress;
+  readonly fxDepth: CcAddress;
+  readonly buttons: Readonly<Record<DeckButton, ButtonAddress>>;
   readonly ticksPerDegree: number;
   /** The picture part a role is drawn on. */
   readonly partOf: (role: LessonRole) => string;
 }
 
-export const LESSON_ROLES: readonly LessonRole[] = ["platter", "crossfader", "channelFader", "bassEq", "highEq", "filter"];
+export const LESSON_ROLES: readonly LessonRole[] = ["platter", "crossfader", "channelFader", "bassEq", "midEq", "highEq", "filter", "fxDepth"];
 
 function ccOf(profile: DeckProfile, deck: PlayableDeck, role: LessonRole): CcAddress {
   const controlId = deck.roles[role];
@@ -262,6 +287,19 @@ function ccOf(profile: DeckProfile, deck: PlayableDeck, role: LessonRole): CcAdd
   return { controlId, part: control.part, channel: message.channel, number: message.number };
 }
 
+/** A control a lesson only needs to find and watch: its id in the map, and where it is drawn. */
+function addressOnPicture(profile: DeckProfile, controlId: string, what: string): ButtonAddress {
+  const control = profile.map.controls.find((c) => c.id === controlId);
+  if (!control) throw new Error(`${profile.name}: "${controlId}" is named as ${what}, and is not in the control map.`);
+  if (control.part === null || !(control.part in profile.layout.parts)) {
+    throw new Error(`${profile.name}: "${controlId}" is not drawn on the picture, so it cannot be ${what}.`);
+  }
+  return { controlId, part: control.part };
+}
+
+/** Look up a control shared by both decks. Throws for a profile that names one the map does not have. */
+export const resolvePanel = (profile: DeckProfile, name: PanelControl): ButtonAddress => addressOnPicture(profile, profile.panel[name], `its ${name}`);
+
 /**
  * Look up a deck's roles in the map.
  *
@@ -277,12 +315,24 @@ export function resolveDeck(profile: DeckProfile, deckId: string): ResolvedDeck 
     crossfader: ccOf(profile, deck, "crossfader"),
     channelFader: ccOf(profile, deck, "channelFader"),
     bassEq: ccOf(profile, deck, "bassEq"),
+    midEq: ccOf(profile, deck, "midEq"),
     highEq: ccOf(profile, deck, "highEq"),
     filter: ccOf(profile, deck, "filter"),
+    fxDepth: ccOf(profile, deck, "fxDepth"),
   };
+  const button = (name: DeckButton) => addressOnPicture(profile, deck.buttons[name], `the ${name} button of deck ${deck.id}`);
   return {
     deck,
     ...resolved,
+    buttons: {
+      paddle: button("paddle"),
+      loop: button("loop"),
+      loopHalve: button("loopHalve"),
+      loopDouble: button("loopDouble"),
+      startStop: button("startStop"),
+      cue: button("cue"),
+      pad1: button("pad1"),
+    },
     ticksPerDegree: profile.platter.ticksPerTurn / 360,
     partOf: (role) => resolved[role].part,
   };

@@ -709,7 +709,7 @@ function buildDeck() {
 function stepTargets() {
   const out = [];
   lesson.steps.forEach((step, index) => {
-    for (const t of step.targets ?? []) out.push({ index, name: t.lane ?? t.part, part: partOf(t.lane ?? t.part), at: turned(t.lane, t.at), within: t.within, hint: t.hint, off: t.off });
+    for (const t of step.targets ?? []) out.push({ index, name: t.lane ?? t.part, part: partOf(t.lane ?? t.part), at: turned(t.lane, t.at), within: t.within, hint: t.hint, off: t.off, turning: t.turning });
   });
   return out;
 }
@@ -723,6 +723,17 @@ function offStatus(t) {
   return [state.lastLit ? `✓ Ready. FX ${state.lastLit.join(" and FX ")} was lit.` : "✓ Ready.", "met"];
 }
 
+const TURNING_MS = 300; // a record under the motor reports many times in this long; one standing still, not at all
+
+/** A record that should be turning to start with. The page hears it turn, so this is never unknown. */
+function turningStatus(t) {
+  const record = deckState.byId.get(controlFor(t.turning, state.outChannel));
+  return performance.now() - record.lastAt < TURNING_MS ? ["✓ Ready.", "met"] : [t.hint, "wanted"];
+}
+
+/** For a target that is not simply a place on the picture: [what to say, its class]. Null for the rest. */
+const ownStatus = (t) => (t.off ? offStatus(t) : t.turning ? turningStatus(t) : null);
+
 let shownTargets = "";
 /**
  * Idle: where each control should rest before starting. In the example and
@@ -732,7 +743,7 @@ let shownTargets = "";
 function applyTargets(beat) {
   if (!mirror) return;
   let targets = [];
-  if (state.mode === "idle") targets = stepTargets().filter((t) => !t.off || offStatus(t)[1] !== "met").map(({ part, at, within, off }) => (off ? { part } : { part, at, within }));
+  if (state.mode === "idle") targets = stepTargets().filter((t) => ownStatus(t)?.[1] !== "met").map(({ part, at, within, off, turning }) => (off || turning ? { part } : { part, at, within }));
   else if (beat !== null && (state.mode === "demo" || $("guide").checked)) {
     const b = Math.min(lesson.beats, Math.max(0, beat));
     targets = lesson.laneKeys.map((key) => ({ part: partOf(key), at: turned(key, lesson.at(key, b)), within: GUIDE_WITHIN[key] ?? GUIDE_WITHIN[key.split(".")[1]] ?? 0.1 }));
@@ -753,8 +764,9 @@ function renderStepStatus() {
   const classes = lesson.steps.map(() => "");
   for (const t of mirror && idle ? stepTargets() : []) {
     const c = checks.find((x) => x.part === t.part);
-    if (!c && !t.off) continue;
-    const [text, cls] = t.off ? offStatus(t) : !c.known ? ["Move it a little so the page can see where it is.", "unknown"] : c.met ? ["✓ Ready.", "met"] : [t.hint, "wanted"];
+    const own = ownStatus(t);
+    if (!c && !own) continue;
+    const [text, cls] = own ?? (!c.known ? ["Move it a little so the page can see where it is.", "unknown"] : c.met ? ["✓ Ready.", "met"] : [t.hint, "wanted"]);
     const rank = (x) => ["", "met", "unknown", "wanted"].indexOf(x);
     // "Ready" only once every control in the step is; until then, only what is left to do.
     if (cls === "met") {

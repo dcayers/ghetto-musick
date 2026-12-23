@@ -105,6 +105,10 @@ for (const lesson of TRANSITIONS) {
   const contour = lesson.steps.filter((s) => s.targets?.some((t) => t.part === "front.deckContour" && t.at === 0.5));
   check(`${lesson.id}: ${fades ? "moves the channel faders, so its setup asks for Deck Contour in the middle" : "leaves the channel faders alone, so it does not ask for Deck Contour"}`, contour.length === (fades ? 1 : 0) && contour.every((s) => !s.during));
 }
+{
+  const turning = transitionById("genre-flip").steps.flatMap((s) => s.targets ?? []).filter((t) => t.turning);
+  check("genre flip: asks for both records to be turning first, and rings each one's Start/Stop", turning.map((t) => `${t.lane} ${t.turning}`).join() === "out.startStop out.platter,in.startStop in.platter" && turning.every((t) => /press its Start\/Stop/.test(t.hint)));
+}
 for (const lesson of NEW) {
   const own = { presses: lesson.presses ?? [], cuts: lesson.cuts ?? [], spins: lesson.spins ?? [] };
   const drawn = lesson.plot.flatMap((row) => (row.presses ?? []).map(([control]) => control));
@@ -276,21 +280,21 @@ for (const [what, extra] of [["an unknown button", { presses: [{ key: "x", contr
   const back = transitionById("backspin");
   const run = (opts) => score(back, play(back, opts));
   const perBeat = 100; // degrees a beat at 120 bpm
-  const pull = (from, degrees, beats = 2) => ({ "out.platter": (b) => Math.min(b, from) * perBeat - spinExample({ from, to: from + beats, degrees }, b) });
-  check("backspin example: 4 bars, pulled back on beat 3 of bar 2, cut on bar 3", back.beats === 16 && back.spins[0].from === 6 && near(run().result.spins[0].offset, 0, 0.1) && near(run().result.spins[0].degrees, 450, 2) && near(run().result.cuts[0].offset, 0, 0.05));
-  const motor = run({ records: { "out.platter": (b) => (b < 8 ? Math.min(b, 6) * perBeat - spinExample(back.spins[0], b) : 6 * perBeat - 450 + (b - 8) * perBeat) } }).sum;
+  const pull = (from, degrees, beats = 1) => ({ "out.platter": (b) => Math.min(b, from) * perBeat - spinExample({ from, to: from + beats, degrees }, b) });
+  check("backspin example: 4 bars, pulled back on beat 4 of bar 2, cut on bar 3", back.beats === 16 && back.spins[0].from === 7 && near(run().result.spins[0].offset, 0, 0.1) && near(run().result.spins[0].degrees, 450, 2) && near(run().result.cuts[0].offset, 0, 0.05));
+  const motor = run({ records: { "out.platter": (b) => (b < 8 ? Math.min(b, 7) * perBeat - spinExample(back.spins[0], b) : 7 * perBeat - 450 + (b - 8) * perBeat) } }).sum;
   check("backspin, the motor picks the record up again after the pull: makes no difference", motor.complete && motor.stats.every((s) => s.rating === 0), values(motor));
   const held = run({ records: { "out.platter": (b) => (b < 4 ? b : 4) * perBeat - spinExample(back.spins[0], b) } }).sum;
   check("backspin, the record held still first: timed from when it goes back", held.complete && stat(held, "spinTiming").rating === 0, values(held));
-  const late = run({ records: pull(7, 450) }).sum;
+  const late = run({ records: pull(8, 450) }).sum;
   check("backspin, pulled a beat late: close, told to pull sooner", late.complete && stat(late, "spinTiming").value === "1 beat late" && /sooner/.test(late.focus), late.focus);
-  const early = run({ records: pull(2, 450) }).sum;
+  const early = run({ records: pull(3, 450) }).sum;
   check("backspin, pulled a bar early: not complete, told to wait", !early.complete && stat(early, "spinTiming").value === "4 beats early" && /Let the record play/.test(early.focus), early.focus);
-  const nudge = run({ records: pull(6, 50) }).sum;
+  const nudge = run({ records: pull(7, 50) }).sum;
   check("backspin, only nudged: not a spin, told to pull further", !nudge.complete && stat(nudge, "spinTiming").value === "only 50° back" && /further/.test(nudge.focus), nudge.focus);
-  const short = run({ records: pull(6, 200) }).sum;
+  const short = run({ records: pull(7, 200) }).sum;
   check("backspin, half a turn: complete, told to pull further", short.complete && stat(short, "spinSize").value === "0.5 turns back" && stat(short, "spinSize").rating === 1 && /further/.test(short.focus), values(short));
-  const far = run({ records: pull(6, 1200) }).sum;
+  const far = run({ records: pull(7, 1200) }).sum;
   check("backspin, three turns: further than the example is no fault", far.complete && stat(far, "spinSize").rating === 0, values(far));
   const noCut = run({ hands: { crossfader: () => 0 } }).sum;
   check("backspin, crossfader never thrown: not complete, told to throw it", !noCut.complete && /throw the crossfader all the way across/.test(noCut.focus), noCut.focus);

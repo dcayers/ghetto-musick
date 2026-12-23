@@ -82,6 +82,8 @@ function valueOn(keys, beat) {
  * spec.spins   [{ key, control, from, to, degrees, label, target, advice }]  a record pulled back
  * spec.rest    { "in.fader": 1, ... }  where a control that has no lane sits, for the example's sound
  * spec.lead    how many beats before its moves a step is shown as current (4 unless given)
+ * A step's targets say how to start: { lane or part, at, within, hint } for a place, { lane, off: true, hint } for a
+ * paddle that should be off, { lane, turning: "out.platter", hint } for the Start/Stop of a record that should be turning.
  * A move may be `quick`: made in one go, so it is timed like a swap and has no length to match.
  */
 export function defineTransition(spec) {

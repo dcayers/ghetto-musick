@@ -1057,7 +1057,7 @@ export const TRANSITIONS = [
     bars: 4,
     riff: true,
     rest: { "out.fader": 1, "in.fader": 1 },
-    lead: 1,
+    lead: 2,
     steps: [
       {
         text: "Both channel faders start up.",
@@ -1068,9 +1068,8 @@ export const TRANSITIONS = [
       },
       { text: "The crossfader starts all the way over on the outgoing track's side, so only that track is heard.", targets: [{ lane: "crossfader", at: 0, within: 0.04, hint: "Slide the crossfader all the way to the outgoing track's side." }] },
       { text: "Bar 1: let the record turn. Hold one hand over it, near the edge, with the other on the crossfader.", during: [1, 4] },
-      { text: "Bar 2, beat 3: pull the outgoing record back hard, more than a full turn. The motor pulls the other way, so keep it going back until the bar is over.", during: [6, 6] },
-      { text: "Start of bar 3: throw the crossfader all the way across, in one go, while the record is still going back.", during: [8, 8] },
-      { text: "Bars 3 and 4: let go of the old record. The new track has the floor.", during: [10, 16] },
+      { text: "Bar 2, beat 4, the last beat before the cut: pull the outgoing record back hard, more than a full turn. The motor soon catches it, so one pull lasts about a beat. Then, on the first beat of bar 3, throw the crossfader all the way across in one go.", during: [7, 8] },
+      { text: "Bars 3 and 4: let go of the old record. The new track has the floor.", during: [11, 16] },
     ],
     note: "Bar 1 is the first bar after the count-in. Bar 3 is where the incoming track starts its phrase. The page hears how far and how fast the record turns, so the pull is timed from when it starts to go back.",
     lanes: {
@@ -1087,16 +1086,18 @@ export const TRANSITIONS = [
       {
         key: "spin",
         control: "out.platter",
-        from: 6,
+        // One hard pull against the motor lasted 0.66 s on the real deck, about a beat. Any sooner, and the
+        // old track is playing forwards again before the cut.
+        from: 7,
         to: 8,
         degrees: 450,
         label: "Pull back",
-        target: "on beat 3 of bar 2",
+        target: "on beat 4 of bar 2",
         advice: {
-          missing: "On beat 3 of bar 2, pull the outgoing record back hard. The picture rings it when it is time.",
+          missing: "On beat 4 of bar 2, pull the outgoing record back hard. The picture rings it when it is time.",
           small: "Pull the record back further: more than a full turn, in one long pull, so there is a whirl to hide the cut.",
-          late: "Pull the record back sooner, on beat 3 of bar 2, so the whirl has two beats before the cut.",
-          early: "Let the record play until beat 3 of bar 2, then pull it back.",
+          late: "Pull the record back sooner, on beat 4 of bar 2, so the whirl is heard before the cut.",
+          early: "Let the record play until beat 4 of bar 2, then pull it back. Any sooner, and the motor has it playing forwards again before the cut.",
         },
       },
     ],
@@ -1139,7 +1140,15 @@ export const TRANSITIONS = [
     rest: { "out.fader": 1, "in.fader": 1 },
     lead: 2,
     steps: [
-      { text: "Set up the drop: in Serato, put the incoming track's hot cue 1 on its drop, set that deck's pads to hot cues, and leave the track playing. The page hears the pad but cannot see the cue, so check it on the screen: hitting an empty pad would save a new cue there. Set the outgoing deck's Stop Time knob so its record takes about a second to stop." },
+      { text: "Set up the drop: in Serato, put the incoming track's hot cue 1 on its drop, and set that deck's pads to hot cues. The page hears the pad but cannot see the cue, so check it on the screen: hitting an empty pad would save a new cue there. Set the outgoing deck's Stop Time knob so its record takes about a second to stop." },
+      {
+        // The page's own tracks start out playing, so with a record standing still each press would do the opposite there.
+        text: "Both records start turning, before every take: Start/Stop then stops the old one, and only the pad is needed for the new one.",
+        targets: [
+          { lane: "out.startStop", turning: "out.platter", hint: "The outgoing record is standing still: press its Start/Stop." },
+          { lane: "in.startStop", turning: "in.platter", hint: "The incoming record is standing still: press its Start/Stop." },
+        ],
+      },
       {
         text: "Both channel faders start up.",
         targets: [

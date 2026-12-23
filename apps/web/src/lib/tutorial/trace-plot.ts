@@ -162,6 +162,15 @@ export function drawTrace(canvas: HTMLCanvasElement, look: PlotStyle, frame: Plo
       g.arc(x(turn.beat), y(turn.deg), 3.5, 0, Math.PI * 2);
       g.fill();
     }
+    // Where a stroke broke into parts: a ring, so it is not taken for a turn.
+    g.strokeStyle = look.you;
+    g.lineWidth = 1.5;
+    for (const stop of result.parts?.breaks ?? []) {
+      if (stop.beat < 0 || stop.beat > lesson.beats) continue;
+      g.beginPath();
+      g.arc(x(stop.beat), y(stop.deg), 5, 0, Math.PI * 2);
+      g.stroke();
+    }
   }
 
   // Fader lane.

@@ -1,7 +1,8 @@
 import { COUNT_IN } from "./lesson-runner.js";
 import type { RunMode } from "./lesson-runner.js";
 import type { PlotStyle } from "./trace-plot.js";
-import type { LaneSample, Transition } from "./transition-engine.js";
+import { pulledBack, spinExample } from "./transition-engine.js";
+import type { ButtonKey, LaneSample, Transition } from "./transition-engine.js";
 import type { TransitionLive } from "./transition-runner.js";
 
 /**
@@ -9,7 +10,9 @@ import type { TransitionLive } from "./transition-runner.js";
  * a stronger line every four (a phrase); up is a fader up, or a knob turned
  * right. One row per group of controls. The example is one line, the take on
  * show another, and the take before it a thin faint third. Where a row has
- * both tracks' knobs, the incoming track's lines are dashed.
+ * both tracks' knobs, the incoming track's lines are dashed. A row of presses
+ * has the example's marks above the take's, and a record's row goes up as the
+ * record is pulled back.
  *
  * A canvas, because it redraws every frame while a take is played. It draws
  * with the same tokens as the scratch trace (`readPlotStyle`).
@@ -25,6 +28,13 @@ export interface TransitionPlotFrame {
 
 /** The height the plot wants for a lesson, in CSS pixels: it grows with the lesson's rows. */
 export const plotHeight = (lesson: Transition): number => lesson.plot.length * 92 + 28;
+
+/** A button going down or up, whoever pressed it. */
+interface Mark {
+  readonly control: ButtonKey;
+  readonly on: boolean;
+  readonly beat: number;
+}
 
 const PAD = { left: 8, right: 8, top: 6, bottom: 22 };
 
@@ -107,6 +117,59 @@ export function drawTransitionPlot(canvas: HTMLCanvasElement, look: PlotStyle, f
       g.stroke();
       g.globalAlpha = 1;
     };
+
+    // Presses: the example's above, the take's below, the take before's thin under both. A paddle is
+    // drawn as the stretch it was on for, a button as a mark at each press.
+    const buttons = row.presses ?? [];
+    buttons.forEach(([control, name], i) => {
+      const mid = y0 + 20 + ((rowHeight - 22) / buttons.length) * (i + 0.5);
+      const marks = (presses: readonly Mark[], colour: string, at: number, tall: number, end: number) => {
+        g.fillStyle = colour;
+        const own = presses.filter((p) => p.control === control);
+        own.forEach((p, j) => {
+          if (!p.on) return;
+          const from = Math.max(0, p.beat);
+          if (control.endsWith(".paddle")) {
+            const off = own.slice(j + 1).find((n) => !n.on)?.beat ?? end;
+            g.fillRect(x(from), at, Math.max(2, x(Math.min(lesson.beats, off)) - x(from)), tall);
+          } else g.fillRect(x(from) - 1.5, at - 1, 3, tall + 2);
+        });
+      };
+      if (buttons.length > 1) {
+        g.fillStyle = look.label;
+        g.textAlign = "left";
+        g.fillText(name, left + 4, mid + 4);
+      }
+      if (live.comparePresses) marks(live.comparePresses, look.before, mid + 10, 3, lesson.beats);
+      marks((lesson.presses ?? []).map((p) => ({ control: p.control, on: p.on, beat: p.at })), look.example, mid - 9, 7, lesson.beats);
+      marks(live.presses, look.you, mid + 1, 7, playedTo);
+    });
+
+    // How far back a record has been pulled, up to twice the example's pull.
+    const spin = row.record ? lesson.spins?.find((s) => s.control === row.record) : undefined;
+    if (spin) {
+      const pull = (points: readonly (readonly [beat: number, back: number])[], colour: string, width: number, alpha: number) => {
+        if (points.length === 0) return;
+        g.strokeStyle = colour;
+        g.lineWidth = width;
+        g.globalAlpha = alpha;
+        g.beginPath();
+        points.forEach(([b, back], i) => {
+          const at = y(Math.min(1, back / (spin.degrees * 2)));
+          if (i === 0) g.moveTo(x(b), at);
+          else g.lineTo(x(b), at);
+        });
+        g.stroke();
+        g.globalAlpha = 1;
+      };
+      const example: [number, number][] = [];
+      for (let b = 0; b <= lesson.beats; b += 0.125) example.push([b, spinExample(spin, b)]);
+      pull(example, look.example, 2.5, 1);
+      const taken = (samples: Parameters<typeof pulledBack>[0] | undefined) =>
+        pulledBack(samples ?? []).map((s) => [Math.min(lesson.beats, s.beat), s.back] as const);
+      pull(taken(live.comparePlatters?.[spin.control]), look.before, 1.2, 0.6);
+      pull(taken(live.platters[spin.control]), look.you, 2, 1);
+    }
 
     for (const [key, dash] of row.lanes) {
       g.setLineDash([...dash]);

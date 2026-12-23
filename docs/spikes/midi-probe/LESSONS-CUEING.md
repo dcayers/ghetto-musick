@@ -91,17 +91,38 @@ press HOT CUE.
 **Loops.** The page cannot see whether a loop is on, so it asks you to start
 with none. In the page's own track LOOP ON/OFF gives four beats.
 
-**Tempo.** The steady track is the transitions' outgoing loop, yours the
-incoming one (its plucked line tells them apart).
+**Tempo.** The steady track is the transitions' outgoing loop, a deep thump
+with a bass. Yours is a wooden tick and a plucked note on every beat, with no
+kick or bass (`makeLoop`'s "tick"). On the first try on the deck both tracks
+had the same kick, and there was no telling which one to move. A checkbox gives
+yours the same kick again, for later.
 
 - The start is 2.5 to 5% off, a different amount and side each take, always
-  with the match inside the slider's travel. "Your turn" waits for the slider
-  to be nudged, because its place is unknown until it moves.
+  with the match inside the slider's travel. The slider's place is
+  unknown until it moves, so "Your turn" pressed before that asks for a move in
+  large yellow text, and starts once the slider has been still for 0.6 s.
 - The slider sends 0 at the top, 8192 at the centre, and rises toward the
   faster end. MIDI does not report the range, so the page always treats it as
   8% either way.
-- During your turn the picture shows which controls to use, but not where the
-  slider belongs, and the graph is blank. A checkbox shows both.
+- A live picture shows both tracks' beats running to a line where you hear
+  them, the steady one's above and yours below; matched, each pair makes one
+  green line. Under it are how far off you are and the one thing to do, tempo
+  before beats (`matchNow`), and that control is outlined on the deck. It uses
+  the bands the take is scored with.
+- The first live picture showed only the beats, and on the deck the slider felt
+  slow. The track did follow it within a frame, but the slider only changes how
+  fast the gap grows: 1% is 6 ms a beat at 100 BPM, about 3 pixels a second.
+  185 of that take's 190 slider moves went toward closing the gap, and the
+  tempo swung past the match again and again. So the picture now has two parts:
+  a tempo marker that moves with the slider, up for slower, and the beats for
+  the platter, fainter until the tempo is right. The words say whether the gap
+  is growing, closing or holding.
+- `passes` counts swings from clearly fast to clearly slow and back. Four or
+  more, with the tempo still off at the end, gets the "hunting" advice.
+- The picture is on to begin with. Turning it off also blanks the graph, for
+  doing it by ear. Where the slider belongs is a separate checkbox, off.
+- A take keeps `aids`, what helped: `{ see, guide, sameKick }`. The table says
+  "with the picture", "with the answer" or "by ear".
 - "That's matched" ends the take early. "Time to match" is when the tempo came
   close and stayed there, so sweeping past does not count.
 
@@ -182,9 +203,9 @@ decks empty. Write down anything that differs.
 11. Move the tempo slider. The blue cap should follow it, and moving it toward
     you should make your track faster.
 12. With the platter stopped, take a turn. Push the record on a little: your
-    kick should move ahead. Is a light push enough, or too much?
+    tick should move ahead. Is a light push enough, or too much?
 13. Press Start/Stop and wait two seconds, then take another turn with the
-    platter running. Hold the record back lightly: your kick should fall
+    platter running. Hold the record back lightly: your tick should fall
     behind. If light touches do nothing, the 2.5% limit is too high.
 14. With the platter running, watch its marker while you move the slider from
     end to end. Does the platter itself speed up and slow down?

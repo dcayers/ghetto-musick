@@ -6,10 +6,12 @@ import type { DeckMirror } from "../../lib/tutorial/deck-mirror.js";
 import { stepStatuses } from "../../lib/tutorial/step-status.js";
 import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import { readPlotStyle } from "../../lib/tutorial/trace-plot.js";
-import { mountRoleTags } from "../../lib/tutorial/transition-overlay.js";
+import { mountTransitionOverlay } from "../../lib/tutorial/transition-overlay.js";
+import type { TransitionOverlay } from "../../lib/tutorial/transition-overlay.js";
 import { drawTransitionPlot, plotHeight } from "../../lib/tutorial/transition-plot.js";
 import { barCount } from "../../lib/tutorial/transition-runner.js";
 import type { TransitionRunner, TransitionSnapshot } from "../../lib/tutorial/transition-runner.js";
+import { cx } from "../primitives.js";
 import { Swatch } from "./tutorial-controls.js";
 
 /**
@@ -19,6 +21,7 @@ import { Swatch } from "./tutorial-controls.js";
  * Before a take the picture shows where each control should rest. While the
  * example plays, and during a take, a tick beside each fader and knob moves
  * as the example does: the picture's own target marks, set every frame.
+ * Something to press or pull back is outlined just before its beat.
  *
  * All of it redraws every frame from the runner, outside React, as the
  * scratch stage does.
@@ -45,12 +48,13 @@ export function TransitionStage({
   const counter = useRef<HTMLParagraphElement>(null);
   const doing = useRef<HTMLParagraphElement>(null);
   const mirror = useRef<DeckMirror | null>(null);
+  const overlay = useRef<TransitionOverlay | null>(null);
   const report = useRef({ onStepStatus, onCurrentStep });
   useEffect(() => {
     report.current = { onStepStatus, onCurrentStep };
   }, [onStepStatus, onCurrentStep]);
 
-  // The picture: built once for the deck profile, and shown as the mixer alone.
+  // The picture: built once for the deck profile.
   useEffect(() => {
     const host = mixerHost.current;
     if (!host) return;
@@ -60,7 +64,6 @@ export function TransitionStage({
       platterMarks: false,
       ticksPerTurn: profile.platter.ticksPerTurn,
     });
-    mounted.setView(profile.mixerView ?? profile.layout.view);
     mirror.current = mounted;
     return () => {
       mounted.destroy();
@@ -68,13 +71,18 @@ export function TransitionStage({
     };
   }, [runner]);
 
-  // The lesson's controls lit, and which channel is going out and which coming in.
+  // The part of the unit this lesson uses, its controls lit, and which channel is going out and which coming in.
   useEffect(() => {
     const picture = mirror.current;
     if (!picture) return;
+    picture.setView(runner.view());
     picture.setFocus(new Set(lesson.highlight.map(runner.partOf)));
-    const tags = mountRoleTags(picture, runner);
-    return () => tags.destroy();
+    const mounted = mountTransitionOverlay(picture, runner);
+    overlay.current = mounted;
+    return () => {
+      mounted.destroy();
+      overlay.current = null;
+    };
   }, [runner, lesson, outDeckId]);
 
   useEffect(() => {
@@ -91,24 +99,32 @@ export function TransitionStage({
       const beat = runner.tick(now);
       const snap = runner.getSnapshot();
       const picture = mirror.current;
+      const resting = snap.mode === "idle" ? runner.stepTargets() : [];
 
       if (picture) {
         // Idle: where each control should rest. Running: where the example has it now.
         const guided = beat !== null && (snap.mode === "demo" || snap.options.guide);
         if (guided) {
-          picture.setTargets(runner.guideTargets(beat), now);
+          picture.setTargets([...runner.guideTargets(beat), ...runner.dueParts(beat).map((part) => ({ part }))], now);
           targetsFor = "guide";
         } else {
-          const want = snap.mode === "idle" ? `rest:${snap.lesson.id}:${snap.outDeckId}` : "none";
+          // Something with no resting place is outlined until it is as it should be.
+          const own = resting.flatMap((t) => ("own" in t ? [t.own.state] : []));
+          const want = snap.mode === "idle" ? `rest:${snap.lesson.id}:${snap.outDeckId}:${own.join()}` : "none";
           if (want !== targetsFor) {
             targetsFor = want;
             picture.setTargets(
-              snap.mode === "idle" ? runner.stepTargets().map(({ part, at, within }) => ({ part, at, ...(within === undefined ? {} : { within }) })) : [],
+              resting.flatMap((t) => {
+                if ("own" in t) return t.own.state === "met" ? [] : [{ part: t.part }];
+                return [{ part: t.part, at: t.at, ...(t.within === undefined ? {} : { within: t.within }) }];
+              }),
               now,
             );
           }
         }
-        picture.draw((control) => control.held || now - control.lastAt < 350);
+        const pressed = runner.examplePressed(beat);
+        picture.draw((control) => control.held || now - control.lastAt < 350 || pressed.has(control.id));
+        overlay.current?.draw(guided ? beat : null);
       }
 
       // The bar and beat: text, so it is only touched when it changes.
@@ -119,7 +135,7 @@ export function TransitionStage({
       drawTransitionPlot(plot, look, { lesson: snap.lesson, live: runner.live, mode: snap.mode, beat });
 
       // Beside each step with a target: ready, not yet (with what to do), or not seen yet.
-      const statuses = picture && snap.mode === "idle" ? stepStatuses(snap.lesson.steps.length, runner.stepTargets(), picture.check()) : stepStatuses(snap.lesson.steps.length, [], []);
+      const statuses = stepStatuses(snap.lesson.steps.length, picture ? resting : [], picture?.check() ?? []);
       const key = statuses.map((s) => `${s.state}:${s.text}`).join("|");
       if (key !== statusKey) {
         statusKey = key;
@@ -139,11 +155,15 @@ export function TransitionStage({
 
   const dashed = lesson.plot.some((row) => row.lanes.some(([, dash]) => dash.length > 0));
 
+  // A lesson that uses a deck's buttons or its record shows them beside the mixer, so its picture needs more room.
+  const wide = runner.view().w > 300;
+  const pressing = lesson.presses !== undefined || lesson.spins !== undefined;
+
   return (
-    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
-      <section aria-label="Your mixer" className="border-border-quiet bg-surface rounded-panel min-w-0 border p-3">
+    <div className={cx("grid min-w-0 items-start gap-4", wide ? "lg:grid-cols-2" : "lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]")}>
+      <section aria-label={wide ? "Your deck and mixer" : "Your mixer"} className="border-border-quiet bg-surface rounded-panel min-w-0 border p-3">
         {/* The mixer is tall and narrow; left to fill a phone's width it would be two screens high. */}
-        <div ref={mixerHost} className="mx-auto max-w-[300px]" />
+        <div ref={mixerHost} className={wide ? undefined : "mx-auto max-w-[300px]"} />
         <ul className="text-ink-subtle mt-2 flex flex-col gap-1 text-label">
           <li className="flex items-center gap-1.5">
             <Swatch className="bg-[var(--color-lesson-example)]" thick />
@@ -153,6 +173,7 @@ export function TransitionStage({
             <Swatch className="bg-[var(--color-lesson-you)]" />
             your faders and knobs, live
           </li>
+          {pressing && <li>An outline comes up around something to press or pull back, two beats before its time.</li>}
           <li>The tick turns green while your control is on it. Before a take it shows where the control should rest.</li>
         </ul>
       </section>
@@ -179,6 +200,7 @@ export function TransitionStage({
                 the incoming track's knob
               </li>
             )}
+            {lesson.presses && <li>A short mark is a button press, a bar is a paddle switched on: the example's above, yours below.</li>}
             <li className="flex items-center gap-1.5">
               <span aria-hidden="true" className="bg-ink-muted inline-block h-px w-4" />
               your take before
