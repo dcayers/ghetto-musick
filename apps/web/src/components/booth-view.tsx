@@ -392,6 +392,7 @@ function RouteLine({ route }: { route: WorkspaceTransition | null }) {
     );
   }
   const spec = techniqueSpec(route.technique);
+  const note = route.notes.trim();
   return (
     <section className="flex flex-col items-center gap-2">
       <div className="flex flex-wrap items-center justify-center gap-cluster">
@@ -405,6 +406,22 @@ function RouteLine({ route }: { route: WorkspaceTransition | null }) {
           {barsText(route.bars)}
         </span>
       </div>
+      {/*
+       * The DJ's own note for this mix. It is the only part of the plan
+       * written in their words for exactly this moment — "drop on the one",
+       * "keep it short" — and it used to stay behind in the inspector, the one
+       * surface the booth takes away. Under the technique, because it
+       * qualifies the instruction rather than replacing it. Clamped like the
+       * up-next title: a long note must not push "Played it" off the card.
+       */}
+      {note !== "" && (
+        <p
+          className="text-ink line-clamp-3 max-w-2xl text-center text-body whitespace-pre-line"
+          title={note}
+        >
+          {note}
+        </p>
+      )}
       {route.warnings.length > 0 && (
         <p className="text-warn flex items-center justify-center gap-2 text-center text-body">
           <AlertTriangle size={20} aria-hidden="true" className="shrink-0" />
