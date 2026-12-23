@@ -11,6 +11,7 @@ import {
   edgeCurvature,
   labelWidth,
   solveEdgeLabels,
+  transitionPath,
   type EdgeGeometry,
   type EdgeLabelPlacement,
   type NodeRect,
@@ -118,6 +119,77 @@ describe("the path React Flow returns", () => {
       curvature: 0.25,
     });
     expect(d).toMatch(/^M(\S+),(\S+) C(\S+),(\S+) (\S+),(\S+) (\S+),(\S+)$/);
+  });
+});
+
+describe("transitionPath", () => {
+  // Two cards on one row, B to the right of A with a 60-unit gap. Handles sit
+  // at mid-height: a source on the right edge, a target on the left.
+  const A = { x: 0, y: 0 };
+  const B = { x: NODE_WIDTH + 60, y: 0 };
+  const midline = NODE_HEIGHT / 2;
+  const forward = {
+    sourceX: A.x + NODE_WIDTH,
+    sourceY: midline,
+    targetX: B.x,
+    targetY: midline,
+    curvature: edgeCurvature(0),
+  };
+  const back = {
+    sourceX: B.x + NODE_WIDTH,
+    sourceY: midline,
+    targetX: A.x,
+    targetY: midline,
+    curvature: edgeCurvature(0),
+  };
+
+  it("is React Flow's own bezier for a transition that runs forward", () => {
+    const [path, labelX, labelY] = getBezierPath({
+      ...forward,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+    });
+    expect(transitionPath(forward)).toEqual([path, labelX, labelY]);
+  });
+
+  it("lifts a transition back along its own row over the cards", () => {
+    const [path, , labelY] = transitionPath(back);
+    // The label hangs above both cards, not on the row the forward one uses.
+    expect(labelY).toBeLessThan(A.y);
+    expect(transitionPath(forward)[2]).toBe(midline);
+    // And it is still one cubic between the same two handles.
+    expect(path).toMatch(
+      new RegExp(`^M${back.sourceX},${midline} C\\S+,\\S+ \\S+,\\S+ ${back.targetX},${midline}$`),
+    );
+  });
+
+  it("sends a second return under the row, and a third further over it", () => {
+    const first = transitionPath(back)[2];
+    const second = transitionPath({ ...back, curvature: edgeCurvature(1) })[2];
+    const third = transitionPath({ ...back, curvature: edgeCurvature(-1) })[2];
+    expect(second).toBeGreaterThan(B.y + NODE_HEIGHT);
+    expect(third).toBeLessThan(first);
+  });
+
+  it("leaves a return into another row to React Flow, which bends it through the gap", () => {
+    const apart = { ...back, targetY: midline + NODE_HEIGHT + 40 };
+    const [path, labelX, labelY] = getBezierPath({
+      ...apart,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+    });
+    expect(transitionPath(apart)).toEqual([path, labelX, labelY]);
+  });
+
+  it("bends gradually as a card is dragged off the row", () => {
+    const lifts = [0, 26, 52, 78, 104].map(
+      (drop) => (midline + drop / 2) - transitionPath({ ...back, targetY: midline + drop })[2],
+    );
+    // Strictly less lift at each step, reaching none where the rows part.
+    for (let index = 1; index < lifts.length; index += 1) {
+      expect(lifts[index]!).toBeLessThan(lifts[index - 1]!);
+    }
+    expect(lifts[lifts.length - 1]).toBeCloseTo(0);
   });
 });
 
