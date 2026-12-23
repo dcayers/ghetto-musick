@@ -11,7 +11,7 @@ import {
   type PrismaClient,
 } from "@flowgraph/db";
 
-import { loadEnv, isProduction, type Env } from "./config/env.js";
+import { loadEnv, isProduction, spotifySettings, type Env } from "./config/env.js";
 import { createGracefulShutdown } from "./lifecycle/graceful-shutdown.js";
 import { createAuth, type Auth } from "./auth/auth.js";
 import { WorkspaceContextService } from "./auth/workspace-context.js";
@@ -26,6 +26,8 @@ import {
   SET_VERSION_SERVICE,
   IMPORT_SERVICE,
   EXPORT_SERVICE,
+  SPOTIFY_CONNECTION_SERVICE,
+  SPOTIFY_IMPORT_SERVICE,
 } from "./tokens.js";
 import { TrackRepository } from "./tracks/track.repository.js";
 import { TrackService } from "./tracks/track.service.js";
@@ -42,6 +44,13 @@ import { LocalSeratoSource } from "./imports/serato-source.js";
 import { ExportRepository } from "./exports/export.repository.js";
 import { ExportService } from "./exports/export.service.js";
 import { LocalCrateTarget } from "./exports/crate-target.js";
+import { ConnectedAccountRepository } from "./integrations/connected-account.repository.js";
+import { TokenCipher } from "./integrations/token-cipher.js";
+import { HttpSpotifyApi } from "./integrations/spotify/http-spotify-api.js";
+import { InMemoryPendingAuthorizations } from "./integrations/spotify/pending-authorizations.js";
+import { SpotifyConnectionService } from "./integrations/spotify/spotify-connection.service.js";
+import { SpotifyImportRepository } from "./integrations/spotify/spotify-import.repository.js";
+import { SpotifyImportService } from "./integrations/spotify/spotify-import.service.js";
 import { HealthService } from "./health/health.service.js";
 import { API_CONTROLLERS, OPENAPI_CONFIG } from "./openapi.js";
 import { restoreNullability } from "./openapi-nullability.js";
@@ -103,6 +112,23 @@ function registerProviders(prisma: PrismaClient, auth: Auth, env: Env): void {
   container.registerValue(
     EXPORT_SERVICE,
     new ExportService(new ExportRepository(prisma), new LocalCrateTarget(seratoSource)),
+  );
+  // Spotify (ADR-0013). `HttpSpotifyApi` is the only `SpotifyApi`; a test or a
+  // recorded-fixture run registers a different one here. Registered whether
+  // or not a client id is configured: the service itself answers "not
+  // configured", so the routes exist and say so instead of being absent.
+  const spotifyApi = new HttpSpotifyApi();
+  const spotifyConnection = new SpotifyConnectionService(
+    new ConnectedAccountRepository(prisma),
+    spotifyApi,
+    new TokenCipher(env.AUTH_SECRET),
+    new InMemoryPendingAuthorizations(),
+    spotifySettings(env),
+  );
+  container.registerValue(SPOTIFY_CONNECTION_SERVICE, spotifyConnection);
+  container.registerValue(
+    SPOTIFY_IMPORT_SERVICE,
+    new SpotifyImportService(spotifyConnection, spotifyApi, new SpotifyImportRepository(prisma)),
   );
   container.registerValue(WORKSPACE_CONTEXT, new WorkspaceContextService(auth, prisma));
 }

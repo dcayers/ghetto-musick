@@ -72,6 +72,7 @@ import {
   type SortField,
 } from "../../lib/library-sort.js";
 import { settleLibraryRequest, useLibraryRequest } from "./library-commands.js";
+import { SpotifyImportButton } from "./spotify-import.js";
 
 /**
  * The track library.
@@ -85,6 +86,14 @@ import { settleLibraryRequest, useLibraryRequest } from "./library-commands.js";
 /* --------------------------------------------------------------- filters -- */
 
 /** Sentinel for "no constraint". A `Select` key cannot be null. */
+/**
+ * The import buttons in the panel's footer. Shared so the two sources cannot
+ * drift into looking like a primary and a secondary; why it is an outline is
+ * explained where the first one is rendered.
+ */
+const IMPORT_BUTTON_CLASS =
+  "border-border bg-surface-raised text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex w-full items-center justify-center gap-1.5 border px-2 py-1.5 text-body transition-colors disabled:opacity-60";
+
 const ANY = "any";
 
 interface Option {
@@ -1062,7 +1071,7 @@ export function LibraryPanel() {
         </div>
       )}
 
-      <div className="border-border-quiet shrink-0 border-t p-2">
+      <div className="border-border-quiet flex shrink-0 flex-col gap-1.5 border-t p-2">
         {/* `title` sits on the wrapper because a disabled button emits no
             pointer events, so a React Aria tooltip on it would never open. */}
         <span
@@ -1077,12 +1086,16 @@ export function LibraryPanel() {
             isDisabled={!seratoImport.isAvailable || seratoImport.isImporting}
             aria-label={seratoImport.label}
             onPress={seratoImport.run}
-            className="border-border bg-surface-raised text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex w-full items-center justify-center gap-1.5 border px-2 py-1.5 text-body transition-colors disabled:opacity-60"
+            className={IMPORT_BUTTON_CLASS}
           >
             <Music4 size={13} aria-hidden="true" />
             {seratoImport.isImporting ? "Reading library…" : "Import from Serato"}
           </Button>
         </span>
+        {/* The second source, at the same weight: neither import is the
+            "main" one, and which a DJ reaches for depends on where their
+            crates live (ADR-0013). */}
+        <SpotifyImportButton className={IMPORT_BUTTON_CLASS} />
       </div>
     </Panel>
   );

@@ -82,3 +82,7 @@ to end: two concurrent sessions cannot see each other's tracks, a forged
 **Auth.js (NextAuth v5)** — mature and capable, but its centre of gravity is Next.js. We are on TanStack Start with a separate Rikta API, which is the configuration Auth.js handles least naturally.
 
 **Hosted (Clerk, WorkOS, Auth0)** — least operational burden and excellent passkey support. Rejected for MVP: per-MAU pricing on a single-user-workspace product is poor value, user identity would live outside our database complicating account export and deletion (§16.3), and the offline-degradation principle (§4.8) is harder to honour when login depends on a third party.
+
+## Amendment (2026-12-24)
+
+**Spotify is not linked through better-auth.** The decision above that "OAuth account linking supplies the `ConnectedAccount` mechanism for Spotify" did not survive contact with Spotify's current rules: better-auth's Spotify provider needs a client secret, asks for an email scope Spotify no longer honours, and its callback would arrive on a host that does not hold the session cookie. Spotify uses a small Authorization Code + PKCE client of its own, with its own `ConnectedAccount` table. See [ADR-0013](0013-spotify-connect-and-import.md). Sessions and login are unchanged, and the consequence above about one shared revocation path no longer applies to Spotify.

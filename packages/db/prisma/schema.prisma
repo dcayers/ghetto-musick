@@ -36,6 +36,7 @@ model Workspace {
   localFiles  LocalFile[]
   importRuns  ImportRun[]
   setVersions SetVersion[]
+  connectedAccounts ConnectedAccount[]
 
   @@map("workspaces")
 }
@@ -144,6 +145,53 @@ model WorkspaceMember {
   @@unique([workspaceId, userId])
   @@index([userId])
   @@map("workspace_members")
+}
+
+// --- Connected accounts -----------------------------------------------------
+
+// An outside service linked to a workspace as an *integration*, not as a way
+// to sign in — plan §7.1's `ConnectedAccount`. Spotify is the only provider.
+//
+// Not better-auth's `Account` table, which ADR-0004 first planned to use:
+// its Spotify provider needs a client secret and an email address Spotify no
+// longer returns to a Personal-tier app. ADR-0013 records the change.
+//
+// Scoped to the workspace because that is what the imported tracks are
+// scoped to. `userId` records who connected it and is not a foreign key:
+// the user who linked an account leaving should not silently unlink it.
+model ConnectedAccount {
+  id          String @id @db.Uuid
+  workspaceId String @db.Uuid
+  /// better-auth's `User.id` (text, not UUIDv7) of whoever connected it.
+  userId      String
+
+  provider String
+  /// The provider's own id for the account. For Spotify, `account_id`.
+  externalAccountId String
+  displayName       String?
+
+  /// AES-256-GCM ciphertext, never the token — plan §7.2, §13.3.
+  accessTokenCiphertext  String
+  refreshTokenCiphertext String
+  scopes                 String[]
+
+  accessTokenExpiresAt DateTime
+  /// Spotify retires a refresh token 180 days after the user authorized,
+  /// and refreshing does not extend it. Null when the provider sets no limit.
+  refreshTokenExpiresAt DateTime?
+
+  /// Set when the provider refused a refresh. The stored tokens are dead and
+  /// only the user reconnecting fixes it, so nothing retries until then.
+  reauthorizationRequiredAt DateTime?
+
+  connectedAt DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  // One account per provider per workspace: reconnecting replaces the row.
+  @@unique([workspaceId, provider])
+  @@map("connected_accounts")
 }
 
 // --- Planning graph ---------------------------------------------------------
@@ -536,6 +584,17 @@ model Track {
   // metadata and sync state these columns cannot hold.
   sourceProvider   String?
   sourceExternalId String?
+
+  // Set by the Spotify import (ADR-0013), and by nothing else.
+  //
+  // `sourceSyncedAt` is when the row was last checked against the provider.
+  // `sourceMetadataHash` is a digest of the title, artist, album and length
+  // the provider supplied then. While the row still hashes to it, the row is
+  // showing the provider's copy and a re-import may refresh it; once Serato
+  // or a person has changed any of those, it no longer matches and the
+  // import only fills blanks (§4.1: Spotify ranks below both).
+  sourceSyncedAt     DateTime?
+  sourceMetadataHash String?
 
   tags String[]
 
