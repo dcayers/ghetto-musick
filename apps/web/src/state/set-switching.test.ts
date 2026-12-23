@@ -5,7 +5,7 @@ import { ACTIVE_SET_KEY } from "../lib/active-set.js";
 import * as graphApi from "../lib/graph-api.js";
 import * as setApi from "../lib/set-api.js";
 import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
-import { historySettled, setWritesSettled, useWorkspace } from "./workspace.js";
+import { EMPTY_SET, historySettled, setWritesSettled, useWorkspace } from "./workspace.js";
 
 vi.mock("../lib/graph-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof graphApi>()),
@@ -23,8 +23,10 @@ vi.mock("../lib/set-api.js", async (importOriginal) => ({
   removeSetItem: vi.fn(),
   reorderSetItem: vi.fn(),
   getSet: vi.fn(),
+  listSets: vi.fn(),
   createSet: vi.fn(),
   renameSet: vi.fn(),
+  deleteSet: vi.fn(),
 }));
 
 /**
@@ -67,6 +69,13 @@ function setRecord(id: string, name: string): SetRecord {
     createdAt: "2026-12-19T00:00:00.000Z",
     updatedAt: "2026-12-19T00:00:00.000Z",
   };
+}
+
+type SetSummary = Awaited<ReturnType<typeof setApi.listSets>>[number];
+
+/** A set as the list names it. */
+function summary(id: string, name: string): SetSummary {
+  return { ...setRecord(id, name), itemCount: 0 };
 }
 
 /** An empty set. Items carry full track DTOs, which none of these need. */
@@ -345,5 +354,142 @@ describe("renameSet", () => {
     expect(await useWorkspace.getState().renameSet("Nope")).toBe(false);
     expect(useWorkspace.getState().set.name).toBe(OLD_SET.name);
     expect(useWorkspace.getState().messages.at(-1)?.tone).toBe("failure");
+  });
+});
+
+/**
+ * Deleting a set. The server cannot give one back, with its published
+ * versions, so what matters here is what is left on screen afterwards: never
+ * the set that is gone, whichever way the requests around it turn out.
+ */
+describe("deleteSet", () => {
+  it("deletes the open set and opens the newest one left", async () => {
+    sets.deleteSet.mockResolvedValueOnce(undefined);
+    // The list still names the deleted set: it was read before the delete settled.
+    sets.listSets.mockResolvedValueOnce([summary("s1", OLD_SET.name), summary("s3", "Rooftop"), summary("s2", "Warehouse")]);
+    sets.getSet.mockResolvedValueOnce(emptySet("s3", "Rooftop"));
+
+    expect(await useWorkspace.getState().deleteSet("s1")).toBe(true);
+
+    const state = useWorkspace.getState();
+    expect(sets.deleteSet).toHaveBeenCalledWith("s1");
+    expect(sets.getSet).toHaveBeenCalledWith("s3");
+    expect(state.setId).toBe("s3");
+    expect(state.set).toMatchObject({ id: "s3", name: "Rooftop" });
+    expect(state.switchingSetId).toBeNull();
+    expect(localStorage.getItem(ACTIVE_SET_KEY)).toBe("s3");
+    // One message for both halves, so "deleted" is not lost under "opened".
+    expect(state.messages.at(-1)?.message).toBe(`Deleted ${OLD_SET.name}. Opened Rooftop.`);
+  });
+
+  it("leaves the workspace with no set when it was the last one", async () => {
+    localStorage.setItem(ACTIVE_SET_KEY, "s1");
+    sets.deleteSet.mockResolvedValueOnce(undefined);
+    sets.listSets.mockResolvedValueOnce([]);
+
+    expect(await useWorkspace.getState().deleteSet("s1")).toBe(true);
+
+    const state = useWorkspace.getState();
+    expect(state.setId).toBeNull();
+    expect(state.set).toBe(EMPTY_SET);
+    expect(sets.getSet).not.toHaveBeenCalled();
+    // A reload must not go looking for the set that is gone.
+    expect(localStorage.getItem(ACTIVE_SET_KEY)).toBeNull();
+    expect(state.messages.at(-1)?.message).toBe(`Deleted ${OLD_SET.name}. This workspace has no sets now.`);
+  });
+
+  it("keeps the set on screen when the server refuses, and says so", async () => {
+    sets.deleteSet.mockRejectedValueOnce(new ApiError("Failed to delete the set", 500));
+
+    expect(await useWorkspace.getState().deleteSet("s1")).toBe(false);
+
+    const state = useWorkspace.getState();
+    expect(state.setId).toBe("s1");
+    expect(state.set).toBe(OLD_SET);
+    expect(sets.listSets).not.toHaveBeenCalled();
+    expect(state.messages.at(-1)).toMatchObject({ tone: "failure", message: "Failed to delete the set" });
+  });
+
+  it("counts a set another window already deleted as gone", async () => {
+    sets.deleteSet.mockRejectedValueOnce(new ApiError("Set not found", 404));
+    sets.listSets.mockResolvedValueOnce([summary("s2", "Warehouse")]);
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+
+    expect(await useWorkspace.getState().deleteSet("s1")).toBe(true);
+    expect(useWorkspace.getState().setId).toBe("s2");
+  });
+
+  it("takes the set down even when no other set can be read", async () => {
+    sets.deleteSet.mockResolvedValueOnce(undefined);
+    sets.listSets.mockRejectedValueOnce(new ApiError("Failed to load sets", 500));
+
+    expect(await useWorkspace.getState().deleteSet("s1")).toBe(true);
+
+    // The set is gone on the server. Left on screen, every edit to it would fail.
+    const state = useWorkspace.getState();
+    expect(state.setId).toBeNull();
+    expect(state.set).toBe(EMPTY_SET);
+    expect(state.messages.at(-1)).toMatchObject({
+      tone: "failure",
+      message: `Deleted ${OLD_SET.name}, but could not open another set: Failed to load sets`,
+    });
+  });
+
+  it("waits for a set write still in flight before deleting", async () => {
+    const reorder = deferred<Awaited<ReturnType<typeof setApi.reorderSetItem>>>();
+    sets.reorderSetItem.mockReturnValueOnce(reorder.promise);
+    useWorkspace.getState().reorderSet(0, 2);
+
+    sets.deleteSet.mockResolvedValueOnce(undefined);
+    sets.listSets.mockResolvedValueOnce([]);
+    const deleting = useWorkspace.getState().deleteSet("s1");
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The reorder has not come back, so the delete has not gone out: it would
+    // otherwise land on a set that no longer exists and report a failure.
+    expect(sets.deleteSet).not.toHaveBeenCalled();
+
+    reorder.resolve({} as never);
+    expect(await deleting).toBe(true);
+    expect(sets.deleteSet).toHaveBeenCalledWith("s1");
+  });
+
+  it("drops undo steps that edited the deleted set", async () => {
+    useWorkspace.getState().reorderSet(0, 2);
+    await setWritesSettled();
+    expect(useWorkspace.getState().past.length).toBeGreaterThan(0);
+
+    sets.deleteSet.mockResolvedValueOnce(undefined);
+    sets.listSets.mockResolvedValueOnce([]);
+    await useWorkspace.getState().deleteSet("s1");
+
+    expect(useWorkspace.getState().past).toEqual([]);
+  });
+
+  it("closes the booth, which was counting the deleted running order", async () => {
+    useWorkspace.setState({ boothOpen: true });
+    sets.deleteSet.mockResolvedValueOnce(undefined);
+    sets.listSets.mockResolvedValueOnce([]);
+
+    await useWorkspace.getState().deleteSet("s1");
+
+    expect(useWorkspace.getState().boothOpen).toBe(false);
+  });
+
+  it("leaves the open set alone when another set is deleted", async () => {
+    sets.deleteSet.mockResolvedValueOnce(undefined);
+
+    expect(await useWorkspace.getState().deleteSet("s2")).toBe(true);
+
+    expect(useWorkspace.getState().setId).toBe("s1");
+    expect(useWorkspace.getState().set).toBe(OLD_SET);
+    expect(sets.listSets).not.toHaveBeenCalled();
+  });
+
+  it("refuses in the demo, which has no server to delete from", async () => {
+    useWorkspace.setState({ source: "demo", setId: null });
+
+    expect(await useWorkspace.getState().deleteSet("s1")).toBe(false);
+    expect(sets.deleteSet).not.toHaveBeenCalled();
   });
 });

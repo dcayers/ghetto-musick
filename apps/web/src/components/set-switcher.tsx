@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Button,
   Dialog,
@@ -17,13 +17,16 @@ import {
   Separator,
   TextField,
 } from "react-aria-components";
-import { Check, ChevronDown, Pencil, Plus } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { cx } from "./primitives.js";
 import { SWITCH_SET_COMMAND_ID } from "../lib/commands.js";
+import type { SetSummary } from "../lib/set-api.js";
+import { listSetVersions, setVersionsQueryKey } from "../lib/set-version-api.js";
 import { useRegisterCommands } from "../state/commands.js";
 import { useWorkspace } from "../state/workspace.js";
-import { useSetList, type SetChoice } from "../state/use-set-list.js";
+import { SET_LIST_KEY, useSetList, type SetChoice } from "../state/use-set-list.js";
 
 /**
  * The set switcher — the set name on the top bar, and the menu behind it.
@@ -32,7 +35,7 @@ import { useSetList, type SetChoice } from "../state/use-set-list.js";
  * state, and the bar has always drawn it as a menu trigger; until now the
  * menu held only the open set and a "New set…" that said it was not built.
  * It now lists every set in the workspace with its track count, marks the
- * open one, and opens, creates and renames sets.
+ * open one, and opens, creates, renames and deletes sets.
  *
  * Which set is open is the store's (`switchSet`), never this component's, so
  * a command palette can switch sets without going through this menu and the
@@ -46,6 +49,7 @@ import { useSetList, type SetChoice } from "../state/use-set-list.js";
 
 const NEW_SET_KEY = "__new-set__";
 const RENAME_SET_KEY = "__rename-set__";
+const DELETE_SET_KEY = "__delete-set__";
 const NO_SETS_KEY = "__no-sets__";
 const LIST_FAILED_KEY = "__list-failed__";
 
@@ -70,6 +74,10 @@ export function SetSwitcher() {
   const announce = useWorkspace((state) => state.announce);
   const list = useSetList();
   const [dialog, setDialog] = useState<NameDialog>(null);
+  // The set a delete was asked for, held as it was when the dialog opened.
+  // The store swaps the open set the moment the delete lands, and a dialog
+  // reading the open set would rename itself to the next one on its way out.
+  const [deleting, setDeleting] = useState<SetChoice | null>(null);
   // Controlled so the palette's "Switch set…" can open the same menu the bar
   // does, rather than a second list of sets that could disagree with it.
   const [menuOpen, setMenuOpen] = useState(false);
@@ -84,6 +92,13 @@ export function SetSwitcher() {
   }, [menuOpen, live, refetch]);
 
   const canRename = live && setId !== null;
+  // Not while another set is on its way in: "the open set" is about to mean
+  // a different one, and the confirmation would name the one being left.
+  const canDelete = canRename && switchingSetId === null;
+  const openItemCount = openSet.items.length;
+  const askToDelete = useCallback(() => {
+    if (setId !== null) setDeleting({ id: setId, name: openSet.name, itemCount: openItemCount });
+  }, [setId, openSet.name, openItemCount]);
 
   // Registered here, beside the menu and dialogs they open. The switch itself
   // stays the store's, so the palette and the bar can never disagree.
@@ -115,10 +130,18 @@ export function SetSwitcher() {
                 keywords: ["name", "title"],
                 run: () => setDialog("rename"),
               },
+              {
+                id: "delete-set",
+                title: "Delete set…",
+                group: "set" as const,
+                keywords: ["remove", "discard", "trash"],
+                disabledReason: canDelete ? null : "Wait for the set to finish opening",
+                run: askToDelete,
+              },
             ]
           : []),
       ],
-      [live, canRename],
+      [live, canRename, canDelete, askToDelete],
     ),
   );
   const openChoice: SetChoice | null =
@@ -158,7 +181,7 @@ export function SetSwitcher() {
           <Menu
             aria-label="Sets"
             className="max-h-[min(60vh,420px)] overflow-y-auto outline-none"
-            disabledKeys={[NO_SETS_KEY, LIST_FAILED_KEY]}
+            disabledKeys={[NO_SETS_KEY, LIST_FAILED_KEY, ...(canDelete ? [] : [DELETE_SET_KEY])]}
             onAction={(key) => {
               if (key === NEW_SET_KEY) {
                 if (live) setDialog("create");
@@ -167,6 +190,10 @@ export function SetSwitcher() {
               }
               if (key === RENAME_SET_KEY) {
                 setDialog("rename");
+                return;
+              }
+              if (key === DELETE_SET_KEY) {
+                askToDelete();
                 return;
               }
               if (typeof key === "string" && live) void switchSet(key);
@@ -239,6 +266,19 @@ export function SetSwitcher() {
                   Rename set…
                 </MenuItem>
               ) : null}
+              {/* Last, and after the two that cannot lose anything. Danger is
+                  the focused state, never the resting one, as on the sign-out
+                  confirmation: the menu is not a warning. */}
+              {canRename ? (
+                <MenuItem
+                  id={DELETE_SET_KEY}
+                  textValue="Delete set"
+                  className={cx(ITEM, "data-[focused]:text-danger")}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  Delete set…
+                </MenuItem>
+              ) : null}
             </MenuSection>
           </Menu>
         </Popover>
@@ -251,7 +291,113 @@ export function SetSwitcher() {
           onClose={() => setDialog(null)}
         />
       )}
+      {deleting !== null && <DeleteSetDialog target={deleting} onClose={() => setDeleting(null)} />}
     </>
+  );
+}
+
+/** "2 tracks", "1 version": a count with its noun. */
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Confirms deleting a set.
+ *
+ * The one thing in this menu that loses work, and the server cannot give it
+ * back: the versions published from the set go with it. So the dialog names
+ * the set, counts what goes, says what stays, and starts with focus on the way
+ * out. Nothing is typed to confirm — a set is rebuilt from the graph in
+ * minutes, and a second deliberate press is in proportion to that.
+ *
+ * Closes on failure as well as success, like the naming dialog: the store's
+ * standing failure sits beneath this scrim.
+ */
+function DeleteSetDialog({ target, onClose }: { target: SetChoice; onClose: () => void }) {
+  const deleteSet = useWorkspace((state) => state.deleteSet);
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  // How many published versions go with it. The same query the history
+  // button reads, so it is usually answered already.
+  const versions = useQuery({
+    queryKey: setVersionsQueryKey(target.id),
+    queryFn: () => listSetVersions(target.id),
+  });
+  const published = versions.data?.length;
+
+  const confirm = async () => {
+    setBusy(true);
+    if (await deleteSet(target.id)) {
+      // Every surface that lists sets shares this entry, and it still names
+      // the set until it is read again. Taken out here so no menu can offer a
+      // set that is gone, then read again for the counts.
+      queryClient.setQueryData<SetSummary[]>(SET_LIST_KEY, (sets) =>
+        sets?.filter((set) => set.id !== target.id),
+      );
+      queryClient.removeQueries({ queryKey: setVersionsQueryKey(target.id) });
+      void queryClient.invalidateQueries({ queryKey: SET_LIST_KEY });
+    }
+    onClose();
+  };
+
+  return (
+    <ModalOverlay
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      isDismissable={!busy}
+      isKeyboardDismissDisabled={busy}
+      // Above the toast's z-[60] and the booth's z-50, like every modal here.
+      className="bg-canvas/70 fixed inset-0 z-[70] grid place-items-center p-4 backdrop-blur-[1px]"
+    >
+      <Modal className="w-full max-w-sm">
+        {/* `alertdialog`: the body is a consequence to weigh, and the role is
+            what makes a screen reader read it on open. */}
+        <Dialog
+          role="alertdialog"
+          className="border-border bg-surface-overlay rounded-panel border p-4 shadow-2xl outline-none"
+        >
+          <Heading slot="title" className="text-ink text-title font-medium break-words">
+            Delete {target.name}?
+          </Heading>
+          <p className="text-ink-muted mt-2 text-body">
+            This deletes the running order ({counted(target.itemCount, "track")})
+            {published === undefined
+              ? " and every version published from it"
+              : published === 0
+                ? ""
+                : ` and the ${counted(published, "version")} published from it`}
+            . It cannot be undone.
+          </p>
+          <p className="text-ink-muted mt-2 text-body">
+            Your tracks, the graph and its transitions are not part of the set, and stay as they
+            are.
+          </p>
+
+          <div className="mt-4 flex items-center justify-end gap-2">
+            <Button
+              onPress={onClose}
+              isDisabled={busy}
+              // The safe answer has the focus: Enter on a dialog that just
+              // opened must not be the press that deletes.
+              autoFocus
+              className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+            >
+              Keep set
+            </Button>
+            <Button
+              onPress={() => void confirm()}
+              isDisabled={busy}
+              className="border-border text-ink hover:bg-danger/15 hover:border-danger/50 hover:text-danger rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
+            >
+              {busy ? "Deleting…" : "Delete set"}
+            </Button>
+          </div>
+        </Dialog>
+      </Modal>
+    </ModalOverlay>
   );
 }
 
