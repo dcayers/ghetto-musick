@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createMidiListener } from "./midi.js";
+import { createMidiListener, takeGate, type MidiStatus } from "./midi.js";
 import source from "./midi.ts?raw";
 import runnerSource from "./lesson-runner.ts?raw";
 
@@ -107,5 +107,47 @@ describe("listening for a deck", () => {
     await settle();
     await asked.connect();
     expect(asked.status).toEqual({ state: "refused", reason: "NotAllowedError" });
+  });
+});
+
+/**
+ * "Your turn" is only offered while the page can hear a deck. A take played
+ * into a closed connection scores as "nothing came through", which blames the
+ * hands for what the connection did.
+ */
+describe("whether a take can be played", () => {
+  it("is open only while listening", () => {
+    expect(takeGate({ state: "listening", inputs: ["DDJ-FLX4"], matchesProfile: true })).toEqual({
+      open: true,
+      reason: null,
+    });
+    // A device that is not the lessons' deck still reports, so the take runs
+    // and the connection banner says which device it is hearing.
+    expect(takeGate({ state: "listening", inputs: ["A keyboard"], matchesProfile: false }).open).toBe(true);
+  });
+
+  const shut: readonly [MidiStatus, RegExp][] = [
+    [{ state: "unsupported" }, /no Web MIDI/],
+    [{ state: "ready-to-ask" }, /Connect deck/],
+    [{ state: "asking" }, /browser's question/],
+    [{ state: "refused", reason: "NotAllowedError" }, /not letting FlowGraph listen/],
+    [{ state: "no-device" }, /no deck is plugged in/],
+  ];
+  for (const [status, words] of shut) {
+    it(`is shut when ${status.state}, and says what to do about it`, () => {
+      const gate = takeGate(status);
+      expect(gate.open).toBe(false);
+      expect(gate.reason).toMatch(words);
+      // Every sentence opens the same way, so it reads as the button's own.
+      expect(gate.reason).toMatch(/^Your turn is off/);
+    });
+  }
+
+  it("is shut without a sentence for the moment it takes to find out", () => {
+    expect(takeGate({ state: "checking" })).toEqual({ open: false, reason: null });
+  });
+
+  it("never sends the DJ to the deck picker for a connection that is shut", () => {
+    for (const [status] of shut) expect(takeGate(status).reason).not.toMatch(/deck picker/i);
   });
 });

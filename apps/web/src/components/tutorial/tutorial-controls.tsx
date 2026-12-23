@@ -1,7 +1,8 @@
-import { useId } from "react";
-import { ToggleButton, ToggleButtonGroup } from "react-aria-components";
+import { createContext, useContext, useId, type ReactNode } from "react";
+import { Button, ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import { Check, CircleDashed, MoveRight } from "lucide-react";
 
+import type { TakeGate } from "../../lib/tutorial/midi.js";
 import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import { cx } from "../primitives.js";
 
@@ -14,6 +15,68 @@ export const PRIMARY_BUTTON =
   "bg-accent-strong hover:bg-accent rounded-control min-h-target px-3 py-1.5 text-body font-medium text-white transition-colors disabled:opacity-40";
 export const QUIET_BUTTON =
   "border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control min-h-target border px-3 py-1.5 text-body font-medium transition-colors disabled:opacity-40";
+
+/**
+ * Whether the page can hear a deck, for every lesson's "Your turn".
+ *
+ * A context because the answer is the page's, not a lesson's: one MIDI
+ * listener serves all four kinds of lesson, and each draws its own buttons.
+ * `noteId` ties the button to the sentence that says why it is off.
+ */
+const TakeGateContext = createContext<TakeGate & { readonly noteId: string }>({
+  open: true,
+  reason: null,
+  noteId: "",
+});
+
+export function TakeGateProvider({ gate, children }: { gate: TakeGate; children: ReactNode }) {
+  const noteId = useId();
+  return <TakeGateContext.Provider value={{ ...gate, noteId }}>{children}</TakeGateContext.Provider>;
+}
+
+/**
+ * "Your turn", off while the page cannot hear a deck.
+ *
+ * `isDisabled` is the lesson's own reason (something is already playing); the
+ * gate is the page's. Either one shuts it.
+ */
+export function TakeButton({
+  onPress,
+  isDisabled,
+  className,
+}: {
+  onPress: () => void;
+  isDisabled: boolean;
+  className: string;
+}) {
+  const gate = useContext(TakeGateContext);
+  return (
+    <Button
+      onPress={onPress}
+      isDisabled={isDisabled || !gate.open}
+      className={className}
+      {...(gate.reason !== null ? { "aria-describedby": gate.noteId } : {})}
+    >
+      Your turn
+    </Button>
+  );
+}
+
+/**
+ * Why "Your turn" is off, under the buttons. Nothing while it is on.
+ *
+ * Not a live region: the connection banner at the top of the page already
+ * announces the change, and saying it twice is noise.
+ */
+export function TakeGateNote() {
+  const gate = useContext(TakeGateContext);
+  if (gate.reason === null) return null;
+  return (
+    <p id={gate.noteId} className="text-ink-muted max-w-[70ch] text-body">
+      {gate.reason}
+    </p>
+  );
+}
 
 /**
  * One choice out of a few, shown all at once. The chosen one carries a ring

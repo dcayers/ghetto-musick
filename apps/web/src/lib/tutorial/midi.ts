@@ -30,6 +30,62 @@ export type MidiStatus =
       readonly matchesProfile: boolean;
     };
 
+/** Whether a take can be played, and what to say when it cannot. */
+export interface TakeGate {
+  /** True only while the page is listening to a MIDI device. */
+  readonly open: boolean;
+  /** Why it is shut, in a sentence that also says what to do. Null when open, and while still finding out. */
+  readonly reason: string | null;
+}
+
+/**
+ * Whether "Your turn" can be played right now.
+ *
+ * A take is scored from what the deck reports, so one played while nothing can
+ * arrive is a count-in followed by "nothing came through", and that reads as
+ * the DJ's mistake when it is the connection's. The lessons ask this before
+ * the count-in and say why instead. The sentences are short because they sit
+ * under the buttons; the connection banner at the top of the page has the
+ * long form and the control that fixes it.
+ *
+ * `checking` lasts a moment as the page opens, so it shuts the gate without a
+ * sentence: one that flashed past would only move the page about.
+ */
+export function takeGate(status: MidiStatus): TakeGate {
+  switch (status.state) {
+    case "listening":
+      return { open: true, reason: null };
+    case "checking":
+      return { open: false, reason: null };
+    case "unsupported":
+      return {
+        open: false,
+        reason: "Your turn is off: this browser has no Web MIDI, so FlowGraph cannot hear your deck. Open this page in Chrome to play a take.",
+      };
+    case "ready-to-ask":
+      return {
+        open: false,
+        reason: "Your turn is off until your deck is connected. Press Connect deck at the top of this page.",
+      };
+    case "asking":
+      return {
+        open: false,
+        reason: "Your turn is off until you answer the browser's question about MIDI devices.",
+      };
+    case "refused":
+      return {
+        open: false,
+        reason:
+          "Your turn is off: the browser is not letting FlowGraph listen to your deck. Allow MIDI devices for this site in the browser's site settings, then press Ask again at the top of this page.",
+      };
+    case "no-device":
+      return {
+        open: false,
+        reason: "Your turn is off: no deck is plugged in. Connect it and switch it on, and FlowGraph will pick it up.",
+      };
+  }
+}
+
 export interface MidiListener {
   readonly status: MidiStatus;
   subscribe(listener: () => void): () => void;

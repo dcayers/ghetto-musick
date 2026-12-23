@@ -13,7 +13,7 @@ import { TRANSITIONS, transitionById } from "../../lib/tutorial/transitions.js";
 import { cx } from "../primitives.js";
 import { ComboScorecard, ComboTakesTable } from "./combo-results.js";
 import { ComboStage } from "./combo-stage.js";
-import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./tutorial-controls.js";
+import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote, TakeButton, TakeGateNote } from "./tutorial-controls.js";
 
 /**
  * One "put it together" lesson: a routine of scratches, two transitions in a
@@ -97,14 +97,14 @@ export function ComboLesson({ runner, snapshot }: { runner: ComboRunner; snapsho
               <Button onPress={() => void runner.start("demo")} isDisabled={running} className={watchFirst ? PRIMARY_BUTTON : QUIET_BUTTON}>
                 Watch the example
               </Button>
-              <Button onPress={() => void runner.start("take")} isDisabled={running} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON}>
-                Your turn
-              </Button>
+              <TakeButton onPress={() => void runner.start("take")} isDisabled={running} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON} />
               <Button onPress={() => runner.stop()} isDisabled={!running} className={QUIET_BUTTON}>
                 Stop
               </Button>
             </div>
           </div>
+
+          <TakeGateNote />
 
           <p aria-live="polite" className={cx("min-h-[1.4em] text-body", snapshot.audioError && !running ? "text-danger" : "text-ink")}>
             {nowWords(snapshot)}

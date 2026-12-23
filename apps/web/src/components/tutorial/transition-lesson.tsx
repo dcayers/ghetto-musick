@@ -9,7 +9,7 @@ import type { TransitionOptions } from "../../lib/tutorial/transition-takes.js";
 import { cx } from "../primitives.js";
 import { TransitionScorecard, TransitionTakesTable } from "./transition-results.js";
 import { TransitionStage } from "./transition-stage.js";
-import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./tutorial-controls.js";
+import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote, TakeButton, TakeGateNote } from "./tutorial-controls.js";
 
 /**
  * One transition lesson: its steps, which deck goes out, the tempo, the
@@ -108,14 +108,14 @@ export function TransitionLesson({ runner, snapshot }: { runner: TransitionRunne
           <Button onPress={() => void runner.start("demo")} isDisabled={running} className={watchFirst ? PRIMARY_BUTTON : QUIET_BUTTON}>
             Watch the example
           </Button>
-          <Button onPress={() => void runner.start("take")} isDisabled={running} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON}>
-            Your turn
-          </Button>
+          <TakeButton onPress={() => void runner.start("take")} isDisabled={running} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON} />
           <Button onPress={() => runner.stop()} isDisabled={!running} className={QUIET_BUTTON}>
             Stop
           </Button>
         </div>
       </div>
+
+      <TakeGateNote />
 
       <p aria-live="polite" className={cx("min-h-[1.4em] text-body", snapshot.audioError && !running ? "text-danger" : "text-ink")}>
         {now}
