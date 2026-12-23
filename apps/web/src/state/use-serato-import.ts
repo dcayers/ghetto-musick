@@ -1,8 +1,10 @@
 import { useCallback, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { listAllTracks } from "../lib/api.js";
 import { adaptTrack } from "../lib/adapt.js";
 import { describeRun, importSerato } from "../lib/import-api.js";
+import { TRACK_ANALYSIS_QUERY_PREFIX } from "../lib/track-analysis-api.js";
 import { useWorkspace } from "./workspace.js";
 
 /**
@@ -36,6 +38,7 @@ export function useSeratoImport(): SeratoImport {
   const announce = useWorkspace((state) => state.announce);
   const announceFailure = useWorkspace((state) => state.announceFailure);
 
+  const queryClient = useQueryClient();
   const [isImporting, setIsImporting] = useState(false);
   const isAvailable = source === "live";
 
@@ -57,6 +60,10 @@ export function useSeratoImport(): SeratoImport {
         // is safe by design.
         const library = await listAllTracks();
         replaceTracks(library.items.map(adaptTrack), { truncated: library.truncated });
+        // The import also re-reads each file's beat grid and cue points, so an
+        // inspector open on a track must not keep the markers it fetched
+        // before the DJ went back to Serato and moved one.
+        void queryClient.invalidateQueries({ queryKey: TRACK_ANALYSIS_QUERY_PREFIX });
         announce(describeRun(result));
       } catch (error) {
         // A failed read of the DJ's own library is a failure, not news. On the
@@ -70,7 +77,7 @@ export function useSeratoImport(): SeratoImport {
         setIsImporting(false);
       }
     })();
-  }, [isAvailable, isImporting, announce, announceFailure, replaceTracks]);
+  }, [isAvailable, isImporting, announce, announceFailure, replaceTracks, queryClient]);
 
   const label = !isAvailable
     ? `Import from Serato. ${DEMO_IMPORT_HINT}`

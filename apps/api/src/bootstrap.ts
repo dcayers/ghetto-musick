@@ -39,6 +39,7 @@ import { SetVersionService } from "./sets/set-version.service.js";
 import { ImportRepository } from "./imports/import.repository.js";
 import { ImportService } from "./imports/import.service.js";
 import { LocalSeratoSource } from "./imports/serato-source.js";
+import { LocalAudioAnalysisSource } from "./imports/audio-analysis-source.js";
 import { ExportRepository } from "./exports/export.repository.js";
 import { ExportService } from "./exports/export.service.js";
 import { LocalCrateTarget } from "./exports/crate-target.js";
@@ -96,7 +97,15 @@ function registerProviders(prisma: PrismaClient, auth: Auth, env: Env): void {
   const seratoSource = new LocalSeratoSource(homedir(), env.SERATO_ROOTS);
   container.registerValue(
     IMPORT_SERVICE,
-    new ImportService(new ImportRepository(prisma), seratoSource),
+    // `undefined` keeps the default volume roots. The last argument is what
+    // looks inside each local file for Serato's beat grid and cue points; like
+    // the source above, it reads this machine's disk and a bridge replaces it.
+    new ImportService(
+      new ImportRepository(prisma),
+      seratoSource,
+      undefined,
+      new LocalAudioAnalysisSource(),
+    ),
   );
   // Crates go only into libraries the source already found — §12.2's
   // "restricted to registered roots" — so the two share one source.

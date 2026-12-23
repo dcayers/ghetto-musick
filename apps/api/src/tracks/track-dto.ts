@@ -1,5 +1,16 @@
-import type { Track } from "@flowgraph/db";
-import type { TrackDto, TrackSource } from "@flowgraph/contracts";
+import type {
+  AudioAnalysis,
+  AudioAnalysisStatus,
+  BeatGridMarker,
+  Marker,
+  Track,
+} from "@flowgraph/db";
+import type {
+  TrackAnalysisDto,
+  TrackAnalysisStatus,
+  TrackDto,
+  TrackSource,
+} from "@flowgraph/contracts";
 
 /**
  * The one place a `Track` row becomes a `TrackDto`.
@@ -60,3 +71,58 @@ export function toTrackDto(track: TrackWithFile): TrackDto {
 
 /** Include clause every read needs for `source` to be accurate. */
 export const TRACK_FILE_INCLUDE = { localFile: { select: { missing: true } } } as const;
+
+/* -------------------------------------------------------------- analysis -- */
+
+/** What is stored about the inside of one track's audio file. */
+export interface StoredTrackAnalysis {
+  /** Null when the import has never looked inside a file for this track. */
+  readonly analysis: (AudioAnalysis & { beatGridMarkers: BeatGridMarker[] }) | null;
+  /** Serato's hot cues, in pad order. */
+  readonly markers: readonly Marker[];
+}
+
+const ANALYSIS_STATUS: Readonly<Record<AudioAnalysisStatus, TrackAnalysisStatus>> = {
+  ANALYSED: "analysed",
+  NOT_ANALYSED: "not_analysed",
+  UNSUPPORTED: "unsupported",
+  UNREADABLE: "unreadable",
+};
+
+/**
+ * Stored analysis to its wire shape.
+ *
+ * No row becomes `not_read`, with empty lists, rather than a 404: the track
+ * exists, and "FlowGraph has not looked inside its file" is a thing the
+ * inspector says about it.
+ */
+export function toTrackAnalysisDto(trackId: string, stored: StoredTrackAnalysis): TrackAnalysisDto {
+  const { analysis, markers } = stored;
+
+  return {
+    trackId,
+    status: analysis === null ? "not_read" : ANALYSIS_STATUS[analysis.status],
+    // One producer today; the column exists so a second can sit beside it.
+    source: analysis === null ? null : "serato",
+    sourceVersion: analysis?.sourceVersion ?? null,
+    readAt: analysis?.readAt.toISOString() ?? null,
+    beatGrid: (analysis?.beatGridMarkers ?? []).map((marker) => ({
+      positionMs: marker.positionMs,
+      bpm: marker.bpm,
+      beatsUntilNext: marker.beatsUntilNext,
+    })),
+    cues: markers.map((marker) => ({
+      id: marker.id,
+      slot: marker.slot,
+      positionMs: marker.positionMs,
+      musicalPosition:
+        marker.bar !== null && marker.beat !== null && marker.beatFraction !== null
+          ? { bar: marker.bar, beat: marker.beat, fraction: marker.beatFraction }
+          : null,
+      name: marker.label,
+      color: marker.color,
+      source: "serato",
+    })),
+    unparsed: analysis?.unparsed ?? [],
+  };
+}

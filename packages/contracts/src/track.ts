@@ -117,8 +117,120 @@ export const trackPageSchema = z.object({
   nextCursor: z.string().nullable(),
 });
 
+/* ------------------------------------------------- analysis and markers -- */
+
+/**
+ * What looking inside a track's audio file found — ADR-0010 §2.
+ *
+ * Five answers, because each asks something different of the person reading
+ * it, and only one of them is a fault:
+ *
+ *  - `analysed` — the file carries an analysis. It may still have no beat
+ *    grid or no cues; those are the two lists below.
+ *  - `not_analysed` — the file was read and Serato has never written to it.
+ *    Open it in Serato.
+ *  - `unsupported` — the file is in a container FlowGraph does not read these
+ *    from yet (anything but MP3 and AIFF).
+ *  - `unreadable` — the file is there and could not be read as what its name
+ *    says it is.
+ *  - `not_read` — FlowGraph has never looked: a streaming track, which has no
+ *    file; a track whose file was not on the computer at import; or one
+ *    imported before this was read. Run the import again.
+ */
+export const trackAnalysisStatuses = [
+  "analysed",
+  "not_analysed",
+  "unsupported",
+  "unreadable",
+  "not_read",
+] as const;
+export const trackAnalysisStatusSchema = z.enum(trackAnalysisStatuses);
+export type TrackAnalysisStatus = (typeof trackAnalysisStatuses)[number];
+
+/**
+ * Who produced an analysis or a marker. Serato is the only one: FlowGraph
+ * runs no analyser of its own yet.
+ */
+export const analysisSources = ["serato"] as const;
+export const analysisSourceSchema = z.enum(analysisSources);
+export type AnalysisSource = (typeof analysisSources)[number];
+
+/**
+ * One anchor of a beat grid.
+ *
+ * A grid is anchors, not beats. A track at a steady tempo has one — its first
+ * downbeat and its tempo — and a track whose tempo moves has one per section.
+ * Beat `n` of a section is at `positionMs + n * 60000 / bpm`.
+ */
+export const beatGridMarkerSchema = z.object({
+  /** Milliseconds from the start of the audio. Fractional. */
+  positionMs: z.number(),
+  /**
+   * Tempo from this marker to the next, or to the end of the track. Not
+   * rounded — it is multiplied, and two decimal places would drift.
+   */
+  bpm: z.number().positive(),
+  /** Whole beats to the next marker. Null on the last one. */
+  beatsUntilNext: z.number().int().positive().nullable(),
+});
+
+/**
+ * A position on the track's beat grid, at four beats to the bar.
+ *
+ * `bar` counts from 1 at the grid's first marker, so a position ahead of it is
+ * in bar 0 or below. `beat` is 1 to 4. `fraction` is how far past that beat,
+ * as a fraction of a beat: 0 up to, not including, 1.
+ */
+export const musicalPositionSchema = z.object({
+  bar: z.number().int(),
+  beat: z.number().int().min(1),
+  fraction: z.number().min(0).lt(1),
+});
+
+/** A hot cue: a point in the track the DJ marked. */
+export const trackCueSchema = z.object({
+  id: uuidSchema,
+  /** The pad the cue is on, from 0. Serato DJ Pro shows eight. */
+  slot: z.number().int().min(0),
+  /** Milliseconds from the start of the audio. */
+  positionMs: z.number().int().min(0),
+  /** Where that is on the beat grid; null when the track has no grid. */
+  musicalPosition: musicalPositionSchema.nullable(),
+  /** What the DJ called it, or null when they did not. */
+  name: z.string().nullable(),
+  /** `#rrggbb`, as stored in the file. */
+  color: z.string().regex(/^#[0-9a-f]{6}$/).nullable(),
+  source: analysisSourceSchema,
+});
+
+export const trackAnalysisSchema = z.object({
+  trackId: uuidSchema,
+  status: trackAnalysisStatusSchema,
+  /** Null only when `status` is `not_read`. */
+  source: analysisSourceSchema.nullable(),
+  /** The producer's own version — Serato's analysis version, "2.1" — when the file states one. */
+  sourceVersion: z.string().nullable(),
+  /** When FlowGraph last looked inside the file. Null when it never has. */
+  readAt: z.iso.datetime().nullable(),
+  /** In track order. Empty when the file has no grid, or none that could be read. */
+  beatGrid: z.array(beatGridMarkerSchema),
+  /** In pad order. */
+  cues: z.array(trackCueSchema),
+  /**
+   * What was in the file and not understood, by name: a tag that did not
+   * parse ("Serato BeatGrid"), or an entry inside one
+   * ("Serato Markers2/FLIP"). An empty grid with "Serato BeatGrid" here is a
+   * grid that could not be read, not a track without one.
+   */
+  unparsed: z.array(z.string()),
+});
+
 export type CreateTrackInput = z.infer<typeof createTrackSchema>;
 export type TrackPage = z.infer<typeof trackPageSchema>;
 export type UpdateTrackInput = z.infer<typeof updateTrackSchema>;
 export type ListTracksQuery = z.infer<typeof listTracksQuerySchema>;
 export type TrackDto = z.infer<typeof trackSchema>;
+export type BeatGridMarkerDto = z.infer<typeof beatGridMarkerSchema>;
+export type MusicalPositionDto = z.infer<typeof musicalPositionSchema>;
+export type TrackCueDto = z.infer<typeof trackCueSchema>;
+export type TrackAnalysisDto = z.infer<typeof trackAnalysisSchema>;

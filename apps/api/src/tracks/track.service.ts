@@ -1,11 +1,12 @@
 import type {
   CreateTrackInput,
   ListTracksQuery,
+  TrackAnalysisDto,
   TrackDto,
   UpdateTrackInput,
 } from "@flowgraph/contracts";
 import type { TrackRepository } from "./track.repository.js";
-import { toTrackDto } from "./track-dto.js";
+import { toTrackAnalysisDto, toTrackDto } from "./track-dto.js";
 
 /**
  * Track domain service.
@@ -41,6 +42,21 @@ export class TrackService {
       throw new TrackNotFoundError(trackId);
     }
     return toTrackDto(track);
+  }
+
+  /**
+   * The track's beat grid and hot cues, as the Serato import read them from
+   * its audio file.
+   *
+   * Read from what the import stored, not from the disk: the answer is the
+   * same whether or not the drive is plugged in, and a GET opens no file.
+   */
+  async getAnalysis(workspaceId: string, trackId: string): Promise<TrackAnalysisDto> {
+    const stored = await this.repository.findAnalysis(workspaceId, trackId);
+    if (!stored) {
+      throw new TrackNotFoundError(trackId);
+    }
+    return toTrackAnalysisDto(trackId, stored);
   }
 
   /**

@@ -1,10 +1,13 @@
 import type { ImportRun } from "@flowgraph/db";
 import type { ImportRunDto, SeratoRootDto } from "@flowgraph/contracts";
-import type { SeratoTrackManifest } from "@flowgraph/serato";
+import { musicalPositionAt } from "@flowgraph/domain";
+import type { SeratoFileRead, SeratoTrackManifest } from "@flowgraph/serato";
 
+import type { AudioAnalysisSource } from "./audio-analysis-source.js";
 import {
   externalKey,
   streamingKey,
+  type AnalysisUpsert,
   type ImportCounts,
   type ImportRepository,
   type LocalFileUpsert,
@@ -30,6 +33,10 @@ import {
  * none. Re-running produces updates rather than duplicates, and the run
  * summary says which.
  *
+ * A local file that is on the disk is also looked inside, for the beat grid
+ * and cue points Serato keeps in the file itself (ADR-0010 §2). That is a
+ * read like the rest: the file is opened for reading and nothing else.
+ *
  * Plain class, plain interfaces, no framework types — ADR-0002 rule 3.
  */
 
@@ -44,10 +51,16 @@ import {
 const DEFAULT_VOLUME_ROOTS = ["/"] as const;
 
 export class ImportService {
+  /**
+   * `analysis` reads what Serato stored inside each local file. Without one
+   * the import still runs and simply records no beat grids or cues — which is
+   * what a caller that only has manifests, and no files, can do.
+   */
   constructor(
     private readonly repository: ImportRepository,
     private readonly serato: SeratoSource,
     private readonly volumeRoots: readonly string[] = DEFAULT_VOLUME_ROOTS,
+    private readonly analysis: AudioAnalysisSource | null = null,
   ) {}
 
   discoverRoots(): SeratoRootDto[] {
@@ -162,12 +175,22 @@ export class ImportService {
       };
 
       const existing = byHash.get(hash);
+      let trackId: string;
       if (existing) {
         await this.repository.updateTrackWithFile(workspaceId, existing.trackId, track, file);
+        trackId = existing.trackId;
         updated += 1;
       } else {
-        await this.repository.createTrackWithFile(workspaceId, track, file);
+        trackId = (await this.repository.createTrackWithFile(workspaceId, track, file)).id;
         created += 1;
+      }
+
+      // Only a file that is there to open. One that is missing keeps whatever
+      // an earlier import read from it: an unplugged drive is not a reason to
+      // forget a track's cue points.
+      if (facts !== null && this.analysis !== null) {
+        const read = await this.analysis.read(resolved.canonicalPath);
+        await this.repository.saveAnalysis(workspaceId, trackId, toAnalysisUpsert(read));
       }
     }
 
@@ -196,6 +219,55 @@ function toTrackUpsert(manifest: SeratoTrackManifest): TrackUpsert {
     sourceProvider: manifest.streamingProvider,
     sourceExternalId: manifest.streamingId,
   };
+}
+
+/**
+ * What was found inside a file, as the rows to store.
+ *
+ * Every status is a row, and none is an error: a file Serato has not analysed
+ * is recorded as exactly that. Only `analysed` carries a grid and cues.
+ *
+ * A cue's bar and beat are worked out here, against the grid read from the
+ * same file in the same pass, so the two are never from different reads.
+ */
+export function toAnalysisUpsert(read: SeratoFileRead): AnalysisUpsert {
+  const empty = { source: "serato", sourceVersion: null, unparsed: [], beatGrid: [], cues: [] };
+
+  switch (read.status) {
+    case "unsupported":
+      return { ...empty, status: "UNSUPPORTED", container: null };
+    case "unreadable":
+      return { ...empty, status: "UNREADABLE", container: null };
+    case "not_analysed":
+      return { ...empty, status: "NOT_ANALYSED", container: read.container };
+    case "analysed": {
+      const { analysis } = read;
+      return {
+        source: "serato",
+        status: "ANALYSED",
+        container: read.container,
+        sourceVersion: analysis.analysisVersion,
+        unparsed: analysis.unparsed,
+        beatGrid: analysis.beatGrid.map((marker) => ({
+          positionMs: marker.positionMs,
+          bpm: marker.bpm,
+          beatsUntilNext: marker.beatsUntilNext,
+        })),
+        cues: analysis.cues.map((cue) => {
+          const position = musicalPositionAt(analysis.beatGrid, cue.positionMs);
+          return {
+            slot: cue.index,
+            positionMs: cue.positionMs,
+            bar: position?.bar ?? null,
+            beat: position?.beat ?? null,
+            beatFraction: position?.fraction ?? null,
+            label: cue.name,
+            color: cue.color,
+          };
+        }),
+      };
+    }
+  }
 }
 
 /**

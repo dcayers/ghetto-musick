@@ -30,6 +30,8 @@ model Workspace {
 
   members     WorkspaceMember[]
   tracks      Track[]
+  audioAnalyses AudioAnalysis[]
+  markers       Marker[]
   graphs      Graph[]
   transitions Transition[]
   sets        Set[]
@@ -319,6 +321,168 @@ enum ImportRunStatus {
   @@map("import_run_status")
 }
 
+// --- Audio analysis and markers ---------------------------------------------
+
+// What was found inside a track's audio file: whether it carries an analysis,
+// and its beat grid. Plan §7.1's `AudioAnalysis`, with one producer so far.
+//
+// Serato keeps a track's beat grid and cue points in the audio file itself,
+// not in its library database (ADR-0010 §2), so the import looks inside each
+// local file and records the answer here. `source` is "serato" on every row
+// today; it is a column and part of the key so that FlowGraph's own analyser
+// (§15.2) can later put a second row beside Serato's instead of replacing it.
+//
+// A row exists for every local file the import managed to look at, including
+// the ones with nothing in them: "Serato has not analysed this" is a fact the
+// inspector reports, and it is not the same fact as "FlowGraph never looked",
+// which is no row at all. A streaming track never has one.
+//
+// Confidence and analyser parameters from §15.2 are absent: Serato reports
+// neither. The waveform overview Serato also stores is not read (§15.1 puts
+// peaks in object storage, and nothing draws them yet).
+model AudioAnalysis {
+  id          String @id @db.Uuid
+  workspaceId String @db.Uuid
+  trackId     String @db.Uuid
+
+  /// Who produced the analysis. "serato": read from the tags Serato DJ writes
+  /// into the file.
+  source String              @default("serato")
+  status AudioAnalysisStatus
+
+  /// The container the tags were read from: "mp3", "aiff". Null when nothing
+  /// could be read.
+  container String?
+  /// The producer's own version. For Serato, its `Serato Analysis` tag: "2.1".
+  sourceVersion String?
+  /// What was in the file and not understood, by name: a tag that did not
+  /// parse ("Serato BeatGrid"), or an entry inside one
+  /// ("Serato Markers2/FLIP"). Kept so a grid that is missing because it could
+  /// not be read is not mistaken for a track that has none.
+  unparsed String[]
+
+  /// When the file was last looked inside.
+  readAt    DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  track           Track            @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  beatGridMarkers BeatGridMarker[]
+
+  @@unique([trackId, source])
+  @@index([workspaceId])
+  @@map("audio_analyses")
+}
+
+enum AudioAnalysisStatus {
+  /// The file carries the producer's analysis. It may still have no grid.
+  ANALYSED
+  /// The file was read and carries none. Not a fault.
+  NOT_ANALYSED
+  /// The file is in a container FlowGraph does not read these from yet.
+  UNSUPPORTED
+  /// The file is there and could not be read as what its name says it is.
+  UNREADABLE
+
+  @@map("audio_analysis_status")
+}
+
+// One anchor of a beat grid. A grid is anchors, not beats: a track at a steady
+// tempo has one (its first downbeat and its tempo), and a track whose tempo
+// moves has one per section. Every beat follows from these.
+//
+// Floats, where `Track.bpm` is a Decimal, and deliberately. `Track.bpm` is
+// compared and filtered on, and is rounded to two places for it. These are
+// multiplied: a beat's time is a position plus a count of beat lengths, and a
+// tempo rounded to two places puts the last beat of a five-minute track some
+// 25 ms out. They are stored as the 32-bit floats Serato wrote, widened.
+//
+// No check that `positionMs` is non-negative: nothing says a grid's first
+// anchor cannot sit before the audio starts, and a constraint that refused
+// one would fail that track's whole import.
+model BeatGridMarker {
+  id         String @id @db.Uuid
+  analysisId String @db.Uuid
+
+  /// Order in the grid, from 0.
+  sequence Int
+
+  /// Milliseconds from the start of the audio. Fractional.
+  positionMs Float
+  /// Tempo from this marker to the next, or to the end of the track.
+  bpm Float
+  /// Whole beats to the next marker. Null on the last one.
+  beatsUntilNext Int?
+
+  analysis AudioAnalysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+
+  @@unique([analysisId, sequence])
+  @@map("beat_grid_markers")
+}
+
+// A named point in a track — plan §7.1's `Marker`, reduced to what an import
+// can fill in. Every row today is a hot cue read from Serato.
+//
+// A marker belongs to a track, not to a graph node or a set item (§7.2).
+//
+// Position is stored twice, as §7.2 asks: in milliseconds, and — when the
+// track has a beat grid — as a bar, a beat and a fraction of a beat on it.
+// Milliseconds are what Serato recorded; the musical position is what stays
+// true if the grid is later moved.
+//
+// Not here yet, because nothing creates or edits a marker besides the import:
+// confidence and approval state (§11.2), `MarkerRevision`, and
+// `SeratoCueMapping`, which exists for cue export (ADR-0010 defers it). The
+// Serato pad lives in `slot` meanwhile. Saved loops are parsed and not stored.
+model Marker {
+  id          String @id @db.Uuid
+  workspaceId String @db.Uuid
+  trackId     String @db.Uuid
+
+  type MarkerType @default(HOT_CUE)
+  /// Where the marker came from. "serato": read from the file's
+  /// `Serato Markers2` tag, and replaced by the next import.
+  source String     @default("serato")
+  /// Serato's pad for the cue, from 0.
+  slot   Int
+
+  /// Milliseconds from the start of the audio.
+  positionMs Int
+
+  /// Position on the track's beat grid, at four beats to the bar; all three
+  /// null when the track has no grid. `bar` counts from 1 at the grid's first
+  /// marker, so a cue ahead of it is in bar 0 or below. `beat` is 1 to 4.
+  bar          Int?
+  beat         Int?
+  beatFraction Float?
+
+  /// What the DJ called it, when they did.
+  label String?
+  /// `#rrggbb`, as stored in the file.
+  color String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  track     Track     @relation(fields: [trackId], references: [id], onDelete: Cascade)
+
+  // One marker per pad per source. A re-import updates the row in place, so a
+  // marker's id survives it — which is what lets a transition point at one.
+  @@unique([trackId, source, type, slot])
+  @@index([workspaceId, trackId])
+  @@map("markers")
+}
+
+enum MarkerType {
+  /// The only type anything creates. §11.1's others — mix in, mix out, drop —
+  /// arrive with marker editing.
+  HOT_CUE
+
+  @@map("marker_type")
+}
+
 // --- Sets -------------------------------------------------------------------
 
 // A planned running order over the library — plan §10.4. Sets reference tracks
@@ -553,6 +717,8 @@ model Track {
   graphNodes      GraphNode[]
   setItems        SetItem[]
   localFile       LocalFile?
+  audioAnalyses   AudioAnalysis[]
+  markers         Marker[]
   transitionsFrom Transition[] @relation("TransitionFrom")
   transitionsTo   Transition[] @relation("TransitionTo")
 

@@ -28,8 +28,9 @@
  * Two of the three are gated on `track.isDemo` as well as disclosed, because
  * disclosure only settles what a drawn thing *is*, not whether it should be
  * drawn. A cue and a stem level are assertions about specific moments in a
- * DJ's own track, so on a real library record the honest count is zero and
- * the inspector says what it is waiting for. `waveformPeaks` is not gated:
+ * DJ's own track, so on a real library record the generators return nothing:
+ * the inspector lists the cues Serato stored in the file instead, and says
+ * what it is waiting for where there are none. `waveformPeaks` is not gated:
  * the waveform is the surface those markers sit on rather than a claim about
  * a moment, and an inspector with a hole where it belongs reads as broken
  * rather than as honest. It carries the caption instead.
@@ -48,11 +49,12 @@ export type TrackSource = "local" | "streaming" | "missing";
 /**
  * Where a hot cue came from.
  *
- * `placeholder` is the only one this build can actually produce — `hotCuesFor`
- * generates markers from the track id, and nothing reads GEOB tags yet. The
- * other three describe markers a real Serato read would carry, and the
- * suggested/approved pair is the approval step §9 asks for once one exists;
- * they stay in the union so that work has a vocabulary to land in.
+ * `placeholder` is what `hotCuesFor` generates from a demo track's id.
+ * `imported` is a cue the Serato import read from the tags inside the audio
+ * file; those come from the API (`lib/track-analysis-api.ts`), not from this
+ * file. The suggested/approved pair is the approval step §9 asks for once
+ * FlowGraph proposes markers of its own; they stay in the union so that work
+ * has a vocabulary to land in.
  */
 export type CueStatus = "imported" | "suggested" | "approved" | "placeholder";
 
@@ -380,7 +382,7 @@ export function formatDuration(seconds: number | null): string {
  * spend here; the marker's *number* is what distinguishes it, and the number
  * is already the accessible name.
  */
-const CUE_MARK_COLOR = "var(--color-ink-muted)";
+export const CUE_MARK_COLOR = "var(--color-ink-muted)";
 
 /** Structural positions, generated — not names read from a marker. */
 const CUE_LABELS = ["Intro", "Breakdown", "Drop", "Outro"] as const;
@@ -388,9 +390,10 @@ const CUE_LABELS = ["Intro", "Breakdown", "Drop", "Outro"] as const;
 /**
  * Placeholder hot cues, for the demo snapshot only.
  *
- * Nothing here has been read from a `_Serato_` GEOB tag — the bridge that
- * would do it is not built — so every marker is `status: "placeholder"` and
- * the surfaces that render one say so. Labelling these "Imported" is the
+ * Nothing here has been read from a Serato tag — a demo track is not a file —
+ * so every marker is `status: "placeholder"` and the surfaces that render one
+ * say so. A library track's real cues are read by the import and fetched with
+ * `getTrackAnalysis`. Labelling these "Imported" is the
  * failure Principle 4 exists to prevent: it asserts a Serato origin for
  * `hash(trackId)`.
  *
