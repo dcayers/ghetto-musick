@@ -183,7 +183,8 @@ export function SetPublishControls() {
 
   const [viewing, setViewing] = useState<number | null>(null);
   // The version being exported. The history closes first: one modal at a
-  // time, and the export dialog is its own two-phase flow.
+  // time, and the export dialog is its own two-phase flow. Backing out of the
+  // export reopens the history on the version it was opened from.
   const [exporting, setExporting] = useState<number | null>(null);
 
   const publishLabel =
@@ -237,7 +238,13 @@ export function SetPublishControls() {
         <ExportCrateDialog
           setId={setId}
           initialSource={exporting}
-          onClose={() => setExporting(null)}
+          onClose={(exported) => {
+            // Cancel means "not this", not "I am done with versions": the DJ
+            // was reading a version when they pressed Export, so that is where
+            // backing out lands. A written crate is the end of the errand.
+            if (!exported) setViewing(exporting);
+            setExporting(null);
+          }}
         />
       )}
     </>
