@@ -1351,14 +1351,21 @@ function Canvas() {
           narrow one there is no room beside it, and a phone's canvas is tall,
           so the key stacks above the map instead. The offsets are the
           minimap's own 15px panel margin, its 150x100 box and an 8px gap;
-          with the map hidden the key takes the corner. */}
+          with the map hidden the key takes the corner.
+
+          Wherever the key sits in the left column it shares that column with
+          the tool rail, so its height stops short of it: the rail ends 170px
+          down (12px inset, 158px tall) and the key keeps an 8px gap, which
+          leaves it the canvas less 178px and less its own bottom offset. Past
+          that it scrolls inside its chrome. Beside the map it is clear of the
+          rail and may use the full height. */}
       <TechniqueLegend
         className={cx(
           CANVAS_CHROME,
           "absolute z-10 max-w-[min(16rem,calc(100%-30px))]",
           showMiniMap
-            ? "bottom-[123px] left-[15px] max-h-[calc(100%-138px)] @[36rem]:bottom-[15px] @[36rem]:left-[173px] @[36rem]:max-h-[calc(100%-30px)] @[36rem]:max-w-[min(16rem,calc(100%-188px))]"
-            : "bottom-[15px] left-[15px] max-h-[calc(100%-30px)]",
+            ? "bottom-[123px] left-[15px] max-h-[calc(100%-301px)] @[36rem]:bottom-[15px] @[36rem]:left-[173px] @[36rem]:max-h-[calc(100%-30px)] @[36rem]:max-w-[min(16rem,calc(100%-188px))]"
+            : "bottom-[15px] left-[15px] max-h-[calc(100%-193px)]",
         )}
       />
 
