@@ -8,6 +8,10 @@
  * two bars long, on the same kick, so they stay in time with each other: the
  * lesson is the blend, not beatmatching.
  *
+ * "tick" is for the lesson that is beatmatching: a wooden tick and a plucked
+ * note on every beat, with no kick and no bass, so it cannot be mistaken for
+ * the "out" loop it is lined up with.
+ *
  * No DOM or Web Audio in here: makeLoop returns samples, so check-engine.js
  * can test it.
  */
@@ -26,7 +30,7 @@ function noise(seed) {
 /**
  * @param sampleRate  of the audio context
  * @param bpm         the lesson's tempo
- * @param which       "out" or "in"
+ * @param which       "out", "in" or "tick"
  * @returns Float32Array, mono, two bars long
  */
 export function makeLoop(sampleRate, bpm, which) {
@@ -63,8 +67,16 @@ export function makeLoop(sampleRate, bpm, which) {
   };
   const pluck = (hz) => (t) => 0.16 * Math.min(1, t / 0.002) * Math.exp(-t * 9) * (Math.sin(TAU * hz * t) + 0.3 * Math.sin(TAU * 2 * hz * t));
 
+  // A short knock well above the kick: two notes that are not in tune, as wood is.
+  const wood = (t) => 0.5 * Math.min(1, t / 0.0008) * Math.exp(-t * 55) * (Math.sin(TAU * 1180 * t) + 0.5 * Math.sin(TAU * 1930 * t));
+
   for (let b = 0; b < beats; b++) {
     const t = b * beat;
+    if (which === "tick") {
+      add(t, 0.12, wood);
+      add(t, 0.3, pluck([587.33, 739.99, 880, 739.99, 587.33, 739.99, 987.77, 880][b]));
+      continue;
+    }
     add(t, 0.5, kick);
     if (which === "out") {
       add(t + beat / 2, beat * 0.45, bass(55, 6)); // A, on the offbeat
@@ -76,6 +88,30 @@ export function makeLoop(sampleRate, bpm, which) {
       add(t + (3 * beat) / 4, 0.4, pluck(line[b]));
     }
   }
+  return out;
+}
+
+/**
+ * A riff to lay over the outgoing loop, the same length: a different note on
+ * every beat of the bar, so a loop getting shorter, an echo or a record
+ * running down is heard as a tune changing. The loop on its own is the same
+ * on every beat.
+ */
+export function makeRiff(sampleRate, bpm) {
+  const beat = 60 / bpm;
+  const out = new Float32Array(Math.round(8 * beat * sampleRate));
+  const notes = [440, 523.25, 659.25, 783.99, 440, 587.33, 659.25, 493.88]; // A minor, a bar and its answer
+  notes.forEach((hz, b) => {
+    // On the beat and again three quarters through it, softer.
+    for (const [at, level] of [[b, 0.17], [b + 0.75, 0.1]]) {
+      const from = Math.round(at * beat * sampleRate);
+      const n = Math.min(out.length - from, Math.round(0.45 * sampleRate));
+      for (let i = 0; i < n; i++) {
+        const t = i / sampleRate;
+        out[from + i] += level * Math.min(1, t / 0.003) * Math.exp(-t * 8) * (Math.sin(TAU * hz * t) + 0.4 * Math.sin(TAU * 2 * hz * t) + 0.2 * Math.sin(TAU * 3 * hz * t));
+      }
+    }
+  });
   return out;
 }
 
@@ -112,4 +148,58 @@ export function filterSetting(place, centre) {
     return { type: "highpass", frequency: 20 * (6000 / 20) ** open };
   }
   return { type: "lowpass", frequency: 20000 };
+}
+
+/**
+ * How much of a track the crossfader lets through. `place` runs from the
+ * outgoing track's end (0) to the incoming track's (1), and `cutIn` is how
+ * far in from its silent end a track starts to be heard: a sharp contour, so
+ * both tracks are full on over all of the middle.
+ */
+export function crossfaderGain(place, role, cutIn) {
+  const p = Math.max(0, Math.min(1, place));
+  const fromSilent = role === "in" ? p : 1 - p;
+  return Math.max(0, Math.min(1, (fromSilent - cutIn) / 0.04));
+}
+
+const mod = (x, n) => ((x % n) + n) % n;
+
+/**
+ * Where a practice track is playing, as plain data: `place` is how far into
+ * the track it was, in beats, at beat `from` of the lesson; `loop` is a
+ * stretch it repeats, or null; a track that is not `running` holds its place.
+ */
+export const newTrack = (from) => ({ from, place: 0, loop: null, running: true });
+
+/** How far into the track it is at beat `now`. */
+export function trackPlace(track, now) {
+  const run = track.place + (track.running ? now - track.from : 0);
+  return track.loop ? track.loop.start + mod(run - track.loop.start, track.loop.length) : run;
+}
+
+const LOOP_FIRST = 4; // beats: the size the lesson asks for in Serato
+const LOOP_SHORTEST = 1 / 8;
+const LOOP_LONGEST = 8;
+
+/** The track after a loop button is pressed at beat `now`. A loop starts on the nearest beat, as with quantize on. */
+export function pressLoop(track, button, now) {
+  const place = trackPlace(track, now);
+  const next = { ...track, from: now, place };
+  if (button === "loop") return { ...next, loop: track.loop ? null : { start: Math.round(place), length: LOOP_FIRST } };
+  if (!track.loop) return next;
+  const length = track.loop.length * (button === "loopHalve" ? 0.5 : 2);
+  return length < LOOP_SHORTEST || length > LOOP_LONGEST ? next : { ...next, loop: { ...track.loop, length } };
+}
+
+/** The room the reverb plays in: noise dying away over `seconds`, darker than it starts, the same each time. */
+export function makeRoom(sampleRate, seconds) {
+  const out = new Float32Array(Math.round(sampleRate * seconds));
+  const rand = noise(11);
+  let soft = 0;
+  for (let i = 0; i < out.length; i++) {
+    const t = i / out.length;
+    soft += (rand() - soft) * (0.6 - 0.45 * t);
+    out[i] = soft * Math.min(1, i / (0.004 * sampleRate)) * Math.exp(-6.9 * t); // down 60 dB by the end
+  }
+  return out;
 }

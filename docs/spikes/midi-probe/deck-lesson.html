@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Know your deck</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --example: #ffd24d; --mine: #5fd0ff; --done: #5fbf6a; }
+  body { font: 15px/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif; background: #111; color: #ddd; margin: 24px; max-width: 1280px; }
+  a { color: #8bf; }
+  h1 { font-size: 30px; margin: 2px 0 6px; color: #fff; }
+  h2 { font-size: 18px; margin: 28px 0 4px; color: #fff; }
+  .kicker { color: #9ab; font-size: 13px; letter-spacing: 0.04em; }
+  .dim { color: #999; }
+  .small { font-size: 12px; }
+  ol, ul { margin: 6px 0 0; padding-left: 22px; max-width: 75ch; }
+  li { margin: 3px 0; }
+  button, select { font: inherit; padding: 8px 14px; background: #222; color: #ddd; border: 1px solid #444; border-radius: 6px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: #888; }
+  button:disabled, select:disabled { opacity: 0.4; cursor: default; }
+  button:focus-visible, select:focus-visible { outline: 2px solid #6af; outline-offset: 2px; }
+  button.primary { background: #2a3a55; border-color: #6af; color: #fff; }
+  button.hint:not(:disabled) { border-color: var(--example); color: var(--example); }
+  label { color: #bbb; }
+  [hidden] { display: none !important; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 14px; }
+  .box { border: 1px solid #2c2f38; border-radius: 8px; background: #0d0e11; padding: 12px; }
+  .layout { display: grid; gap: 20px; margin-top: 16px; align-items: start; }
+  .layout.tall { grid-template-columns: minmax(240px, 0.42fr) minmax(0, 1fr); }
+  .layout.square { grid-template-columns: minmax(240px, 0.85fr) minmax(0, 1fr); }
+  .layout.wide .picture { order: 2; }
+  @media (max-width: 800px) { .layout.tall, .layout.square { grid-template-columns: 1fr; } .layout .picture { order: 2; } }
+
+  #prompt { min-height: 230px; padding: 16px 20px; }
+  .layout.wide #prompt { min-height: 190px; }
+  #count { color: #9ab; font-size: 13px; }
+  #ask { font-size: 30px; line-height: 1.25; font-weight: 600; color: #fff; margin: 2px 0 6px; max-width: 30ch; text-wrap: balance; }
+  #ask:focus { outline: none; }
+  #ask.long { font-size: 23px; max-width: 48ch; }
+  #how, #sound { margin: 4px 0; max-width: 65ch; }
+  #sound { color: #aab; }
+  #answer { margin: 12px 0; min-height: 3em; max-width: 65ch; }
+  #answer p { margin: 2px 0; }
+  .found { color: var(--done); font-size: 18px; font-weight: 600; }
+  .other { color: var(--example); font-size: 18px; font-weight: 600; }
+  .result { color: #fff; font-size: 18px; font-weight: 600; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px 10px; }
+  kbd { font: 12px/1 ui-monospace, Menlo, monospace; color: #9ab; border: 1px solid #444; border-radius: 4px; padding: 1px 5px; margin-left: 6px; }
+  #midi { margin-top: 10px; }
+
+  #summary p { margin: 6px 0; color: #fff; max-width: 70ch; }
+  .headline { font-size: 18px; font-weight: 600; }
+  #summary .headline.complete { color: var(--done); }
+  table { border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 18px 4px 0; vertical-align: top; font-weight: normal; }
+  .stats th { color: #9aa; }
+  .items { margin-top: 12px; }
+  .items thead th, #roundsTable thead th { color: #9aa; font-size: 13px; border-bottom: 1px solid #2c2f38; }
+  .items tbody tr, #roundsTable tbody tr { border-bottom: 1px solid #1c1e24; }
+  #roundsTable { margin-top: 8px; }
+  #roundsTable tr.shown { background: #171a22; }
+  .rating { white-space: nowrap; }
+  .r0 { color: var(--done); }
+  .r1 { color: var(--example); }
+  .r2 { color: #fff; }
+  .rating.r2::before { content: "▸ "; }
+  .better { color: var(--done); }
+  .worse { color: #c9a; }
+  button.pick { padding: 2px 8px; font-size: 13px; }
+  #forget { margin-top: 12px; font-size: 13px; padding: 4px 10px; }
+
+  #deck svg { width: 100%; height: auto; max-height: max(420px, calc(100vh - 230px)); display: block; font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  #deck { --mirror-live: var(--mine); --mirror-target: var(--example); --mirror-met: var(--done); }
+  svg .panel { fill: #15171c; stroke: #3a3d46; }
+  .panelTitle { fill: #4d5362; font-size: 11px; letter-spacing: 2px; text-anchor: middle; }
+  .ink { fill: #22252d; stroke: #8a90a0; stroke-width: 1.4; }
+  .ink.thin { fill: none; stroke: #5a6070; stroke-width: 0.8; }
+  .ink.solid { fill: #8a90a0; }
+  .lbl { fill: #8d94a4; font-size: 7.5px; text-anchor: middle; }
+  .lbl.big { font-size: 13px; }
+  .lbl.inside { font-size: 8px; fill: #aab; }
+  .hit { display: none; }
+  /* While nothing may be given away every part looks the same; once one is lit the rest step back. */
+  .part { opacity: 0.8; }
+  #deck.pointing .part { opacity: 0.35; }
+  #deck.pointing .part.focus, #deck .part.hot { opacity: 1; }
+  #deck.pointing .part.focus .ink { stroke: #fff; }
+  #deck.pointing .part.focus .lbl { fill: #fff; }
+  .here { fill: none; stroke: var(--example); stroke-width: 3; animation: here 1.1s ease-in-out infinite; }
+  .here.found { stroke: var(--done); animation: none; }
+  @keyframes here { 50% { stroke-opacity: 0.3; } }
+  @media (prefers-reduced-motion: reduce) { .here { animation: none; } }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 13px; color: #999; }
+  .swatch { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+</style>
+</head>
+<body>
+<div class="kicker">KNOW YOUR DECK · <a href="./cue-lesson.html">cueing and timing</a> · <a href="./transition.html">transitions</a> · <a href="./lesson.html">scratching</a> · <a href="./combo-lesson.html">put it together</a> · <a href="./">back to the MIDI probe</a></div>
+<h1 id="lessonName">Know your deck</h1>
+<div id="intro">
+  <p class="dim" id="lessonBlurb"></p>
+  <ol id="lessonSteps"></ol>
+</div>
+
+<div class="controls">
+  <label>Lesson <select id="lessonPick"></select></label>
+  <label id="channelLabel">Channel <select id="channelPick"><option value="1">1 (left)</option><option value="2">2 (right)</option></select></label>
+  <label><span id="groupLabel">Area</span> <select id="groupPick"></select></label>
+  <button id="start" class="primary">Start a round</button>
+  <button id="stop" disabled>Stop the round</button>
+</div>
+
+<div class="layout" id="layout">
+  <div class="box picture">
+    <div id="deck"></div>
+    <div class="key">
+      <span><span class="swatch" style="background: var(--example)"></span><span id="keyWanted"></span></span>
+      <span><span class="swatch" style="background: var(--done)"></span><span id="keyMet"></span></span>
+      <span><span class="swatch" style="background: var(--mine)"></span>what you are moving now</span>
+      <span>Faint pointers: the page has not seen that control move yet.</span>
+    </div>
+  </div>
+  <div>
+    <div class="box" id="prompt">
+      <div id="before">
+        <strong>Before you start</strong>
+        <ul id="beforeList"></ul>
+        <p class="dim" id="leftOut"></p>
+      </div>
+      <div id="round" hidden>
+        <div id="count"></div>
+        <div aria-live="polite">
+          <div id="ask" tabindex="-1"></div>
+          <p id="how"></p>
+          <p id="sound"></p>
+        </div>
+        <div id="answer" aria-live="polite"></div>
+        <div class="buttons">
+          <button id="go" class="primary"></button>
+          <button id="hint" class="hint">Show me where<kbd>H</kbd></button>
+          <button id="skip">Skip this one</button>
+        </div>
+      </div>
+      <div id="summary" aria-live="polite"></div>
+    </div>
+    <div id="midi" class="dim"></div>
+  </div>
+</div>
+
+<h2 id="roundsTitle">Your rounds</h2>
+<p class="dim" id="roundsEmpty">No rounds here yet. Each one you finish is kept, so you can see how you are doing.</p>
+<table id="roundsTable" hidden>
+  <thead><tr id="roundsHead"></tr></thead>
+  <tbody id="roundsBody"></tbody>
+</table>
+<p class="dim small">Pick a round to see it again. Under each number is how it changed from the round before. Rounds are kept in this browser only.</p>
+<button id="forget" hidden>Forget these rounds</button>
+
+<script type="module" src="./deck-lesson.js"></script>
+</body>
+</html>

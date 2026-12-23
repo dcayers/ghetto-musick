@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { resolveDeck } from "./deck-profile.js";
 import { RANE_ONE } from "./decks/rane-one.js";
-import { COUNT_IN, GUESS_CUT_IN, createLessonRunner } from "./lesson-runner.js";
+import { COUNT_IN, createLessonRunner } from "./lesson-runner.js";
 import type { LessonRunner } from "./lesson-runner.js";
 import { LESSONS } from "./lessons.js";
 import type { ScratchAudio } from "./scratch-audio.js";
-import { summarise } from "./scratch-engine.js";
+import { GUESS_CUT_IN, summarise } from "./scratch-engine.js";
 import { TAKES_KEY, loadTakes, takesOf } from "./takes.js";
 import type { StorageLike } from "./takes.js";
 

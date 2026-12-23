@@ -67,7 +67,7 @@ const stat = (sum, key) => sum.stats.find((s) => s.key === key);
 
 // ---------------------------------------------------------------- lessons as data
 
-check("lessons defined in order", LESSONS.map((l) => l.id).join() === "baby,chirp,forwards,transformer,flare", LESSONS.map((l) => l.id).join());
+check("lessons defined in order", LESSONS.map((l) => l.id).join() === "baby,chirp,forwards,transformer,flare,tear,two-click-flare,orbit,crab", LESSONS.map((l) => l.id).join());
 let worst = 0;
 for (let b = 0; b < 8; b += 0.001) {
   worst = Math.max(worst, Math.abs(baby.position(b) - (70 * (1 - Math.cos(2 * Math.PI * b))) / 2), Math.abs(baby.velocity(b) - 70 * Math.PI * Math.sin(2 * Math.PI * b)));
@@ -331,7 +331,7 @@ const flareHand = ({ places = [0.5], length = 0.1, skipEvery = 0 } = {}) => (bea
 // ---------------------------------------------------------------- transition lessons
 
 const blend = transitionById("blend");
-check("transition lessons defined", TRANSITIONS.map((t) => t.id).join() === "blend,long-blend,filter-sweep" && blend.technique === "blend" && blend.beats === 64);
+check("transition lessons defined", TRANSITIONS.map((t) => t.id).join() === "blend,long-blend,filter-sweep,echo-out,loop-build,cut,reverb-tail,backspin,genre-flip" && blend.technique === "blend" && blend.beats === 64);
 check("every transition lesson draws each of its lanes once on the graph", TRANSITIONS.every((t) => {
   const drawn = t.plot.flatMap((row) => row.lanes.map(([key]) => key));
   return drawn.length === t.laneKeys.length && t.laneKeys.every((k) => drawn.includes(k));
@@ -452,7 +452,7 @@ const scoreLong = (lanes) => {
 };
 const longShift = (key, by) => (b) => long.at(key, b - by);
 check("long blend example: 32 bars, fader up over 8, highs in over bars 9-12, swap on bar 17, highs out over bars 21-24, fader down over 8", long.technique === "long-blend" && long.beats === 128 && long.at("in.fader", 16) === 0.5 && Math.abs(long.at("in.high", 40) - EQ_CENTRE / 2) < 1e-9 && long.at("out.low", 63) === EQ_CENTRE && long.at("in.low", 65) === EQ_CENTRE && long.at("out.low", 65) === 0 && Math.abs(long.at("out.high", 88) - EQ_CENTRE / 2) < 1e-9 && long.at("out.fader", 112) === 0.5);
-check("long blend: the step on screen follows the bars", long.stepAt(10) === 3 && long.stepAt(40) === 4 && long.stepAt(62) === 5 && long.stepAt(90) === 6 && long.stepAt(120) === 7 && long.stepAt(56) === -1);
+check("long blend: the step on screen follows the bars", long.stepAt(10) === 4 && long.stepAt(40) === 5 && long.stepAt(62) === 6 && long.stepAt(90) === 7 && long.stepAt(120) === 8 && long.stepAt(56) === -1);
 {
   const { sum } = scoreLong(longTake({}, { bpm: 124, twitch: true }));
   check("long blend as the example: complete, all on target, lengths in bars", sum.complete && sum.stats.every((s) => s.rating === 0) && tstat(sum, "inFaderLength").value === "8 bars, about right" && tstat(sum, "inHighLength").value === "4 bars, about right", `${sum.headline} ${sum.stats.map((s) => `${s.key}=${s.value}`).join(", ")}`);
@@ -499,7 +499,7 @@ const scoreSweep = (lanes, bpm = 120) => {
 const sweepShift = (key, by) => (b) => sweep.at(key, b - by);
 const half = (EQ_CENTRE + 1) / 2;
 check("filter sweep example: 16 bars, fader up over 4, filters cross over bars 5-12, fader down over 4", sweep.technique === "filter-sweep" && sweep.beats === 64 && sweep.at("in.fader", 8) === 0.5 && sweep.at("in.filter", 16) === 1 && sweep.at("out.filter", 16) === EQ_CENTRE && Math.abs(sweep.at("out.filter", 32) - half) < 1e-9 && Math.abs(sweep.at("in.filter", 32) - half) < 1e-9 && sweep.at("out.filter", 48) === 1 && sweep.at("in.filter", 48) === EQ_CENTRE && sweep.at("out.fader", 56) === 0.5);
-check("filter sweep: the step on screen follows the bars", sweep.stepAt(8) === 3 && sweep.stepAt(30) === 4 && sweep.stepAt(56) === 5 && sweep.stepAt(-6) === -1);
+check("filter sweep: the step on screen follows the bars", sweep.stepAt(8) === 4 && sweep.stepAt(30) === 5 && sweep.stepAt(56) === 6 && sweep.stepAt(-6) === -1);
 for (const bpm of [120, 126]) {
   const { sum } = scoreSweep(sweepTake({}, { bpm, twitch: true }), bpm);
   check(`filter sweep as the example at ${bpm}: complete, all on target, the sweeps read 8 bars`, sum.complete && sum.stats.every((s) => s.rating === 0) && tstat(sum, "outFilterLength").value === "8 bars, about right" && tstat(sum, "inFilterLength").value === "8 bars, about right" && sum.focus === sweep.nextStep, `${sum.headline} ${sum.stats.map((s) => `${s.key}=${s.value}`).join(", ")}`);

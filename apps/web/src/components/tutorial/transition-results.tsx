@@ -8,8 +8,8 @@ import type { TakeRow } from "./lesson-results.js";
 
 /**
  * A transition take's numbers, fitted to the card and the table every lesson
- * uses: how early or late each move was, how the bass swap went, and how long
- * the fades took.
+ * uses: how early or late each move and press was, how the bass swap went, how
+ * far a record was pulled back, and how long the fades took.
  */
 
 export function TransitionScorecard({ snapshot }: { snapshot: TransitionSnapshot }) {
@@ -28,10 +28,19 @@ export function TransitionScorecard({ snapshot }: { snapshot: TransitionSnapshot
   );
 }
 
-/** The table's columns: the swap first, as it is coached first, then each fade's timing and length. */
+/** The table's columns, as they are coached: presses, pulls and cuts, then the swap, then each fade's timing and length. */
 function columnsOf(lesson: Transition): { key: string; label: string }[] {
   const paired = new Set(lesson.pairs.flatMap((pair) => [pair.out, pair.in]));
   return [
+    ...(lesson.presses ?? []).map((press) => ({ key: `${press.key}Timing`, label: press.label })),
+    ...(lesson.spins ?? []).flatMap((spin) => [
+      { key: `${spin.key}Timing`, label: spin.label },
+      { key: `${spin.key}Size`, label: `${spin.label}: how far` },
+    ]),
+    ...(lesson.cuts ?? []).flatMap((cut) => [
+      { key: `${cut.key}Timing`, label: cut.label },
+      { key: `${cut.key}Clean`, label: `${cut.label}: in one go` },
+    ]),
     ...lesson.pairs.flatMap((pair) => [
       { key: `${pair.key}Timing`, label: pair.label },
       { key: `${pair.key}Overlap`, label: `${pair.label}: together` },
@@ -40,7 +49,7 @@ function columnsOf(lesson: Transition): { key: string; label: string }[] {
       .filter((move) => !paired.has(move.key))
       .flatMap((move) => [
         { key: `${move.key}Timing`, label: move.label },
-        { key: `${move.key}Length`, label: `${move.label}: length` },
+        ...(move.quick ? [] : [{ key: `${move.key}Length`, label: `${move.label}: length` }]),
       ]),
   ];
 }

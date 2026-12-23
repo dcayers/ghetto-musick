@@ -106,7 +106,7 @@ const ratings = (sum: Summary) => sum.stats.map((s) => `${s.key}:${s.rating}`).j
 
 describe("lessons as data", () => {
   it("lessons defined in order", () => {
-    check(LESSONS.map((l) => l.id).join() === "baby,chirp,forwards,transformer,flare", LESSONS.map((l) => l.id).join());
+    check(LESSONS.map((l) => l.id).join() === "baby,chirp,forwards,transformer,flare,tear,two-click-flare,orbit,crab", LESSONS.map((l) => l.id).join());
   });
   it("baby record curve matches the original formula", () => {
     let worst = 0;

@@ -8,10 +8,20 @@ import type { DeckProfile } from "../../lib/tutorial/deck-profile.js";
 import { DECK_PROFILES, DEFAULT_DECK_PROFILE, profileById } from "../../lib/tutorial/decks/index.js";
 import { createLessonRunner, TEMPOS } from "../../lib/tutorial/lesson-runner.js";
 import type { LessonRunner, RunnerSnapshot } from "../../lib/tutorial/lesson-runner.js";
-import { LESSONS } from "../../lib/tutorial/lessons.js";
+import { SHOWN_LESSONS } from "../../lib/tutorial/lessons.js";
 import { createMidiListener } from "../../lib/tutorial/midi.js";
 import type { MidiListener, MidiStatus } from "../../lib/tutorial/midi.js";
 import { createBlendAudio } from "../../lib/tutorial/blend-audio.js";
+import { CHAINS, ROUTINES } from "../../lib/tutorial/combo-lessons.js";
+import { createComboRunner, isComboAddress } from "../../lib/tutorial/combo-runner.js";
+import type { ComboRunner } from "../../lib/tutorial/combo-runner.js";
+import { createCueAudio } from "../../lib/tutorial/cue-audio.js";
+import { CUE_LESSONS, cueLessonById } from "../../lib/tutorial/cue-lessons.js";
+import { createCueRunner } from "../../lib/tutorial/cue-runner.js";
+import type { CueRunner } from "../../lib/tutorial/cue-runner.js";
+import { createDeckLessonRunner } from "../../lib/tutorial/deck-lesson-runner.js";
+import type { DeckLessonRunner } from "../../lib/tutorial/deck-lesson-runner.js";
+import { DECK_LESSONS, deckLessonById } from "../../lib/tutorial/deck-lessons.js";
 import { createScratchAudio } from "../../lib/tutorial/scratch-audio.js";
 import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import type { SoundOptions, StorageLike } from "../../lib/tutorial/takes.js";
@@ -21,6 +31,9 @@ import { TRANSITIONS, transitionById } from "../../lib/tutorial/transitions.js";
 import { cx } from "../primitives.js";
 import { Pill } from "../ui.js";
 import type { PillTone } from "../ui.js";
+import { ComboLesson } from "./combo-lesson.js";
+import { CueLesson } from "./cue-lesson.js";
+import { DeckLessonView } from "./deck-lesson.js";
 import { Scorecard, TakesTable } from "./lesson-results.js";
 import { LessonStage } from "./lesson-stage.js";
 import { TransitionLesson } from "./transition-lesson.js";
@@ -29,9 +42,10 @@ import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./
 /**
  * Tutorial mode: lessons played on the DJ's own deck.
  *
- * Two kinds, picked from one row each. A scratch lesson listens to a platter
- * (and the crossfader, where the lesson uses it). A transition lesson listens
- * to the mixer's channel faders and knobs over 16 or 32 bars. Either way:
+ * Five groups, in the order they are best learned: finding the way around the
+ * deck, cueing and timing, scratches, transitions, and putting those together.
+ * The group is picked first, then a lesson from it. Each group has a runner
+ * of its own, which listens to the controls its lessons use. In nearly all:
  * "Watch the example" plays the move on a picture of the deck, "Your turn"
  * counts in, records what the hands do, draws it over the example, and shows
  * the numbers for that take. Takes are kept in this browser, per deck and per
@@ -47,13 +61,17 @@ interface Session {
   readonly runner: LessonRunner;
   /** The transition lessons' runner. */
   readonly blend: TransitionRunner;
+  /** Know your deck. */
+  readonly deck: DeckLessonRunner;
+  /** Cueing and timing. */
+  readonly cue: CueRunner;
+  /** Put it together. */
+  readonly combo: ComboRunner;
   readonly midi: MidiListener;
 }
 
 /** What the page exposes in development, so a lesson can be played without a deck. */
-interface TutorialTestHook {
-  readonly runner: LessonRunner;
-  readonly blend: TransitionRunner;
+interface TutorialTestHook extends Omit<Session, "midi"> {
   /** Feed one MIDI message through the path a real one takes. */
   inject(bytes: readonly number[], timeStamp?: number): void;
   /** The beat being heard now in whichever lesson is running, or null while idle. */
@@ -75,40 +93,88 @@ function browserStorage(): StorageLike | null {
   }
 }
 
-type LessonKind = "scratch" | "transition";
-const kindOf = (lessonId: string): LessonKind => (transitionById(lessonId) ? "transition" : "scratch");
+type Group = "deck" | "cue" | "scratch" | "transition" | "combo";
+const GROUPS: readonly { id: Group; label: string }[] = [
+  { id: "deck", label: "Know your deck" },
+  { id: "cue", label: "Cueing and timing" },
+  { id: "scratch", label: "Scratching" },
+  { id: "transition", label: "Transitions" },
+  { id: "combo", label: "Put it together" },
+];
+
+const numbered = ({ id, number, name }: { id: string; number: number; name: string }) => ({ id, label: `${number} · ${name}` });
+const LESSON_ROWS: Readonly<Record<Exclude<Group, "combo">, readonly { id: string; label: string }[]>> = {
+  deck: DECK_LESSONS.map(numbered),
+  cue: CUE_LESSONS.map(numbered),
+  scratch: SHOWN_LESSONS.map(numbered),
+  transition: TRANSITIONS.map((t) => ({ id: t.id, label: `${numbered(t).label} · ${t.bars} bars` })),
+};
+
+/** A lesson's address is its id, and for some what to open it with: `blend?bpm=118`. */
+const lessonIdOf = (address: string): string => address.split("?")[0] ?? "";
+
+/** The group a page address belongs to, or null when no lesson on offer has it. */
+function groupOf(address: string): Group | null {
+  const id = lessonIdOf(address);
+  if (deckLessonById(id)) return "deck";
+  if (cueLessonById(id)) return "cue";
+  if (SHOWN_LESSONS.some((lesson) => lesson.id === id)) return "scratch";
+  if (transitionById(id)) return "transition";
+  return isComboAddress(address) ? "combo" : null;
+}
+
+/** The tempo in a transition's address, for one the player planned. */
+function tempoIn(address: string): number | undefined {
+  const bpm = Number(new URLSearchParams(address.split("?")[1] ?? "").get("bpm"));
+  return Number.isFinite(bpm) && bpm > 0 ? bpm : undefined;
+}
+
+/** Whether a lesson of any group is being played, or, in a cueing lesson, is about to be. */
+function isBusy({ runner, blend, deck, cue, combo }: Omit<Session, "midi">): boolean {
+  const modes = [runner, blend, deck, cue, combo].map((r) => r.getSnapshot().mode);
+  return modes.some((mode) => mode !== "idle") || cue.getSnapshot().waiting;
+}
 
 export default function TutorialPage() {
   const [profile, setProfile] = useState<DeckProfile>(DEFAULT_DECK_PROFILE);
   const [session, setSession] = useState<Session | null>(null);
 
-  // Made in an effect, not in state: all three hold things that must be let go
+  // Made in an effect, not in state: these hold things that must be let go
   // of (the audio engines, the MIDI listeners), and an effect is what gets a cleanup.
   useEffect(() => {
-    const lessonId = window.location.hash.slice(1);
+    const address = window.location.hash.slice(1);
+    const group = groupOf(address);
+    const lessonId = lessonIdOf(address);
     const storage = browserStorage();
-    const runner = createLessonRunner({ profile, storage, createAudio: createScratchAudio, lessonId });
+    // Each runner opens on the lesson in the address if it is one of its own.
+    const runner = createLessonRunner({ profile, storage, createAudio: createScratchAudio, ...(group === "scratch" ? { lessonId } : {}) });
     const blend = createTransitionRunner({ profile, storage, createAudio: createBlendAudio, lessonId });
-    // Each runner keeps its own picture of the deck, so every message goes to both:
+    if (group === "transition") blend.pickLesson(lessonId, tempoIn(address));
+    const deck = createDeckLessonRunner({ profile, storage, lessonId });
+    const cue = createCueRunner({ profile, storage, createAudio: createCueAudio, lessonId });
+    const combo = createComboRunner({ profile, storage, createScratchAudio, createBlendAudio, lessonId: address });
+    const runners = { runner, blend, deck, cue, combo };
+    const all = Object.values(runners);
+    // Each runner keeps its own picture of the deck, so every message goes to all of them:
     // a fader moved during a scratch lesson is already in place when a transition lesson opens.
     const onMessage = (data: Uint8Array, timeStamp: number) => {
-      runner.onMidi(data, timeStamp);
-      blend.onMidi(data, timeStamp);
+      for (const each of all) each.onMidi(data, timeStamp);
     };
     const midi = createMidiListener({ onMessage, inputNames: profile.inputNames });
-    setSession({ runner, blend, midi });
+    setSession({ ...runners, midi });
     if (import.meta.env.DEV) {
       window.__flowgraphTutorial = {
-        runner,
-        blend,
+        ...runners,
         inject: (bytes, timeStamp = performance.now()) => onMessage(Uint8Array.from(bytes), timeStamp),
-        beat: () => blend.beatAt(performance.now()) ?? runner.beatAt(performance.now()),
+        beat: () => {
+          const now = performance.now();
+          return blend.beatAt(now) ?? runner.beatAt(now) ?? combo.beatAt(now);
+        },
       };
     }
     return () => {
       midi.dispose();
-      runner.dispose();
-      blend.dispose();
+      for (const each of all) each.dispose();
       if (import.meta.env.DEV) delete window.__flowgraphTutorial;
     };
   }, [profile]);
@@ -155,66 +221,100 @@ export default function TutorialPage() {
 }
 
 function Tutorial({ session, onPickProfile }: { session: Session; onPickProfile: (id: string) => void }) {
-  const { runner, blend, midi } = session;
+  const { runner, blend, deck, cue, combo, midi } = session;
   const { profile } = runner;
   const snapshot = useSyncExternalStore(runner.subscribe, runner.getSnapshot);
   const blendSnapshot = useSyncExternalStore(blend.subscribe, blend.getSnapshot);
+  const deckSnapshot = useSyncExternalStore(deck.subscribe, deck.getSnapshot);
+  const cueSnapshot = useSyncExternalStore(cue.subscribe, cue.getSnapshot);
+  const comboSnapshot = useSyncExternalStore(combo.subscribe, combo.getSnapshot);
   const midiStatus = useSyncExternalStore(midi.subscribe, () => midi.status);
-  const [kind, setKind] = useState<LessonKind>(() => kindOf(window.location.hash.slice(1)));
-  const running = snapshot.mode !== "idle" || blendSnapshot.mode !== "idle";
-  const lesson = kind === "transition" ? blendSnapshot.lesson : snapshot.lesson;
+  const [group, setGroup] = useState<Group>(() => groupOf(window.location.hash.slice(1)) ?? "scratch");
+  const running = isBusy(session);
 
-  /** Open a lesson of either kind. Nothing changes while one is being played. */
+  /** The lesson open in each group, by its address. */
+  const open: Record<Group, { address: string; title: string }> = {
+    deck: { address: deckSnapshot.lesson.id, title: deckSnapshot.lesson.title },
+    cue: { address: cueSnapshot.lesson.id, title: cueSnapshot.lesson.title },
+    scratch: { address: snapshot.lesson.id, title: snapshot.lesson.title },
+    transition: { address: blendSnapshot.lesson.id, title: blendSnapshot.lesson.title },
+    combo: { address: comboSnapshot.address, title: comboSnapshot.name },
+  };
+  const { address, title } = open[group];
+
+  /** Open a lesson of any group by its address. Nothing changes while one is being played. */
   const pick = useCallback(
-    (id: string) => {
-      if (runner.getSnapshot().mode !== "idle" || blend.getSnapshot().mode !== "idle") return;
-      if (transitionById(id)) {
-        // The scratch sound made from the platter belongs to the scratch lessons; it is not carried into a blend.
-        void runner.setSound({ handsSound: false });
-        blend.pickLesson(id);
-        setKind("transition");
-      } else if (LESSONS.some((l) => l.id === id)) {
-        runner.pickLesson(id);
-        setKind("scratch");
-      }
+    (to: string) => {
+      const next = groupOf(to);
+      if (!next || isBusy(session)) return;
+      const { runner, blend, deck, cue, combo } = session;
+      const id = lessonIdOf(to);
+      // The scratch sound made from the platter belongs to the scratch lessons; it is not carried into another group.
+      if (next !== "scratch" && runner.getSnapshot().sound.handsSound) void runner.setSound({ handsSound: false });
+      if (next === "deck") deck.pickLesson(id);
+      else if (next === "cue") cue.pickLesson(id);
+      else if (next === "scratch") runner.pickLesson(id);
+      else if (next === "transition") blend.pickLesson(id, tempoIn(to));
+      else combo.pickLesson(to);
+      setGroup(next);
     },
-    [runner, blend],
+    [session],
   );
 
   // The lesson is in the address, so a lesson can be linked to and reloaded.
   useEffect(() => {
-    document.title = `${lesson.title} · FlowGraph`;
-    if (window.location.hash.slice(1) !== lesson.id) window.history.replaceState(null, "", `#${lesson.id}`);
-  }, [lesson]);
+    document.title = `${title} · FlowGraph`;
+    if (window.location.hash.slice(1) !== address) window.history.replaceState(null, "", `#${address}`);
+  }, [address, title]);
   useEffect(() => {
-    const onHash = () => pick(window.location.hash.slice(1));
+    const onHash = () => {
+      const to = window.location.hash.slice(1);
+      // No such lesson, or one is being played: the address goes back to the lesson that is open.
+      if (!groupOf(to) || isBusy(session)) window.history.replaceState(null, "", `#${address}`);
+      else pick(to);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [pick]);
+  }, [pick, session, address]);
 
   return (
     <div className="mx-auto flex max-w-[1280px] flex-col gap-4 p-4">
       <DeckConnection status={midiStatus} profile={profile} onConnect={() => void midi.connect()} onPickProfile={onPickProfile} />
 
-      {/* Two rows, named, so a scratch lesson is never mistaken for a transition. One lesson is chosen across both. */}
+      {/* The group first, then its lessons, so a scratch is never mistaken for a transition. */}
       <nav aria-label="Lessons" className="flex flex-col gap-2">
         <Segmented
-          label="Scratch"
-          value={kind === "scratch" ? snapshot.lesson.id : null}
-          options={LESSONS.map((l) => ({ id: l.id, label: `${l.number} · ${l.name}` }))}
-          onChange={pick}
+          label="Group"
+          value={group}
+          options={GROUPS}
+          onChange={(id) => {
+            const chosen = GROUPS.find((g) => g.id === id);
+            if (chosen) pick(open[chosen.id].address);
+          }}
           isDisabled={running}
         />
-        <Segmented
-          label="Transitions"
-          value={kind === "transition" ? blendSnapshot.lesson.id : null}
-          options={TRANSITIONS.map((t) => ({ id: t.id, label: `${t.number} · ${t.name} · ${t.bars} bars` }))}
-          onChange={pick}
-          isDisabled={running}
-        />
+        {group === "combo" ? (
+          <>
+            <Segmented label="Scratch routines" value={address} options={ROUTINES.map(({ id, name }) => ({ id, label: name }))} onChange={pick} isDisabled={running} />
+            <Segmented label="Two transitions" value={address} options={CHAINS.map(({ id, name }) => ({ id, label: name }))} onChange={pick} isDisabled={running} />
+            <Segmented
+              label="Your own"
+              value={comboSnapshot.kind === "own" ? "own" : null}
+              options={[{ id: "own", label: "From your own set" }]}
+              onChange={pick}
+              isDisabled={running}
+            />
+          </>
+        ) : (
+          <Segmented label="Lesson" value={address} options={LESSON_ROWS[group]} onChange={pick} isDisabled={running} />
+        )}
       </nav>
 
-      {kind === "transition" ? <TransitionLesson runner={blend} snapshot={blendSnapshot} /> : <ScratchLesson runner={runner} snapshot={snapshot} />}
+      {group === "deck" && <DeckLessonView runner={deck} snapshot={deckSnapshot} />}
+      {group === "cue" && <CueLesson runner={cue} snapshot={cueSnapshot} />}
+      {group === "scratch" && <ScratchLesson runner={runner} snapshot={snapshot} />}
+      {group === "transition" && <TransitionLesson runner={blend} snapshot={blendSnapshot} />}
+      {group === "combo" && <ComboLesson runner={combo} snapshot={comboSnapshot} />}
     </div>
   );
 }

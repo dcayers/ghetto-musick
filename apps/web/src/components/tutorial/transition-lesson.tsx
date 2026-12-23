@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { Button } from "react-aria-components";
 
+import { GUESS_CUT_IN } from "../../lib/tutorial/scratch-engine.js";
 import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import { TRANSITION_TEMPOS } from "../../lib/tutorial/transition-runner.js";
 import type { TransitionRunner, TransitionSnapshot } from "../../lib/tutorial/transition-runner.js";
@@ -46,6 +47,12 @@ export function TransitionLesson({ runner, snapshot }: { runner: TransitionRunne
     if (!snapshot.options.tracks) now += " FlowGraph's tracks are off, so start your own on the count.";
   }
 
+  if (running && (lesson.presses || lesson.spins)) now += " An outline on the picture is something to press or pull back.";
+
+  // Opened from a transition the player planned, the lesson can have a tempo of its own.
+  const { bpm } = snapshot;
+  const tempos = TRANSITION_TEMPOS.some((tempo) => tempo.bpm === bpm) ? TRANSITION_TEMPOS : [...TRANSITION_TEMPOS, { bpm, label: "As planned" }];
+
   // Someone new to a lesson watches first; someone with takes behind them plays.
   const watchFirst = takes.length === 0;
 
@@ -70,6 +77,13 @@ export function TransitionLesson({ runner, snapshot }: { runner: TransitionRunne
           })}
         </ol>
         <p className="text-ink-subtle mt-2 max-w-[70ch] text-label">{lesson.note}</p>
+        {lesson.cuts && (
+          <p className="text-ink-subtle mt-1 max-w-[70ch] text-label">
+            {runner.cutInsShown()
+              ? "Where each track is let in on the crossfader is what you showed FlowGraph in the scratch lessons."
+              : `A track is taken to be let in ${Math.round(GUESS_CUT_IN * 100)}% in from its silent end of the crossfader. To show FlowGraph where it really is on your mixer, use "Sound starts here" in the chirp lesson, once for each deck.`}
+          </p>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -86,7 +100,7 @@ export function TransitionLesson({ runner, snapshot }: { runner: TransitionRunne
         <Segmented
           label="Tempo"
           value={String(snapshot.bpm)}
-          options={TRANSITION_TEMPOS.map((tempo) => ({ id: String(tempo.bpm), label: `${tempo.label} · ${tempo.bpm}` }))}
+          options={tempos.map((tempo) => ({ id: String(tempo.bpm), label: `${tempo.label} · ${tempo.bpm}` }))}
           onChange={(id) => runner.setBpm(Number(id))}
           isDisabled={running}
         />

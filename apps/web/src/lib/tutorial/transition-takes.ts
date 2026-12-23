@@ -1,6 +1,6 @@
 import { readTakeFile, writeTakeFile } from "./takes.js";
 import type { LoadedTakesOf, StorageLike, TakeFileOf, TracePoint } from "./takes.js";
-import type { LaneKey, TransitionResult, TransitionStat, TransitionSummary } from "./transition-engine.js";
+import type { LaneKey, PlatterKey, PressSample, TransitionResult, TransitionStat, TransitionSummary } from "./transition-engine.js";
 
 /**
  * Saved takes of the transition lessons, and what the player chose to hear
@@ -27,6 +27,10 @@ export interface TransitionTake {
   readonly result: TransitionResult;
   /** What each control did: [beat, place 0 to 1], each place held until the next. */
   readonly lanes: Readonly<Partial<Record<LaneKey, readonly TracePoint[]>>>;
+  /** The buttons and paddles pressed, for a lesson with presses. */
+  readonly presses?: readonly PressSample[];
+  /** What each record did: [beat, degrees], for a lesson that pulls one back. */
+  readonly platters?: Readonly<Partial<Record<PlatterKey, readonly TracePoint[]>>>;
 }
 
 export type TransitionTakeFile = TakeFileOf<TransitionTake>;
@@ -37,7 +41,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isTransitionTake(value: unknown): value is TransitionTake {
   if (!isRecord(value)) return false;
-  const { id, bpm, lesson, decks, result, lanes } = value;
+  const { id, bpm, lesson, decks, result, lanes, presses, platters } = value;
   return (
     typeof id === "number" &&
     typeof bpm === "number" &&
@@ -47,6 +51,8 @@ function isTransitionTake(value: unknown): value is TransitionTake {
     typeof decks.in === "string" &&
     isRecord(lanes) &&
     Object.values(lanes).every(Array.isArray) &&
+    (presses === undefined || Array.isArray(presses)) &&
+    (platters === undefined || (isRecord(platters) && Object.values(platters).every(Array.isArray))) &&
     isRecord(result) &&
     Array.isArray(result.moves) &&
     Array.isArray(result.pairs)
@@ -70,9 +76,9 @@ export function transitionChange(stat: TransitionStat, before: TransitionSummary
   if (!was || stat.missing || was.missing) return "";
   const gained = was.distance - stat.distance;
   if (stat.unit === "share") return Math.abs(gained) < 0.1 ? "" : `${gained > 0 ? "closer" : "further"} to the example's length`;
-  if (Math.abs(gained) < 0.25) return "";
+  if (stat.unit === "state" || stat.unit === "presses" || Math.abs(gained) < 0.25) return "";
   const r = Math.round(Math.abs(gained) * 4) / 4;
-  return `${r} beat${r === 1 ? "" : "s"} ${gained > 0 ? "closer" : "further"}`;
+  return `${r} ${stat.unit === "turns" ? "turn" : "beat"}${r === 1 ? "" : "s"} ${gained > 0 ? "closer" : "further"}`;
 }
 
 /* ------------------------------------------------- what is heard and shown -- */

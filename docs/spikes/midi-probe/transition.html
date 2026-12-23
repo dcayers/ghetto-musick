@@ -23,6 +23,9 @@
 
   .layout { display: grid; grid-template-columns: minmax(220px, 0.42fr) minmax(0, 1fr); gap: 20px; margin-top: 16px; align-items: start; }
   @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  /* A lesson that uses a deck as well as the mixer needs a wider picture. */
+  .layout.wide { grid-template-columns: minmax(320px, 1fr) minmax(0, 1fr); }
+  @media (max-width: 900px) { .layout.wide { grid-template-columns: 1fr; } }
   .box { border: 1px solid #2c2f38; border-radius: 8px; background: #0d0e11; padding: 12px; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 14px; }
   .options { display: grid; gap: 4px; margin-top: 12px; }
@@ -75,6 +78,7 @@
   #deck.deck-mirror .part.focus .ink.solid.mover { fill: var(--mine); }
   .roleTag { font-size: 10px; letter-spacing: 1px; text-anchor: middle; fill: #9ab; }
   .roleTag.in { fill: var(--example); }
+  .exampleRecord { stroke: var(--example); stroke-width: 6; stroke-linecap: round; }
   .stepStatus { font-size: 13px; white-space: normal; }
   .stepStatus.met { color: var(--done); }
   .stepStatus.wanted { color: var(--example); }
@@ -85,7 +89,7 @@
 </style>
 </head>
 <body>
-<div class="kicker">TRANSITION LESSONS · <a href="./lesson.html">scratch lessons</a> · <a href="./">back to the MIDI probe</a></div>
+<div class="kicker">TRANSITION LESSONS · <a href="./deck-lesson.html">know your deck</a> · <a href="./cue-lesson.html">cueing and timing</a> · <a href="./lesson.html">scratching</a> · <a href="./combo-lesson.html">put it together</a> · <a href="./">back to the MIDI probe</a></div>
 <h1 id="lessonName">Blend</h1>
 <div class="recipe" id="recipe"></div>
 <p class="dim" id="lessonBlurb"></p>
@@ -103,7 +107,7 @@
 <div id="now" aria-live="polite"></div>
 <div id="clock" aria-live="off"></div>
 
-<div class="layout">
+<div class="layout" id="layout">
   <div class="box">
     <div id="deck"></div>
     <div class="key">
@@ -118,6 +122,7 @@
       <div class="key">
         <span>Left to right is the bars. Up is a fader up, or a knob turned right.</span>
         <span>In the rows with two lines the solid line is the outgoing track's, the dashed one the incoming track's.</span>
+        <span id="pressKey">A short mark is a button press, a bar is a paddle switched on: the example's above, yours below.</span>
         <span><span class="swatch" style="background: #8f98aa"></span>your take before</span>
       </div>
     </div>

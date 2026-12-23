@@ -20,12 +20,20 @@ function make(tag: string, attrs: Record<string, string | number>): SVGElement {
   return el;
 }
 
+/** What is drawn of an example: a scratch lesson, or a routine of them. */
+export type DrawnExample = Pick<Lesson, "beats" | "strokeDegrees" | "position" | "faderOpen"> & {
+  /** Whether the fader hand has anything to do, so there is anything to draw on the crossfader. */
+  readonly fader: unknown;
+};
+/** What the marks are placed by: the deck, and where the player's record and crossfader are. */
+export type OverlayHost = Pick<LessonRunner, "profile" | "resolved" | "recordDegrees" | "exampleFaderAt" | "cutInPlace" | "drawn">;
+
 /**
  * How open the example's fader hand is drawn at a beat within the lesson,
  * from 0 (shut) to 1 (resting open). A quick slide rather than a jump, so the
  * eye can follow it. `beat` is null while nothing is playing.
  */
-export function exampleOpenness(lesson: Lesson, beat: number | null): number {
+export function exampleOpenness(lesson: Pick<DrawnExample, "beats" | "faderOpen">, beat: number | null): number {
   if (beat === null || beat < 0 || beat >= lesson.beats) return lesson.faderOpen(-1) ? 1 : 0; // where it rests before the first click
   let openness = 0;
   for (let i = 0; i < 5; i++) openness += lesson.faderOpen(beat - i * 0.01) ? 0.2 : 0;
@@ -38,7 +46,7 @@ export interface LessonOverlay {
   destroy(): void;
 }
 
-export function mountOverlay(mirror: DeckMirror, runner: LessonRunner, lesson: Lesson): LessonOverlay {
+export function mountOverlay(mirror: DeckMirror, runner: OverlayHost, lesson: DrawnExample): LessonOverlay {
   const { layout } = runner.profile;
   const { platter: platterAddress, crossfader } = runner.resolved;
   const platter = layout.parts[platterAddress.part];

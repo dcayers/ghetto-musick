@@ -1,24 +1,33 @@
 import { describe, expect, it } from "vitest";
 
-import { LESSON_ROLES, resolveBlend } from "./deck-profile.js";
+import { DECK_BUTTONS, LESSON_ROLES, PANEL_CONTROLS, resolveBlend, resolvePanel } from "./deck-profile.js";
 import type { DeckProfile } from "./deck-profile.js";
 import { createDeckState, hasPlace } from "./deck-state.js";
 import { DECK_PROFILES } from "./decks/index.js";
 import { RANE_ONE } from "./decks/rane-one.js";
 import { LESSONS } from "./lessons.js";
 import { EQ_CENTRE, LANE_ROLES, defineTransition, laneRole } from "./transition-engine.js";
-import type { LaneKey, TransitionControl, TransitionSpec } from "./transition-engine.js";
+import type { ButtonKey, LaneKey, TransitionControl, TransitionSpec } from "./transition-engine.js";
 import { TRANSITIONS, transitionById } from "./transitions.js";
 
-const LANES: readonly string[] = ["out", "in"].flatMap((side) => Object.keys(LANE_ROLES).map((control) => `${side}.${control}`));
-const isControl = (name: string): boolean => name === "crossfader" || LANES.includes(name);
+const eachSide = (controls: readonly string[]): string[] => ["out", "in"].flatMap((side) => controls.map((control) => `${side}.${control}`));
+const LANES: readonly string[] = [...eachSide(Object.keys(LANE_ROLES)), "crossfader", "fx.depth"];
+const BUTTONS: readonly string[] = eachSide(DECK_BUTTONS);
+const PLATTERS: readonly string[] = eachSide(["platter"]);
+const isControl = (name: string): boolean => [...LANES, ...BUTTONS, ...PLATTERS, ...PANEL_CONTROLS].includes(name);
 
 describe("the transition lessons, as data", () => {
-  it("are the blend, the long blend and the filter sweep, each one of FlowGraph's recipes", () => {
+  it("are nine, from the blend to the genre flip, each one of FlowGraph's recipes", () => {
     expect(TRANSITIONS.map((t) => [t.id, t.technique, t.bars, t.beats])).toEqual([
       ["blend", "blend", 16, 64],
       ["long-blend", "long-blend", 32, 128],
       ["filter-sweep", "filter-sweep", 16, 64],
+      ["echo-out", "echo-out", 8, 32],
+      ["loop-build", "loop-build", 16, 64],
+      ["cut", "cut", 8, 32],
+      ["reverb-tail", "reverb-tail", 32, 128],
+      ["backspin", "backspin", 4, 16],
+      ["genre-flip", "genre-flip", 8, 32],
     ]);
     expect(transitionById("long-blend")?.name).toBe("Long blend");
     expect(transitionById("baby")).toBeNull();
@@ -37,12 +46,16 @@ describe("the transition lessons, as data", () => {
       for (const step of lesson.steps) {
         for (const target of step.targets ?? []) {
           expect(isControl(target.control), `${lesson.id} targets "${target.control}"`).toBe(true);
-          expect(Object.keys(target).sort()).toEqual(["at", "control", "hint", "within"]);
+          // A place to put it; or, for a paddle or Start/Stop, how it should be, which its hint says.
+          const keys = BUTTONS.includes(target.control) ? ["control", "hint"] : ["at", "control", "hint", "within"];
+          expect(Object.keys(target).sort()).toEqual(keys);
         }
       }
+      for (const press of lesson.presses ?? []) expect(BUTTONS, `${lesson.id} presses "${press.control}"`).toContain(press.control);
+      for (const spin of lesson.spins ?? []) expect(PLATTERS, `${lesson.id} spins "${spin.control}"`).toContain(spin.control);
       // Nothing in the data, read as text, names the Rane One's own controls or a MIDI message.
       const text = JSON.stringify(lesson);
-      expect(text).not.toMatch(/\bch\d|\bcc\d|\bdeck\d|mixer\./);
+      expect(text).not.toMatch(/\bch\d|\bcc\d|\bdeck\d|mixer\.[a-z]/);
     }
   });
 
@@ -52,15 +65,24 @@ describe("the transition lessons, as data", () => {
     expect(laneRole("in.low")).toEqual({ side: "in", control: "low", role: "bassEq" });
     expect(laneRole("out.high")).toEqual({ side: "out", control: "high", role: "highEq" });
     expect(laneRole("in.filter")).toEqual({ side: "in", control: "filter", role: "filter" });
+    expect(laneRole("crossfader")).toEqual({ side: "out", control: "crossfader", role: "crossfader" });
+    expect(laneRole("fx.depth")).toEqual({ side: "out", control: "fx.depth", role: "fxDepth" });
   });
 
   it("draw each lane once on the graph, and light every control a lane or a target uses", () => {
     for (const lesson of TRANSITIONS) {
       const drawn = lesson.plot.flatMap((row) => row.lanes.map(([key]) => key));
       expect([...drawn].sort()).toEqual([...lesson.laneKeys].sort());
+      const buttons = new Set<ButtonKey>(lesson.plot.flatMap((row) => (row.presses ?? []).map(([control]) => control)));
+      expect(buttons).toEqual(new Set((lesson.presses ?? []).map((p) => p.control)));
+      expect(lesson.plot.flatMap((row) => row.record ?? [])).toEqual((lesson.spins ?? []).map((s) => s.control));
       const lit = new Set<TransitionControl>(lesson.highlight);
       for (const key of lesson.laneKeys) expect(lit.has(key), `${lesson.id} lights ${key}`).toBe(true);
-      for (const step of lesson.steps) for (const target of step.targets ?? []) expect(lit.has(target.control)).toBe(true);
+      for (const { control } of [...(lesson.presses ?? []), ...(lesson.spins ?? [])]) expect(lit.has(control), `${lesson.id} lights ${control}`).toBe(true);
+      // The setup switches on the front panel are marked by their own targets, not lit throughout.
+      for (const step of lesson.steps) {
+        for (const { control } of step.targets ?? []) if (LANES.includes(control)) expect(lit.has(control), `${lesson.id} lights ${control}`).toBe(true);
+      }
     }
   });
 
@@ -70,9 +92,9 @@ describe("the transition lessons, as data", () => {
       for (const key of lesson.laneKeys) {
         const target = targets.find((t) => t.control === key);
         expect(target, `${lesson.id} has a resting target for ${key}`).toBeDefined();
-        expect(target?.at).toBe(lesson.startAt(key));
+        expect(target && "at" in target ? target.at : null).toBe(lesson.startAt(key));
       }
-      expect(targets.find((t) => t.control === "crossfader")).toMatchObject({ at: 0.5 });
+      if (!lesson.laneKeys.includes("crossfader")) expect(targets.find((t) => t.control === "crossfader")).toMatchObject({ at: 0.5 });
     }
   });
 
@@ -101,7 +123,7 @@ describe("the transition lessons, as data", () => {
     expect([long.at("out.low", 63), long.at("out.low", 65), long.at("in.low", 65)]).toEqual([EQ_CENTRE, 0, EQ_CENTRE]);
     expect(long.at("in.high", 40)).toBeCloseTo(EQ_CENTRE / 2, 10);
     expect(long.at("out.high", 88)).toBeCloseTo(EQ_CENTRE / 2, 10);
-    expect([10, 40, 62, 90, 120, 56].map((beat) => long.stepAt(beat))).toEqual([3, 4, 5, 6, 7, -1]);
+    expect([10, 40, 62, 90, 120, 56].map((beat) => long.stepAt(beat))).toEqual([4, 5, 6, 7, 8, -1]);
   });
 
   it("cross the two filters over bars 5 to 12, so the tracks are never both in full", () => {
@@ -110,12 +132,12 @@ describe("the transition lessons, as data", () => {
     expect([sweep.at("out.filter", 16), sweep.at("in.filter", 16)]).toEqual([EQ_CENTRE, 1]);
     expect(sweep.at("out.filter", 32)).toBeCloseTo(sweep.at("in.filter", 32), 10);
     expect([sweep.at("out.filter", 48), sweep.at("in.filter", 48)]).toEqual([1, EQ_CENTRE]);
-    expect([8, 30, 56].map((beat) => sweep.stepAt(beat))).toEqual([3, 4, 5]);
+    expect([8, 30, 56].map((beat) => sweep.stepAt(beat))).toEqual([4, 5, 6]);
   });
 
   it("count a swap as close within a beat and a half, in every lesson with one", () => {
     // Loosened from 1 beat after the first real take: 1.09 beats early, knobs together, is a blend worth moving on from.
-    for (const lesson of TRANSITIONS) expect(lesson.bands.swap).toEqual(lesson.pairs.length > 0 ? [0.5, 1.5] : undefined);
+    for (const lesson of TRANSITIONS) if (lesson.pairs.length > 0) expect(lesson.bands.swap, lesson.id).toEqual([0.5, 1.5]);
   });
 });
 
@@ -166,10 +188,20 @@ describe("a transition's roles, resolved through the deck profile", () => {
               const control = state.byId.get(address.controlId);
               expect(control && hasPlace(control), `${lesson.id}: ${key} is ${address.controlId}`).toBe(true);
             }
+            for (const { control } of lesson.presses ?? []) {
+              const [side, button] = control.split(".") as ["out" | "in", (typeof DECK_BUTTONS)[number]];
+              const address = blend[side].buttons[button];
+              expect(profile.layout.parts, `${lesson.id}: ${control}`).toHaveProperty([address.part]);
+              expect(state.byId.get(address.controlId)?.cat, `${lesson.id}: ${control}`).toBe("button");
+            }
             const crossfader = state.byPart.get(blend.out.crossfader.part) ?? [];
             expect(crossfader.some(hasPlace)).toBe(true);
           }
         }
+      });
+
+      it("has the switches a lesson asks for on its panels", () => {
+        for (const name of PANEL_CONTROLS) expect(profile.layout.parts, name).toHaveProperty([resolvePanel(profile, name).part]);
       });
 
       it("gives the two sides different controls for every lane", () => {

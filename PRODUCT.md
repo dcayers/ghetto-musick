@@ -44,11 +44,20 @@ the techniques a recipe names. FlowGraph listens to the DJ's own deck over MIDI,
 shows an example, counts in, and scores each take against it. The aim is
 progress, not perfection: a take is complete when it is close enough, the
 scorecard names one thing to work on next, and every take is compared with the
-ones before it. There are two kinds of lesson. Scratch lessons (baby scratch,
-chirp, forwards and releases, transformer, flare) listen to a platter and the
-crossfader. Transition lessons play one of FlowGraph's own recipes on the mixer:
-the Blend over 16 bars, the Long blend over 32 and the Filter sweep over 16,
-scored on when each fader, EQ and filter move was made, bar by bar.
+ones before it. There are five groups of lessons:
+
+- **Know your deck:** find the control that is named, and read the mixer.
+- **Cueing and timing:** start on the one, hot cues on the beat, loops in time,
+  and matching the tempo by ear.
+- **Scratching:** baby scratch, chirp, forwards and releases, transformer,
+  flare, tear, two-click flare and orbit, heard from a platter and the
+  crossfader. The crab is written but not offered until a real take shows a
+  crossfader can report taps that fast.
+- **Transitions:** FlowGraph's own recipes on the mixer (Blend, Long blend,
+  Filter sweep, Echo out, Loop build, Cut, Reverb tail, Backspin, Genre flip),
+  scored on when each move was made, bar by bar.
+- **Put it together:** scratch routines, two transitions in a row, and a
+  transition from the DJ's own set at its own length and tempo.
 
 ## Positioning
 
@@ -109,8 +118,8 @@ infinite graph canvas with persisted node positions · directed transition edges
 with typed recipes · linear sets built from graph paths, versioned as snapshots ·
 internal cues and markers · deterministic transition scoring and set validation ·
 AI-generated set preview requiring explicit confirmation before persistence · job
-status, retry, and audit trail · tutorial mode: scratch lessons and transition
-lessons (Blend, Long blend, Filter sweep) played on the DJ's own deck, read over Web MIDI
+status, retry, and audit trail · tutorial mode: the five groups of lessons
+above, played on the DJ's own deck, read over Web MIDI
 through a swappable deck profile (the Rane One is the first), with an example, a
 count-in, a scorecard and saved takes.
 
@@ -118,10 +127,8 @@ count-in, a scorecard and saved takes.
 any other streaming content · live deck control or replacing Serato during
 performance (tutorial mode only listens to the deck; it never sends to it, and
 the only sound it makes is its own: a synthesised click, a scratch sound, and
-two synthesised practice tracks for the transition lessons, which can be turned
-off to blend real tracks in Serato) · transition lessons for the other recipes
-(only Blend, Long blend and Filter sweep exist), cueing drills and a learn-the-controls mode ·
-a second deck
+synthesised practice tracks, which can be turned off to use real tracks in
+Serato) · a second deck
 profile · automatic writing to original audio files · stems generation at scale · collaborative
 editing, public sharing, marketplace, billing, mobile-native apps · other DJ
 applications.
