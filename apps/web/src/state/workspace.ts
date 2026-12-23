@@ -25,7 +25,9 @@ import {
 import {
   addSetItem as addSetItemRequest,
   createSet as createSetRequest,
+  deleteSet as deleteSetRequest,
   getSet,
+  listSets,
   removeSetItem as removeSetItemRequest,
   renameSet as renameSetRequest,
   reorderSetItem as reorderSetItemRequest,
@@ -549,6 +551,17 @@ interface WorkspaceState {
    * never shows one the server does not have.
    */
   renameSet: (name: string) => Promise<boolean>;
+  /**
+   * Deletes a set. When it is the open one, the newest set left opens in its
+   * place, or the workspace is left with none.
+   *
+   * Not an undo step and not optimistic. The server drops the versions
+   * published from the set along with it and nothing here could put those
+   * back, so the set stays on screen until the server has agreed it is gone.
+   * Resolves true once it is; a set another window already deleted counts.
+   * Callers confirm first — this does not ask.
+   */
+  deleteSet: (setId: string) => Promise<boolean>;
   /**
    * Rates a track's energy, 1–5, or clears the rating with null.
    *
@@ -2079,8 +2092,13 @@ function historyForSet(
   return { kept, dropped: cut + 1 };
 }
 
-/** Puts a loaded set on screen. Synchronous, so nothing can interleave. */
-function openSet(adapted: AdaptedSet, verb: "Opened" | "Created"): void {
+/**
+ * Puts a loaded set on screen. Synchronous, so nothing can interleave.
+ *
+ * `lead` is said first, for an open that is the second half of something
+ * else: one message, so "deleted" is not overwritten by "opened".
+ */
+function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): void {
   const current = useWorkspace.getState();
   const past = historyForSet(current.past, adapted.set);
   const future = historyForSet(current.future, adapted.set);
@@ -2107,9 +2125,28 @@ function openSet(adapted: AdaptedSet, verb: "Opened" | "Created"): void {
     .getState()
     .announce(
       lost > 0
-        ? `${verb} ${adapted.set.name}. Undo no longer reaches edits to the previous set.`
-        : `${verb} ${adapted.set.name}.`,
+        ? `${lead}${verb} ${adapted.set.name}. Undo no longer reaches edits to the previous set.`
+        : `${lead}${verb} ${adapted.set.name}.`,
     );
+}
+
+/**
+ * Takes the open set off screen and leaves the workspace with none.
+ *
+ * For a set that no longer exists. History is cut the way a switch cuts it:
+ * an entry that edited the set has nothing left to step over.
+ */
+function closeSet(): void {
+  const current = useWorkspace.getState();
+  useWorkspace.setState({
+    setId: null,
+    set: EMPTY_SET,
+    past: historyForSet(current.past, EMPTY_SET).kept,
+    future: historyForSet(current.future, EMPTY_SET).kept,
+    undoOffer: null,
+    boothOpen: false,
+  });
+  rememberActiveSet(null);
 }
 
 /* ---------------------------------------------------------- track energy -- */
@@ -3258,6 +3295,73 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       get().announceFailure(error instanceof Error ? error.message : "Could not rename the set.");
       return false;
     }
+  },
+
+  deleteSet: async (setId) => {
+    const state = get();
+    if (state.source !== "live") {
+      get().announce("The demo's set cannot be deleted.");
+      return false;
+    }
+    const name = setId === state.setId ? state.set.name : "the set";
+
+    // The set's own writes first. One still in flight would land on a set
+    // that is gone, and come back as a failure about an edit the DJ made
+    // before deciding to delete.
+    await setWritesSettled();
+    try {
+      await deleteSetRequest(setId);
+    } catch (error) {
+      // Already gone, deleted in another window, is the outcome asked for.
+      if (!(error instanceof ApiError && error.status === 404)) {
+        get().announceFailure(error instanceof Error ? error.message : "Could not delete the set.");
+        return false;
+      }
+    }
+
+    if (get().setId !== setId) {
+      // It was not the open set, or another one opened while the request was
+      // out. Nothing on screen belongs to it.
+      get().announce(`Deleted ${name}.`);
+      return true;
+    }
+
+    // From here the set on screen does not exist, so it comes down whatever
+    // the reads below do: an edit to it could only fail. The ticket drops any
+    // switch that was still loading.
+    switchTicket += 1;
+    const ticket = switchTicket;
+    let next: AdaptedSet | null = null;
+    let readFailure: string | null = null;
+    try {
+      // Newest first, as the API lists them. The filter is for a list read
+      // before the delete had settled.
+      const newest = (await listSets()).find((entry) => entry.id !== setId);
+      if (newest) next = adaptSet(await getSet(newest.id));
+    } catch (error) {
+      readFailure = error instanceof Error ? error.message : "Could not open another set.";
+    }
+    await setWritesSettled();
+
+    if (ticket !== switchTicket) {
+      // A later switch owns the screen now and will say what it opened.
+      if (get().setId === setId) closeSet();
+      get().announce(`Deleted ${name}.`);
+      return true;
+    }
+
+    if (next !== null) {
+      openSet(next, "Opened", `Deleted ${name}. `);
+      return true;
+    }
+    closeSet();
+    set({ switchingSetId: null });
+    if (readFailure !== null) {
+      get().announceFailure(`Deleted ${name}, but could not open another set: ${readFailure}`);
+    } else {
+      get().announce(`Deleted ${name}. This workspace has no sets now.`);
+    }
+    return true;
   },
 
   setTrackEnergy: (trackId, energy) => {

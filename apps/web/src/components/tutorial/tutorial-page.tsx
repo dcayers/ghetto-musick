@@ -9,7 +9,7 @@ import { DECK_PROFILES, DEFAULT_DECK_PROFILE, profileById } from "../../lib/tuto
 import { createLessonRunner, TEMPOS } from "../../lib/tutorial/lesson-runner.js";
 import type { LessonRunner, RunnerSnapshot } from "../../lib/tutorial/lesson-runner.js";
 import { SHOWN_LESSONS } from "../../lib/tutorial/lessons.js";
-import { createMidiListener } from "../../lib/tutorial/midi.js";
+import { createMidiListener, takeGate } from "../../lib/tutorial/midi.js";
 import type { MidiListener, MidiStatus } from "../../lib/tutorial/midi.js";
 import { createBlendAudio } from "../../lib/tutorial/blend-audio.js";
 import { CHAINS, ROUTINES } from "../../lib/tutorial/combo-lessons.js";
@@ -37,7 +37,16 @@ import { DeckLessonView } from "./deck-lesson.js";
 import { Scorecard, TakesTable } from "./lesson-results.js";
 import { LessonStage } from "./lesson-stage.js";
 import { TransitionLesson } from "./transition-lesson.js";
-import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./tutorial-controls.js";
+import {
+  CheckList,
+  PRIMARY_BUTTON,
+  QUIET_BUTTON,
+  Segmented,
+  StepNote,
+  TakeButton,
+  TakeGateNote,
+  TakeGateProvider,
+} from "./tutorial-controls.js";
 
 /**
  * Tutorial mode: lessons played on the DJ's own deck.
@@ -310,11 +319,14 @@ function Tutorial({ session, onPickProfile }: { session: Session; onPickProfile:
         )}
       </nav>
 
-      {group === "deck" && <DeckLessonView runner={deck} snapshot={deckSnapshot} />}
-      {group === "cue" && <CueLesson runner={cue} snapshot={cueSnapshot} />}
-      {group === "scratch" && <ScratchLesson runner={runner} snapshot={snapshot} />}
-      {group === "transition" && <TransitionLesson runner={blend} snapshot={blendSnapshot} />}
-      {group === "combo" && <ComboLesson runner={combo} snapshot={comboSnapshot} />}
+      {/* One listener, so one answer to "can a take be played" for every lesson. */}
+      <TakeGateProvider gate={takeGate(midiStatus)}>
+        {group === "deck" && <DeckLessonView runner={deck} snapshot={deckSnapshot} />}
+        {group === "cue" && <CueLesson runner={cue} snapshot={cueSnapshot} />}
+        {group === "scratch" && <ScratchLesson runner={runner} snapshot={snapshot} />}
+        {group === "transition" && <TransitionLesson runner={blend} snapshot={blendSnapshot} />}
+        {group === "combo" && <ComboLesson runner={combo} snapshot={comboSnapshot} />}
+      </TakeGateProvider>
     </div>
   );
 }
@@ -381,14 +393,14 @@ function ScratchLesson({ runner, snapshot }: { runner: LessonRunner; snapshot: R
           <Button onPress={() => void runner.start("demo")} isDisabled={running} className={watchFirst ? PRIMARY_BUTTON : QUIET_BUTTON}>
             Watch the example
           </Button>
-          <Button onPress={() => void runner.start("take")} isDisabled={running} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON}>
-            Your turn
-          </Button>
+          <TakeButton onPress={() => void runner.start("take")} isDisabled={running} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON} />
           <Button onPress={() => runner.stop()} isDisabled={!running} className={QUIET_BUTTON}>
             Stop
           </Button>
         </div>
       </div>
+
+      <TakeGateNote />
 
       <p aria-live="polite" className={cx("min-h-[1.4em] text-body", snapshot.audioError && !running ? "text-danger" : "text-ink")}>
         {now}

@@ -9,7 +9,7 @@ import type { StepStatus } from "../../lib/tutorial/step-status.js";
 import { cx } from "../primitives.js";
 import { CueScorecard, CueTakesTable } from "./cue-results.js";
 import { CueStage } from "./cue-stage.js";
-import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote } from "./tutorial-controls.js";
+import { CheckList, PRIMARY_BUTTON, QUIET_BUTTON, Segmented, StepNote, TakeButton, TakeGateNote } from "./tutorial-controls.js";
 
 /**
  * One cueing or timing lesson: its steps, the deck and the tempo, the buttons,
@@ -133,9 +133,7 @@ export function CueLesson({ runner, snapshot }: { runner: CueRunner; snapshot: C
           <Button onPress={() => void runner.start("demo")} isDisabled={busy} className={watchFirst ? PRIMARY_BUTTON : QUIET_BUTTON}>
             Watch the example
           </Button>
-          <Button onPress={() => void runner.start("take")} isDisabled={busy} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON}>
-            Your turn
-          </Button>
+          <TakeButton onPress={() => void runner.start("take")} isDisabled={busy} className={watchFirst ? QUIET_BUTTON : PRIMARY_BUTTON} />
           {isTempo && (
             <Button onPress={() => runner.finish()} isDisabled={!snapshot.canFinish} className={snapshot.canFinish ? PRIMARY_BUTTON : QUIET_BUTTON}>
               That's matched
@@ -146,6 +144,8 @@ export function CueLesson({ runner, snapshot }: { runner: CueRunner; snapshot: C
           </Button>
         </div>
       </div>
+
+      <TakeGateNote />
 
       <p
         aria-live="polite"

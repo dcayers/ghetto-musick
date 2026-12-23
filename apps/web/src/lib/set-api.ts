@@ -76,6 +76,20 @@ export async function renameSet(setId: string, name: string): Promise<SetRecord>
   return data;
 }
 
+/**
+ * Deletes a set.
+ *
+ * The server drops the set's items and every version published from it with
+ * the set (`onDelete: Cascade`), and has no way to bring them back. The
+ * tracks, the graph and its transitions are not the set's, and are untouched.
+ */
+export async function deleteSet(setId: string): Promise<void> {
+  const { error, response } = await api.DELETE("/v1/sets/{setId}", {
+    params: { path: { setId } },
+  });
+  if (error) fail(response.status, "Failed to delete the set", error);
+}
+
 export async function getSet(setId: string): Promise<SetDetail> {
   const { data, error, response } = await api.GET("/v1/sets/{setId}", {
     params: { path: { setId } },
