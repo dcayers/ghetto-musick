@@ -31,14 +31,38 @@
  * approximate. The assumption is never shown as the track's length.
  */
 
-/** Seconds per bar, at the ~124 BPM the estimate is pitched at. */
+/**
+ * Seconds per bar when the outgoing track's tempo is not known, pitched at
+ * ~124 BPM.
+ */
 export const SECONDS_PER_BAR = 1.94;
+
+/**
+ * How long one 4/4 bar lasts at a tempo.
+ *
+ * Every mix length in the product comes through here: the transition
+ * inspector's "≈ 0:29", the overlap on the timeline, and the set's total. They
+ * used to be worked out twice, the inspector from the track's tempo and the
+ * clock from the fixed estimate above, so a 16-bar mix out of a 134 BPM track
+ * read 0:29 in one place and took 0:31 off the set in another.
+ *
+ * A mix is counted at the tempo of the track it mixes out of. The estimate
+ * stands in only when that tempo is unknown.
+ */
+export function secondsPerBar(bpm: number | null | undefined): number {
+  return bpm !== null && bpm !== undefined && bpm > 0 ? (4 * 60) / bpm : SECONDS_PER_BAR;
+}
 
 /** The stand-in length when no track in the set has a known duration. */
 export const FALLBACK_SECONDS = 360;
 
 export interface TimelineEntryInput {
   readonly durationSeconds: number | null;
+  /**
+   * The track's tempo, which sets how long a bar of the mix out of it lasts.
+   * Null or absent when unknown; the mix is then counted at the estimate.
+   */
+  readonly bpm?: number | null;
   /**
    * Bars of the planned mix into the next entry. Null when there is no
    * transition, when its length is not set, or on the last entry.
@@ -112,7 +136,7 @@ export function layoutTimeline(entries: readonly TimelineEntryInput[]): Timeline
     const overlap =
       bars === null || bars <= 0 || next === undefined
         ? 0
-        : Math.min(bars * SECONDS_PER_BAR, own.seconds / 2, next.seconds / 2);
+        : Math.min(bars * secondsPerBar(entry.bpm), own.seconds / 2, next.seconds / 2);
 
     const handover = start + own.seconds - overlap;
     slots.push({

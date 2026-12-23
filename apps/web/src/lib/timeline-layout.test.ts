@@ -18,11 +18,25 @@ import {
   layoutTimeline,
   mixCentreX,
   rulerTicks,
+  secondsPerBar,
 } from "./timeline-layout.js";
 
 const entry = (durationSeconds: number | null, mixBarsToNext: number | null = null) => ({
   durationSeconds,
   mixBarsToNext,
+});
+
+describe("secondsPerBar", () => {
+  it("is four beats at the tempo", () => {
+    expect(secondsPerBar(120)).toBe(2);
+    expect(secondsPerBar(134)).toBeCloseTo(1.791);
+  });
+
+  it("falls back to the estimate when the tempo is unknown or unusable", () => {
+    for (const bpm of [null, undefined, 0, -5, Number.NaN]) {
+      expect(secondsPerBar(bpm)).toBe(SECONDS_PER_BAR);
+    }
+  });
 });
 
 describe("layoutTimeline", () => {
@@ -43,6 +57,14 @@ describe("layoutTimeline", () => {
     expect(layout.slots[1]!.startSeconds).toBeCloseTo(300 - overlap);
     expect(layout.slots[0]!.handoverSeconds).toBeCloseTo(300 - overlap);
     // The total is the sum of the lengths minus each mix.
+    expect(layout.totalSeconds).toBe(Math.round(540 - overlap));
+  });
+
+  it("counts a mix at the outgoing track's tempo when it is known", () => {
+    const layout = layoutTimeline([{ ...entry(300, 16), bpm: 134 }, { ...entry(240), bpm: 65 }]);
+    const overlap = (16 * 240) / 134;
+
+    expect(layout.slots[0]!.overlapSeconds).toBeCloseTo(overlap);
     expect(layout.totalSeconds).toBe(Math.round(540 - overlap));
   });
 

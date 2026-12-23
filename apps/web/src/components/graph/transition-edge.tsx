@@ -2,7 +2,6 @@ import { memo } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
-  getBezierPath,
   useStore,
   type Edge,
   type EdgeProps,
@@ -12,7 +11,12 @@ import { AlertTriangle, Sparkles } from "lucide-react";
 import { TECHNIQUE_COLOR, barsClause, techniqueSpec } from "../../lib/workspace-data.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 import { cx } from "../primitives.js";
-import { counterScale, edgeCurvature, useEdgeLabelPlacement } from "./edge-label-layout.js";
+import {
+  counterScale,
+  edgeCurvature,
+  transitionPath,
+  useEdgeLabelPlacement,
+} from "./edge-label-layout.js";
 import { STROKE_OPACITY, STROKE_WIDTH, arrowMarkerId, type EdgeWeight } from "./edge-markers.js";
 
 /**
@@ -43,10 +47,8 @@ export const TransitionEdge = memo(function TransitionEdge({
   selected,
   sourceX,
   sourceY,
-  sourcePosition,
   targetX,
   targetY,
-  targetPosition,
 }: EdgeProps<Edge<TransitionEdgeData>>) {
   // `transform[2]` is the viewport scale. Subscribing to just that number keeps
   // a pan from re-rendering every edge on the canvas.
@@ -65,16 +67,16 @@ export const TransitionEdge = memo(function TransitionEdge({
   // Parallel routes bow apart. Curvature rather than a translated copy, so
   // both still meet their handles exactly and the arcs read as alternatives
   // between the same two tracks rather than as edges to somewhere else. The
-  // curvature comes from the shared module because the label solver has to
-  // reproduce this exact arc to know where the word will land.
+  // path comes from the shared module because the label solver has to
+  // reproduce this exact arc to know where the word will land. The handle
+  // sides are not passed: every node puts its source on the right and its
+  // target on the left, and the shared route is drawn for exactly that.
   const offset = data?.parallelOffset ?? 0;
-  const [path, labelX, labelY] = getBezierPath({
+  const [path, labelX, labelY] = transitionPath({
     sourceX,
     sourceY,
-    sourcePosition,
     targetX,
     targetY,
-    targetPosition,
     curvature: edgeCurvature(offset),
   });
 

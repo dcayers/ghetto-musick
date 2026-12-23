@@ -577,7 +577,7 @@ body[data-dragging="true"] {
   opacity: 0.75;
   transition:
     opacity 120ms ease,
-    transform 120ms ease,
+    scale 120ms ease,
     border-color 120ms ease;
 }
 
@@ -585,20 +585,50 @@ body[data-dragging="true"] {
 .react-flow__node:focus-within .react-flow__handle,
 .react-flow__node.selected .react-flow__handle {
   opacity: 1;
-  transform: scale(1.25);
+  /* `scale`, not `transform: scale()`: React Flow centres a handle on the
+     card's edge with its own `transform`, and replacing that moved the handle
+     half its width inward and down at the moment the pointer reached for it. */
+  scale: 1.25;
   border-color: var(--color-accent);
 }
 
-.react-flow__handle-connecting {
+/* The handle a dragged transition would land on, and whether it may. These
+   are React Flow 12's class names; the `-connecting` and `-valid` suffixes
+   written here before were version 11's and matched nothing. */
+.react-flow__handle.connectingto {
   background: var(--color-accent);
   border-color: var(--color-accent);
   opacity: 1;
 }
 
-.react-flow__handle-valid {
+.react-flow__handle.valid {
   background: var(--color-ok);
   border-color: var(--color-ok);
   opacity: 1;
+}
+
+/* The whole card as a place to drop a transition (`TransitionHandles` in
+   track-node.tsx). It is a handle only so React Flow accepts the drop; it
+   draws nothing until the drop would be valid, and then a ring, the same
+   one the canvas wears while a library track is dragged over it. The
+   selector outranks the hover rule above so the cover is never scaled. */
+.react-flow__node .react-flow__handle.track-node__drop,
+.react-flow__node:hover .react-flow__handle.track-node__drop {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: none;
+  scale: none;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  opacity: 1;
+  z-index: 1;
+}
+
+.react-flow__node .react-flow__handle.track-node__drop.valid {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .react-flow__edge-text {

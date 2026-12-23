@@ -40,6 +40,10 @@ export function counterScale(zoom: number): number {
   return Math.min(1 / zoom, 1 / LABEL_ZOOM_FLOOR);
 }
 
+/** The curvature of a lone route, and how much each parallel one adds. */
+const BASE_CURVATURE = 0.25;
+const CURVATURE_PER_LANE = 0.45;
+
 /**
  * The curvature for a route at this lateral offset.
  *
@@ -49,7 +53,135 @@ export function counterScale(zoom: number): number {
  * here and not in either of them.
  */
 export function edgeCurvature(parallelOffset: number): number {
-  return 0.25 + parallelOffset * 0.45;
+  return BASE_CURVATURE + parallelOffset * CURVATURE_PER_LANE;
+}
+
+/* ------------------------------------------------------------------ route -- */
+
+/*
+ * `M${sx},${sy} C${scx},${scy} ${tcx},${tcy} ${tx},${ty}` — the exact shape
+ * `getBezierPath` returns.
+ *
+ * Reading the control points back out of React Flow's own output is deliberate.
+ * The alternative is transcribing `@xyflow/system`'s private
+ * `getControlWithCurvature`, which has already been got wrong once: its
+ * `Position.Left` branch is `x1 - offset(x1 - x2, c)`, so for a left-to-right
+ * edge the offset is `0.5 * (targetX - sourceX)` and not the `c * 25 * √d`
+ * branch a reimplementation reached for. Parsing cannot drift; a copy can.
+ */
+const CUBIC_PATH = /^M(\S+),(\S+) C(\S+),(\S+) (\S+),(\S+) (\S+),(\S+)$/;
+
+/**
+ * How far a return transition's control points are lifted off its row, in
+ * flow units: this much, plus `RETURN_LIFT_PER_ROOT` for each unit of the
+ * square root of the distance it runs back.
+ *
+ * Sized so the arc has cleared the corner of the card it leaves by the time
+ * it turns back over it. React Flow's own sideways reach grows with the same
+ * square root, which is why the lift does too: a fixed lift cuts further
+ * into the card the longer the transition is.
+ */
+const RETURN_LIFT = 90;
+const RETURN_LIFT_PER_ROOT = 3;
+
+/**
+ * How much of a return arc a transition gets, from 0 (React Flow's own
+ * bezier) to 1.
+ *
+ * A source handle is on a card's right edge and a target handle on its left,
+ * so a transition into a track to the *left* has to double back. When the two
+ * cards are on one row its control points sit at the handles' own height, and
+ * the curve flattens into a line running straight back behind both cards: out
+ * of sight, and on top of the forward transition between the same two tracks.
+ * That is the case this answers, and the only one. A transition into a
+ * different row already bends through the gap between the rows.
+ *
+ * It fades in over a card's width of doubling back, and out over a card's
+ * height of separation, so a card dragged across either line bends its
+ * transition gradually instead of snapping it to a new shape.
+ */
+function returnWeight(sx: number, sy: number, tx: number, ty: number): number {
+  const back = sx - tx;
+  const apart = Math.abs(ty - sy);
+  if (back <= 0 || apart >= NODE_HEIGHT) return 0;
+  return Math.min(1, back / NODE_WIDTH) * (1 - apart / NODE_HEIGHT);
+}
+
+export interface TransitionRoute {
+  /** The source handle, on the right edge of its card. */
+  readonly sourceX: number;
+  readonly sourceY: number;
+  /** The target handle, on the left edge of its card. */
+  readonly targetX: number;
+  readonly targetY: number;
+  /** `edgeCurvature(parallelOffset)`. */
+  readonly curvature: number;
+}
+
+/**
+ * The stroke of a transition: its path, and the point its label hangs from.
+ *
+ * The one place the shape is decided. `TransitionEdge` draws it and the label
+ * solver samples it, and a label is only on its stroke while the two agree.
+ *
+ * It is React Flow's bezier, except that a transition running back along its
+ * own row is lifted into an arc over the cards (see `returnWeight`). Routes
+ * that share a pair are separated by the arc they take: the first over the
+ * row, the second under it, then further out on each side.
+ */
+export function transitionPath(
+  route: TransitionRoute,
+): [path: string, labelX: number, labelY: number] {
+  const { sourceX, sourceY, targetX, targetY, curvature } = route;
+  const weight = returnWeight(sourceX, sourceY, targetX, targetY);
+
+  const [path, labelX, labelY] = getBezierPath({
+    sourceX,
+    sourceY,
+    sourcePosition: Position.Right,
+    targetX,
+    targetY,
+    targetPosition: Position.Left,
+    // On a return arc the lift is what separates parallel routes, so the
+    // sideways bow that separates them elsewhere fades out as it fades in.
+    curvature: curvature + (BASE_CURVATURE - curvature) * weight,
+  });
+  if (weight === 0) return [path, labelX, labelY];
+
+  const numbers = CUBIC_PATH.exec(path)?.slice(1).map(Number);
+  if (numbers === undefined || numbers.some((value) => !Number.isFinite(value))) {
+    // An unread path keeps React Flow's shape: flat, but still attached.
+    return [path, labelX, labelY];
+  }
+  const [sx, sy, scx, scy, tcx, tcy, tx, ty] = numbers as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+
+  // Lanes run 0, +1, -1, +2, -2 …: 0 and the negative ones go over the row,
+  // the positive ones under it, each a step further out than the last.
+  const lane = Math.round((curvature - BASE_CURVATURE) / CURVATURE_PER_LANE);
+  const step = lane > 0 ? lane - 1 : -lane;
+  const direction = lane > 0 ? 1 : -1;
+  const lift =
+    direction *
+    weight *
+    (RETURN_LIFT + RETURN_LIFT_PER_ROOT * Math.sqrt(sourceX - targetX)) *
+    (1 + step / 2);
+
+  return [
+    `M${sx},${sy} C${scx},${scy + lift} ${tcx},${tcy + lift} ${tx},${ty}`,
+    labelX,
+    // Both control points moved by `lift`, and at t = 0.5 they carry three
+    // quarters of the curve between them.
+    labelY + lift * 0.75,
+  ];
 }
 
 /** Nominal label box in CSS px at scale 1. */
@@ -154,27 +286,12 @@ interface Cubic {
   readonly mid: FlowPoint;
 }
 
-/*
- * `M${sx},${sy} C${scx},${scy} ${tcx},${tcy} ${tx},${ty}` — the exact shape
- * `getBezierPath` returns.
- *
- * Reading the control points back out of React Flow's own output is deliberate.
- * The alternative is transcribing `@xyflow/system`'s private
- * `getControlWithCurvature`, which has already been got wrong once: its
- * `Position.Left` branch is `x1 - offset(x1 - x2, c)`, so for a left-to-right
- * edge the offset is `0.5 * (targetX - sourceX)` and not the `c * 25 * √d`
- * branch a reimplementation reached for. Parsing cannot drift; a copy can.
- */
-const CUBIC_PATH = /^M(\S+),(\S+) C(\S+),(\S+) (\S+),(\S+) (\S+),(\S+)$/;
-
 function bezierOf(g: EdgeGeometry): Cubic {
-  const [d, labelX, labelY] = getBezierPath({
+  const [d, labelX, labelY] = transitionPath({
     sourceX: g.source.x,
     sourceY: g.source.y,
-    sourcePosition: Position.Right,
     targetX: g.target.x,
     targetY: g.target.y,
-    targetPosition: Position.Left,
     curvature: g.curvature,
   });
 
@@ -523,23 +640,19 @@ function pushSign(from: FlowPoint, rects: readonly Rect[], normal: FlowPoint): 1
 }
 
 /**
- * The bezier midpoint React Flow will use for this edge.
+ * The point this edge's label hangs from before the solver moves it.
  *
- * Delegates to `getBezierPath` rather than reimplementing `@xyflow/system`'s
- * formula. It is a private internal, and the one transcription that was
- * proposed inverted the target control-point argument — which for any
- * left-to-right edge takes the other branch of `calculateControlOffset`
- * entirely, putting every label visibly off its stroke. This cannot drift and
- * needs no pinning test.
+ * For every route but a return arc this is React Flow's own bezier midpoint,
+ * because `transitionPath` hands that straight through rather than
+ * reimplementing `@xyflow/system`'s formula — a private internal, and the one
+ * transcription that was proposed inverted the target control-point argument.
  */
 export function bezierMidpoint(g: EdgeGeometry): FlowPoint {
-  const [, x, y] = getBezierPath({
+  const [, x, y] = transitionPath({
     sourceX: g.source.x,
     sourceY: g.source.y,
-    sourcePosition: Position.Right,
     targetX: g.target.x,
     targetY: g.target.y,
-    targetPosition: Position.Left,
     curvature: g.curvature,
   });
   return { x, y };

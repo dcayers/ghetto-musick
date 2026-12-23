@@ -156,6 +156,7 @@ export function setListRows(
       const bars = out?.kind === "planned" ? out.transition.bars : null;
       return {
         durationSeconds: entry.track.durationSeconds,
+        bpm: entry.track.bpm,
         mixBarsToNext: isUnsetBars(bars) ? null : bars,
       };
     }),

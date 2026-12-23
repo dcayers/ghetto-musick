@@ -1,5 +1,5 @@
-import { memo } from "react";
-import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
+import { memo, type ReactNode } from "react";
+import { Handle, Position, useConnection, type Node, type NodeProps } from "@xyflow/react";
 import { Layers, Sparkles, TriangleAlert } from "lucide-react";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
@@ -36,7 +36,50 @@ export interface TrackNodeData extends Record<string, unknown> {
   readonly isAiSuggested: boolean;
 }
 
+/**
+ * The two ends a transition attaches to, and the whole card as a place to
+ * drop one.
+ *
+ * The left handle is an 8px dot, which is the right size for an anchor and
+ * the wrong size for a target: a transition dragged onto the card itself used
+ * to be dropped without a word. So while a transition is being dragged from
+ * another track, a second target handle covers the card. React Flow accepts
+ * whichever handle is under the pointer, and because this one has no id of
+ * its own it resolves to the left handle: the line snaps there and the
+ * transition is anchored there.
+ *
+ * It is mounted only for the length of the drag, and after the dot, so the
+ * dot stays the first target handle React Flow measures and every edge keeps
+ * its anchor.
+ */
+function TransitionHandles({ nodeId, children }: { nodeId: string; children: ReactNode }) {
+  // A boolean, so a drag re-renders each node once when it starts and once
+  // when it ends, not on every pointer move.
+  const acceptsDrop = useConnection(
+    (connection) =>
+      connection.inProgress &&
+      connection.fromHandle.type === "source" &&
+      connection.fromNode.id !== nodeId,
+  );
+  return (
+    <>
+      <Handle type="target" position={Position.Left} />
+      {children}
+      <Handle type="source" position={Position.Right} />
+      {acceptsDrop && (
+        <Handle
+          type="target"
+          position={Position.Left}
+          isConnectableStart={false}
+          className="track-node__drop"
+        />
+      )}
+    </>
+  );
+}
+
 export const TrackNode = memo(function TrackNode({
+  id,
   data,
   selected,
   dragging,
@@ -76,9 +119,9 @@ export const TrackNode = memo(function TrackNode({
         style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
         className="border-border-strong bg-surface-card text-ink-subtle rounded-card flex items-center border border-dashed px-2 text-node-label"
       >
-        <Handle type="target" position={Position.Left} />
-        <Truncate className="flex-1">{`Track unavailable — ${data.trackId}`}</Truncate>
-        <Handle type="source" position={Position.Right} />
+        <TransitionHandles nodeId={id}>
+          <Truncate className="flex-1">{`Track unavailable — ${data.trackId}`}</Truncate>
+        </TransitionHandles>
       </div>
     );
   }
@@ -124,10 +167,10 @@ export const TrackNode = memo(function TrackNode({
           dragging && "opacity-90 shadow-lg shadow-black/60",
         )}
       >
-        <Handle type="target" position={Position.Left} />
-        <Truncate className="text-ink flex-1 text-node-label">{track.title}</Truncate>
-        <Bpm value={track.bpm} />
-        <Handle type="source" position={Position.Right} />
+        <TransitionHandles nodeId={id}>
+          <Truncate className="text-ink flex-1 text-node-label">{track.title}</Truncate>
+          <Bpm value={track.bpm} />
+        </TransitionHandles>
       </div>
     );
   }
@@ -186,70 +229,68 @@ export const TrackNode = memo(function TrackNode({
         dragging && "opacity-90 shadow-2xl shadow-black/60",
       )}
     >
-      <Handle type="target" position={Position.Left} />
+      <TransitionHandles nodeId={id}>
+        {data.inActiveSet && (
+          <span
+            aria-hidden="true"
+            className="bg-accent/80 absolute inset-y-2 left-0 w-[3px] rounded-r-full"
+          />
+        )}
 
-      {data.inActiveSet && (
-        <span
-          aria-hidden="true"
-          className="bg-accent/80 absolute inset-y-2 left-0 w-[3px] rounded-r-full"
-        />
-      )}
-
-      <div className="flex items-start gap-2">
-        <Artwork seed={track.id} size="40px" />
-        <div className="min-w-0 flex-1">
-          <Truncate className="text-ink text-node-title leading-tight font-medium">
-            {track.title}
-          </Truncate>
-          <Truncate className="text-ink-muted text-node-label leading-tight">{track.artist}</Truncate>
+        <div className="flex items-start gap-2">
+          <Artwork seed={track.id} size="40px" />
+          <div className="min-w-0 flex-1">
+            <Truncate className="text-ink text-node-title leading-tight font-medium">
+              {track.title}
+            </Truncate>
+            <Truncate className="text-ink-muted text-node-label leading-tight">{track.artist}</Truncate>
+          </div>
+          <div className="flex shrink-0 flex-col items-end gap-0.5">
+            <Bpm value={track.bpm} />
+            <CamelotKey value={track.keySignature} />
+          </div>
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-0.5">
-          <Bpm value={track.bpm} />
-          <CamelotKey value={track.keySignature} />
+
+        <div className="flex items-center gap-2">
+          {/* Muted where there is no local file: the peaks would be invented.
+              The predicate is shared so the library row, the timeline card and
+              the inspector cannot answer it three different ways. */}
+          <Waveform
+            trackId={track.id}
+            bars={28}
+            energy={track.energy}
+            muted={peaksAreInvented(track.source)}
+            {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
+            className="flex-1"
+          />
+          <EnergyDots value={track.energy} size="5px" />
         </div>
-      </div>
 
-      <div className="flex items-center gap-2">
-        {/* Muted where there is no local file: the peaks would be invented.
-            The predicate is shared so the library row, the timeline card and
-            the inspector cannot answer it three different ways. */}
-        <Waveform
-          trackId={track.id}
-          bars={28}
-          energy={track.energy}
-          muted={peaksAreInvented(track.source)}
-          {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
-          className="flex-1"
-        />
-        <EnergyDots value={track.energy} size="5px" />
-      </div>
-
-      <div className="flex h-3.5 items-center gap-1.5">
-        {data.setPosition !== null && (
-          <Pill tone="accent" title={`Position ${data.setPosition} in the set`}>
-            #{data.setPosition}
-          </Pill>
-        )}
-        {track.source !== "local" && <SourceDot source={track.source} />}
-        {missing && (
-          <span title="Local file missing" className="text-danger inline-flex">
-            <TriangleAlert size={11} aria-hidden="true" />
-          </span>
-        )}
-        {data.isAiSuggested && (
-          <Pill tone="info" title="Suggested by AI">
-            <Sparkles size={9} aria-hidden="true" />
-            AI
-          </Pill>
-        )}
-        {track.hasStems && (
-          <span title="Stems available" className="text-ink-subtle inline-flex">
-            <Layers size={11} aria-hidden="true" />
-          </span>
-        )}
-      </div>
-
-      <Handle type="source" position={Position.Right} />
+        <div className="flex h-3.5 items-center gap-1.5">
+          {data.setPosition !== null && (
+            <Pill tone="accent" title={`Position ${data.setPosition} in the set`}>
+              #{data.setPosition}
+            </Pill>
+          )}
+          {track.source !== "local" && <SourceDot source={track.source} />}
+          {missing && (
+            <span title="Local file missing" className="text-danger inline-flex">
+              <TriangleAlert size={11} aria-hidden="true" />
+            </span>
+          )}
+          {data.isAiSuggested && (
+            <Pill tone="info" title="Suggested by AI">
+              <Sparkles size={9} aria-hidden="true" />
+              AI
+            </Pill>
+          )}
+          {track.hasStems && (
+            <span title="Stems available" className="text-ink-subtle inline-flex">
+              <Layers size={11} aria-hidden="true" />
+            </span>
+          )}
+        </div>
+      </TransitionHandles>
     </div>
   );
 });
