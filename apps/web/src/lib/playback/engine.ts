@@ -1,0 +1,297 @@
+/**
+ * The audio side of Play: two decks, kept in step with the plan.
+ *
+ * The transport's clock is the wall clock (`controller.ts`). This module is
+ * told where that clock is and makes the decks agree with it: which file each
+ * holds, where in it, how loud, playing or not. It never decides *what*
+ * should be sounding — `plan.ts` does — so it can be tested with decks that
+ * are plain objects.
+ *
+ * Two decks, as on the desk: a mix is the only time two tracks sound at once,
+ * and the layout clamps every overlap to half the shorter track, so a third
+ * can never be needed. When only one is sounding the other cues up the next
+ * track a few seconds early, which is what makes a handover start on time
+ * instead of after a fetch.
+ */
+
+import { nextAudible, soundingAt, type PlaybackEntry, type PlaybackPlan } from "./plan.js";
+
+/** One audio file at a time. `createAudioDeck` is the real one. */
+export interface Deck {
+  /** Point the deck at a file. A no-op when it already holds that file. */
+  load(url: string): void;
+  /** Stop and let go of the file. */
+  clear(): void;
+  play(): void;
+  pause(): void;
+  seek(seconds: number): void;
+  setVolume(volume: number): void;
+  /** Seconds into the file. */
+  readonly position: number;
+  readonly paused: boolean;
+  /** True once there is audio buffered at the position and no seek in flight. */
+  readonly ready: boolean;
+  /** True when the file has played to its end. */
+  readonly ended: boolean;
+}
+
+/**
+ * Why a deck could not play its file.
+ *
+ *  - `source`  — the file did not load or decode: gone, or not a format this
+ *                browser plays.
+ *  - `stalled` — nothing arrived in `STALL_SECONDS`.
+ *  - `blocked` — the browser refused to start audio (its autoplay rule).
+ */
+export type DeckFailure = "source" | "stalled" | "blocked";
+
+export type DeckFactory = (onFailure: (failure: "source" | "blocked") => void) => Deck;
+
+/** How far a deck may wander from the clock before it is pulled back. */
+export const DRIFT_TOLERANCE_SECONDS = 0.35;
+/** The least time between two corrections of one deck, so a slow seek cannot loop. */
+export const CORRECTION_INTERVAL_SECONDS = 1;
+/** How early the idle deck loads the next track. */
+export const CUE_AHEAD_SECONDS = 8;
+/** How long a sounding deck may have no audio before the track is given up on. */
+export const STALL_SECONDS = 8;
+
+interface Slot {
+  readonly deck: Deck;
+  /** What the deck holds: an entry's place and track, or null when free. */
+  key: string | null;
+  trackId: string | null;
+  /** Clock time, in seconds, of the last drift correction. */
+  correctedAt: number;
+  /** Clock time the deck was first asked to sound without being ready. */
+  waitingSince: number | null;
+}
+
+function keyOf(entry: PlaybackEntry): string {
+  return `${entry.index}:${entry.trackId}`;
+}
+
+export interface EngineOptions {
+  readonly createDeck: DeckFactory;
+  readonly urlFor: (trackId: string) => string;
+  /** A track could not be played. Called once per failure, never during `sync`. */
+  readonly onFailure: (trackId: string, failure: DeckFailure) => void;
+  /** Runs a callback after the current `sync` has finished. */
+  readonly defer?: (callback: () => void) => void;
+}
+
+export class PlaybackEngine {
+  private slots: Slot[] | null = null;
+  private readonly defer: (callback: () => void) => void;
+
+  constructor(private readonly options: EngineOptions) {
+    this.defer = options.defer ?? ((callback) => queueMicrotask(callback));
+  }
+
+  /**
+   * Decks are made on first use, not at construction: an audio element should
+   * not exist for a workspace whose Play button is never pressed.
+   */
+  private decks(): Slot[] {
+    if (this.slots === null) {
+      this.slots = [0, 1].map(() => {
+        // The deck reports failures to the slot that holds it, and the slot
+        // holds the deck: the callback only runs later, once both exist.
+        const deck = this.options.createDeck((failure) => {
+          const trackId = slot.trackId;
+          if (trackId !== null) this.fail(slot, trackId, failure);
+        });
+        const slot: Slot = {
+          deck,
+          key: null,
+          trackId: null,
+          correctedAt: Number.NEGATIVE_INFINITY,
+          waitingSince: null,
+        };
+        return slot;
+      });
+    }
+    return this.slots;
+  }
+
+  private release(slot: Slot): void {
+    slot.deck.clear();
+    slot.key = null;
+    slot.trackId = null;
+    slot.waitingSince = null;
+    slot.correctedAt = Number.NEGATIVE_INFINITY;
+  }
+
+  private fail(slot: Slot, trackId: string, failure: DeckFailure): void {
+    // A blocked start is the browser's answer to the gesture, not a fault in
+    // the file: the deck keeps it so the next press can try again.
+    if (failure !== "blocked") this.release(slot);
+    this.defer(() => this.options.onFailure(trackId, failure));
+  }
+
+  /**
+   * Brings the decks into line with the clock.
+   *
+   * `nowSeconds` is the same clock the transport runs on; it only times drift
+   * corrections and stalls. `jumped` says the position was moved on purpose
+   * (a seek, a skip), so a deck that is out of place is put right at once
+   * rather than at the next correction.
+   */
+  sync(
+    plan: PlaybackPlan,
+    positionSeconds: number,
+    playing: boolean,
+    nowSeconds: number,
+    jumped = false,
+  ): void {
+    const slots = this.decks();
+    const sounding = soundingAt(plan, positionSeconds).slice(-slots.length);
+
+    const wanted = new Map<string, { entry: PlaybackEntry; offset: number; gain: number; cue: boolean }>();
+    for (const { entry, offsetSeconds, gain } of sounding) {
+      wanted.set(keyOf(entry), { entry, offset: offsetSeconds, gain, cue: false });
+    }
+    if (playing && wanted.size < slots.length) {
+      const upcoming = nextAudible(plan, positionSeconds);
+      if (
+        upcoming &&
+        upcoming.startSeconds - positionSeconds <= CUE_AHEAD_SECONDS &&
+        !wanted.has(keyOf(upcoming))
+      ) {
+        wanted.set(keyOf(upcoming), { entry: upcoming, offset: 0, gain: 0, cue: true });
+      }
+    }
+
+    for (const slot of slots) {
+      if (slot.key !== null && !wanted.has(slot.key)) this.release(slot);
+    }
+
+    for (const [key, want] of wanted) {
+      let slot = slots.find((candidate) => candidate.key === key);
+      const fresh = slot === undefined;
+      if (!slot) {
+        slot = slots.find((candidate) => candidate.key === null);
+        if (!slot) continue;
+        slot.key = key;
+        slot.trackId = want.entry.trackId;
+        slot.deck.load(this.options.urlFor(want.entry.trackId));
+        slot.deck.seek(want.offset);
+      }
+      const { deck } = slot;
+      deck.setVolume(want.gain);
+
+      if (want.cue || !playing) {
+        if (!deck.paused) deck.pause();
+        // A paused deck follows the transport, so a seek while paused is
+        // where Play resumes from.
+        if (!fresh && !want.cue && Math.abs(deck.position - want.offset) > DRIFT_TOLERANCE_SECONDS) {
+          deck.seek(want.offset);
+        }
+        slot.waitingSince = null;
+        continue;
+      }
+
+      const adrift = Math.abs(deck.position - want.offset) > DRIFT_TOLERANCE_SECONDS;
+      if (deck.ended && want.offset >= deck.position - DRIFT_TOLERANCE_SECONDS) {
+        // The file ran out before the library's length for it did. There is
+        // nothing more to play, and `play()` on an ended element would start
+        // it again from the top.
+        slot.waitingSince = null;
+        continue;
+      }
+
+      if (deck.paused) {
+        if (!fresh && adrift) deck.seek(want.offset);
+        slot.correctedAt = nowSeconds;
+        deck.play();
+      } else if (
+        adrift &&
+        (jumped ||
+          (deck.ready && nowSeconds - slot.correctedAt >= CORRECTION_INTERVAL_SECONDS))
+      ) {
+        deck.seek(want.offset);
+        slot.correctedAt = nowSeconds;
+      }
+
+      if (deck.ready) {
+        slot.waitingSince = null;
+      } else if (slot.waitingSince === null) {
+        slot.waitingSince = nowSeconds;
+      } else if (nowSeconds - slot.waitingSince >= STALL_SECONDS) {
+        this.fail(slot, want.entry.trackId, "stalled");
+      }
+    }
+  }
+
+  /** Stops every deck and lets go of its file. */
+  reset(): void {
+    if (this.slots === null) return;
+    for (const slot of this.slots) this.release(slot);
+  }
+}
+
+/** `HTMLMediaElement.HAVE_FUTURE_DATA`: enough is buffered to keep playing. */
+const HAVE_FUTURE_DATA = 3;
+
+/** A deck over an `<audio>` element. */
+export function createAudioDeck(onFailure: (failure: "source" | "blocked") => void): Deck {
+  const audio = new Audio();
+  audio.preload = "auto";
+  let url: string | null = null;
+
+  audio.addEventListener("error", () => {
+    // Clearing the source raises an error of its own; only a held file counts.
+    if (url !== null) onFailure("source");
+  });
+
+  return {
+    load(next) {
+      if (url === next) return;
+      url = next;
+      audio.src = next;
+      audio.load();
+    },
+    clear() {
+      if (url === null) return;
+      url = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    },
+    play() {
+      const held = url;
+      audio.play().catch((error: unknown) => {
+        if (url !== held) return;
+        const name = error instanceof DOMException ? error.name : "";
+        // AbortError is a pause or a new file arriving first: not a failure.
+        if (name === "NotAllowedError") onFailure("blocked");
+        // NotSupportedError also raises `error`, which reports it.
+      });
+    },
+    pause() {
+      audio.pause();
+    },
+    seek(seconds) {
+      try {
+        audio.currentTime = Math.max(0, seconds);
+      } catch {
+        // Before any metadata some engines refuse; the next sync corrects it.
+      }
+    },
+    setVolume(volume) {
+      audio.volume = Math.min(1, Math.max(0, volume));
+    },
+    get position() {
+      return audio.currentTime;
+    },
+    get paused() {
+      return audio.paused;
+    },
+    get ready() {
+      return audio.readyState >= HAVE_FUTURE_DATA && !audio.seeking;
+    },
+    get ended() {
+      return audio.ended;
+    },
+  };
+}

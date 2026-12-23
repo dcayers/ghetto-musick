@@ -63,6 +63,7 @@ import {
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
 import { useWorkspace } from "../state/workspace.js";
+import { TimelinePlayhead } from "./playback-marks.js";
 
 /**
  * The Timeline view — the set as it plays, against the clock.
@@ -269,6 +270,7 @@ export function TimelineView() {
               style={{ width: width + LANE_PAD * 2, paddingInline: LANE_PAD }}
             >
               <Ruler layout={layout} pxPerSecond={pxPerSecond} width={width} />
+              <TimelinePlayhead pxPerSecond={pxPerSecond} offsetX={LANE_PAD} />
 
               <MetricCurve
                 entries={slots.map((slot, position) => ({
