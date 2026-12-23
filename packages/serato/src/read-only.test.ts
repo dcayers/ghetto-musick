@@ -22,12 +22,20 @@ import { dirname, join } from "node:path";
  * exact list, it is unreachable from the package entry point, and no parser
  * module may import it. Relaxing any of those is a change to ADR-0010, not to
  * this file.
+ *
+ * Reading cue points and beat grids added a third module that touches the
+ * disk, and it is the one that opens the DJ's actual music: `read-audio.ts`.
+ * It is not an exception to the invariant — it cannot write — and it is pinned
+ * the same way, so that stays true: a stat and a read stream, nothing else.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 /** The one module permitted to write, relative to `src/`. */
 const CRATE_WRITER = "write/crate-writer.ts";
+
+/** The one module that opens an audio file. It reads; see its own fence below. */
+const AUDIO_READER = "read-audio.ts";
 
 /**
  * Everything the crate writer may import from `node:fs`, and nothing more.
@@ -128,14 +136,14 @@ describe("read-only invariant", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("confines filesystem access to read.ts and the crate writer", () => {
-    // Two modules touching the disk are two modules to audit; a third fails.
+  it("confines filesystem access to the two readers and the crate writer", () => {
+    // Three modules touching the disk are three modules to audit; a fourth fails.
     const withFsImports = allFiles
       .filter((file) => /from\s+["']node:fs["']/.test(readFileSync(file, "utf8")))
       .map(relative)
       .sort();
 
-    expect(withFsImports).toEqual(["read.ts", CRATE_WRITER]);
+    expect(withFsImports).toEqual([AUDIO_READER, "read.ts", CRATE_WRITER]);
   });
 
   it("gives read.ts read primitives only", () => {
@@ -203,6 +211,8 @@ describe("crate writer boundary", () => {
     expect(manifest.exports).toEqual({
       ".": "./src/index.ts",
       "./crate-writer": "./src/write/crate-writer.ts",
+      // Test fixtures: byte builders with no filesystem import (checked below).
+      "./fixtures": "./src/audio-fixtures.ts",
     });
   });
 
@@ -213,5 +223,55 @@ describe("crate writer boundary", () => {
     for (const forbidden of [".mp3", ".aif", ".flac", ".m4a", ".wav", ".ogg", "database V2"]) {
       expect(code).not.toContain(forbidden);
     }
+  });
+});
+
+describe("audio file reader boundary", () => {
+  // ADR-0010: "no code path opens an audio file for writing." `read-audio.ts`
+  // is the only code path that opens one at all, so the claim is checked here.
+  const readerSource = readFileSync(join(HERE, AUDIO_READER), "utf8");
+  const readerCode = readerSource.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+
+  it("imports a stat and a read stream from node:fs, and nothing else", () => {
+    // `createReadStream` yields a byte range and has no way to change one.
+    // `openSync` would do the same job and takes a flag that can mean "write",
+    // which is why it stays on the list above and off this one.
+    expect(fsImportNames(readerSource)).toEqual(["createReadStream", "statSync"]);
+  });
+
+  it("never passes a read stream open flags", () => {
+    // The one way to make `createReadStream` create or truncate a file is
+    // its `flags` option, so the option does not appear.
+    expect(readerCode).not.toMatch(/\bflags\b/);
+  });
+
+  it("is the only module that names createReadStream", () => {
+    const users = sourceFiles(HERE)
+      .filter((file) => /\bcreateReadStream\b/.test(readFileSync(file, "utf8")))
+      .map(relative);
+
+    expect(users).toEqual([AUDIO_READER]);
+  });
+
+  it("keeps the tag parsers and the fixture builders free of any filesystem import", () => {
+    // They take bytes, or a reader that hands them bytes, and return data.
+    // The fixture builders encode cue points; with no filesystem import they
+    // cannot put one in a file.
+    for (const name of ["id3.ts", "beatgrid.ts", "markers2.ts", "audio-tags.ts", "audio-fixtures.ts"]) {
+      const source = readFileSync(join(HERE, name), "utf8");
+      expect(source).not.toMatch(/from\s+["']node:/);
+    }
+  });
+
+  it("keeps the fixture builders out of the package entry point", () => {
+    const index = readFileSync(join(HERE, "index.ts"), "utf8");
+    expect(index).not.toMatch(/audio-fixtures/);
+  });
+
+  it("is not imported by the crate writer, nor the writer by it", () => {
+    // The module that can write and the module that opens audio never meet.
+    const writerSource = readFileSync(join(HERE, CRATE_WRITER), "utf8");
+    expect(writerSource).not.toMatch(/read-audio|audio-tags/);
+    expect(readerSource).not.toMatch(/crate-writer/);
   });
 });

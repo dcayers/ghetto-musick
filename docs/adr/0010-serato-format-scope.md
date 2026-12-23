@@ -200,6 +200,60 @@ from it.
 - **26 tags were seen but not mapped to fields** (`tlen`, `tbit`, `tsiz`, `tadd`, `ulbl`, and a family of `b*` booleans). All are preserved on the entry rather than dropped — the format is undocumented, and discarding a tag we have not learned to read yet would lose user data silently.
 - The read-only invariant is enforced **structurally, not behaviourally**: the parser modules import no filesystem API at all, and a test asserts that no module imports any mutating `fs` call. Verified by adding a `writeFileSync` import and confirming the suite fails.
 
+### In-file tags: beat grid and cue points read (2026-12-24)
+
+The "no GEOB / cue parsing was attempted" gap above is closed for the two tags
+playback needs. `packages/serato` now reads, from inside the audio file:
+
+| Tag | What is read | What is not |
+|---|---|---|
+| `Serato BeatGrid` | Every marker: position, and either the beats to the next marker or, on the last one, the BPM | — |
+| `Serato Markers2` | `CUE` (pad, position, colour, name), `LOOP`, `COLOR`, `BPMLOCK` | `FLIP` is recognised and skipped; any entry not understood is reported by name rather than dropped silently |
+| `Serato Analysis` | The two version bytes | — |
+| `Serato Markers_`, `Autotags`, `Overview`, `Offsets_` | Nothing | Not needed yet. A file that carries only the older `Markers_` reports no cues |
+
+Containers: **MP3** (ID3v2.2, 2.3 and 2.4, including unsynchronisation and
+2.4 frames written with plain sizes) and **AIFF** (the `ID3 ` chunk). FLAC and
+MP4/M4A are reported as `unsupported`, not attempted: their wrappers are
+documented, but there was no real file to check a parser against, and the
+table above already lists them as "later".
+
+**Checked against one real file**, the only local file in the reference
+library: an MP3 with Serato analysis version 2.1. It parsed to one grid marker,
+eight cues and one saved loop, and its SHA-256, size and mtime were identical
+before and after. The rest is synthetic fixtures built in the tests. One file,
+one Serato version — the same caveat as every other result in this document.
+
+- **Beat grid positions are seconds**, as float32, confirmed rather than
+  assumed: the file's one marker read 0.422, three milliseconds from the cue
+  the DJ had set on the first beat, and its BPM matched `Serato Autotags`.
+- **Hand-set cues are not on the grid.** That first cue sits 3 ms *before* the
+  grid's first beat, and another 10 ms after its beat. A cue's bar and beat are
+  therefore stored as the beat it falls in plus the fraction past it, never
+  snapped; display rounds to the nearest beat. Anything that treats a cue as
+  "the downbeat" has to quantise it deliberately.
+- **The read is fenced like the library read.** Parsing is pure; the one module
+  that touches a file imports `createReadStream` and `statSync` and nothing
+  else, and `read-only.test.ts` pins that list. `openSync` stays banned, since
+  its flags argument is where a write would hide.
+- **Stored per track** as `AudioAnalysis` (status and provenance),
+  `BeatGridMarker` (milliseconds and BPM) and `Marker` (hot cues: pad,
+  milliseconds, bar/beat, colour, name), each row carrying `source: "serato"`.
+  A file Serato has never analysed is recorded as `NOT_ANALYSED`, not as an
+  error. Saved loops are parsed and not yet stored.
+
+Two things the next step — beat-matched playback — must not take on trust:
+
+1. **MP3 positions are relative to Serato's decoder.** Decoders disagree about
+   how many samples of encoder delay to skip, so a position that is on the beat
+   in Serato can be tens of milliseconds off in another decoder, the browser's
+   included. Mixxx applies a per-decoder correction when it imports these tags.
+   Nothing here corrects for it; it has to be measured against the audio the
+   browser actually plays.
+2. **The stored cue colour is not the colour on screen in Serato DJ Pro**,
+   which maps the stored palette to its own display shades. The inspector shows
+   the stored value.
+
 ### S2 implementation notes (2026-12-19)
 
 Crate export shipped as "write a new `.crate` file, nothing else":

@@ -637,9 +637,10 @@ export function Pill({
  * generated from `hash(trackId)` with no mark at all — the last surface in the
  * product still asserting a Serato origin for a value nothing read.
  *
- * `placeholder` is the only status this build can produce; the other three
- * describe markers a real GEOB read would carry and are the approval step §9
- * asks for once one exists, so they stay rather than being collapsed away.
+ * `placeholder` marks a demo track's generated marker and `imported` a cue the
+ * Serato import read from the file's tags. The other two are the approval
+ * step §9 asks for once FlowGraph suggests markers of its own, so they stay
+ * rather than being collapsed away.
  */
 const CUE_STATUS: Readonly<Record<CueStatus, { label: string; tone: PillTone }>> = {
   imported: { label: "Imported", tone: "neutral" },

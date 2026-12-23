@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@flowgraph/db";
-import type { TrackWithFile } from "./track-dto.js";
+import type { StoredTrackAnalysis, TrackWithFile } from "./track-dto.js";
 import type { CreateTrackInput, ListTracksQuery, UpdateTrackInput } from "@flowgraph/contracts";
 import { newId } from "@flowgraph/contracts";
 
@@ -61,6 +61,37 @@ export class TrackRepository {
     return {
       canonicalPath: file !== null && file.workspaceId === workspaceId ? file.canonicalPath : null,
     };
+  }
+
+  /**
+   * What the import found inside a track's audio file: Serato's beat grid and
+   * hot cues.
+   *
+   * Null when the track is not in this workspace. A track that is, and whose
+   * file was never looked inside, comes back with a null `analysis` and no
+   * markers — that is an answer, not an absence.
+   *
+   * The workspace is on every table read, not only on the track: the three
+   * are joined by `trackId`, and a row that somehow carried another
+   * workspace's id must not come back because the track it points at is the
+   * caller's (plan §16.2).
+   */
+  async findAnalysis(workspaceId: string, trackId: string): Promise<StoredTrackAnalysis | null> {
+    const track = await this.prisma.track.findFirst({
+      where: { id: trackId, workspaceId, deletedAt: null },
+      select: {
+        audioAnalyses: {
+          where: { workspaceId, source: "serato" },
+          include: { beatGridMarkers: { orderBy: { sequence: "asc" } } },
+        },
+        markers: {
+          where: { workspaceId, source: "serato", type: "HOT_CUE" },
+          orderBy: { slot: "asc" },
+        },
+      },
+    });
+    if (track === null) return null;
+    return { analysis: track.audioAnalyses[0] ?? null, markers: track.markers };
   }
 
   /**

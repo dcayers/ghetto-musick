@@ -42,6 +42,7 @@ import {
   trackIdParamSchema,
   trackSchema,
   trackPageSchema,
+  trackAnalysisSchema,
   errorResponseSchema,
   validator,
   type CreateTrackInput,
@@ -190,6 +191,55 @@ export class TrackController {
         // Deliberately 404, not 403: a track in another workspace must be
         // indistinguishable from one that does not exist, or the response
         // code itself becomes a cross-workspace existence oracle.
+        throw new NotFoundException(`Track ${params.trackId} not found`);
+      }
+      throw error;
+    }
+  }
+
+  @Get("/:trackId/analysis")
+  @ApiOperation({
+    summary: "Get a track's beat grid and cue points",
+    description:
+      "What the Serato import read from inside the track's audio file: the " +
+      "beat grid, as marker positions in milliseconds with the tempo from " +
+      "each, and the hot cues, with their pad, colour, name and — when there " +
+      "is a grid — bar and beat. `status` says what was found: `analysed`, " +
+      "`not_analysed` (Serato has not written to the file), `unsupported` " +
+      "(a container FlowGraph does not read yet), `unreadable`, or `not_read` " +
+      "for a track whose file has never been looked inside, which includes " +
+      "every streaming track. Only `analysed` carries a grid or cues. Read " +
+      "from what the import stored; this opens no file.",
+  })
+  @ApiParam({ name: "trackId", type: "string", description: "Track UUID." })
+  @ApiOkResponse({ description: "The track's analysis.", schema: trackAnalysisSchema })
+  @ApiNotFoundResponse({
+    description: "No such track in the caller's workspace.",
+    schema: errorResponseSchema,
+  })
+  @ApiBadRequestResponse({
+    description: "Malformed track id.",
+    schema: errorResponseSchema,
+  })
+  @ApiUnauthorizedResponse({
+    description: "No valid session cookie.",
+    schema: errorResponseSchema,
+  })
+  @ApiForbiddenResponse({
+    description: "Authenticated, but the account has no workspace.",
+    schema: errorResponseSchema,
+  })
+  async analysis(
+    @Param(paramSchema) params: { trackId: string },
+    @Req() request: FastifyRequest,
+  ) {
+    const { workspaceId } = await this.requireWorkspace(request);
+
+    try {
+      return await this.tracks.getAnalysis(workspaceId, params.trackId);
+    } catch (error) {
+      if (error instanceof TrackNotFoundError) {
+        // 404, not 403, for the reason `getById` gives.
         throw new NotFoundException(`Track ${params.trackId} not found`);
       }
       throw error;

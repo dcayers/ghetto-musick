@@ -1,5 +1,6 @@
-import { useMemo, useState, type JSX } from "react";
+import { useMemo, useState, type JSX, type ReactNode } from "react";
 import { Button, Group } from "react-aria-components";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Maximize2, Repeat, Star } from "lucide-react";
 import { rankCandidates, type HarmonicRelation, type TransitionScore } from "@flowgraph/domain";
 import { Artwork, Bpm, CamelotKey, SourceDot, Truncate, cx } from "../primitives.js";
@@ -17,14 +18,29 @@ import {
   type WaveformCue,
 } from "../ui.js";
 import {
+  CUE_MARK_COLOR,
   PEAKS_ARE_SYNTHETIC,
   formatDuration,
   hotCuesFor,
   stemsFor,
+  type HotCue,
   type WorkspaceTrack,
   type Provenance,
   type TrackSource,
 } from "../../lib/workspace-data.js";
+import {
+  getTrackAnalysis,
+  trackAnalysisQueryKey,
+  type TrackAnalysis,
+  type TrackCue,
+} from "../../lib/track-analysis-api.js";
+import {
+  beatGridSummary,
+  cueBeatLabel,
+  cueSectionMessage,
+  formatCueTime,
+  inkOn,
+} from "../../lib/track-analysis.js";
 import { useWorkspace } from "../../state/workspace.js";
 
 /**
@@ -37,7 +53,9 @@ import { useWorkspace } from "../../state/workspace.js";
  * Almost everything here reads. There is no endpoint that writes track
  * metadata back to the library — Principle 3 makes that a write FlowGraph has
  * not earned — so rating, favourite, comment, markers and stems are rendered
- * as values with their origin, not as controls. They were controls backed by
+ * as values with their origin, not as controls. The hot cues of a library
+ * track are the ones Serato stored in the file; the import reads them and
+ * this lists them. They were controls backed by
  * local state, which meant every edit was discarded the moment the selection
  * changed, with no message and a "Manual" provenance pill sitting beside it.
  *
@@ -65,8 +83,14 @@ const NO_OP = () => {};
 const SYNTHETIC_WAVEFORM_CAPTION =
   "Placeholder shape — FlowGraph has not analysed this audio.";
 
-const NO_CUES_READ = "FlowGraph has not read your Serato markers yet.";
-const CUES_ARE_PLACEHOLDER = `Placeholder markers, generated from the track id. ${NO_CUES_READ}`;
+/**
+ * The demo snapshot's cue line. Its tracks are not files, so no import can
+ * replace these markers; a library track never shows this sentence.
+ */
+const CUES_ARE_PLACEHOLDER =
+  "Placeholder markers, generated from the track id. A demo track has no file to read Serato markers from.";
+const CUES_LOADING = "Loading this track's markers…";
+const CUES_FAILED = "Could not load this track's markers.";
 const STEMS_ARE_PLACEHOLDER =
   "Placeholder stem levels, generated from the track id. Stem separation needs a local file and an analysis pass.";
 
@@ -285,6 +309,155 @@ function SuggestionItem({
   );
 }
 
+/* ------------------------------------------------------------------- cues -- */
+
+/**
+ * The sentence that opens the section. The gap belongs to the list, not to
+ * the sentence: with no list under it the sentence is the whole section, and
+ * a trailing margin reads as something that failed to render.
+ */
+function CueLead({ hasList, children }: { hasList: boolean; children: ReactNode }) {
+  return (
+    <p className={cx("text-ink-subtle text-label leading-relaxed", hasList && "mb-2")}>
+      {children}
+    </p>
+  );
+}
+
+/**
+ * The demo snapshot's generated markers.
+ *
+ * Said before the list, not after it: these are generated from the track id,
+ * and read as a DJ's own Serato cues otherwise.
+ */
+function PlaceholderCues({ cues }: { cues: readonly HotCue[] }) {
+  return (
+    <>
+      <CueLead hasList={cues.length > 0}>{CUES_ARE_PLACEHOLDER}</CueLead>
+      {cues.length > 0 && (
+        <ul className="flex flex-col gap-1">
+          {cues.map((cue, index) => (
+            <li key={cue.id} className="flex flex-wrap items-center gap-1.5">
+              {/* The chip's colour is one neutral ink for every marker; the
+                  number inside it is the identity, so it is repeated for a
+                  screen reader rather than left to the fill. */}
+              <span className="sr-only">Hot cue {index + 1}: </span>
+              <span
+                aria-hidden="true"
+                className="text-canvas grid size-5 shrink-0 place-items-center rounded-control text-meta font-semibold"
+                style={{ background: cue.color }}
+              >
+                {index + 1}
+              </span>
+              <span className="text-ink-muted shrink-0 font-mono text-label tabular-nums">
+                {formatDuration(cue.seconds)}
+              </span>
+              <span className="text-ink min-w-0 flex-1 truncate text-label">{cue.label}</span>
+              <CueStatusPill status={cue.status} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/**
+ * One cue point Serato stored in the file.
+ *
+ * The chip is the pad: its number is the pad's number on the controller, not
+ * the row's place in the list, so a DJ who uses pads 1, 2 and 5 sees 1, 2 and
+ * 5. Its colour is the one stored with the cue — the DJ's own data, which is
+ * why it is the one place in the interface a hue comes from outside the
+ * theme — and the number over it switches ink to stay legible on any of them.
+ * The number is the identity either way; the colour only matches the pad.
+ */
+function ImportedCueRow({ cue }: { cue: TrackCue }) {
+  const pad = cue.slot + 1;
+  const beat = cueBeatLabel(cue.musicalPosition);
+  const darkInk = cue.color === null || inkOn(cue.color) === "dark";
+  return (
+    <li className="flex items-center gap-1.5">
+      <span className="sr-only">Hot cue {pad}: </span>
+      <span
+        aria-hidden="true"
+        className={cx(
+          "grid size-5 shrink-0 place-items-center rounded-control text-meta font-semibold",
+          darkInk ? "text-canvas" : "text-ink",
+        )}
+        style={{ background: cue.color ?? CUE_MARK_COLOR }}
+      >
+        {pad}
+      </span>
+      <span className="text-ink-muted shrink-0 font-mono text-label tabular-nums">
+        {formatCueTime(cue.positionMs)}
+      </span>
+      {/* Where it falls in the bar is what a transition is planned against,
+          so it shares the line with the name rather than hiding behind it. */}
+      <span className="flex min-w-0 flex-1 items-baseline gap-1.5 text-label">
+        {cue.name && <span className="text-ink min-w-0 truncate">{cue.name}</span>}
+        {beat !== null && <span className="text-ink-subtle shrink-0">{beat}</span>}
+      </span>
+      <CueStatusPill status="imported" />
+    </li>
+  );
+}
+
+/**
+ * A library track's cues, in whichever state the read left them.
+ *
+ * Every state is a sentence, because "no cues" has five different causes and
+ * a DJ does something different about each. The beat grid rides on the same
+ * line: it is what the bar and beat beside each cue were counted against.
+ */
+function LibraryCues({
+  analysis,
+  isError,
+  onRetry,
+  source,
+}: {
+  analysis: TrackAnalysis | undefined;
+  isError: boolean;
+  onRetry: () => void;
+  source: TrackSource | null;
+}) {
+  if (analysis === undefined) {
+    if (!isError) return <CueLead hasList={false}>{CUES_LOADING}</CueLead>;
+    return (
+      <>
+        <CueLead hasList>{CUES_FAILED}</CueLead>
+        <Button
+          onPress={onRetry}
+          className="border-border text-ink-muted hover:bg-surface-raised hover:text-ink w-full rounded-md border px-2 py-1.5 text-label"
+        >
+          Try again
+        </Button>
+      </>
+    );
+  }
+
+  const grid =
+    analysis.status === "analysed"
+      ? (beatGridSummary(analysis.beatGrid) ?? "It has no beat grid.")
+      : null;
+
+  return (
+    <>
+      <CueLead hasList={analysis.cues.length > 0}>
+        {cueSectionMessage(analysis, source)}
+        {grid !== null && ` ${grid}`}
+      </CueLead>
+      {analysis.cues.length > 0 && (
+        <ul className="flex flex-col gap-1">
+          {analysis.cues.map((cue) => (
+            <ImportedCueRow key={cue.id} cue={cue} />
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
 /* ------------------------------------------------------------------- body -- */
 
 function InspectorBody({ track }: { track: WorkspaceTrack }) {
@@ -295,18 +468,41 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
 
-  const cues = useMemo(() => hotCuesFor(track), [track]);
+  const placeholderCues = useMemo(() => hotCuesFor(track), [track]);
   const stems = useMemo(() => stemsFor(track), [track]);
 
-  const waveformCues = useMemo<WaveformCue[]>(
-    () =>
-      cues.map((cue, index) => ({
+  /**
+   * The beat grid and cue points the Serato import read from this track's
+   * file. Asked for per track rather than carried on every library row, and
+   * not asked for at all on the demo snapshot, which is not on the server.
+   */
+  const analysis = useQuery({
+    queryKey: trackAnalysisQueryKey(track.id),
+    queryFn: () => getTrackAnalysis(track.id),
+    enabled: !track.isDemo,
+  });
+  const importedCues = analysis.data?.cues;
+
+  const waveformCues = useMemo<WaveformCue[]>(() => {
+    if (track.isDemo) {
+      return placeholderCues.map((cue, index) => ({
         seconds: cue.seconds,
         color: cue.color,
         label: `${index + 1}. ${cue.label}`,
-      })),
-    [cues],
-  );
+      }));
+    }
+    // A marker is drawn as a fraction of the running time, so without one
+    // there is nowhere to put it. The list below still has every cue.
+    if (importedCues === undefined || track.durationSeconds === null) return [];
+    return importedCues.map((cue) => ({
+      seconds: cue.positionMs / 1000,
+      // One ink on the waveform, as for every marker there: a pad colour such
+      // as Serato's deep blue disappears as a hairline on this ground. The
+      // list row carries the colour, where the chip is big enough to hold it.
+      color: CUE_MARK_COLOR,
+      label: `${cue.slot + 1}. ${cue.name || formatCueTime(cue.positionMs)}`,
+    }));
+  }, [track.isDemo, track.durationSeconds, placeholderCues, importedCues]);
 
   /**
    * Real candidates, scored by the domain package.
@@ -467,40 +663,15 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
       </Section>
 
       <Section id="track-cues" title="Hot Cues">
-        {/* Said before the list, not after it: these markers are generated from
-            the track id, and read as the DJ's own Serato cues otherwise. */}
-        {/* The gap belongs to the list, not to the sentence. With no list
-            under it the sentence is the whole section, and a trailing margin
-            reads as something that failed to render. */}
-        <p className={cx("text-ink-subtle text-label leading-relaxed", cues.length > 0 && "mb-2")}>
-          {cues.length > 0 ? CUES_ARE_PLACEHOLDER : NO_CUES_READ}
-        </p>
-        {cues.length > 0 && (
-          <ul className="flex flex-col gap-1">
-            {cues.map((cue, index) => {
-              const timestamp = formatDuration(cue.seconds);
-              return (
-                <li key={cue.id} className="flex flex-wrap items-center gap-1.5">
-                  {/* The chip's colour is one neutral ink for every marker; the
-                      number inside it is the identity, so it is repeated for a
-                      screen reader rather than left to the fill. */}
-                  <span className="sr-only">Hot cue {index + 1}: </span>
-                  <span
-                    aria-hidden="true"
-                    className="text-canvas grid size-5 shrink-0 place-items-center rounded-control text-meta font-semibold"
-                    style={{ background: cue.color }}
-                  >
-                    {index + 1}
-                  </span>
-                  <span className="text-ink-muted shrink-0 font-mono text-label tabular-nums">
-                    {timestamp}
-                  </span>
-                  <span className="text-ink min-w-0 flex-1 truncate text-label">{cue.label}</span>
-                  <CueStatusPill status={cue.status} />
-                </li>
-              );
-            })}
-          </ul>
+        {track.isDemo ? (
+          <PlaceholderCues cues={placeholderCues} />
+        ) : (
+          <LibraryCues
+            analysis={analysis.data}
+            isError={analysis.isError}
+            onRetry={() => void analysis.refetch()}
+            source={track.source}
+          />
         )}
       </Section>
 
