@@ -39,6 +39,7 @@ import {
   type WorkspaceTransition,
   type CueBinding,
 } from "../../lib/workspace-data.js";
+import { secondsPerBar } from "../../lib/timeline-layout.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 
 /**
@@ -80,11 +81,6 @@ const MAX_BARS = 128;
  * fields avoid, just in an input instead of a cell.
  */
 const NO_BARS = Number.NaN;
-
-/** A 4/4 bar at `bpm`. Every mix length in the UI is derived from this. */
-function barSeconds(bpm: number): number {
-  return (4 * 60) / bpm;
-}
 
 /**
  * Score → text colour.
@@ -132,6 +128,8 @@ function TransitionBody({
   const updateTransition = useWorkspace((state) => state.updateTransition);
   const removeTransition = useWorkspace((state) => state.removeTransition);
   const announce = useWorkspace((state) => state.announce);
+  // The demo workspace is a fixed snapshot: edits there apply, and are not kept.
+  const isLive = useWorkspace((state) => state.source === "live");
 
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [draftNotes, setDraftNotes] = useState("");
@@ -152,10 +150,12 @@ function TransitionBody({
   const energyDelta =
     to.energy === null || from.energy === null ? null : to.energy - from.energy;
 
+  // The same bar length the set clock takes off the total for this mix. Left
+  // blank rather than estimated when the outgoing tempo is unknown.
   const mixSeconds =
     from.bpm === null || transition.bars === null
       ? null
-      : barSeconds(from.bpm) * transition.bars;
+      : secondsPerBar(from.bpm) * transition.bars;
 
   function commitNotes(next: string) {
     setIsEditingNotes(false);
@@ -228,9 +228,16 @@ function TransitionBody({
                     maxValue={MAX_BARS}
                     step={1}
                     onChange={(value) => {
-                      // RAC hands back NaN for an emptied field; committing it
-                      // would render the whole timeline as "NaN bars".
-                      if (!Number.isFinite(value)) return;
+                      // RAC hands back NaN for an emptied field. That is the
+                      // DJ taking the length off again, and it is stored as
+                      // null: a committed NaN would render the whole timeline
+                      // as "NaN bars".
+                      if (!Number.isFinite(value)) {
+                        if (transition.bars !== null) {
+                          updateTransition(transition.id, { bars: null });
+                        }
+                        return;
+                      }
                       updateTransition(transition.id, {
                         bars: Math.min(MAX_BARS, Math.max(MIN_BARS, Math.round(value))),
                       });
@@ -431,22 +438,9 @@ function TransitionBody({
       </div>
 
       <footer className="border-border-quiet bg-surface shrink-0 border-t p-3">
-        <div className="flex items-center gap-2">
-          {/* Disabled rather than a button that shrugs: there is no persistence
-              endpoint, and edits already reach the store the moment they are
-              committed. The span carries the title because a disabled control
-              receives no pointer events of its own. */}
-          <span title="Edits apply immediately; there is no save endpoint yet.">
-            <Button
-              isDisabled
-              className="border-border text-ink-muted rounded-md border px-2.5 py-1 text-label disabled:opacity-50"
-            >
-              Save
-            </Button>
-          </span>
-
-          <span className="flex-1" />
-
+        {/* No Save button: every edit above is stored as it is made, and the
+            save state beside the set's name is what reports it. */}
+        <div className="flex items-center justify-end gap-2">
           {isConfirmingRemove ? (
             <>
               {/* Focus lands on Cancel, never on the destructive half. The
@@ -484,7 +478,9 @@ function TransitionBody({
         <p className="text-ink-subtle mt-1.5 text-meta">
           {isConfirmingRemove
             ? "This deletes the edge from the graph. The two tracks stay put."
-            : "Edits apply immediately; there is no save endpoint yet."}
+            : isLive
+              ? "Edits are saved as you make them."
+              : "Edits apply straight away. The demo workspace is not saved."}
         </p>
       </footer>
     </div>
