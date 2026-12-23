@@ -833,13 +833,20 @@ export function LibraryPanel() {
           <SearchField
             value={filters.query}
             onChange={(query) => setFilters({ query })}
+            // The field only exists because the DJ just asked for it, by the
+            // icon or the palette, so the caret goes straight in: opening a
+            // search and then having to click it is two steps for one intent.
+            autoFocus
             className="relative flex flex-col"
           >
             <Label className="sr-only">Search tracks by title or artist</Label>
+            {/* The browser's own clear mark is hidden: the button below is the
+                one with a name and a 24px target, and two crosses in one field
+                read as two different actions. */}
             <Input
               ref={searchInputRef}
               placeholder="Search title or artist…"
-              className="border-border bg-surface-raised text-ink placeholder:text-ink-subtle focus:border-accent rounded-control w-full border py-1.5 pr-7 pl-2 text-body outline-none"
+              className="border-border bg-surface-raised text-ink placeholder:text-ink-subtle focus:border-accent rounded-control w-full border py-1.5 pr-7 pl-2 text-body outline-none [&::-webkit-search-cancel-button]:hidden"
             />
             {/* `size-6`, not `size-5`: 20px is under SC 2.5.8's 24px floor, and
                 the field is 28px tall so the box fits without changing the row.
