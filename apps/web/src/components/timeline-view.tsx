@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { Button, Dialog, DialogTrigger, Heading, Popover } from "react-aria-components";
-import { AlertTriangle, Check, Clock, X } from "lucide-react";
+import { AlertTriangle, Check, Clock, Cloud, X } from "lucide-react";
 import { validateSet, type SetValidationIssue } from "@flowgraph/domain";
 
 import {
@@ -36,6 +36,7 @@ import {
   type Slot,
 } from "./set-lane.js";
 import { clockText, setClock } from "../lib/set-clock.js";
+import { streamingOnlyMessage } from "../lib/set-list.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../lib/set-metrics.js";
 import {
   CHIP_WIDTH,
@@ -168,6 +169,13 @@ export function TimelineView() {
     [slots, links],
   );
 
+  // Not a validation issue, so it is counted apart from them: see
+  // `StreamingOnlyChip`.
+  const streamingOnly = useMemo(
+    () => slots.filter((slot) => slot.track.source === "streaming").map((slot) => slot.track.title),
+    [slots],
+  );
+
   const domain = useMemo(
     () =>
       domainFor(
@@ -212,6 +220,7 @@ export function TimelineView() {
     >
       <SetChecks
         issues={validation.issues}
+        streamingOnly={streamingOnly}
         layout={layout}
         hasPairs={slots.length > 1}
         isEmpty={slots.length === 0}
@@ -648,17 +657,21 @@ function TransitionChip({
 /**
  * The set's checks, as chips: BPM, key, duration, and the issue count.
  *
- * Driven by `validateSet` and nothing else. There is no target-duration rule
- * in the domain yet (§10.5's duration tolerance needs a target the set does
- * not have), so the duration chip states the length and makes no claim.
+ * The checks are `validateSet` and nothing else. There is no target-duration
+ * rule in the domain yet (§10.5's duration tolerance needs a target the set
+ * does not have), so the duration chip states the length and makes no claim.
+ * The streaming note after them is not a check; it is the track's file state.
  */
 function SetChecks({
   issues,
+  streamingOnly,
   layout,
   hasPairs,
   isEmpty,
 }: {
   issues: readonly SetValidationIssue[];
+  /** Titles of the entries with no local file, one per entry. */
+  streamingOnly: readonly string[];
   layout: TimelineLayout;
   hasPairs: boolean;
   isEmpty: boolean;
@@ -702,7 +715,30 @@ function SetChecks({
         <span className="font-mono tabular-nums">{clockText(layout.totalSeconds, layout)}</span>
       </Pill>
       <IssuesChip issues={issues} errors={errors} />
+      {streamingOnly.length > 0 && <StreamingOnlyChip titles={streamingOnly} />}
     </div>
+  );
+}
+
+/**
+ * The entries with no local file, counted beside the issue chip.
+ *
+ * Not an issue: `validateSet` has nothing to say about a streaming entry, so
+ * "No issues" stays true. But the List view prints "Streaming only" on those
+ * rows, and a header that said nothing read as the two views disagreeing
+ * about the same set. Same glyph, same words and the same sentence as the
+ * list's pill, at the same neutral weight.
+ */
+function StreamingOnlyChip({ titles }: { titles: readonly string[] }) {
+  const messages = titles.map((title) => streamingOnlyMessage({ title }));
+  return (
+    <Pill title={messages.join("\n")}>
+      <Cloud size={10} aria-hidden="true" />
+      <span aria-hidden="true">
+        <span className="font-mono tabular-nums">{titles.length}</span> streaming only
+      </span>
+      <span className="sr-only">{messages.join(". ")}</span>
+    </Pill>
   );
 }
 

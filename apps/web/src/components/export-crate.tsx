@@ -148,6 +148,10 @@ const previewKey = (source: ExportSource, name: string) => `${String(source)}\u0
  * The versions list, then the dialog. `initialSource` is given when the DJ
  * chose a version elsewhere (the published-versions view); otherwise the
  * dialog waits for the list so it can open on the latest version.
+ *
+ * `onClose` is told whether a crate was written. Backing out and finishing
+ * are different endings, and a caller that opened this from somewhere else
+ * needs to know which one it is returning from.
  */
 export function ExportCrateDialog({
   setId,
@@ -156,7 +160,7 @@ export function ExportCrateDialog({
 }: {
   setId: string;
   initialSource?: ExportSource;
-  onClose: () => void;
+  onClose: (exported: boolean) => void;
 }) {
   const versions = useQuery({
     queryKey: setVersionsQueryKey(setId),
@@ -171,7 +175,7 @@ export function ExportCrateDialog({
 
   if (resolved === null) {
     return (
-      <ExportModal busy={false} onClose={onClose}>
+      <ExportModal busy={false} onClose={() => onClose(false)}>
         <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
       </ExportModal>
     );
@@ -234,7 +238,7 @@ function ExportCrateForm({
   versions: readonly SetVersionSummary[];
   versionsFailed: boolean;
   initialSource: ExportSource;
-  onClose: () => void;
+  onClose: (exported: boolean) => void;
 }) {
   const liveName = useWorkspace((state) => state.set.name);
   const announce = useWorkspace((state) => state.announce);
@@ -335,9 +339,10 @@ function ExportCrateForm({
 
   const busy = phase.kind === "writing";
   const done = phase.kind === "done";
+  const close = () => onClose(done);
 
   return (
-    <ExportModal busy={busy} onClose={onClose}>
+    <ExportModal busy={busy} onClose={close}>
       <SourcePicker
         source={source}
         versions={versions}
@@ -387,7 +392,7 @@ function ExportCrateForm({
 
       <div className="mt-4 flex items-center justify-end gap-2">
         <Button
-          onPress={onClose}
+          onPress={close}
           isDisabled={busy}
           className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
         >

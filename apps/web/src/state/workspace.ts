@@ -571,6 +571,7 @@ interface Persisted {
   panels?: Record<string, PanelState>;
   openSections?: Record<string, boolean>;
   overlayMetric?: OverlayMetric;
+  view?: ViewMode;
 }
 
 function clampSize(panel: PanelKey, size: number): number {
@@ -596,11 +597,13 @@ function loadPersisted(): {
   panels: Record<PanelKey, PanelState>;
   openSections: Record<string, boolean>;
   overlayMetric: OverlayMetric;
+  view: ViewMode;
 } {
   const fallback = {
     panels: DEFAULT_PANELS,
     openSections: {} as Record<string, boolean>,
     overlayMetric: "energy" as OverlayMetric,
+    view: "graph" as ViewMode,
   };
 
   if (typeof localStorage === "undefined") return fallback;
@@ -624,6 +627,7 @@ function loadPersisted(): {
     }
 
     const metric = parsed.overlayMetric;
+    const view = parsed.view;
     return {
       panels,
       openSections:
@@ -632,6 +636,9 @@ function loadPersisted(): {
           : {},
       overlayMetric:
         metric === "energy" || metric === "bpm" || metric === "key" ? metric : "energy",
+      // Which of the three views was showing. A reload is not a decision to
+      // go back to the graph, so it comes back where the DJ left it.
+      view: view === "graph" || view === "timeline" || view === "list" ? view : "graph",
     };
   } catch {
     // A corrupt entry is not worth surfacing — the defaults are correct and
@@ -649,6 +656,7 @@ function persist(state: WorkspaceState): void {
         panels: state.panels,
         openSections: state.openSections,
         overlayMetric: state.overlayMetric,
+        view: state.view,
       } satisfies Persisted),
     );
   } catch {
@@ -2235,7 +2243,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   selectedTransitionId: null,
   multiSelectedTrackIds: [],
 
-  view: "graph",
+  view: initial.view,
   overlayMetric: initial.overlayMetric,
   saveState: "saved",
   filters: EMPTY_FILTERS,
@@ -2316,7 +2324,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   clearSelection: () =>
     set({ selectedTrackId: null, selectedTransitionId: null, multiSelectedTrackIds: [] }),
 
-  setView: (view) => set({ view }),
+  setView: (view) => {
+    set({ view });
+    persist(get());
+  },
 
   setOverlayMetric: (overlayMetric) => {
     set({ overlayMetric });

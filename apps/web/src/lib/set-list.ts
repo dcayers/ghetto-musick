@@ -91,6 +91,17 @@ const WARNING_LABEL: Readonly<Record<SetListWarningCode, string>> = {
   "key-clash": "Key clash",
 };
 
+/**
+ * What a streaming-only entry means for the set, as one sentence.
+ *
+ * Shared because two views say it: the list prints it per row and the
+ * Timeline view's header counts the rows it applies to. One wording, so the
+ * two cannot describe the same track differently.
+ */
+export function streamingOnlyMessage(track: Pick<WorkspaceTrack, "title">): string {
+  return `${track.title}: streaming only — no local file, so a Serato export leaves it out`;
+}
+
 /** Errors first, then warnings, then notices: the row is read left to right. */
 const SEVERITY_ORDER: Readonly<Record<SetListWarningSeverity, number>> = {
   error: 0,
@@ -146,7 +157,7 @@ export function setListRows(
       code: "streaming-only",
       severity: "notice",
       label: WARNING_LABEL["streaming-only"],
-      message: `${entry.track.title}: streaming only — no local file, so a Serato export leaves it out`,
+      message: streamingOnlyMessage(entry.track),
     });
   });
 
