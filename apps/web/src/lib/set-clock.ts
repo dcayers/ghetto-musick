@@ -40,6 +40,7 @@ export function setClock(
       const bars = next ? transitionBetween(transitions, track.id, next.id)?.bars : null;
       return {
         durationSeconds: track.durationSeconds,
+        bpm: track.bpm,
         mixBarsToNext: isUnsetBars(bars) ? null : (bars as number),
       };
     }),

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { setClock } from "./set-clock.js";
 import { setListRows } from "./set-list.js";
-import { SECONDS_PER_BAR } from "./timeline-layout.js";
+import { secondsPerBar } from "./timeline-layout.js";
 import {
   ACTIVE_SET,
   TRACKS,
@@ -89,7 +89,8 @@ describe("setListRows", () => {
     it("brings the next track in early by the planned mix's overlap", () => {
       const tracks = [track("a", { durationSeconds: 300 }), track("b")];
       const rows = setListRows(set("a", "b"), tracks, [tx("a", "b", { bars: 16 })]);
-      expect(rows[1]?.startSeconds).toBeCloseTo(300 - 16 * SECONDS_PER_BAR);
+      // Counted at the tempo of the track being mixed out of.
+      expect(rows[1]?.startSeconds).toBeCloseTo(300 - 16 * secondsPerBar(tracks[0]!.bpm));
     });
 
     it("overlaps nothing for a mix with no length yet", () => {

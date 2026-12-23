@@ -17,7 +17,9 @@ import {
   type SetVersionSummary,
   type SetVersionTransition,
 } from "../lib/set-version-api.js";
-import { barsText, formatDuration, techniqueSpec } from "../lib/workspace-data.js";
+import { assumedLengthNote, clockText } from "../lib/set-clock.js";
+import { layoutTimeline } from "../lib/timeline-layout.js";
+import { barsText, formatDuration, isUnsetBars, techniqueSpec } from "../lib/workspace-data.js";
 import { useWorkspace } from "../state/workspace.js";
 import { useRegisterCommands } from "../state/commands.js";
 
@@ -350,7 +352,19 @@ function VersionDetail({
   const byFrom = new Map<number, SetVersionTransition>(
     transitions.map((transition) => [transition.fromPosition, transition]),
   );
-  const totalSeconds = items.reduce((sum, item) => sum + (item.durationSeconds ?? 0), 0);
+  // The same clock the live set is read against, run over the snapshot's own
+  // lengths, tempos and mixes. A plain sum of the lengths left every planned
+  // mix out, so a version ran longer here than the set it was published from.
+  const clock = layoutTimeline(
+    items.map((item, index) => {
+      const bars = index < items.length - 1 ? byFrom.get(item.position)?.bars : null;
+      return {
+        durationSeconds: item.durationSeconds,
+        bpm: item.bpm,
+        mixBarsToNext: isUnsetBars(bars) ? null : (bars as number),
+      };
+    }),
+  );
 
   return (
     <article aria-label={`Version ${version.number}`} className="flex flex-col gap-3">
@@ -371,7 +385,8 @@ function VersionDetail({
         </div>
         <p className="text-ink-muted text-body tabular-nums">
           Published {publishedAt.format(new Date(version.publishedAt))} · {version.itemCount} track
-          {version.itemCount === 1 ? "" : "s"} · {formatDuration(totalSeconds)}
+          {version.itemCount === 1 ? "" : "s"} ·{" "}
+          <span title={assumedLengthNote(clock)}>{clockText(clock.totalSeconds, clock)}</span>
           {version.targetBpm !== null && ` · target ${Math.round(version.targetBpm)} BPM`}
           {version.targetKey !== null && ` · target key ${version.targetKey}`}
         </p>
