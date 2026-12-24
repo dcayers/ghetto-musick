@@ -95,6 +95,7 @@ vi.mock("../lib/spotify-api.js", async (original) => {
         if (target === undefined && deviceRef === null) problem = "device-not-chosen";
       }
       if (startedBy === "wait" && lateMusicOn !== null) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
         throw new real.SpotifyDeviceError("Something is on.", 409, "in-use", [lateMusicOn]);
       }
       if (target !== undefined && (!world.areAsleep || target.isActive)) {
@@ -778,6 +779,30 @@ describe("a set that comes to its first song on Spotify by itself", () => {
   });
 });
 
+describe("a device that is offered", () => {
+  it("is gone to when the DJ says yes, also when no list on screen has it", async () => {
+    world.devices = [MAC];
+    await readSpotifyDevices();
+    open(file("f"), onSpotify("s"));
+    state().playFrom(90);
+    await pass(5);
+    world.devices = [SPEAKER];
+    world.problem = "device-gone";
+    while (world.aimed.length === 0) await pass(0.05);
+    // It came with the refusal. From then on nothing can be read.
+    world.readError = new Error("Bad gateway");
+    await pass(1);
+    expect(useSpotifyDevices.getState().list?.devices).toEqual([MAC]);
+    expect(trouble()?.offer).toMatchObject({ name: "Kitchen speaker" });
+
+    playOnOfferedDevice();
+    await pass(1);
+    expect(world.aimed).toEqual(["mac", "speaker"]);
+    expect(world.soundsOn).toBe(SPEAKER);
+    expect(useSpotifyDevices.getState().chosen).toEqual({ ref: "speaker", name: SPEAKER.name });
+  });
+});
+
 describe("a song that has waited", () => {
   it("goes on waiting for its own device when that one would not start", async () => {
     world.devices = [MAC];
@@ -853,6 +878,84 @@ describe("a song that has waited", () => {
     expect(world.soundsOn).toBe(MAC);
     expect(world.startedBy.at(-1)).toBe("press");
     expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's MacBook");
+  });
+});
+
+describe("a press while the app's own start is on its way", () => {
+  /** The song has waited, its device is there, and somebody was quicker to use it. */
+  async function ownStartOverMusic(): Promise<void> {
+    open(onSpotify("s"));
+    state().play();
+    await pass(1);
+    world.devices = [MAC];
+    world.lateMusicOn = { ...MAC, isActive: true };
+    while (!world.startedBy.includes("wait")) await pass(0.05);
+  }
+
+  it("is played, though that start was refused because of what is on", async () => {
+    await ownStartOverMusic();
+    state().toggle();
+    await pass(0.1);
+    state().toggle();
+    expect(state().status).toBe("playing");
+    await pass(2);
+    expect(world.startedBy).toEqual(["press", "wait", "press"]);
+    expect(world.soundsOn).toBe(MAC);
+    expect(state().status).toBe("playing");
+    expect(trouble()).toBeNull();
+  });
+
+  it("is what it takes: a pause plays nothing", async () => {
+    await ownStartOverMusic();
+    state().toggle();
+    await pass(2);
+    expect(world.startedBy).toEqual(["press", "wait"]);
+    expect(state().status).toBe("paused");
+  });
+});
+
+describe("a loop that is changed while the set plays", () => {
+  const over = { startSeconds: 10, endSeconds: 40 };
+
+  it("is a press for its song when the playhead goes back to it, and its jumps are not", async () => {
+    world.devices = [{ ...MAC, isActive: true }];
+    open(onSpotify("s"), file("f"));
+    state().playFrom(105);
+    await pass(2);
+    expect(world.startedBy).toEqual([]);
+    expect(state().setLoop(over)).toBeNull();
+    expect(state().positionSeconds).toBeCloseTo(10, 0);
+    await pass(35);
+    expect(world.startedBy).toEqual(["press", "set"]);
+  });
+
+  it("is that also when it is turned on, and nothing when the playhead stays", async () => {
+    world.devices = [{ ...MAC, isActive: true }];
+    open(onSpotify("s"), file("f"), onSpotify("t"));
+    expect(state().setLoop(over, false)).toBeNull();
+    state().playFrom(105);
+    await pass(2);
+    state().turnLoop(true);
+    await pass(2);
+    expect(world.startedBy).toEqual(["press"]);
+
+    state().turnLoop(false);
+    state().playFrom(195);
+    await pass(2);
+    // Ahead of the playhead, where the set comes to by itself.
+    expect(state().setLoop({ startSeconds: 196, endSeconds: 230 })).toBeNull();
+    await pass(6);
+    expect(world.startedBy).toEqual(["press", "set"]);
+  });
+
+  it("does not lend its first jump the press, when it is set around the playhead", async () => {
+    world.devices = [{ ...MAC, isActive: true }];
+    open(onSpotify("s"));
+    state().playFrom(10);
+    await pass(25);
+    expect(state().setLoop(over)).toBeNull();
+    await pass(8);
+    expect(world.startedBy).toEqual(["press", "set"]);
   });
 });
 
@@ -1005,6 +1108,36 @@ describe("where the transport says Spotify plays", () => {
     expect(useSpotifyDevices.getState().chosen?.ref).toBe("speaker");
     await pass(8);
     expect(world.aimed).toEqual(["mac", "speaker"]);
+  });
+
+  it("keeps a song where it is when it is put back in its place, whatever was chosen", async () => {
+    await playingOnTheMac(10);
+    await pass(9);
+    chooseSpotifyDevice("phone");
+    // It has fallen behind, and the phone is closed by now.
+    world.lostMs = 4_000;
+    world.devices = [MAC];
+    await pass(12);
+    expect(world.aimed).toEqual(["mac", "mac"]);
+    expect(state().status).toBe("playing");
+    expect(messages().some((said) => said.startsWith("Playing on"))).toBe(false);
+
+    // The choice is for what comes next.
+    world.devices = [MAC, PHONE];
+    await pass(75);
+    expect(world.aimed).toEqual(["mac", "mac", "phone"]);
+  });
+
+  it("goes to the choice at a loop's jump, which is no correction", async () => {
+    moveTo(MAC);
+    await readSpotifyDevices();
+    open(onSpotify("s"));
+    expect(state().setLoop({ startSeconds: 10, endSeconds: 40 })).toBeNull();
+    state().playFrom(10);
+    await pass(5);
+    chooseSpotifyDevice("phone");
+    await pass(28);
+    expect(world.aimed).toEqual(["mac", "phone"]);
   });
 
   it("goes by the choice when the move was before it, and only seen after it", async () => {

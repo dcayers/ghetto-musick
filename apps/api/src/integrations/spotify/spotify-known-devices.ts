@@ -49,8 +49,22 @@ export class SpotifyKnownDevices {
 
   /** Where a song was last started without knowing on which device, and nothing was heard since. */
   private readonly unseen = new Set<string>();
+  /** When the account was connected that all of this is about. */
+  private readonly connectedAt = new Map<string, string | null>();
 
   constructor(private readonly now: () => number = () => Date.now()) {}
+
+  /**
+   * Forgets a workspace's devices when Spotify was connected again since, or
+   * disconnected. It may be another account, and those are not its devices.
+   */
+  isFor(workspaceId: string, connectedAt: string | null): void {
+    if (this.connectedAt.get(workspaceId) === connectedAt) return;
+    this.connectedAt.set(workspaceId, connectedAt);
+    this.listings.delete(workspaceId);
+    this.workspaces.delete(workspaceId);
+    this.unseen.delete(workspaceId);
+  }
 
   /** A song was started wherever Spotify is active, and nothing says where that is. */
   playedUnseen(workspaceId: string): void {
@@ -73,7 +87,10 @@ export class SpotifyKnownDevices {
     try {
       const devices = await listing.devices;
       listing.saidAt = this.now();
-      this.unseen.delete(workspaceId);
+      // Another account's by now, or there is a newer one on its way.
+      if (this.listings.get(workspaceId) !== listing) return devices;
+      const active = devices.find((device) => device.isActive);
+      if (devices.length > 0 && active?.id !== null) this.unseen.delete(workspaceId);
       for (const device of devices) this.note(workspaceId, device);
       this.dropOld(workspaceId);
       return devices;
@@ -100,9 +117,13 @@ export class SpotifyKnownDevices {
     return this.read(workspaceId, token, ask);
   }
 
-  /** The device that Spotify is active on, by its own word or because we have just played on it. */
+  /**
+   * The device that Spotify is active on, by its own word or because we have just
+   * played on it. One without an id cannot be named in a Play, so a song that is
+   * on it is still one that went wherever Spotify is active.
+   */
   heardOf(workspaceId: string, device: SpotifyDevice): void {
-    this.unseen.delete(workspaceId);
+    if (device.id !== null) this.unseen.delete(workspaceId);
     this.note(workspaceId, device);
     const last = this.listings.get(workspaceId);
     void last?.devices.then(

@@ -293,8 +293,8 @@ export class SpotifyPlaybackService {
    * Two starts go to Spotify's active device without a name for it. A press for
    * which nothing is listed, or not in time: Spotify leaves some models out of
    * the list and may be playing on one. And the next song of a set of which the
-   * one before went there that way: a set that plays does not stop because of a
-   * list that cannot be read.
+   * one before went there that way, for as long as nothing says which device that
+   * is: a set that plays does not stop because of what a list does not say.
    */
   private async startAnywhere(start: Start): Promise<SpotifyDevice | null> {
     const isPressed = start.startedBy === "press";
@@ -303,7 +303,7 @@ export class SpotifyPlaybackService {
       : // There is something to do without it only when it was pressed for.
         await (isPressed ? this.listInTime(start) : this.listIfPossible(start));
     const isEmpty = devices?.length === 0;
-    if (isPressed ? devices === null || isEmpty : devices === null && this.isGoingOnUnseen(start)) {
+    if (isPressed ? devices === null || isEmpty : this.isGoingOnUnseen(start)) {
       return this.startUnseen(start, devices);
     }
     if (devices === null) throw this.problem(start, "device-not-chosen", null);
@@ -321,7 +321,8 @@ export class SpotifyPlaybackService {
 
   /**
    * Starts the track wherever Spotify is active. Where that is, the next look at
-   * the player tells. `devices` is the empty list, or null when there is none.
+   * the player tells. `devices` is the list, which does not say it either, or null
+   * when there is none.
    */
   private async startUnseen(
     start: Start,
@@ -332,7 +333,7 @@ export class SpotifyPlaybackService {
     } catch (refusal) {
       const isNotFound = refusal instanceof SpotifyNotFoundError;
       if (refusal instanceof SpotifyNoDeviceError || (isNotFound && devices !== null)) {
-        throw this.problem(start, devices === null ? "no-active-device" : "no-device", devices);
+        throw this.problem(start, devices?.length === 0 ? "no-device" : "no-active-device", devices);
       }
       // In words we do not know. It may be about the device or about the track.
       if (isNotFound) throw new SpotifyTrackUnavailableError();
@@ -528,13 +529,15 @@ export class SpotifyPlaybackService {
   }
 
   /**
-   * Refuses before Spotify is asked anything, when the answer is known.
+   * Refuses before Spotify is asked anything, when the answer is known. What was
+   * heard of another account's devices is forgotten here.
    *
    * A connection that is missing or dead is left to `withAccessToken`, which
    * already says so in the words the rest of the app uses.
    */
   private async requirePermission(workspaceId: string): Promise<void> {
     const status = await this.connection.status(workspaceId);
+    this.known.isFor(workspaceId, status.connectedAt);
     if (!status.connected || status.needsReconnect) return;
     if (!grantsSpotifyPlayback(status.scopes)) throw new SpotifyPlaybackPermissionError();
   }

@@ -134,6 +134,12 @@ export interface NamedDevice {
  * Spotify can be a moment late to say that something is on.
  */
 export const SECOND_LOOK_MS = 1_500;
+/**
+ * How long after a start that the app made by itself, and that failed, there may
+ * be another on the same device. One that comes and goes in Spotify's list would
+ * be tried at every return.
+ */
+export const OWN_START_EVERY_MS = 10_000;
 /** How long Spotify gets to say what is on. Its own time is up before that. */
 export const ANSWER_PATIENCE_MS = 20_000;
 
@@ -177,6 +183,10 @@ export class SpotifyRecovery {
   private heldAt: HeldAt | null = null;
   /** The device that has just appeared, for the one start that is made because of it. */
   private found: FoundDevice | null = null;
+  /** When that start was made. */
+  private foundAt = 0;
+  /** The last of those that came to nothing. */
+  private failedOwn: { readonly ref: string; readonly at: number } | null = null;
   /** The question whether that start may be made, while it is on its way. */
   private asking: { turn: Turn | null } | null = null;
   /** Where the set was going when Play failed, without the DJ having chosen it. */
@@ -202,6 +212,8 @@ export class SpotifyRecovery {
         const device = this.wanted;
         return device === null ? null : { ref: device.ref, isChosen: deps.chosen() !== null };
       },
+      isTooSoon: (ref) =>
+        this.failedOwn?.ref === ref && deps.now() - this.failedOwn.at < OWN_START_EVERY_MS,
       onFound: (device) => void this.startOn(device),
       onOffer: (offer) => this.offer(offer),
       onRanOut: () => this.rest(RAN_OUT),
@@ -232,6 +244,7 @@ export class SpotifyRecovery {
   ): void {
     // The app's own start used up some of the time. It does not buy more.
     const until = this.found === null ? null : this.until;
+    if (this.found !== null) this.failedOwn = { ref: this.found.ref, at: this.foundAt };
     // Another try of the same song does not make its device an unknown one.
     const before =
       this.trouble !== null && this.isSameSong(this.deps.transport()) ? this.known : null;
@@ -354,6 +367,7 @@ export class SpotifyRecovery {
     }
     this.asking = null;
     this.found = device;
+    this.foundAt = this.deps.now();
     this.tryAgain();
     // Nothing was sent, so there is nothing to keep another tab from.
     if (this.deps.transport().status !== "playing") turn?.end();

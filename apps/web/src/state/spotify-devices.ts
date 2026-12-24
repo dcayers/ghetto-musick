@@ -368,14 +368,23 @@ export function refreshSpotifyDevicesOnFocus(): void {
   refreshSpotifyDevices(true);
 }
 
-/** Has Play use this device from now on, until another is chosen. */
+/** Has Play use this device from now on, until another is chosen. For one in the list. */
 export function chooseSpotifyDevice(ref: string): void {
   const { list, chosen } = useSpotifyDevices.getState();
   const device = usableDevices(list).find((each) => each.ref === ref);
   if (list === null || device === undefined || ref === chosen?.ref) return;
-  chosenAt = elapsedMs();
-  useSpotifyDevices.setState({ chosen: { ref, name: device.name } });
-  useWorkspace.getState().announce(`Spotify will play on ${device.name}.`);
+  chooseOfferedDevice({ ref, name: device.name });
   // What is open has not changed, and what it means for a Play that waits has.
   for (const listener of listeners) listener(list);
+}
+
+/**
+ * The same for a device that the DJ was asked about. It need not be in the list
+ * on screen: the question can come from a refused Play, when no list can be read.
+ */
+export function chooseOfferedDevice({ ref, name }: ChosenDevice): void {
+  if (ref === useSpotifyDevices.getState().chosen?.ref) return;
+  chosenAt = elapsedMs();
+  useSpotifyDevices.setState({ chosen: { ref, name } });
+  useWorkspace.getState().announce(`Spotify will play on ${name}.`);
 }

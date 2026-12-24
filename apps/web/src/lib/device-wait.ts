@@ -188,6 +188,8 @@ export interface DeviceWaitDeps {
   readonly look: () => Promise<unknown>;
   /** The device the song is waiting for, as of now. Null when any may do. */
   readonly wanted: () => WantedDevice | null;
+  /** The last start on this device failed a moment ago, and it is not time for another. */
+  readonly isTooSoon: (ref: string) => boolean;
   /** To start on. The wait is over, unless it is told to go on (`resume`). */
   readonly onFound: (device: FoundDevice) => void;
   /** To ask the DJ about, or null when there is none (any more). The wait goes on. */
@@ -282,6 +284,8 @@ export class DeviceWait {
     wait.before = stillNoNews(wait.before ?? list.devices, list.devices);
     const next = this.nextIn(wait, list.devices);
     if (next?.isToStart === true) {
+      // It is news for as long as it is there, so a later list starts on it.
+      if (this.deps.isTooSoon(next.device.ref)) return;
       this.stop();
       this.ended = { wait, list };
       this.deps.onFound(next.device);

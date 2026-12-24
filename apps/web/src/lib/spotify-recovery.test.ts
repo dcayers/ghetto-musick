@@ -522,6 +522,44 @@ describe("what the message promises", () => {
   });
 });
 
+describe("a device that comes and goes, and does not start", () => {
+  it("is tried again no sooner than ten seconds after the last try", async () => {
+    const h = harness();
+    h.fail();
+    const tries: number[] = [];
+    for (let second = 0; second < 60; second += 1) {
+      h.state.open = second % 10 < 5 ? listOf(MAC) : listOf();
+      const before = h.starts.length;
+      await h.pass(1);
+      if (h.starts.length === before) continue;
+      tries.push(second);
+      h.fail(CLOSED, { ...NOTHING_OPEN, triedRef: "mac" });
+      h.state.open = listOf();
+      await h.pass(1);
+      second += 1;
+    }
+    expect(tries.length).toBeGreaterThan(2);
+    for (const [index, at] of tries.entries()) {
+      if (index > 0) expect(at - tries[index - 1]!).toBeGreaterThanOrEqual(10);
+    }
+  });
+
+  it("is waited for all the same, and started on when the ten seconds are over", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    await h.pass(5);
+    expect(h.starts).toEqual(["mac"]);
+    // Listed again in the same moment, as if it were new.
+    h.fail(CLOSED, { ...NOTHING_OPEN, triedRef: "mac" });
+    await h.pass(9);
+    expect(h.starts).toEqual(["mac"]);
+    expect(h.trouble()?.phase).toBe("waiting");
+    await h.pass(1);
+    expect(h.starts).toEqual(["mac", "mac"]);
+  });
+});
+
 describe("the device it starts on", () => {
   it("is offered, and waited for no less, when it is not a computer and nobody chose it", async () => {
     const h = harness();

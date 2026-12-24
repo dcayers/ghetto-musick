@@ -555,6 +555,7 @@ A named device is used or refused, as before. What changed is what gets named:
 - A press with no device on screen forgets where an earlier set was. That device was not what the DJ saw.
 - When there was none of those, nothing is named and the table decides.
 - A press counts for the song that it was for, and for ten seconds. After that the same song in the set is a start that nobody pressed. Starts that the app makes by itself are never a press.
+- A loop that is set or turned on behind the playhead is a press for the song at its start, because the playhead goes back there at once. One around the playhead or ahead of it is not, and neither are the loop's jumps.
 
 **Nothing else is started on.** The server answers `device-not-chosen` and the set is held: "The set is paused here. It is not clear on which device Spotify should play, so nothing was started. Choose a device for it." The device that is open is offered below it. **Play there**, or a choice where the transport says "Spotify: no device chosen", goes on from there with one press.
 
@@ -562,7 +563,7 @@ The only computer is started on because it is the common case: the DJ opens Spot
 
 **When nothing is listed, or the list cannot be read, a press still plays.** It goes to Spotify with no device, which is the one that is active, and the DJ hears of it at the first look at the player. Spotify leaves some models out of its list and may be playing on one, so an empty list is not the last word for a press. When Spotify then says that nothing is active, the answer is `no-device` or `no-active-device`, as before.
 
-A start that nobody pressed is held in both cases, with one exception. When the song before it was started that way, and neither the list nor the player could be read since, the next one goes the same way. The DJ hears the set on that device, and a set that plays is never stopped because the list could not be read.
+A start that nobody pressed is held in both cases, with one exception. When the song before it was started that way, and nothing that Spotify said since could be named in a Play, the next one goes the same way. That is so when neither the list nor the player could be read, and when the device has no id (the next amendment). The DJ hears the set on that device, and a set that plays is never stopped because of what a list does not say.
 
 ### The wait goes to a device that was known, and asks about any other
 
@@ -633,3 +634,29 @@ The device that the player names used to count over the choice whenever it was a
 - A device that the player names within five seconds after FlowGraph has sent a song to another one is the player being late. It is not followed and not announced. The looks are two and seven seconds after a start, so a real move in that time is seen by the second.
 
 What this cannot tell apart: a move made between the last look and a choice, and one made between the choice and the next look. The choice wins both.
+
+### A choice is for what comes next
+
+When Spotify had fallen behind, the song was put back in its place on the device that had been chosen meanwhile. It moved in the middle, or stopped when that device was closed.
+
+- A start of the very song that is on already, which nobody pressed and no loop came to, goes to the device the song is on. It is not a move, and nothing is said.
+- The choice counts from the next song, the next jump of a loop, or the next press.
+
+### What the DJ says yes to is what is done
+
+- **Play there** uses the device that the question names. It took the device from the list on screen before, and did nothing when that list was old: for example while Spotify had said to be left alone.
+- Play can be pressed while the app's own start is on its way. When that start is then not made because something else is on, the press is still carried out. A press may replace what is on, as always. A Pause pressed in that time is the newest word as well, and nothing starts.
+
+### A device without an id
+
+Spotify may name a device and give no id for it. A Play cannot name it, so the only way there is a Play that names none. A set that was started on such a device was held at its next song, because the player had said something about it. Now it goes on the same way for as long as Spotify is active on it. As soon as Spotify names another active device, the rules for a set decide.
+
+### Smaller corrections
+
+- After a start that the app made by itself has failed, the next one on the same device comes no sooner than ten seconds later. A device that came and went in the list was tried every five seconds. That is also at most six plays a minute that nobody pressed for, as in a loop.
+- What the server remembers of a workspace's devices belongs to one connection. When Spotify is disconnected or connected again, it is forgotten: it may be another account.
+
+### Still not known
+
+- Nothing here was tried on a real account. The five and ten seconds are guesses.
+- A song that is moved in the Spotify app to a device without an id is not followed. The transport keeps naming the old device, and the next song goes there. To follow it, a start would have to name no device, and so could go to any. Spotify's reference does not say whether a song can be moved to such a device at all.
