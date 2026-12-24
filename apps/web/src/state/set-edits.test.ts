@@ -76,6 +76,8 @@ interface Waiting {
 }
 /** Lets every reply go, so that a test that failed halfway cannot hang the next. */
 let releases: (() => void)[] = [];
+/** What the next reads of the set wait for, when they have been done. */
+let slowReads: Promise<void>[] = [];
 /** Decides what becomes of a request nothing was arranged for. */
 let fate: ((request: Request) => void) | null = null;
 /** Every request that arrived, in order. */
@@ -97,6 +99,17 @@ const missing = (what: string) => new ApiError(`${what} not found`, 404);
 function hold(request: Request, refusal: Error | null = null): () => Promise<void> {
   let release!: () => void;
   held.push({ request, refusal, reply: new Promise((resolve) => (release = resolve)) });
+  releases.push(release);
+  return async () => {
+    release();
+    await flush();
+  };
+}
+
+/** Keeps what the next read of the set has found back until the function is called. */
+function holdRead(): () => Promise<void> {
+  let release!: () => void;
+  slowReads.push(new Promise((resolve) => (release = resolve)));
   releases.push(release);
   return async () => {
     release();
@@ -193,18 +206,27 @@ function serveEverything(): void {
   );
 
   // What has been given up on is read again. The test's own fate is for edits.
-  sets.getSet.mockImplementation(
-    async () =>
-      ({
-        set: { id: "s1", name: "Friday", targetBpm: null, targetKey: null },
-        items: songs.map((song) => ({
-          ...song,
-          track: { id: song.trackId, title: song.trackId, artists: [], tags: [] },
-        })),
-      }) as never,
-  );
+  sets.getSet.mockImplementation(async (id) => {
+    const answer = {
+      set: { id, name: id === "s1" ? "Friday" : "Saturday", targetBpm: null, targetKey: null },
+      // The other set is empty, and nothing here edits it.
+      items: (id === "s1" ? songs : []).map((song) => ({
+        ...song,
+        track: {
+          id: song.trackId,
+          title: `Song ${song.trackId.toUpperCase()}`,
+          artists: [],
+          tags: [],
+        },
+      })),
+    };
+    await slowReads.shift();
+    return answer as never;
+  });
 
-  effects.listSetEffects.mockImplementation(() => serve("listSetEffects", "", () => [...clips]));
+  effects.listSetEffects.mockImplementation((id) =>
+    serve("listSetEffects", "", () => (id === "s1" ? [...clips] : [])),
+  );
   effects.createSetEffect.mockImplementation((_set, effect) =>
     serve("createSetEffect", effect.setItemId, () => {
       rowOf(effect.setItemId);
@@ -382,6 +404,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   held = [];
   releases = [];
+  slowReads = [];
   fate = null;
   arrived = [];
   unanswered = 0;
@@ -952,6 +975,26 @@ describe("an effect still being saved when its song is taken out and put back", 
 
     expect(onServer()).toBe("a b c");
     expect(clipsOnServer()).toEqual(["c@10"]);
+    expectAgreement();
+  });
+});
+
+describe("an effect whose move off a song is refused when that has been taken out", () => {
+  it("is on that song again, so undoing the removal brings back both", async () => {
+    await openSet(["a", "b"], [clipOf()]);
+    const answer = hold("updateSetEffect", REFUSED);
+    effectsState().update(effectsState().effects[0]!.id, { setItemId: "item-b" });
+    state().removeSetItem("item-a");
+    await flush();
+    await answer();
+    await settled();
+    expect(onServer()).toBe("b");
+    expectAgreement();
+    expect(failures()).toEqual([expect.stringMatching(/^Could not move the echo.* said no\.$/)]);
+
+    await undo();
+    expect(onServer()).toBe("a b");
+    expect(clipsOnServer()).toEqual(["a@10"]);
     expectAgreement();
   });
 });
@@ -2368,6 +2411,609 @@ describe("a song split in two", () => {
 });
 
 /**
+ * Between an edit that was done without anybody saying so and the set being read
+ * again, the page does not know what the server has. A DJ does not wait for that.
+ */
+describe("an edit made before the set has been read again", () => {
+  const DROPPED = new TypeError("Failed to fetch");
+  const lost: [string, Error][] = [
+    ["a gateway's error", NOBODY_KNOWS],
+    ["a dropped connection", DROPPED],
+  ];
+  /** Puts a song after another, both by the track they are of. */
+  const moveAfter = (trackId: string, after: string) => {
+    const order = state().set.items.map((item) => item.trackId);
+    const from = order.indexOf(trackId);
+    state().reorderSet(from, order.toSpliced(from, 1).indexOf(after) + 1);
+  };
+
+  describe.each(lost)("after %s", (_what, instead) => {
+    it.each<[string, () => void]>([
+      ["when it is made after that is said", () => {}],
+      ["when it was waiting for the first", () => moveAfter("e", "b")],
+    ])("puts a moved song after the one it was put after: %s", async (_when, meanwhile) => {
+      await openSet(["a", "b", "c", "d", "e"]);
+      const [read, answer] = [holdRead(), hold("removeSetItem")];
+      held.push({ ...held.pop()!, instead });
+      state().removeSetItem("item-a");
+      await flush();
+      meanwhile();
+      await answer();
+      expect(failures()).toHaveLength(1);
+      if (!arrived.some((request) => request.startsWith("reorderSetItem"))) moveAfter("e", "b");
+      await flush();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("b e c d");
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("puts an added song after the one it was dropped on", async () => {
+      await openSet(["a", "b", "c"]);
+      const read = holdRead();
+      garble("removeSetItem", instead);
+      state().removeSetItem("item-a");
+      await flush();
+      expect(onScreen()).toBe("a b c");
+      state().addTrackToSet("d", 2);
+      await flush();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("b d c");
+      expectAgreement();
+    });
+
+    it("puts a song in its place when one was added that is not on screen", async () => {
+      await openSet(["a", "b", "c"]);
+      const read = holdRead();
+      garble("addSetItem", instead);
+      state().addTrackToSet("d", 1);
+      await flush();
+      expect(onScreen()).toBe("a b c");
+      moveAfter("b", "c");
+      await flush();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("a d c b");
+      expectAgreement();
+    });
+
+    it("puts a song in its place when another was moved without that being known", async () => {
+      await openSet(["a", "b", "c", "d"]);
+      const read = holdRead();
+      garble("reorderSetItem", instead);
+      moveAfter("a", "d");
+      await flush();
+      expect(onScreen()).toBe("a b c d");
+      moveAfter("d", "b");
+      await flush();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("b d c a");
+      expectAgreement();
+    });
+
+    it("is not refused when the song it takes out has gone already", async () => {
+      await openSet(["a", "b", "c"], [clipOf()]);
+      const read = holdRead();
+      garble("removeSetItem", instead);
+      state().removeSetItem("item-a");
+      await flush();
+      expect(onScreen()).toBe("a b c");
+      state().removeSetItem("item-a");
+      await flush();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("b c");
+      expectAgreement();
+      expect(failures()).toHaveLength(1);
+      expect(labels()).toEqual(["Remove Song A from the set"]);
+      await undo();
+      expect(onServer()).toBe("a b c");
+      expect(clipsOnServer()).toEqual(["a@10"]);
+      expectAgreement();
+    });
+
+    it("puts a removed song back once, however often that is asked for", async () => {
+      await openSet(["a", "b", "c"], [clipOf({ setItemId: "item-b" })]);
+      state().removeSetItem("item-b");
+      await settled();
+      const read = holdRead();
+      garble("addSetItem", instead);
+      await undo();
+      expect(onScreen()).toBe("a c");
+      expect(failures()).toHaveLength(1);
+      expect(labels()).toEqual(["Remove Song B from the set"]);
+      await undo();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("a b c");
+      // The row it was given the first time, and not another in place of that.
+      expect(arrived.filter((request) => /^(add|remove)SetItem/.test(request))).toEqual([
+        "removeSetItem item-b",
+        "addSetItem b",
+      ]);
+      expect(clipsOnServer()).toEqual(["b@10"]);
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+      expect(failures()).toHaveLength(1);
+      await redo();
+      expect(onServer()).toBe("a c");
+      expectAgreement();
+      await undo();
+      expect(onServer()).toBe("a b c");
+      expectAgreement();
+    });
+
+    it("puts a removed song back where it belongs, though others have been moved", async () => {
+      await openSet(["a", "b", "c", "d"]);
+      state().removeSetItem("item-b");
+      await settled();
+      const read = holdRead();
+      garble("addSetItem", instead);
+      await undo();
+      moveAfter("a", "d");
+      await settled();
+      await undo();
+      await undo();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("a b c d");
+      expectAgreement();
+    });
+
+    it("adds a song once when it is added again", async () => {
+      await openSet(["a", "b"]);
+      const read = holdRead();
+      garble("addSetItem", instead);
+      state().addTrackToSet("c");
+      await flush();
+      expect(onScreen()).toBe("a b");
+      // Somewhere else this time.
+      state().addTrackToSet("c", 0);
+      await flush();
+      await read();
+      await settled();
+
+      expect(onServer()).toBe("c a b");
+      expectAgreement();
+      expect(labels()).toEqual(["Add Song C to the set"]);
+      await undo();
+      expect(onServer()).toBe("a b");
+      expectAgreement();
+    });
+
+    it.each([60, 100])("splits a song in two, and not in three: at %i", async (at) => {
+      await openSet(["a", "b"], [clipOf({ startSeconds: 110 })]);
+      const read = holdRead();
+      garble("addSetItem", instead);
+      state().splitSetItem("item-a", 60);
+      await flush();
+      await settled();
+      expect(onScreen()).toBe("a b");
+      state().splitSetItem("item-a", at);
+      await flush();
+      await read();
+      await settled();
+      await settled();
+
+      expect(onServer()).toBe(`a[-${at}] a[${at}] b`);
+      expect(clips.map((clip) => clip.setItemId)).toEqual([songs[1]!.id]);
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+      expect(labels()).toEqual(["Split Song A"]);
+      await undo();
+      expect(onServer()).toBe("a b");
+      expectAgreement();
+    });
+
+    it.each<[string, () => void, string]>([
+      ["the first half", () => moveAfter("a", "c"), "b c a"],
+      ["another to where it is", () => moveAfter("c", "a"), "a c b"],
+      ["it out of the set", () => state().removeSetItem("item-a"), "b c"],
+    ])("leaves no second half behind when it takes %s", async (_what, edit, after) => {
+      for (const isWaiting of [false, true]) {
+        await openSet(["a", "b", "c"]);
+        const [read, answer] = [holdRead(), hold("addSetItem")];
+        held.push({ ...held.pop()!, instead });
+        state().splitSetItem("item-a", 60);
+        await flush();
+        if (!isWaiting) {
+          await answer();
+          await settled();
+        }
+        edit();
+        await answer();
+        await flush();
+        await read();
+        await settled();
+        await settled();
+
+        expect(onServer()).toBe(after);
+        expectAgreement();
+        expect(state().saveState).toBe("saved");
+        useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+        slowReads = [];
+      }
+    });
+
+    it("does not leave a second half behind in a set that is left for another", async () => {
+      await openSet(["a", "b"]);
+      const read = holdRead();
+      garble("addSetItem", instead);
+      state().splitSetItem("item-a", 60);
+      await flush();
+      expect(onServer()).toBe("a a[60] b");
+      const left = state().switchSet("s2");
+      await flush();
+      await read();
+      expect(await left).toBe(true);
+      await settled();
+
+      expect(state().set.name).toBe("Saturday");
+      expect(onServer()).toBe("a b");
+      expect(state().saveState).toBe("saved");
+    });
+  });
+
+  describe("of a song that is asked for more than once", () => {
+    const add = async () => {
+      state().addTrackToSet("c", 1);
+      await flush();
+    };
+    const hasEachOnce = () => {
+      const ids = state().set.items.map(({ id }) => id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids).toEqual(songs.map(({ id }) => id));
+    };
+
+    it.each([
+      ["was done", garble],
+      ["was not done", refuse],
+    ])("adds it as often as that is, when the first %s", async (_what, arrange) => {
+      await openSet(["a"]);
+      const read = holdRead();
+      arrange("addSetItem", NOBODY_KNOWS);
+      await add();
+      expect(onScreen()).toBe("a");
+      await add();
+      await add();
+      await read();
+      await settled();
+      expect(onServer()).toBe("a c c");
+      hasEachOnce();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("does not take one that was there before for it", async () => {
+      await openSet(["a", "c"]);
+      const read = holdRead();
+      refuse("addSetItem", NOBODY_KNOWS);
+      await add();
+      await add();
+      await read();
+      await settled();
+      expect(onServer()).toBe("a c c");
+      hasEachOnce();
+    });
+
+    it("does not take one for it that was seen when the set was opened again", async () => {
+      await openSet(["a", "b"]);
+      garble("addSetItem");
+      const read = holdRead();
+      await add();
+      // This has the server asked for its order, and the song is found in that.
+      state().reorderSet(1, 0);
+      const left = state().switchSet("s2");
+      await flush();
+      await read();
+      expect(await left).toBe(true);
+      expect(await state().switchSet("s1")).toBe(true);
+      expect(onScreen()).toBe("b a c");
+      await add();
+      await settled();
+      expect(onServer()).toBe("b c a c");
+      hasEachOnce();
+    });
+
+    it("shows it when it is there after all, and only the second time did that", async () => {
+      await openSet(["a"]);
+      const read = holdRead();
+      refuse("addSetItem", NOBODY_KNOWS);
+      await add();
+      garble("addSetItem");
+      await add();
+      expect(onScreen()).toBe("a");
+      await read();
+      await settled();
+      expect(onServer()).toBe("a c");
+      hasEachOnce();
+    });
+  });
+
+  /** Has the set read again, by a move that is done without anybody saying so. */
+  const readOnceMore = async () => {
+    garble("reorderSetItem");
+    moveAfter("d", "b");
+    await settled();
+    await settled();
+    expect(state().saveState).toBe("saved");
+  };
+
+  it("takes a second half off that is only made when the set has been read", async () => {
+    await openSet(["a", "b", "c", "d"]);
+    refuse("addSetItem", NOBODY_KNOWS);
+    state().splitSetItem("item-a", 60);
+    await settled();
+    await settled();
+    expect(state().saveState).toBe("saved");
+    songs.splice(1, 0, { id: "late", trackId: "a", notes: null, inSeconds: 60, outSeconds: null });
+    await readOnceMore();
+    await settled();
+    expect(songs.map(({ id }) => id).sort()).toEqual(["item-a", "item-b", "item-c", "item-d"]);
+    expectAgreement();
+  });
+
+  it("leaves a whole song alone that is there only after the set has been read", async () => {
+    await openSet(["a", "b", "c", "d"]);
+    state().removeSetItem("item-a");
+    await settled();
+    refuse("addSetItem", NOBODY_KNOWS);
+    await undo();
+    await settled();
+    expect(state().saveState).toBe("saved");
+    songs.unshift({ id: "theirs", trackId: "a", notes: null, inSeconds: null, outSeconds: null });
+    await readOnceMore();
+    await settled();
+    expect(songs.map(({ id }) => id).sort()).toEqual(["item-b", "item-c", "item-d", "theirs"]);
+    expectAgreement();
+  });
+
+  it("leaves another window's half alone that gets to where a lost one was to be", async () => {
+    await openSet(["a", "b"]);
+    const read = holdRead();
+    refuse("addSetItem", NOBODY_KNOWS);
+    state().splitSetItem("item-a", 60);
+    songs.push({ id: "theirs", trackId: "a", notes: null, inSeconds: 60, outSeconds: null });
+    await flush();
+    await settled();
+    state().removeSetItem("item-b");
+    await settled();
+    await read();
+    await settled();
+    await settled();
+    expect(onServer()).toBe("a a[60]");
+    expect(songs[1]!.id).toBe("theirs");
+    expectAgreement();
+  });
+
+  describe("and the set is left", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    /** Keeps the set from being read until the function is called. */
+    function away(): () => void {
+      let isAway = true;
+      const serving = vi.mocked(setApi.getSet).getMockImplementation()!;
+      vi.mocked(setApi.getSet).mockImplementation((id) =>
+        isAway && id === "s1" ? Promise.reject(NOBODY_KNOWS) : serving(id),
+      );
+      return () => void (isAway = false);
+    }
+
+    /** Splits a song without anybody saying so, with the server away after that. */
+    async function splitUnheard(): Promise<() => void> {
+      const back = away();
+      garble("addSetItem");
+      state().splitSetItem("item-a", 60);
+      await flush();
+      expect(onScreen()).toBe("a b");
+      expect(onServer()).toBe("a a[60] b");
+      return back;
+    }
+
+    it("waits a few seconds and no longer for the second half to be taken off", async () => {
+      await openSet(["a", "b"]);
+      await splitUnheard();
+      const left = state().switchSet("s2");
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(state().setId).toBe("s1");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await left).toBe(true);
+      expect(state().setId).toBe("s2");
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("takes the second half off when the set is opened again", async () => {
+      await openSet(["a", "b"]);
+      const back = await splitUnheard();
+      const left = state().switchSet("s2");
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await left).toBe(true);
+      expect(onServer()).toBe("a a[60] b");
+
+      back();
+      const read = holdRead();
+      const opened = state().switchSet("s1");
+      await flush();
+      await read();
+      expect(await opened).toBe(true);
+      // It is never shown, and until it is off this is not what the server has.
+      expect(onScreen()).toBe("a b");
+      expect(state().saveState).not.toBe("saved");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onServer()).toBe("a b");
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("shows the second half after all when another window has put an effect on it", async () => {
+      await openSet(["a", "b"]);
+      const back = await splitUnheard();
+      const left = state().switchSet("s2");
+      await vi.advanceTimersByTimeAsync(5_100);
+      await left;
+      clips.push(clipOf({ setItemId: songs[1]!.id, startSeconds: 90 }));
+
+      back();
+      await state().switchSet("s1");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onServer()).toBe("a a[60] b");
+      expect(clipsOnServer()).toEqual(["a@90"]);
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("leaves a song alone that another window has added by the next time", async () => {
+      await openSet(["a", "b"]);
+      state().removeSetItem("item-b");
+      await settled();
+      const back = away();
+      // It was not done, and nobody says so.
+      refuse("addSetItem", NOBODY_KNOWS);
+      await undo();
+      expect(failures()).toHaveLength(1);
+      const left = state().switchSet("s2");
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await left).toBe(true);
+      songs.push({ id: "theirs", trackId: "b", notes: null, inSeconds: null, outSeconds: null });
+
+      back();
+      await state().switchSet("s1");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onServer()).toBe("a b");
+      expect(onScreen()).toBe("a b");
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("reads it again when an answer came too late for how it was opened", async () => {
+      await openSet(["a", "b"]);
+      const arrive = delay("addSetItem");
+      state().addTrackToSet("c");
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await settled();
+      expect(await state().switchSet("s2")).toBe(true);
+      const read = holdRead();
+      const opened = state().switchSet("s1");
+      await flush();
+      await arrive();
+      expect(onServer()).toBe("a b c");
+      await read();
+      expect(await opened).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(onScreen()).toBe("a b c");
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+  });
+
+  describe("and its answer comes after it was given up on", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("does not take a song that has gone since for one that was added", async () => {
+      await openSet(["a", "b"]);
+      const answer = hold("addSetItem");
+      state().addTrackToSet("c");
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await settled();
+      // It was read again, and the song was there.
+      expect(onScreen()).toBe("a b c");
+      state().removeSetItem(itemOf("c").id);
+      await settled();
+      expect(onServer()).toBe("a b");
+      const read = holdRead();
+      await answer();
+      await undo();
+      await read();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(onServer()).toBe("a b c");
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("does not give the row that is on screen to a second one", async () => {
+      await openSet(["a"]);
+      const answer = hold("addSetItem");
+      state().addTrackToSet("c");
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await settled();
+      expect(onScreen()).toBe("a c");
+      const read = holdRead();
+      await answer();
+      state().addTrackToSet("c");
+      await flush();
+      await read();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(onServer()).toBe("a c c");
+      expect(state().set.items.map(({ id }) => id)).toEqual(songs.map(({ id }) => id));
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("takes off a song that was asked for again before that", async () => {
+      await openSet(["a", "b"]);
+      const arrive = delay("addSetItem");
+      state().addTrackToSet("c");
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await settled();
+      expect(onScreen()).toBe("a b");
+      state().addTrackToSet("c", 0);
+      await settled();
+      expect(onServer()).toBe("c a b");
+      await arrive();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(onServer()).toBe("c a b");
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("takes off a song whose adding was undone while it was open", async () => {
+      await openSet(["a", "b"]);
+      const arrive = delay("addSetItem");
+      state().addTrackToSet("c");
+      await flush();
+      state().undo();
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await settled();
+      expect(onScreen()).toBe("a b");
+      await arrive();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(onServer()).toBe("a b");
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+  });
+
+  it("is not made when the server cannot be asked where to", async () => {
+    await openSet(["a", "b", "c"]);
+    garble("removeSetItem");
+    state().removeSetItem("item-a");
+    vi.mocked(setApi.getSet).mockRejectedValueOnce(NOBODY_KNOWS);
+    vi.mocked(setApi.getSet).mockRejectedValueOnce(NOBODY_KNOWS);
+    await flush();
+    moveAfter("c", "a");
+    await flush();
+    expect(arrived.filter((request) => request.startsWith("reorderSetItem"))).toEqual([]);
+    expect(onScreen()).toBe("a b c");
+    expect(labels()).toEqual([]);
+    expect(failures().at(-1)).toBe("Could not move Song C in the set. Bad gateway.");
+  });
+});
+
+/**
  * The same question of runs of edits nobody thought to write down.
  *
  * Each seed is a DJ working faster than the server, whose replies come late
@@ -2793,6 +3439,267 @@ describe("any run of edits", () => {
           agree();
         }
         useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+/**
+ * Runs of edits around one that nobody can say was done, made before the set has
+ * been read again. What the DJ asked for is known, so this holds the server to
+ * that: a song that is put after another is after it, none is there twice, and
+ * none is gone that nobody took out.
+ *
+ * A seed that fails here fails every time.
+ */
+describe("any edits around one that nobody can say was done", () => {
+  const SEEDS = 150;
+
+  /** A small seeded generator (mulberry32), so that a run can be repeated. */
+  function dice(seed: number) {
+    let a = seed;
+    const roll = () => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    return { chance: (odds: number) => roll() < odds, below: (n: number) => Math.floor(roll() * n) };
+  }
+
+  const DROPPED = new TypeError("Failed to fetch");
+  const FIRST = ["a", "b", "c", "d"];
+  /** Songs that can be added. One is only when it is not in the set. */
+  const OTHERS = ["e", "f", "g"];
+  const ORDER: readonly Request[] = ["addSetItem", "removeSetItem", "reorderSetItem"];
+
+  let did: string[] = [];
+  /** The songs that nobody has asked to be taken out, by an edit or by a step. */
+  let kept = new Set<string>();
+  /**
+   * Those that somebody has, since everything was last settled. The server may
+   * not do it, and one that is added meanwhile is rightly there as well.
+   */
+  let leaving = new Set<string>();
+  /**
+   * Those that a step puts back, and those of them that may be there without
+   * their effect: no step leads to that any more once another set was opened.
+   */
+  let putBack = new Set<string>();
+  let bare = new Set<string>();
+  const run = () => `${did.join("\n")}\n${failures().join("\n")}`;
+
+  /** What has to be so whenever everything is settled. */
+  function check(): void {
+    expect(state().saveState, run()).toBe("saved");
+    expect([onScreen(), clipsOnScreen()], run()).toEqual([onServer(), clipsOnServer()]);
+    expectAgreement();
+    for (const trackId of [...FIRST, ...OTHERS]) {
+      const parts = songs
+        .filter((song) => song.trackId === trackId)
+        .map(({ inSeconds, outSeconds }) => [inSeconds ?? 0, outSeconds ?? 300] as const)
+        .sort(([one], [other]) => one - other);
+      // Parts of a song that was split, and never any of it twice.
+      parts.slice(1).forEach(([from], index) => {
+        expect(from, `${trackId} is there twice\n${run()}`).toBeGreaterThanOrEqual(parts[index]![1]);
+      });
+      if (kept.has(trackId)) expect(parts.length, `${trackId} is gone\n${run()}`).toBeGreaterThan(0);
+    }
+    // Each of the first songs came with one effect, from 10 to 18 seconds, and
+    // what is there of that has it, or its share of it.
+    for (const { trackId, id, inSeconds, outSeconds } of songs) {
+      if (!FIRST.includes(trackId)) continue;
+      const isOver = (inSeconds ?? 0) < 18 && (outSeconds ?? 300) > 10;
+      const count = clips.filter((clip) => clip.setItemId === id).length;
+      if (bare.has(trackId) && count === 0) continue;
+      expect(count, `the effect on ${trackId}\n${run()}`).toBe(isOver ? 1 : 0);
+    }
+  }
+
+  const settledAll = async () => {
+    for (let turn = 0; turn < 4; turn += 1) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flush();
+    }
+  };
+
+  /** Makes one edit. Resolves to a check of what was asked for, for when it is done. */
+  function edit({ chance, below }: ReturnType<typeof dice>, canLeave: boolean): () => void {
+    /** Holds for an edit only as long as it has not been said to have failed. */
+    const unless = (failure: string, wanted: () => void) => () => {
+      if (!failures().some((message) => message.startsWith(failure))) wanted();
+    };
+    const title = (trackId: string) => `Song ${trackId.toUpperCase()}`;
+    // The other set is on screen just now, and this is about the first.
+    if (state().setId !== "s1") return () => {};
+    const { items } = state().set;
+    const [item, other] = [items[below(items.length)], items[below(items.length)]];
+    const isThere = (id: string) => songs.some((song) => song.id === idNow(id));
+    /** One song is right after the other, if both are there to be. */
+    const isAfter = (id: () => string, after: string | null) => () => {
+      if (!isThere(id()) || (after !== null && !isThere(after))) return;
+      const at = songs.findIndex((song) => song.id === idNow(id()));
+      const before = songs[at - 1]?.id ?? null;
+      expect(before, `${id()} is after another\n${run()}`).toBe(after && idNow(after));
+    };
+    const letGo = (trackId: string) => {
+      kept.delete(trackId);
+      leaving.add(trackId);
+    };
+    const kind = below(canLeave ? 9 : 8);
+    if (kind <= 1 && item !== undefined && item !== other) {
+      const left = items.filter((held) => held !== item);
+      const to = other === undefined || chance(0.2) ? 0 : left.indexOf(other) + 1;
+      if (items.indexOf(item) === to) return () => {};
+      did.push(`${spell([item])} after ${to === 0 ? "nothing" : spell([other!])}`);
+      state().reorderSet(items.indexOf(item), to);
+      const wanted = isAfter(() => item.id, to === 0 ? null : other!.id);
+      return unless(`Could not move ${title(item.trackId)}`, wanted);
+    }
+    if (kind === 2) {
+      const trackId = OTHERS.find(
+        (id) => !leaving.has(id) && !items.some((held) => held.trackId === id),
+      );
+      if (trackId === undefined) return () => {};
+      const to = below(items.length + 1);
+      did.push(`add ${trackId} at ${to}`);
+      state().addTrackToSet(trackId, to);
+      const { id } = state().set.items[to]!;
+      const wanted = isAfter(() => id, items[to - 1]?.id ?? null);
+      return unless(`Could not add ${title(trackId)}`, wanted);
+    }
+    if (kind === 3 && item !== undefined) {
+      did.push(`remove ${spell([item])}`);
+      letGo(item.trackId);
+      state().removeSetItem(item.id);
+      const wanted = () => expect(isThere(item.id), run()).toBe(false);
+      return unless(`Could not remove ${title(item.trackId)}`, wanted);
+    }
+    if (kind <= 5 && item !== undefined) {
+      const [from, to] = [item.inSeconds ?? 0, item.outSeconds ?? 300];
+      const at = Math.round(from + (to - from) * (chance(0.5) ? 0.5 : 0.25));
+      did.push(`split ${spell([item])} at ${at}`);
+      state().splitSetItem(item.id, at);
+      return () => {};
+    }
+    if (kind === 6 || kind === 7) {
+      const step = kind === 6 ? "undo" : "redo";
+      const { past, future } = state();
+      const entry = (kind === 6 ? past : future).at(-1);
+      did.push(`${step} ${entry?.label}`);
+      for (const { id } of entry?.change.items ?? []) {
+        const row = entry!.change.items.find((change) => change.id === id)!;
+        const trackId = (row.from ?? row.to)?.trackId;
+        const isTakenOut = (kind === 6 ? row.from : row.to) === null;
+        if (trackId === undefined) continue;
+        if (isTakenOut) letGo(trackId);
+        else putBack.add(trackId);
+      }
+      state()[step]();
+      return () => {};
+    }
+    did.push("leave and come back");
+    for (const trackId of putBack) bare.add(trackId);
+    void state()
+      .switchSet("s2")
+      .then(() => state().switchSet("s1"));
+    return () => {};
+  }
+
+  it.each([
+    ["done, and answered by a gateway", true, NOBODY_KNOWS],
+    ["done, and the connection dropped", true, DROPPED],
+    ["not done, and answered by a gateway", false, NOBODY_KNOWS],
+    ["never answered", null, null],
+  ])("leads to what was asked for: %s", async (_what, isDone, instead) => {
+    vi.useFakeTimers();
+    try {
+      for (let seed = 1; seed <= SEEDS; seed += 1) {
+        const luck = dice(seed);
+        did = [`seed ${seed}`];
+        kept = new Set(FIRST);
+        bare = new Set();
+        slowReads = [];
+        await openSet(
+          FIRST,
+          FIRST.map((trackId) => clipOf({ setItemId: `item-${trackId}` })),
+        );
+        useWorkspace.setState({ tracks: [...FIRST, ...OTHERS].map(track) });
+        for (let round = 0; round < 3; round += 1) {
+          for (let before = luck.below(3); before > 0; before -= 1) edit(luck, false);
+          await settledAll();
+          check();
+          leaving = new Set();
+          putBack = new Set();
+          useWorkspace.setState({ messages: [] });
+
+          // One request about the order is lost, and the read after it is slow.
+          let answer = async () => {};
+          let isLost = false;
+          fate = (request) => {
+            if (isLost || !ORDER.includes(request)) return;
+            isLost = true;
+            did.push(`  ${arrived.at(-1)} is lost`);
+            const isReached = isDone ?? luck.chance(0.5);
+            const late = isDone === null && luck.chance(0.3);
+            answer = hold(request, isReached ? null : (instead ?? REFUSED));
+            if (isReached && instead !== null) held.push({ ...held.pop()!, instead });
+            if (isDone !== null) return;
+            // Given up on, and answered after that or not at all.
+            const release = answer;
+            answer = async () => {
+              await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+              if (late) void vi.advanceTimersByTimeAsync(3_000).then(release);
+              await flush();
+            };
+          };
+          const read = luck.chance(0.8) ? holdRead() : async () => {};
+          let wanted = edit(luck, false);
+          await flush();
+          const isWaitedFor = luck.chance(0.5);
+          if (isWaitedFor) await answer();
+          for (let more = luck.below(3); more > 0; more -= 1) {
+            wanted = edit(luck, true);
+            if (luck.chance(0.5)) await flush();
+          }
+          await answer();
+          await flush();
+          // One that was only sent when that had been said, if it was to be lost.
+          fate = null;
+          await answer();
+          did.push("  the read arrives");
+          await read();
+          await settledAll();
+          check();
+          if (isLost) wanted();
+        }
+
+        // And every step that is left does what it says.
+        const { past } = state();
+        for (const { label } of [...past].reverse()) {
+          did.push(`undo ${label}`);
+          for (const trackId of [...FIRST, ...OTHERS]) {
+            if (label === `Add Song ${trackId.toUpperCase()} to the set`) kept.delete(trackId);
+          }
+          state().undo();
+          await settledAll();
+          check();
+          const [, removed] = /^Remove Song (\w) from the set$/.exec(label) ?? [];
+          if (removed === undefined) continue;
+          expect(songs.map((song) => song.trackId), run()).toContain(removed.toLowerCase());
+        }
+        for (const { label } of past) {
+          did.push(`redo ${label}`);
+          const [, removed] = /^Remove Song (\w) from the set$/.exec(label) ?? [];
+          kept.delete(removed?.toLowerCase() ?? "");
+          state().redo();
+          await settledAll();
+          check();
+        }
+        useWorkspace.setState({ source: "demo", setId: null, graphId: null, messages: [] });
+        held = [];
       }
     } finally {
       vi.useRealTimers();
