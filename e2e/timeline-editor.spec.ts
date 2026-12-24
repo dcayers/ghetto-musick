@@ -381,8 +381,10 @@ test.describe("the Timeline as an editor", () => {
 
     await page.getByRole("button", { name: "Back to the set" }).click();
     await expect(pair).toHaveCount(0);
-    await expect(clip(1, INNERBLOOM)).toBeFocused();
-    await expect(clip(3, OPUS)).toBeInViewport({ ratio: 1 });
+    // As it was left in the step before, at the mix that was opened then, with
+    // focus on the first clip of what is on screen.
+    await expect(mix("Filter sweep", STROBE, OPUS)).toBeInViewport({ ratio: 1 });
+    await expect(clip(2, STROBE)).toBeFocused();
   });
 
   test("a mix Spotify plays says it plays as a cut, and is still edited", async () => {

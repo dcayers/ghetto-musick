@@ -14,7 +14,7 @@ import {
 } from "./set-lane.js";
 import { PairBanner } from "./timeline/pair-banner.js";
 import { SetChecks } from "./timeline/set-checks.js";
-import { TimelineEditor, type MixDraft } from "./timeline/timeline-editor.js";
+import { GUTTER_WIDTH, TimelineEditor, type MixDraft } from "./timeline/timeline-editor.js";
 import { useMediums } from "./timeline/use-mediums.js";
 import { usePairFocus } from "./timeline/use-pair-focus.js";
 import type { TrimDraft } from "./timeline/use-trim.js";
@@ -287,8 +287,22 @@ export function TimelineView() {
   useEffect(() => {
     if (isPair || !returning.current) return;
     returning.current = false;
-    // The button that was pressed has gone, and focus would go with it.
-    contentRef.current?.querySelector<HTMLElement>("ol button")?.focus();
+    // The button that was pressed has gone, and focus would go with it. To the
+    // first clip on screen, because the set comes back at the stretch it was
+    // left at, and focus on another clip would scroll away from it.
+    const clips = [
+      ...(contentRef.current?.querySelectorAll<HTMLElement>("ol [data-clip-body]") ?? []),
+    ];
+    const view = clips[0]
+      ?.closest('[data-testid="timeline-scroller"]')
+      ?.getBoundingClientRect();
+    const inSight = clips.find((clip) => {
+      const { left, right } = clip.getBoundingClientRect();
+      return view !== undefined && right > view.left + GUTTER_WIDTH && left < view.right;
+    });
+    (inSight ?? clips[0])
+      ?.querySelector<HTMLElement>("button")
+      ?.focus({ preventScroll: inSight !== undefined });
   }, [isPair]);
 
   /* ------------------------------------------------------------- draw -- */

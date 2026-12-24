@@ -105,7 +105,7 @@ const LANES_MARGIN = 8;
 /** Room either side of the lanes so the first clip and the last label are not flush to an edge. */
 const LANE_PAD = 16;
 /** The lanes' names and the curve's axis, held at the left edge while the rest pans. */
-const GUTTER_WIDTH = 52;
+export const GUTTER_WIDTH = 52;
 /** How far from a mix a technique may be dropped and still be for it. */
 const DROP_REACH_PX = 40;
 /** A press that has moved less than this is a press, not a drag. */
