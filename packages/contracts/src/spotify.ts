@@ -330,9 +330,9 @@ export const startSpotifyPlaybackSchema = z.object({
   /** Left out, it was a press. */
   startedBy: z.enum(spotifyStartReasons).optional(),
   /**
-   * The set was going to this device, and nobody chose it. When Spotify says
-   * that it has gone, the song goes where it would without a device. Left out,
-   * it goes there or nowhere.
+   * The set was going to this device, and nobody chose it. When Spotify refuses
+   * it and does not list it either, the song goes where it would without a
+   * device, unless something is on there. Left out, it goes there or nowhere.
    */
   mayGoElsewhere: z.boolean().optional(),
 });
