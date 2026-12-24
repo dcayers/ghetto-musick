@@ -384,6 +384,28 @@ test.describe("a Play that finds no Spotify device", () => {
     await expect(where()).toContainText("Spotify: Ada's MacBook");
   });
 
+  test("a song that is moved in the Spotify app stays where it was moved to", async () => {
+    await forgetChoice();
+    open = [MACBOOK, PHONE];
+    await openChooser();
+    await expect(where()).toContainText("Spotify: Ada's MacBook");
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    const credit = strip().getByRole("link", { name: /playing on Spotify/ });
+    await expect(credit).toContainText("Ada's MacBook");
+
+    open = [MACBOOK, active(PHONE)];
+    const said = "Playing on Ada's phone.";
+    await expect(spoken(said)).toHaveCount(1, { timeout: 10_000 });
+    await expect(credit).toContainText("Ada's phone");
+
+    // Pressing on the ruler starts the song again, from another place.
+    plays.length = 0;
+    await strip().getByRole("slider", { name: "Position in the set" }).press("Home");
+    await expect.poll(() => plays.map((play) => play.deviceRef)).toEqual([PHONE.ref]);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+    await expect(where()).toContainText("Spotify: Ada's phone");
+  });
+
   test("Stop waiting says so, and leaves the keyboard on Try again", async () => {
     await forgetChoice();
     open = [];

@@ -8,10 +8,11 @@
  * to be playing on another device than the one on screen. A set that is played
  * from files alone asks nothing.
  *
- * Which device a Play goes to when none was chosen is the server's rule, and it
- * says which one that is (`defaultRef`). It is not worked out again here. What
- * is on screen is then named in the Play, so that the song comes out of that
- * device or the DJ is told why not.
+ * Which device a Play goes to is the DJ's newest word: the one they chose here,
+ * or the one they have moved the song to in Spotify since. Without either it is
+ * the server's rule, and the server says which one that is (`defaultRef`). It is
+ * not worked out again here. What is on screen is then named in the Play, so
+ * that the song comes out of that device or the DJ is told why not.
  */
 
 import { create } from "zustand";
@@ -34,6 +35,12 @@ export interface ChosenDevice {
   readonly name: string;
 }
 
+/** The device our music was last on, in Spotify's own words. */
+export interface PlayedOn extends ChosenDevice {
+  /** False when a list that was read later does not have it, or not for us. */
+  readonly isOpen: boolean;
+}
+
 export interface SpotifyDevicesState {
   /** What Spotify last said is open. Null until it has said something. */
   readonly list: SpotifyDeviceList | null;
@@ -46,13 +53,24 @@ export interface SpotifyDevicesState {
    * Null for the one the server would take.
    */
   readonly chosen: ChosenDevice | null;
+  /**
+   * Where Spotify said that our song was. It is newer than what the list says
+   * is active, which was read before the song started or was moved.
+   */
+  readonly playedOn: PlayedOn | null;
   /** The account's own name for itself, when Spotify gave one. */
   readonly accountName: string | null;
   /** A Play that found no device, for as long as its message is up. */
   readonly trouble: SpotifyTrouble | null;
 }
 
-const NOTHING_KNOWN = { list: null, isReading: false, failure: null, chosen: null };
+const NOTHING_KNOWN = {
+  list: null,
+  isReading: false,
+  failure: null,
+  chosen: null,
+  playedOn: null,
+};
 
 export const useSpotifyDevices = create<SpotifyDevicesState>(() => ({
   ...NOTHING_KNOWN,
@@ -67,13 +85,18 @@ export function usableDevices(
   return (list?.devices ?? []).filter((device) => device.isControllable && device.ref !== null);
 }
 
+/** What says where Play goes. */
+type Known = Pick<SpotifyDevicesState, "list" | "chosen" | "playedOn">;
+
 /** Where the next Play goes. Null when that is nowhere, or not known. */
-export function playsOn({
-  list,
-  chosen,
-}: Pick<SpotifyDevicesState, "list" | "chosen">): SpotifyOpenDevice | null {
-  const ref = chosen === null ? (list?.defaultRef ?? null) : chosen.ref;
-  return usableDevices(list).find((device) => device.ref === ref) ?? null;
+export function playsOn({ list, chosen, playedOn }: Known): ChosenDevice | null {
+  const open = (ref: string | null) => {
+    const device = usableDevices(list).find((each) => each.ref === ref);
+    return device === undefined ? null : { ref: device.ref!, name: device.name };
+  };
+  if (chosen !== null && chosen.ref !== playedOn?.ref) return open(chosen.ref);
+  if (playedOn?.isOpen === true) return playedOn;
+  return open(chosen?.ref ?? list?.defaultRef ?? null);
 }
 
 /**
@@ -81,7 +104,7 @@ export function playsOn({
  * server, when nothing is known here. A chosen device is named whether or not
  * it was there at the last look, and the server says so when it is not.
  */
-export function refToPlayOn(state: Pick<SpotifyDevicesState, "list" | "chosen">): string | null {
+export function refToPlayOn(state: Known): string | null {
   return state.chosen?.ref ?? playsOn(state)?.ref ?? null;
 }
 
@@ -89,17 +112,18 @@ export function refToPlayOn(state: Pick<SpotifyDevicesState, "list" | "chosen">)
 export function chosenProblem({
   list,
   chosen,
-}: Pick<SpotifyDevicesState, "list" | "chosen">): "gone" | "restricted" | null {
+  playedOn,
+}: Known): "gone" | "restricted" | null {
   if (chosen === null || list === null) return null;
+  // Our song was on it after that list was read.
+  if (playedOn?.isOpen === true && playedOn.ref === chosen.ref) return null;
   const device = list.devices.find((each) => each.ref === chosen.ref);
   if (device === undefined) return "gone";
   return device.isControllable ? null : "restricted";
 }
 
 /** The same, in words. */
-export function whereSpotifyPlays(
-  state: Pick<SpotifyDevicesState, "list" | "chosen" | "isReading">,
-): string {
+export function whereSpotifyPlays(state: Known & Pick<SpotifyDevicesState, "isReading">): string {
   const device = playsOn(state);
   if (device !== null) return `Spotify: ${device.name}`;
   if (state.chosen !== null) {
@@ -133,12 +157,22 @@ export function onSpotifyDevices(listener: Listener): () => void {
  * a message about a Play that failed is up, or whoever calls this has one to
  * give (`isSaid` false). Those say it already.
  */
-export function learnSpotifyDevices(list: SpotifyDeviceList, isSaid = true): void {
+export function learnSpotifyDevices(
+  list: SpotifyDeviceList,
+  isSaid = true,
+  askedAt = elapsedMs(),
+): void {
   const before = useSpotifyDevices.getState();
   const { chosen, trouble } = before;
-  useSpotifyDevices.setState({ list, failure: null });
+  let { playedOn } = before;
+  if (playedOn !== null) {
+    const isListed = usableDevices(list).some((device) => device.ref === playedOn?.ref);
+    // One that is not in a list from before our song was there may be there all the same.
+    if (isListed || askedAt >= playedOnSince) playedOn = { ...playedOn, isOpen: isListed };
+  }
+  useSpotifyDevices.setState({ list, failure: null, playedOn });
 
-  const problem = chosenProblem({ list, chosen });
+  const problem = chosenProblem({ list, chosen, playedOn });
   if (chosen !== null && problem !== null && isSaid && trouble === null) {
     if (problem !== chosenProblem(before)) {
       useWorkspace
@@ -151,6 +185,30 @@ export function learnSpotifyDevices(list: SpotifyDeviceList, isSaid = true): voi
     }
   }
   for (const listener of listeners) listener(list);
+}
+
+/** When Spotify said that our music was on `playedOn`, on the clock of `elapsedMs`. */
+let playedOnSince = 0;
+
+/**
+ * Our song is on this device, and the next one goes there too. `isMoved` when it
+ * was on another: the DJ has moved it in Spotify, which is newer than any choice
+ * they made here.
+ */
+export function heardOnDevice({ ref, name }: ChosenDevice, isMoved: boolean): void {
+  playedOnSince = elapsedMs();
+  useSpotifyDevices.setState(({ chosen }) => ({
+    playedOn: { ref, name, isOpen: true },
+    chosen: isMoved && chosen !== null ? { ref, name } : chosen,
+  }));
+}
+
+/**
+ * Goes back to what the list says is active. For when nothing of ours is on:
+ * what was used in Spotify since then is where the DJ is now.
+ */
+export function forgetPlayedOn(): void {
+  useSpotifyDevices.setState({ playedOn: null });
 }
 
 /** Forgets the devices of an account that is not the one connected any more. */
@@ -175,14 +233,15 @@ let backOff: { readonly until: number; readonly gapMs: number } | null = null;
 /** Asks what is open. Rejects when there was no answer, which is kept as `failure`. */
 export function readSpotifyDevices(): Promise<void> {
   if (reading !== null) return reading;
-  lastAskedAt = elapsedMs();
+  const askedAt = elapsedMs();
+  lastAskedAt = askedAt;
   useSpotifyDevices.setState({ isReading: true });
   const mine: Promise<void> = listSpotifyDevices()
     .then(
       (list) => {
         if (reading !== mine) return;
         backOff = null;
-        learnSpotifyDevices(list);
+        learnSpotifyDevices(list, true, askedAt);
       },
       (error: unknown) => {
         if (reading === mine) {

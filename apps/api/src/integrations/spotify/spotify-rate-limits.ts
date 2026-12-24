@@ -27,6 +27,16 @@ export class SpotifyRateLimits {
   /** `now` is the time of day: a limit runs on while the machine is asleep. */
   constructor(private readonly now: () => number = () => Date.now()) {}
 
+  /** Spotify has said not to ask, and that is not over. */
+  isLimited(workspaceId: string): boolean {
+    try {
+      this.check(workspaceId);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
   /** Throws what Spotify would answer, for as long as it said it would. */
   check(workspaceId: string): void {
     const limit = this.limits.get(workspaceId);
