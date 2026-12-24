@@ -501,8 +501,12 @@ interface WorkspaceState {
   /**
    * Folds a freshly-read library in, leaving the rest of the workspace alone.
    *
-   * `startedAt` is when the read began, from `timedRead`. One that something
-   * newer has overtaken is dropped, and a rating given since is kept.
+   * `startedAt` is when the read began, from `timedRead`. One that a newer read
+   * has overtaken is dropped, and what was edited here since is kept.
+   *
+   * Left out, `tracks` is the library on screen with the answer to a save in
+   * it. That is news about the songs it changes and no read of the others, so
+   * a read that is still open goes on to bring those.
    */
   replaceTracks: (
     tracks: readonly WorkspaceTrack[],
@@ -793,9 +797,11 @@ function persist(state: WorkspaceState): void {
  *
  * - **The set is not read again.** It, its undo history and the selection are
  *   this store's from the moment the workspace opens.
- * - **The library** is folded in track by track (`replaceTracks`). The energy
- *   rating is the one thing about a track that is edited here, so a rating
- *   given since the read began, or still being saved, is kept.
+ * - **The library** is folded in track by track (`replaceTracks`). What can be
+ *   edited here is a track's energy rating, tempo, key and first beat. A rating
+ *   given since the read began, or still being saved, is kept, and so are the
+ *   other three of a track that was saved since. This goes for an import too:
+ *   it does not hold up the page, and reads the whole library when it is done.
  * - **The graph** is taken whole or not at all (`refreshGraph`). It is not
  *   taken while any edit to it is queued or on its way, nor when one has been
  *   sent or answered since the read began. Working out which rows such a read
@@ -834,6 +840,9 @@ let graphWritesOpen = 0;
 
 /** When each track's energy was last changed here. */
 const energyEditedAt = new Map<string, number>();
+
+/** When the server last answered a save of each track's tempo, key or first beat. */
+const detailsSavedAt = new Map<string, number>();
 
 /**
  * A request that edits the graph. Every one goes through here rather than
@@ -5697,18 +5706,33 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   replaceTracks: (tracks, { truncated, startedAt }) => {
-    if (startedAt !== undefined && startedAt <= libraryReadAt) return;
-    libraryReadAt = startedAt ?? tick();
-    const readAt = libraryReadAt;
+    const isRead = startedAt !== undefined;
+    if (isRead && startedAt <= libraryReadAt) return;
+    const readAt = startedAt ?? tick();
+    if (isRead) libraryReadAt = readAt;
 
     const state = get();
     const held = new Map(state.tracks.map((track) => [track.id, track]));
     const read = tracks.map((track) => {
       const here = held.get(track.id);
+      if (!isRead && track !== here) detailsSavedAt.set(track.id, readAt);
       if (here === undefined) return track;
       const isRatedSince =
         energyWrites.has(track.id) || (energyEditedAt.get(track.id) ?? 0) > readAt;
-      const next = isRatedSince ? { ...track, energy: here.energy } : track;
+      const isSavedSince = (detailsSavedAt.get(track.id) ?? 0) > readAt;
+      const next = {
+        ...track,
+        ...(isRatedSince ? { energy: here.energy } : {}),
+        ...(isSavedSince
+          ? {
+              bpm: here.bpm,
+              keySignature: here.keySignature,
+              firstBeatSeconds: here.firstBeatSeconds,
+              // Which of them the DJ set by hand.
+              provenance: here.provenance,
+            }
+          : {}),
+      };
       return sameRow(next, here) ? here : next;
     });
     const isSame = read.every((track) => held.get(track.id) === track);
