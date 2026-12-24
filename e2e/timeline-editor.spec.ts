@@ -73,6 +73,18 @@ test.describe("the Timeline as an editor", () => {
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
 
+  /**
+   * Carries what is being dragged to a point, and rests there.
+   *
+   * A browser keeps saying where a drag is while the pointer is still. An
+   * automated one speaks once per move, and only of the element entered when
+   * that changed, so the last move has to stay on the same one.
+   */
+  const carryTo = async (x: number, y: number) => {
+    await page.mouse.move(x, y, { steps: 8 });
+    await page.mouse.move(x + 1, y);
+  };
+
   test.beforeAll(async ({ browser }) => {
     // A context made by hand does not take the config's viewport.
     context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
@@ -119,7 +131,7 @@ test.describe("the Timeline as an editor", () => {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(from.x + 20, from.y + 5, { steps: 3 });
-    await page.mouse.move(second.x + 20, second.y + 20, { steps: 5 });
+    await carryTo(second.x + 20, second.y + 20);
     await expect(page.getByTestId("insertion-mark")).toHaveText("Position 2");
     const added = landed(page, "POST", SET_ITEMS);
     await page.mouse.up();
@@ -143,6 +155,7 @@ test.describe("the Timeline as an editor", () => {
     await created;
 
     await expect(mix("Blend", STROBE, OPUS)).toBeFocused();
+    await expect(mix("Blend", STROBE, OPUS)).toHaveAccessibleName(/, length not set$/);
     await expect(mix("Blend", STROBE, OPUS)).toHaveAttribute("aria-current", "true");
     await expect(slot(STROBE, OPUS)).toHaveCount(0);
   });
@@ -163,11 +176,23 @@ test.describe("the Timeline as an editor", () => {
     // 16 bars at 128 BPM is half a minute, and Opus comes in that much sooner.
     await expect(total()).toHaveText("3 tracks · 14:54");
     await expect(clip(2, OPUS)).toHaveAccessibleName(/comes in at 4:38$/);
-    await expect(page.getByRole("status").first()).toContainText("Blend into Opus: 16 bars ≈ 0:30.");
+    // Said once the keys are still, and once: not a line for every length on
+    // the way.
+    await expect(
+      page.getByRole("status").filter({ hasText: "Blend into Opus: 16 bars ≈ 0:30." }),
+    ).toHaveCount(1);
 
     await page.keyboard.press("ArrowLeft");
     await expect(blend).toHaveAccessibleName(/, 15 bars$/);
+    // The save waits for the keys to rest too, so wait for the last of them:
+    // the drag below counts the saves it makes.
+    const settled = page.waitForResponse(
+      (response) =>
+        isTo(response.request(), "PATCH", TRANSITION) &&
+        (response.request().postDataJSON() as { bars?: number }).bars === 16,
+    );
     await page.keyboard.press("ArrowRight");
+    await settled;
     await expect(blend).toHaveAccessibleName(/, 16 bars$/);
     await expect(blend).toBeFocused();
   });
@@ -266,11 +291,20 @@ test.describe("the Timeline as an editor", () => {
     await saved;
     await expect(mix("Filter sweep", STROBE, OPUS)).toBeVisible();
 
-    // On a slot with nothing planned, the same drop adds the mix.
+    // On a slot with nothing planned, the same drop adds the mix. A different
+    // chip from the last one, with focus elsewhere in between: the first drag
+    // of it has to work.
     const created = landed(page, "POST", TRANSITIONS);
     await chip("Long blend").dragTo(slot(OPUS, INNERBLOOM));
     await created;
     await expect(mix("Long blend", OPUS, INNERBLOOM)).toBeVisible();
+
+    // The palette is one tab stop, and the arrow keys go through it.
+    await chip("Long blend").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(chip("Blend")).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(chip("Custom")).toBeFocused();
   });
 
   test("a clip dragged along the timeline moves in the set", async () => {
@@ -281,7 +315,7 @@ test.describe("the Timeline as an editor", () => {
     await page.mouse.move(from.x + 20, from.y + 50, { steps: 3 });
     // Over its own place there is no mark, because letting go changes nothing.
     await expect(page.getByTestId("insertion-mark")).toHaveCount(0);
-    await page.mouse.move(first.x + 10, first.y + 50, { steps: 8 });
+    await carryTo(first.x + 10, first.y + 50);
     await expect(page.getByTestId("insertion-mark")).toHaveText("Position 1");
     const moved = landed(page, "PATCH", REORDER);
     await page.mouse.up();
@@ -387,7 +421,6 @@ test.describe("the Timeline as an editor", () => {
     await expect(page.getByRole("group", { name: "Set checks" })).toContainText(
       "1 mix plays as a cut",
     );
-    await page.screenshot({ path: "/private/tmp/claude-501/s/679179474588/scratchpad/shots/40-cut.png" }); // TEMP
     await tail.focus();
     const saved = landed(page, "PATCH", TRANSITION);
     await page.keyboard.press("ArrowLeft");

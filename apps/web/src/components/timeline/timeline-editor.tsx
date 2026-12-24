@@ -10,11 +10,12 @@ import {
 } from "react";
 
 import { isTypingTarget } from "../canvas-tools.js";
+import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
 import { CHART_PAD, MetricCurve, curveLabel } from "../metric-curve.js";
 import { TimelinePlayhead } from "../playback-marks.js";
 import { cx } from "../primitives.js";
 import { TRACK_MIME, type Slot } from "../set-lane.js";
-import { TECHNIQUE_MIME, TechniquePalette, ZoomControls } from "./technique-palette.js";
+import { TechniquePalette, ZoomControls } from "./technique-palette.js";
 import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
 import { TrackClip } from "./track-clip.js";
 import {
