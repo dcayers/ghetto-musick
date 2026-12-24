@@ -63,7 +63,7 @@ export interface PlayedSong {
 }
 
 /** Stored to the millisecond, so two times this close are the same one. */
-const SAME = 0.0015;
+export const SAME = 0.0015;
 
 export function playedPart(effect: EffectSpan, song: PlayedSong): PlayedPart {
   const { inSeconds, outSeconds } = song;
@@ -223,7 +223,7 @@ export function heldMoment(part: EffectGrab["part"], effect: EffectSpan, song: E
 }
 
 /** Where in a song a moment on the set's clock is. */
-const songSeconds = (song: EffectSong, seconds: number): number =>
+export const songSeconds = (song: EffectSong, seconds: number): number =>
   song.inSeconds + seconds - song.startSeconds;
 
 /** What there is to snap to near a moment of a song, nearest first. */

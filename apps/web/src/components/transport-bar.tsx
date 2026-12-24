@@ -20,6 +20,7 @@ import {
   soundingAt,
   stepTarget,
 } from "../lib/playback/plan.js";
+import { cursorClock } from "../lib/timeline-cursor.js";
 import { formatDuration } from "../lib/workspace-data.js";
 import type { SpotifyNowPlaying } from "../lib/playback/spotify-remote.js";
 import { usePlayback } from "../state/playback.js";
@@ -150,8 +151,11 @@ function Transport() {
         )}
       </div>
 
-      <span className="text-ink w-10 shrink-0 text-right text-body tabular-nums">
-        {formatDuration(shown)}
+      {/* Standing still it is the cursor's time, as the Timeline says it. */}
+      <span className="text-ink min-w-12 shrink-0 text-right text-body tabular-nums">
+        {isStopped && scrub === null
+          ? cursorClock(position, plan.totalSeconds)
+          : formatDuration(shown)}
       </span>
 
       <Slider

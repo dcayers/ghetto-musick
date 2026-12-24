@@ -34,12 +34,14 @@ import {
 } from "./transition-block.js";
 import { useClipRemoval } from "./use-clip-removal.js";
 import { CURSOR_KEYS, useCursor } from "./use-cursor.js";
+import { useEffectBox } from "./use-effect-box.js";
 import {
   useEffectEditing,
   useShownEffects,
   type LaidSong,
   type MixPlace,
 } from "./use-effect-editing.js";
+import { useEffectKeys } from "./use-effect-keys.js";
 import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
 import { useSongMarks } from "./use-song-marks.js";
@@ -49,8 +51,9 @@ import { EFFECT_LABEL, spanReadout, toMs } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
 import { roomBeside } from "../../lib/timeline-clip-face.js";
 import { beatsOf } from "../../lib/song-grid.js";
-import { rippled } from "../../lib/timeline-cursor.js";
+import { endOfSet, rippled } from "../../lib/timeline-cursor.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
+import { effectCount } from "../../lib/timeline-group.js";
 import {
   clipBox,
   deckLane,
@@ -110,6 +113,7 @@ import { hasShown, markShown, useTimelineEditor } from "../../state/timeline-edi
 import {
   idNow,
   selectedSetItem,
+  useIsItemCurrent,
   useIsItemSelected,
   useWorkspace,
 } from "../../state/workspace.js";
@@ -167,6 +171,29 @@ interface DropTarget {
 
 /** For a song whose file has not been read, or that has none. */
 const NO_MARKS = { grid: null, cues: [] };
+
+/** What the lanes hear of a pointer, for the two things that listen there. */
+type LanesHandlers = Readonly<
+  Record<
+    "onPointerMove" | "onPointerUp" | "onPointerCancel",
+    (event: ReactPointerEvent<HTMLElement>) => void
+  >
+>;
+/** Each of the two knows its own pointer, and at most one has it. */
+const bothHandlers = (a: LanesHandlers, b: LanesHandlers): LanesHandlers => ({
+  onPointerMove: (event) => {
+    a.onPointerMove(event);
+    b.onPointerMove(event);
+  },
+  onPointerUp: (event) => {
+    a.onPointerUp(event);
+    b.onPointerUp(event);
+  },
+  onPointerCancel: (event) => {
+    a.onPointerCancel(event);
+    b.onPointerCancel(event);
+  },
+});
 
 /** True when a clip plays to the end of its song. */
 const isWhole = (clip: TimelineClip): boolean => outOf(clip) >= clip.audioSeconds;
@@ -252,8 +279,10 @@ export function TimelineEditor({
 }) {
   const overlayMetric = useWorkspace((state) => state.overlayMetric);
   const isItemSelected = useIsItemSelected();
+  const isItemCurrent = useIsItemCurrent();
   const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
   const selectedEffectId = useSetEffects((state) => state.selectedEffectId);
+  const selectedEffectIds = useSetEffects((state) => state.selectedEffectIds);
   const selectTrack = useWorkspace((state) => state.selectTrack);
   const selectSetItem = useWorkspace((state) => state.selectSetItem);
   const selectTransition = useWorkspace((state) => state.selectTransition);
@@ -371,7 +400,9 @@ export function TimelineEditor({
   function selectedBox(): Box | null {
     const boxes =
       selectedEffectId !== null
-        ? placed.filter(({ effect }) => effect.id === selectedEffectId).map(({ box }) => box)
+        ? placed
+            .filter(({ effect }) => selectedEffectIds.includes(effect.id))
+            .map(({ box }) => box)
         : selectedTransitionId !== null
           ? controls
               .filter((_, index) => links[index]?.id === selectedTransitionId)
@@ -879,8 +910,19 @@ export function TimelineEditor({
     lanesRef,
     scrollerRef,
     gutter: GUTTER_WIDTH,
-    isEnabled: order !== null,
   });
+  const effectBox = useEffectBox({
+    placed,
+    stack,
+    scale,
+    lanesRef,
+    scrollerRef,
+    gutter: GUTTER_WIDTH,
+    isEnabled: order !== null && !isEdgeHeld,
+    onSelect: fx.selectAll,
+  });
+  const litEffects = useMemo(() => new Set(selectedEffectIds), [selectedEffectIds]);
+  const isEffectLit = (effectId: string) => (effectBox.caught ?? litEffects).has(effectId);
   /** Written on the first empty lane, while there is nothing on either. */
   const laneHint = useSetEffects(({ status, effects: laid }) =>
     status === "failed"
@@ -899,7 +941,7 @@ export function TimelineEditor({
 
   const cursor = useCursor({
     clips,
-    totalSeconds: layout.totalSeconds,
+    totalSeconds: endOfSet(clips),
     scale,
     rulerRef,
     scrollerRef,
@@ -932,7 +974,23 @@ export function TimelineEditor({
     pxPerSecond,
     isEnabled: order !== null,
     isHolding:
-      isEdgeHeld || fx.held !== null || fx.isChipDragged || dragFrom !== null || target !== null,
+      isEdgeHeld ||
+      fx.held !== null ||
+      effectBox.isHeld ||
+      fx.isChipDragged ||
+      dragFrom !== null ||
+      target !== null,
+  });
+
+  useEffectKeys({
+    actions: fx.keyActions,
+    scrollerRef,
+    isEnabled: order !== null,
+    isBusy: () =>
+      isEdgeHeld ||
+      fx.held !== null ||
+      effectBox.isHeld ||
+      useTimelineEditor.getState().scrubSeconds !== null,
   });
 
   /* --------------------------------------------------------------- menus -- */
@@ -956,6 +1014,7 @@ export function TimelineEditor({
     return {
       ...trimming.actionsFor(clip),
       addEffect: (kind) => fx.addAtCursor(kind, song),
+      pasteEffects: fx.pasteOn === null ? null : () => fx.pasteOn!(song),
       moveEarlier: slot.index === 0 ? null : move(-1),
       moveLater: slot.index >= total - 1 ? null : move(1),
       remove: (isFocusKept) => removeClip(slot, isFocusKept),
@@ -975,14 +1034,13 @@ export function TimelineEditor({
     if (order === null || entry === undefined) return null;
     const { effect, clip } = entry;
     const title = slots[clip.position]!.track.title;
-    return {
-      kind: "effect",
-      label: `Actions for the ${EFFECT_LABEL[effect.kind]} on ${title}`,
-      actions: fx.actionsFor(effect),
-    };
+    const actions = fx.actionsFor(effect);
+    const what =
+      actions.count > 1 ? effectCount(actions.count) : `the ${EFFECT_LABEL[effect.kind]} on ${title}`;
+    return { kind: "effect", label: `Actions for ${what}`, actions };
   }
 
-  /** What the toolbar's menu is for: the selected effect, or the one lit clip. */
+  /** What the toolbar's menu is for: the selected effects, or the one lit clip. */
   function selectedMenu(): MenuTarget | null {
     if (selectedEffectId !== null) return effectMenu(selectedEffectId);
     const lit = slots.filter((slot) => isItemSelected(slot.itemId, slot.track.id));
@@ -1012,7 +1070,7 @@ export function TimelineEditor({
     const view = scrollerRef.current?.getBoundingClientRect();
     if (lanes === null || view === undefined || isEdgeHeld) return;
     if (kind === "clip") selectSetItem(id);
-    else fx.select(id);
+    else fx.selectForMenu(id);
     const from = lanes.getBoundingClientRect();
     const box = lanes
       .querySelector(kind === "clip" ? `[data-item="${CSS.escape(id)}"] [data-clip-body]` : `[data-effect="${CSS.escape(id)}"]`)
@@ -1079,6 +1137,9 @@ export function TimelineEditor({
         />
       </div>
 
+      <div role="status" aria-live="polite" data-testid="selection-status" className="sr-only">
+        <span key={fx.heard.turn}>{fx.heard.text}</span>
+      </div>
       <div
         ref={scrollerRef}
         data-testid="timeline-scroller"
@@ -1183,7 +1244,8 @@ export function TimelineEditor({
 
               <div
                 ref={lanesRef}
-                {...fx.lanesHandlers}
+                {...bothHandlers(fx.lanesHandlers, effectBox.handlers)}
+                onPointerDown={effectBox.handlers.onPointerDown}
                 className={cx(
                   "relative",
                   fx.held !== null &&
@@ -1261,6 +1323,7 @@ export function TimelineEditor({
                           total={total}
                           hintId={order === null ? undefined : describedBy.clip}
                           isSelected={isItemSelected(slot.itemId, slot.track.id)}
+                          isCurrent={isItemCurrent(slot.itemId, slot.track.id)}
                           clearLeft={GUTTER_WIDTH + 8}
                           shift={shift}
                           editing={
@@ -1328,13 +1391,13 @@ export function TimelineEditor({
                                 lane={effectsLane(stack, clip.deck)}
                                 songTitle={clip.title}
                                 beats={beats}
-                                isSelected={effect.id === selectedEffectId && !isTrial}
+                                isSelected={isEffectLit(effect.id) && !isTrial}
                                 isSounding={sounding.includes(effect.id)}
                                 planned={fx.planned.get(slot.itemId) ?? null}
                                 isGhost={isTrial}
                                 held={isHeld ? fx.held!.part : isTrial ? "body" : null}
                                 readout={
-                                  isHeld || isTrial
+                                  fx.isInHand(effect)
                                     ? withSnap(
                                         spanReadout(effect, beats),
                                         fx.chipMix === null ? fx.snap?.text : "over the mix",
@@ -1346,7 +1409,7 @@ export function TimelineEditor({
                                 onGrab={fx.grab}
                                 actions={fx.actionsFor(effect)}
                                 onOpenMenu={(at) => openMenuAt("effect", effect.id, at)}
-                                onSelect={() => fx.select(effect.id)}
+                                onSelect={(event) => fx.press(event, effect)}
                                 onKeyDown={(event) => fx.onClipKeyDown(event, effect)}
                               />
                             );
@@ -1418,6 +1481,21 @@ export function TimelineEditor({
                     />
                   );
                 })}
+
+                {effectBox.box !== null && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="selection-box"
+                    // Violet: what it touches is being selected.
+                    className="border-accent bg-accent/10 pointer-events-none absolute z-20 border"
+                    style={{
+                      left: effectBox.box.x,
+                      top: effectBox.box.y,
+                      width: effectBox.box.width,
+                      height: effectBox.box.height,
+                    }}
+                  />
+                )}
 
                 {snap !== null && snappedOn !== undefined && (
                   <SnapGuide x={scale.toX(onSetClock(snappedOn, snap.seconds))} text={snap.text} />

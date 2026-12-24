@@ -7,7 +7,7 @@ import type { SetEffect } from "../lib/set-effects-api.js";
 import { DEFAULT_PARAMS } from "../lib/set-effects.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
 import { useSetEffects, type NewEffect } from "./set-effects.js";
-import { historySettled, setWritesSettled, useWorkspace } from "./workspace.js";
+import { historySettled, idNow, setWritesSettled, useWorkspace } from "./workspace.js";
 
 vi.mock("../lib/set-effects-api.js", () => ({
   listSetEffects: vi.fn(),
@@ -981,6 +981,323 @@ describe("an effect still being added when it moves to another song", () => {
   });
 });
 
+describe("several effects changed as one", () => {
+  /** Two on the first song and one on the second, with their ids. */
+  const openThree = async () => {
+    await openSet(
+      ["a", "b", "c"],
+      [clipOf(), clipOf({ startSeconds: 30 }), clipOf({ setItemId: "item-b", startSeconds: 50 })],
+    );
+    return effectsState().effects.map((effect) => effect.id) as [string, string, string];
+  };
+  const START = ["a@10", "a@30", "b@50"];
+  const moveBy = (ids: readonly string[], seconds: number) =>
+    effectsState().updateAll(
+      ids.map((effectId) => ({
+        effectId,
+        patch: {
+          startSeconds:
+            effectsState().effects.find((effect) => effect.id === effectId)!.startSeconds + seconds,
+        },
+      })),
+    );
+
+  it("is one step, there and back: a move", async () => {
+    const ids = await openThree();
+    expect(moveBy(ids, 5)).toBe(true);
+    await settled();
+    expect(clipsOnServer()).toEqual(["a@15", "a@35", "b@55"]);
+    expectAgreement();
+    expect(labels()).toEqual(["Move 3 effects"]);
+
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+    await redo();
+    expect(clipsOnServer()).toEqual(["a@15", "a@35", "b@55"]);
+    expectAgreement();
+  });
+
+  it("is one step, there and back: a removal, in the order they were in", async () => {
+    const ids = await openThree();
+    effectsState().removeAll(ids);
+    await settled();
+    expect(clips).toEqual([]);
+    expect(labels()).toEqual(["Remove 3 effects"]);
+
+    await undo();
+    expectAgreement();
+    expect(effectsState().effects.map((effect) => effect.id)).toEqual(ids);
+    expect(clips.map((clip) => clip.startSeconds)).toEqual([10, 30, 50]);
+  });
+
+  it("is one step, there and back: an add, made in the order they are in", async () => {
+    await openThree();
+    // The first is slow, and the others are not to be made before it.
+    const answer = hold("createSetEffect");
+    const added = effectsState().createAll(
+      [60, 70, 80].map((start) => echo("item-c", start)),
+      "Paste",
+    );
+    expect(added).toHaveLength(3);
+    await flush();
+    expect(clipsOnServer()).toEqual([...START, "c@60"]);
+    expect(state().saveState).toBe("saving");
+    await answer();
+    await settled();
+    expect(clips.map((clip) => clip.startSeconds)).toEqual([10, 30, 50, 60, 70, 80]);
+    expect(labels()).toEqual(["Paste 3 effects on Song C"]);
+    expect(state().saveState).toBe("saved");
+
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+  });
+
+  it("is one step for a held arrow key, and only while the same ones are selected", async () => {
+    const [first, second, third] = await openThree();
+    moveBy([first, second], 1);
+    moveBy([first, second], 1);
+    moveBy([first, second, third], 1);
+    moveBy([first], 1);
+    await settled();
+    expect(labels()).toEqual(["Move 2 effects on Song A", "Move 3 effects", "Move Echo on Song A"]);
+    await undo();
+    await undo();
+    expect(clipsOnServer()).toEqual(["a@12", "a@32", "b@50"]);
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+  });
+
+  it("goes back whole when one of them is refused: a move", async () => {
+    const ids = await openThree();
+    const late = hold("updateSetEffect");
+    refuse("updateSetEffect");
+    moveBy(ids, 5);
+    await flush();
+    // One was agreed to, one refused, and one is still to be answered.
+    expect(clipsOnScreen()).toEqual(START);
+    await late();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+    expect(labels()).toEqual([]);
+    expect(failures()).toEqual([
+      "Could not move 3 effects, so all of them are back where they were. The server said no.",
+    ]);
+    expect(state().saveState).toBe("saved");
+  });
+
+  it("goes back whole when one of them is refused: a removal", async () => {
+    const ids = await openThree();
+    const refusal = hold("deleteSetEffect", REFUSED);
+    effectsState().removeAll(ids, "Cut");
+    await flush();
+    expect(clipsOnServer()).toEqual(["a@10"]);
+    await refusal();
+    await settled();
+
+    expect(clipsOnScreen()).toEqual(START);
+    expectAgreement();
+    expect(labels()).toEqual([]);
+    expect(failures()).toEqual([
+      "Could not cut 3 effects, so all of them are back. The server said no.",
+    ]);
+  });
+
+  it("goes back whole when one of them is refused: a paste", async () => {
+    await openThree();
+    const first = hold("createSetEffect");
+    effectsState().createAll([echo("item-c", 60), echo("item-c", 70), echo("item-c", 80)], "Paste");
+    refuse("createSetEffect");
+    await flush();
+    await first();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+    expect(labels()).toEqual([]);
+    expect(arrived.filter((request) => request.startsWith("createSetEffect"))).toHaveLength(2);
+    expect(failures()).toEqual([
+      "Could not paste 3 effects on Song C, so none of them was added. The server said no.",
+    ]);
+  });
+
+  it("says it once when all of them are refused", async () => {
+    const ids = await openThree();
+    for (const _ of ids) refuse("updateSetEffect");
+    moveBy(ids, 5);
+    await settled();
+    expect(clipsOnScreen()).toEqual(START);
+    expectAgreement();
+    expect(failures()).toHaveLength(1);
+  });
+
+  it("says which was not found when another window has removed one", async () => {
+    const ids = await openThree();
+    clips = clips.slice(1);
+    moveBy(ids, 5);
+    await settled();
+    expect(clipsOnScreen()).toEqual(["a@30", "b@50"]);
+    expectAgreement();
+    expect(failures()).toEqual([
+      "Could not move 3 effects, so all of them are back where they were. One of them is no longer in the set — it may have been removed in another window.",
+    ]);
+  });
+
+  it("takes back only itself: an edit made to one of them since stands", async () => {
+    const [first, second, third] = await openThree();
+    const refusal = hold("updateSetEffect", REFUSED);
+    moveBy([first, second, third], 5);
+    await flush();
+    // The same thing about one of them, and another thing about the other.
+    moveBy([second], 20);
+    effectsState().update(third, { params: { ...DEFAULT_PARAMS.echo, mix: 0.9 } });
+    await flush();
+    await refusal();
+    await settled();
+
+    expect(clipsOnScreen()).toEqual(["a@10", "a@55", "b@50"]);
+    expectAgreement();
+    expect(clips.at(-1)?.params).toMatchObject({ mix: 0.9 });
+    expect(labels()).toEqual(["Move Echo on Song A", "Change Echo on Song B"]);
+
+    // Undoing those does not bring the refused move back.
+    await undo();
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    expect(clips.at(-1)?.params).toEqual(DEFAULT_PARAMS.echo);
+    expectAgreement();
+  });
+
+  it("does not leave one where the refused move had it when a newer edit is refused too", async () => {
+    const [first, second, third] = await openThree();
+    const refusal = hold("updateSetEffect", REFUSED);
+    moveBy([first, second, third], 5);
+    await flush();
+    const newer = hold("updateSetEffect", REFUSED);
+    moveBy([second], 20);
+    await flush();
+    await refusal();
+    await newer();
+    await settled();
+
+    expect(clipsOnScreen()).toEqual(START);
+    expectAgreement();
+    expect(labels()).toEqual([]);
+    expect(failures()).toHaveLength(2);
+  });
+
+  it("goes back to where the first of a held key's moves left it", async () => {
+    const [first, second] = await openThree();
+    moveBy([first, second], 1);
+    await settled();
+    refuse("updateSetEffect");
+    moveBy([first, second], 1);
+    await settled();
+
+    expect(clipsOnServer()).toEqual(["a@11", "a@31", "b@50"]);
+    expectAgreement();
+    expect(labels()).toEqual(["Move 2 effects on Song A"]);
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    await redo();
+    expect(clipsOnServer()).toEqual(["a@11", "a@31", "b@50"]);
+    expectAgreement();
+  });
+
+  it("says so when one cannot be put back, and shows it as the server has it", async () => {
+    const [first, second] = await openThree();
+    const refusal = hold("updateSetEffect", REFUSED);
+    moveBy([first, second], 5);
+    await flush();
+    expect(clipsOnServer()).toEqual(["a@10", "a@35", "b@50"]);
+    refuse("updateSetEffect");
+    await refusal();
+    await settled();
+
+    expect(clipsOnScreen()).toEqual(["a@10", "a@35", "b@50"]);
+    expectAgreement();
+    expect(failures()).toHaveLength(2);
+    expect(failures()[1]).toBe(
+      "Could not put the echo on Song A back as it was. The server said no.",
+    );
+  });
+
+  it("puts all of them back when an undo is refused half-way, and keeps the step", async () => {
+    const ids = await openThree();
+    moveBy(ids, 5);
+    await settled();
+    const answer = hold("updateSetEffect");
+    refuse("updateSetEffect");
+    state().undo();
+    expect(clipsOnScreen()).toEqual(START);
+    await answer();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(["a@15", "a@35", "b@55"]);
+    expectAgreement();
+    expect(failures()).toEqual([
+      "Could not undo Move 3 effects. The server said no. Nothing changed; Undo will try it again.",
+    ]);
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+  });
+
+  it("puts none of them back when the redo of a paste is refused half-way", async () => {
+    await openThree();
+    effectsState().createAll([echo("item-c", 60), echo("item-c", 70)], "Paste");
+    await settled();
+    await undo();
+    const answer = hold("createSetEffect");
+    refuse("createSetEffect");
+    state().redo();
+    await flush();
+    await answer();
+    await settled();
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+    await redo();
+    expect(clipsOnServer()).toEqual([...START, "c@60", "c@70"]);
+    expectAgreement();
+  });
+
+  it("leaves out only those on a song the server never added", async () => {
+    const [first] = await openThree();
+    const answer = hold("addSetItem", REFUSED);
+    state().addTrackToSet("d");
+    effectsState().updateAll([
+      { effectId: first, patch: { startSeconds: 12 } },
+      { effectId: effectsState().effects[2]!.id, patch: { setItemId: itemOf("d").id } },
+    ]);
+    await flush();
+    await answer();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(["a@12", "a@30", "b@50"]);
+    expectAgreement();
+    expect(labels()).toEqual(["Move 2 effects"]);
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+  });
+
+  it("goes with a song that is taken out, and comes back with it", async () => {
+    const ids = await openThree();
+    moveBy(ids, 5);
+    state().removeSetItem("item-a");
+    await settled();
+    expect(clipsOnServer()).toEqual(["b@55"]);
+    await undo();
+    await undo();
+    expect(clipsOnServer()).toEqual(START);
+    expectAgreement();
+  });
+});
+
 /**
  * The same question of runs of edits nobody thought to write down.
  *
@@ -1019,6 +1336,9 @@ describe("any run of edits", () => {
     }
   }
 
+  /** Everything that was said while the edits were made, the messages that made room for others too. */
+  let said: readonly string[] = [];
+
   /** What is gone from the server that nobody asked to be rid of. */
   const lost = () => [
     ...[...kept.songs].filter((trackId) => !songs.some((song) => song.trackId === trackId)),
@@ -1026,7 +1346,17 @@ describe("any run of edits", () => {
     ...[...kept.clips].filter((id) => !effectsState().effects.some((effect) => effect.id === id)),
   ];
 
-  async function work(seed: number, refusals: number): Promise<string[]> {
+  /** A few of the effects in the set, each once. */
+  function someOf(chance: (odds: number) => boolean): readonly SetEffect[] {
+    return effectsState().effects.filter(() => chance(0.6));
+  }
+
+  /**
+   * Fourteen edits, one after another. `kinds` is how many of the kinds below
+   * they are drawn from: the first nine are to one thing at a time, and the
+   * rest are to several effects as one.
+   */
+  async function work(seed: number, refusals: number, kinds = 9): Promise<string[]> {
     const { chance, below } = dice(seed);
     await openSet(["a", "b", "c"], [clipOf(), clipOf({ setItemId: "item-b", startSeconds: 50 })]);
     kept = {
@@ -1044,12 +1374,16 @@ describe("any run of edits", () => {
     const checkSaved = (isTrue: boolean) => {
       if (state().saveState === "saved" && !isTrue) did.push("SAID TO BE SAVED TOO SOON");
     };
-    const stopWatching = useWorkspace.subscribe(() => checkSaved(unanswered === 0));
+    said = [];
+    const stopWatching = useWorkspace.subscribe((now, before) => {
+      checkSaved(unanswered === 0);
+      if (now.messages !== before.messages) said = [...new Set([...said, ...failures()])];
+    });
     for (let turn = 0; turn < 14; turn += 1) {
       const { items } = state().set;
       const clip = effectsState().effects[below(effectsState().effects.length)];
       const item = items[below(items.length)];
-      const kind = below(9);
+      const kind = below(kinds);
       if (kind === 0) state().addTrackToSet("de"[below(2)]!, below(items.length + 1));
       else if (kind === 1 && item) {
         letGo({ itemId: item.id });
@@ -1069,6 +1403,31 @@ describe("any run of edits", () => {
       }
       else if (kind === 7) state().undo();
       else if (kind === 8) state().redo();
+      else if (kind === 9) {
+        const onto = chance(0.3) && item ? { setItemId: item.id } : {};
+        const by = below(9) - 4;
+        effectsState().updateAll(
+          someOf(chance).map(({ id, startSeconds }) => ({
+            effectId: id,
+            patch: { startSeconds: Math.max(0, startSeconds + by), ...onto },
+          })),
+        );
+      } else if (kind === 10) {
+        const group = someOf(chance);
+        for (const { id } of group) letGo({ effectId: id });
+        effectsState().removeAll(group.map(({ id }) => id), chance(0.5) ? "Cut" : "Remove");
+      } else if (kind === 11) {
+        effectsState().createAll(
+          someOf(chance).map((effect) => ({ ...effect, startSeconds: effect.startSeconds + 8 })),
+          "Duplicate",
+        );
+      } else if (kind === 12 && item) {
+        const at = below(100);
+        effectsState().createAll(
+          [0, 3, 10].slice(below(3)).map((offset) => echo(item.id, at + offset)),
+          "Paste",
+        );
+      }
       did.push(`${kind}: ${onScreen()}`);
       checkSaved(unanswered === 0 && onScreen() === onServer());
 
@@ -1099,6 +1458,29 @@ describe("any run of edits", () => {
         !message.endsWith("was not undone: a newer edit builds on it."),
     );
 
+  /** Where the newest step about each effect says it put it. */
+  const newestSteps = () => {
+    const newest = new Map<string, SetEffect | null>();
+    for (const { reapply } of state().past) {
+      for (const op of reapply) if (op.op === "changeEffect") newest.set(op.effectId, op.to);
+    }
+    return newest;
+  };
+  const isInSet = (id: string) => state().set.items.some((song) => song.id === idNow(id));
+  /**
+   * The effects that are not where the newest step about them says it put them.
+   * One left where a refused group had it would be among them.
+   */
+  const astray = () => {
+    return [...newestSteps()].flatMap(([id, to]) => {
+      if (to !== null && !isInSet(to.setItemId)) return [];
+      const here = effectsState().effects.find((effect) => effect.id === id);
+      const say = (effect: SetEffect | null | undefined) =>
+        effect ? `${idNow(effect.setItemId)}@${effect.startSeconds}` : "nowhere";
+      return say(here) === say(to) ? [] : [`${id} is ${say(here)} and not ${say(to)}`];
+    });
+  };
+
   const stepBack = async () => {
     for (let steps = state().past.length; steps > 0; steps -= 1) await undo();
   };
@@ -1122,6 +1504,53 @@ describe("any run of edits", () => {
       for (let step = 0; step < steps; step += 1) await redo();
       expectAgreement();
       expect([onScreen(), clipsOnScreen()], run).toEqual(end);
+      useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+    }
+  });
+
+  it("does so when several effects are changed as one", async () => {
+    for (let seed = 1; seed <= SEEDS; seed += 1) {
+      const did = await work(seed, 0, 13);
+      const run = `seed ${seed}\n${did.join("\n")}`;
+      expect(problems(), run).toEqual([]);
+      expect([onScreen(), clipsOnScreen()], run).toEqual([onServer(), clipsOnServer()]);
+      expectAgreement();
+      expect(astray(), run).toEqual([]);
+      const end = [onScreen(), clipsOnScreen()];
+      const steps = state().past.length;
+
+      await stepBack();
+      expectAgreement();
+      expect([onScreen(), clipsOnScreen()], run).toEqual(["a b c", ["a@10", "b@50"]]);
+      for (let step = 0; step < steps; step += 1) await redo();
+      expectAgreement();
+      expect([onScreen(), clipsOnScreen()], run).toEqual(end);
+      useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+    }
+  });
+
+  it("does so when the server refuses some of a group", async () => {
+    for (let seed = 1; seed <= SEEDS; seed += 1) {
+      const did = await work(seed, 0.3, 13);
+      const run = `seed ${seed}\n${did.join("\n")}\n${failures().join("\n")}`;
+      expect([onScreen(), clipsOnScreen()], run).toEqual([onServer(), clipsOnServer()]);
+      expectAgreement();
+      const isLeftAsItIs = said.some((message) =>
+        /back as it was\.|again\. |could not restore/.test(message),
+      );
+      if (!isLeftAsItIs) expect(astray(), run).toEqual([]);
+
+      useWorkspace.setState({ messages: [] });
+      await stepBack();
+      expect(problems(), run).toEqual([]);
+      expectAgreement();
+      // A group that was to come off a song can be put back on it when that is
+      // refused, and the song be out by then. Here every song is back. One that
+      // the server would not make again is gone, which has been said.
+      if (!isLeftAsItIs) expect(lost(), run).toEqual([]);
+      await stepForward();
+      expect(problems(), run).toEqual([]);
+      expectAgreement();
       useWorkspace.setState({ source: "demo", setId: null, graphId: null });
     }
   });

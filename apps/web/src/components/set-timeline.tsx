@@ -47,7 +47,12 @@ import {
 import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
 import type { TimelineSlot } from "../lib/timeline-layout.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
-import { PANEL_LIMITS, useIsItemSelected, useWorkspace } from "../state/workspace.js";
+import {
+  PANEL_LIMITS,
+  useIsItemCurrent,
+  useIsItemSelected,
+  useWorkspace,
+} from "../state/workspace.js";
 import { CardProgress } from "./playback-marks.js";
 
 /**
@@ -126,6 +131,7 @@ export function SetTimeline() {
   const transitions = useWorkspace((state) => state.transitions);
   const overlayMetric = useWorkspace((state) => state.overlayMetric);
   const isItemSelected = useIsItemSelected();
+  const isItemCurrent = useIsItemCurrent();
   const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
   const selectSetItem = useWorkspace((state) => state.selectSetItem);
   const selectTransition = useWorkspace((state) => state.selectTransition);
@@ -296,6 +302,7 @@ export function SetTimeline() {
                         total={set.items.length}
                         shortcutHintId={shortcutHintId}
                         isSelected={isItemSelected(slot.itemId, slot.track.id)}
+                        isCurrent={isItemCurrent(slot.itemId, slot.track.id)}
                         slotTimes={clock.slots[position]!}
                         isDropTarget={editing.isDropTarget(slot)}
                         isDragging={editing.isDragging(slot)}
@@ -358,6 +365,7 @@ function TrackSlotWithLink({
   total,
   shortcutHintId,
   isSelected,
+  isCurrent,
   slotTimes,
   isDropTarget,
   isDragging,
@@ -377,6 +385,8 @@ function TrackSlotWithLink({
   /** The lane's one shared reorder-shortcut description. */
   shortcutHintId: string;
   isSelected: boolean;
+  /** Selected, and the one of its song that is meant. */
+  isCurrent: boolean;
   /** When it plays and how much of it, on the set's clock. */
   slotTimes: TimelineSlot;
   isDropTarget: boolean;
@@ -429,7 +439,7 @@ function TrackSlotWithLink({
           aria-describedby={shortcutHintId}
           // `aria-current` rather than `aria-pressed`: the card is not a toggle,
           // it is the one item of the set currently in focus elsewhere.
-          {...(isSelected ? { "aria-current": "true" as const } : {})}
+          {...(isCurrent ? { "aria-current": "true" as const } : {})}
           onKeyDown={(event) => {
             const delta = reorderDelta(event);
             if (delta === 0) return;

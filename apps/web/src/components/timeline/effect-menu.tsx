@@ -5,6 +5,7 @@ import { EffectMark } from "./effect-mark.js";
 import type { EffectKind } from "../../lib/set-effects-api.js";
 import { EFFECT_KINDS, EFFECT_LABEL } from "../../lib/set-effects.js";
 import { currentPlatform, modifierNames } from "../../lib/shortcuts.js";
+import { effectCount } from "../../lib/timeline-group.js";
 
 export const MENU_POPOVER =
   "border-border bg-surface-overlay min-w-[170px] overflow-y-auto rounded-md border p-1 shadow-lg";
@@ -61,12 +62,20 @@ export function EffectItems({
   );
 }
 
-/** What a clip's menu can do to it. Null where it cannot be done just now. */
+/**
+ * What a clip's menu can do to it, or to all that are selected with it. Null
+ * where it cannot be done just now.
+ */
 export interface EffectActions {
+  /** How many effects these are for. */
+  readonly count: number;
   /** What one press moves it by: "a beat", or "half a second". */
   readonly step: string;
   readonly nudge: (direction: -1 | 1) => void;
-  readonly grow: (direction: -1 | 1) => void;
+  /** Null for several: they have no one length. */
+  readonly grow: ((direction: -1 | 1) => void) | null;
+  readonly copy: () => void;
+  readonly cut: () => void;
   readonly duplicate: () => void;
   readonly toPrevious: { readonly title: string; readonly run: () => void } | null;
   readonly toNext: { readonly title: string; readonly run: () => void } | null;
@@ -100,16 +109,24 @@ export function EffectMenu({
 /** The items themselves, for whichever of its triggers opened the menu. */
 export function EffectActionItems({ label, actions }: { label: string; actions: EffectActions }) {
   const names = modifierNames(currentPlatform());
-  const { step } = actions;
+  const { step, grow, count } = actions;
+  /** "Duplicate", or "Duplicate 3 effects". */
+  const all = (verb: string) => (count === 1 ? verb : `${verb} ${effectCount(count)}`);
   const items: readonly (readonly { id: string; text: string; keys?: string; run: () => void }[])[] = [
     [
       { id: "earlier", text: `Move ${step} earlier`, keys: "←", run: () => actions.nudge(-1) },
       { id: "later", text: `Move ${step} later`, keys: "→", run: () => actions.nudge(1) },
-      { id: "longer", text: `Make ${step} longer`, keys: `${names.shift} →`, run: () => actions.grow(1) },
-      { id: "shorter", text: `Make ${step} shorter`, keys: `${names.shift} ←`, run: () => actions.grow(-1) },
+      ...(grow === null
+        ? []
+        : [
+            { id: "longer", text: `Make ${step} longer`, keys: `${names.shift} →`, run: () => grow(1) },
+            { id: "shorter", text: `Make ${step} shorter`, keys: `${names.shift} ←`, run: () => grow(-1) },
+          ]),
     ],
     [
-      { id: "duplicate", text: "Duplicate", keys: `${names.mod} D`, run: actions.duplicate },
+      { id: "copy", text: all("Copy"), keys: `${names.mod} C`, run: actions.copy },
+      { id: "cut", text: all("Cut"), keys: `${names.mod} X`, run: actions.cut },
+      { id: "duplicate", text: all("Duplicate"), keys: `${names.mod} D`, run: actions.duplicate },
       ...(actions.toPrevious === null
         ? []
         : [
@@ -123,7 +140,7 @@ export function EffectActionItems({ label, actions }: { label: string; actions: 
         ? []
         : [{ id: "to-next", text: `Move to ${actions.toNext.title}`, run: actions.toNext.run }]),
     ],
-    [{ id: "remove", text: "Remove", keys: "Delete", run: actions.remove }],
+    [{ id: "remove", text: all("Remove"), keys: "Delete", run: actions.remove }],
   ];
 
   return (

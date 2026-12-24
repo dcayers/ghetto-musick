@@ -694,6 +694,51 @@ describe("selection", () => {
     expect(workspace().selectedTransitionId).toBeNull();
   });
 
+  it("can be of several, with the one picked last for what is about one", async () => {
+    await openLive([rowOf({ id: "r1" }), rowOf({ id: "r2" }), rowOf({ id: "r3" })]);
+    const [first, second, third] = useSetEffects.getState().effects.map(({ id }) => id);
+    const { selectEffect, selectEffects, toggleEffect } = useSetEffects.getState();
+    const selected = () => {
+      const { selectedEffectIds, selectedEffectId } = useSetEffects.getState();
+      return [selectedEffectIds, selectedEffectId];
+    };
+
+    workspace().selectTrack("a");
+    toggleEffect(second!);
+    expect(workspace().selectedTrackId).toBeNull();
+    toggleEffect(first!);
+    expect(selected()).toEqual([[second, first], first]);
+    toggleEffect(third!);
+    toggleEffect(first!);
+    expect(selected()).toEqual([[second, third], third]);
+    // Taking out the one picked last makes it the one before.
+    toggleEffect(third!);
+    expect(selected()).toEqual([[second], second]);
+    toggleEffect(second!);
+    expect(selected()).toEqual([[], null]);
+
+    selectEffects([first!, second!, third!], first);
+    expect(selected()).toEqual([[first, second, third], first]);
+    // A plain press is one again.
+    selectEffect(second!);
+    expect(selected()).toEqual([[second], second]);
+
+    selectEffects([first!, second!]);
+    workspace().selectTrack("a");
+    expect(selected()).toEqual([[], null]);
+  });
+
+  it("keeps the rest of a group when one of it goes", async () => {
+    await openLive([rowOf({ id: "r1" }), rowOf({ id: "r2" }), rowOf({ id: "r3" })]);
+    const [first, second, third] = useSetEffects.getState().effects.map(({ id }) => id);
+    useSetEffects.getState().selectEffects([first!, second!, third!], second);
+    useSetEffects.getState().remove(second!);
+    expect(useSetEffects.getState()).toMatchObject({
+      selectedEffectIds: [first, third],
+      selectedEffectId: third,
+    });
+  });
+
   it("does not outlive the clip", async () => {
     await openLive([rowOf()]);
     const { id } = only();

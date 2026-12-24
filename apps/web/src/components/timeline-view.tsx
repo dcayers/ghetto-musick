@@ -384,8 +384,9 @@ export function TimelineView() {
             </span>
             <span id={effectHintId} className="sr-only">
               Left or Right arrow moves this effect along its song. With Shift, it gets shorter or
-              longer. Delete removes it. Shift+F10 opens a menu that copies it, and moves it to
-              another song.
+              longer. Shift+Enter selects it together with others, which then move, copy and go as
+              one. Delete removes it. Shift+F10 opens a menu that copies it, and moves it to another
+              song.
             </span>
             <TimelineEditor
               // The set comes back as it was left, not at a zoom that was

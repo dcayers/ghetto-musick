@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import type { FollowState } from "../lib/timeline-follow.js";
+import type { CopiedEffect } from "../lib/timeline-group.js";
 import { useWorkspace } from "./workspace.js";
 
 /**
@@ -32,6 +33,13 @@ export interface TimelineEditorState {
   /** Whether the view goes along with the playhead. */
   follow: FollowState;
   setFollow: (follow: FollowState) => void;
+  /**
+   * The effects that were copied or cut last. The app's own, and not the
+   * computer's clipboard: they are of no use anywhere else. Kept from one set
+   * to another, and not across a reload.
+   */
+  copied: readonly CopiedEffect[];
+  setCopied: (copied: readonly CopiedEffect[]) => void;
 }
 
 export const useTimelineEditor = create<TimelineEditorState>((set) => ({
@@ -42,6 +50,8 @@ export const useTimelineEditor = create<TimelineEditorState>((set) => ({
   scrubTo: (scrubSeconds, scrubSnap = null) => set({ scrubSeconds, scrubSnap }),
   follow: "on",
   setFollow: (follow) => set({ follow }),
+  copied: [],
+  setCopied: (copied) => set({ copied }),
 }));
 
 /** Takes up following again where a scroll had ended it. Off stays off. */

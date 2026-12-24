@@ -60,7 +60,7 @@ describe("what there is to snap to", () => {
 
   it("has the other effects on the song, and not the one in hand or another song's", () => {
     const effects = [echo, { ...echo, id: "e2", kind: "gain" as const, startSeconds: 90 }];
-    const from = (except: string | null) =>
+    const from = (except: string | readonly string[] | null) =>
       snapPoints(SONG, { cursorSeconds: null, effects }, except)
         .slice(6)
         .map(({ seconds, text }) => [seconds, text]);
@@ -74,6 +74,8 @@ describe("what there is to snap to", () => {
       [90, "start of Level"],
       [106, "end of Level"],
     ]);
+    // Nor any other that goes along with it.
+    expect(from(["e1", "e2"])).toEqual([]);
     const elsewhere = [{ ...echo, setItemId: "strobe" }];
     expect(snapPoints(SONG, { cursorSeconds: null, effects: elsewhere })).toHaveLength(6);
   });

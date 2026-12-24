@@ -12,6 +12,7 @@ import { effectDetail } from "../../lib/set-effect-text.js";
 import { EFFECT_LABEL, spanText } from "../../lib/set-effects.js";
 import type { Beats } from "../../lib/song-grid.js";
 import { gripsBeside, type Grip, type Room } from "../../lib/timeline-clip-face.js";
+import { effectCount } from "../../lib/timeline-group.js";
 import { EFFECT_ROW_GAP, EFFECT_ROW_HEIGHT, type Lane } from "../../lib/timeline-lanes.js";
 
 /** An edge's grip. */
@@ -85,7 +86,8 @@ export function EffectClip({
   actions: EffectActions;
   /** Opens its menu at a point of the window, or at the clip where there is none. */
   onOpenMenu: (at: { readonly x: number; readonly y: number } | null) => void;
-  onSelect: () => void;
+  /** A press on it, with whatever keys were held. */
+  onSelect: (event: MouseEvent<HTMLElement>) => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
 }) {
   const { effect, span, box, row, isCut, played } = placed;
@@ -207,7 +209,7 @@ export function EffectClip({
           } else onKeyDown(event);
         }}
         onContextMenu={onContextMenu}
-        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Delete Shift+F10"
+        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Shift+Enter Delete Shift+F10"
         onPointerDown={(event) => onGrab(event, effect, "body")}
         className={cx(
           "rounded-control hover:outline-border-strong absolute inset-0 hover:outline-1",
@@ -271,7 +273,10 @@ export function EffectClip({
           style={{ left: box.width - HANDLE_WIDTH - MENU_WIDTH }}
           title="Move, copy or remove this effect"
         >
-          <EffectMenu label={`${word} on ${songTitle}`} actions={actions}>
+          <EffectMenu
+            label={actions.count > 1 ? effectCount(actions.count) : `${word} on ${songTitle}`}
+            actions={actions}
+          >
             <Button
               aria-label={`Change the ${word} on ${songTitle}`}
               className={cx(

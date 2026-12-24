@@ -405,6 +405,63 @@ describe("Saved", () => {
     expect(lies).toEqual([]);
   });
 
+  it("waits for every effect of a group that is changed as one", async () => {
+    await openWorkspace();
+    isAnswering = true;
+    const ids = effectsState().createAll([
+      echoOn("item-a"),
+      { ...echoOn("item-a"), startSeconds: 30 },
+      echoOn("item-b"),
+    ]);
+    await flush();
+    isAnswering = false;
+    expect(state().saveState).toBe("saved");
+
+    effectsState().updateAll(
+      ids.map((effectId) => ({ effectId, patch: { durationSeconds: 4 } })),
+    );
+    await flush();
+    expect(open.map(({ name }) => name)).toEqual(Array(3).fill("updateSetEffect"));
+    for (const left of [2, 1, 0]) {
+      expect(state().saveState).toBe("saving");
+      expect(hasOpenWork()).toBe(true);
+      await request("updateSetEffect").answer();
+      expect(open).toHaveLength(left);
+    }
+    expect(state().saveState).toBe("saved");
+
+    // Pasted ones are made one after another, and it waits for the last.
+    effectsState().createAll([echoOn("item-c"), echoOn("item-c")], "Paste");
+    await flush();
+    await request("createSetEffect").answer();
+    expect(state().saveState).toBe("saving");
+    await request("createSetEffect").answer();
+    expect(state().saveState).toBe("saved");
+    expect(hasOpenWork()).toBe(false);
+    expect(lies).toEqual([]);
+  });
+
+  it("waits for a group to be put back where one of it was refused", async () => {
+    await openWorkspace();
+    isAnswering = true;
+    const ids = effectsState().createAll([echoOn("item-a"), echoOn("item-b")]);
+    await flush();
+    isAnswering = false;
+
+    effectsState().removeAll(ids);
+    await flush();
+    await request("deleteSetEffect").answer();
+    await request("deleteSetEffect").refuse();
+    expect(failures()).toHaveLength(1);
+    expect(effectsState().effects).toHaveLength(2);
+    // The one that had gone is made again, which is work like any other.
+    expect(state().saveState).not.toBe("saved");
+    await request("createSetEffect").answer();
+    expect(hasOpenWork()).toBe(false);
+    expect(clips).toHaveLength(2);
+    expect(lies).toEqual([]);
+  });
+
   it("waits for a change to a mix that has not been sent yet", async () => {
     await openWorkspace();
     state().addTrackToSet("d");
