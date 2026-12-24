@@ -9,7 +9,7 @@
 import { longestOverlap, secondsPerBar, type TimelineLayout } from "./timeline-layout.js";
 import type { Box } from "./timeline-lanes.js";
 import type { PlaybackMedium } from "./playback/plan.js";
-import { formatDuration } from "./workspace-data.js";
+import { barCount, formatDuration } from "./workspace-data.js";
 
 /** What the API accepts for a mix length (`transitionBarsSchema`). */
 export const MIN_BARS = 1;
@@ -136,11 +136,6 @@ export function stepBars(
   return direction === 1
     ? (stops.find((stop) => stop > from) ?? null)
     : (stops.reverse().find((stop) => stop < from) ?? null);
-}
-
-/** "16 bars", and "1 bar". */
-export function barCount(bars: number): string {
-  return `${bars} bar${bars === 1 ? "" : "s"}`;
 }
 
 /** "16 bars ≈ 0:29": the unit a DJ plans in, and what it takes off the clock. */

@@ -21,6 +21,7 @@ import {
   edgeSnapPoints,
   pointsNear,
   snapReach,
+  stepLineFor,
   type SnapPoint,
   type Snapped,
 } from "../../lib/timeline-snap.js";
@@ -44,6 +45,7 @@ import {
   type TrimSong,
 } from "../../lib/timeline-trim.js";
 import { useSetEffects } from "../../state/set-effects.js";
+import { snapNow, snapStepLine, useTimelineEditor } from "../../state/timeline-editor.js";
 import { idNow, useWorkspace } from "../../state/workspace.js";
 
 /** A press that has moved less than this is a press, not a drag. */
@@ -189,6 +191,7 @@ export function useTrim({
   onTrimmed: (draft: TrimDraft) => void;
 }) {
   const say = useSay();
+  const stepLine = useTimelineEditor((state) => stepLineFor(state.snap));
   const selectSetItem = useWorkspace((state) => state.selectSetItem);
   const trimSetItem = useWorkspace((state) => state.trimSetItem);
 
@@ -261,7 +264,9 @@ export function useTrim({
     const { origin, edge, song } = current;
     const from = edge === "in" ? origin.inSeconds : origin.outSeconds;
     const to = from + moved / current.pxPerSecond;
-    const { stretch, snap } = snapTrim(origin, edge, to, song, alt ? [] : near(current, to), alt);
+    const held = snapNow(alt);
+    const points = held === "free" ? [] : near(current, to);
+    const { stretch, snap } = snapTrim(origin, edge, to, song, points, held);
     if (
       current.points !== null &&
       current.panX === panX &&
@@ -272,11 +277,10 @@ export function useTrim({
     ) {
       return;
     }
-    const points = movedPoints(current.stored, origin, stretch, song);
     setDraft({
       ...current,
       stretch,
-      points,
+      points: movedPoints(current.stored, origin, stretch, song),
       panX,
       snap: snap === null ? null : { ...snap, itemId: current.itemId },
     });
@@ -356,7 +360,7 @@ export function useTrim({
   function nudge(clip: TrimClip, edge: TrimEdge, direction: -1 | 1): void {
     const from = stretchOf(clip);
     const song = songOf(clip);
-    const next = nudgeTrim(from, edge, direction, song);
+    const next = nudgeTrim(from, edge, direction, song, snapStepLine());
     selectSetItem(clip.itemId);
     if (next === null) {
       say(trimLimit(clip.title, edge, direction, song), KEY_REST_MS);
@@ -413,7 +417,7 @@ export function useTrim({
     start,
     handlers: hold.handlers,
     actionsFor: (clip: TrimClip): TrimActions => ({
-      step: stepText(beatsOf(clip)),
+      step: stepText(beatsOf(clip), stepLine),
       nudge: (edge, direction) => nudge(clip, edge, direction),
       cues: clip.cues.length === 0 ? null : () => cuesOf(clip),
       reset: isTrimmed(storedPoints(clip.itemId)) ? () => reset(clip) : null,
@@ -432,7 +436,7 @@ export function useTrim({
 
 /** True when the held edge is as far that way as it goes. */
 function isAtLimit({ origin, stretch, edge, song }: TrimDraft, direction: -1 | 1): boolean {
-  const furthest = trimTo(origin, edge, direction === -1 ? 0 : song.audioSeconds, song, true);
+  const furthest = trimTo(origin, edge, direction === -1 ? 0 : song.audioSeconds, song, "free");
   return edge === "in"
     ? stretch.inSeconds === furthest.inSeconds
     : stretch.outSeconds === furthest.outSeconds;

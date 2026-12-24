@@ -11,7 +11,7 @@
 import { EFFECT_LABEL, snapStep, type EffectSpan } from "./set-effects.js";
 import type { EffectKind } from "./set-effects-api.js";
 import type { SongCue } from "./song-cues.js";
-import type { Beats } from "./song-grid.js";
+import type { Beats, GridLine, Snap } from "./song-grid.js";
 
 export interface SnapPoint {
   /** Seconds into the song. */
@@ -60,6 +60,59 @@ export interface SnapSource {
     readonly kind: EffectKind;
   })[];
 }
+
+/* ------------------------------------------------------------- setting -- */
+
+/** What everything on the timeline snaps to, as it is chosen in the toolbar. */
+export type SnapMode = "bars" | "beats" | "off";
+
+export interface SnapSetting {
+  readonly mode: SnapMode;
+  /** The last of the two that was on: what turning it on again goes back to. */
+  readonly last: Exclude<SnapMode, "off">;
+}
+
+export const SNAP_MODES: readonly SnapMode[] = ["bars", "beats", "off"];
+
+const LINE = { bars: "bar", beats: "beat" } as const;
+
+/** As it is before anything was chosen: what the timeline has always done. */
+export const DEFAULT_SNAP: SnapSetting = { mode: "beats", last: "beats" };
+
+export const isSnapMode = (value: unknown): value is SnapMode =>
+  SNAP_MODES.includes(value as SnapMode);
+
+/** The setting with another one chosen. */
+export const snapChosen = ({ last }: SnapSetting, mode: SnapMode): SnapSetting => ({
+  mode,
+  last: mode === "off" ? last : mode,
+});
+
+/** Off, or back on to whichever was on last. */
+export const snapToggled = (setting: SnapSetting): SnapSetting =>
+  snapChosen(setting, setting.mode === "off" ? setting.last : "off");
+
+/** What is in hand snaps to. Alt does the opposite of the setting while it is held. */
+export function snapFor({ mode, last }: SnapSetting, isAltHeld: boolean): Snap {
+  if (mode === "off") return isAltHeld ? LINE[last] : "free";
+  return isAltHeld ? "free" : LINE[mode];
+}
+
+/** What one press of an arrow key goes by. There has to be something, so off is a beat. */
+export const stepLineFor = ({ mode }: SnapSetting): GridLine =>
+  mode === "bars" ? "bar" : "beat";
+
+export const SNAP_LABEL: Readonly<Record<SnapMode, string>> = {
+  bars: "Bars",
+  beats: "Beats",
+  off: "Off",
+};
+
+/** As it is said when it changes. */
+export const snapSentence = (mode: SnapMode): string =>
+  mode === "off" ? "Snap off." : `Snap to ${mode}.`;
+
+/* ------------------------------------------------------------- points -- */
 
 /** How far a point reaches, in pixels. */
 const REACH_PX = 6;

@@ -206,10 +206,30 @@ export function lengthTenths(seconds: number): string {
 function lengthInBars(seconds: number, bpm: number | null): string | null {
   // Before `secondsPerBar`, which stands in an estimate for a missing tempo.
   if (bpm === null || bpm <= 0) return null;
-  const bars = seconds / secondsPerBar(bpm);
-  if (Math.round(bars * 10) >= 10) return counted(tenths(bars), "bar");
-  const beats = tenths(bars * DEFAULT_BEATS_PER_BAR);
-  return beats === "0" ? null : counted(beats, "beat");
+  const beats = (seconds / secondsPerBar(bpm)) * DEFAULT_BEATS_PER_BAR;
+  return tenths(beats) === "0" ? null : beatsText(beats);
+}
+
+const QUARTERS = ["", "¼", "½", "¾"] as const;
+/** As near to a beat as makes no difference to read. */
+const ON_BEAT = 0.02;
+
+/**
+ * So many beats in the words a length has everywhere: "8 bars", "30¼ bars" and
+ * "2 beats" on the beat, and to a tenth where it falls between two.
+ */
+export function beatsText(beats: number): string {
+  const whole = Math.round(beats);
+  const inBars = tenths(beats / DEFAULT_BEATS_PER_BAR);
+  if (Math.abs(beats - whole) >= ON_BEAT) {
+    // Four beats by what is shown are a bar.
+    return Number(tenths(beats)) < DEFAULT_BEATS_PER_BAR
+      ? counted(tenths(beats), "beat")
+      : counted(inBars, "bar");
+  }
+  if (whole > 0 && whole < DEFAULT_BEATS_PER_BAR) return counted(String(whole), "beat");
+  const quarters = QUARTERS[whole % DEFAULT_BEATS_PER_BAR]!;
+  return counted(`${Math.floor(whole / DEFAULT_BEATS_PER_BAR)}${quarters}`, "bar");
 }
 
 const counted = (count: string, noun: string) => `${count} ${noun}${count === "1" ? "" : "s"}`;

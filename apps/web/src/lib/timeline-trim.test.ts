@@ -54,7 +54,7 @@ describe("an edge near something to snap to", () => {
   });
 
   it("goes anywhere when it is free", () => {
-    expect(snapTrim(whole, "in", 32.123, song, [], true).stretch.inSeconds).toBe(32.123);
+    expect(snapTrim(whole, "in", 32.123, song, [], "free").stretch.inSeconds).toBe(32.123);
   });
 });
 
@@ -72,8 +72,8 @@ describe("where an edge may go", () => {
   });
 
   it("goes anywhere at all when it is free", () => {
-    expect(trimTo(whole, "in", 32.2468, song, true).inSeconds).toBe(32.247);
-    expect(trimTo(whole, "out", 300.1, song, true).outSeconds).toBe(300.1);
+    expect(trimTo(whole, "in", 32.2468, song, "free").inSeconds).toBe(32.247);
+    expect(trimTo(whole, "out", 300.1, song, "free").outSeconds).toBe(300.1);
   });
 
   it("snaps to the end of the song, which is not on a beat", () => {
@@ -84,7 +84,7 @@ describe("where an edge may go", () => {
   it("stays inside the audio", () => {
     expect(trimTo(whole, "in", -40, song).inSeconds).toBe(0);
     expect(trimTo(whole, "out", 4000, song).outSeconds).toBe(300.3);
-    expect(trimTo(whole, "out", 4000, song, true).outSeconds).toBe(300.3);
+    expect(trimTo(whole, "out", 4000, song, "free").outSeconds).toBe(300.3);
   });
 
   it("stops one bar short of the other edge, and two seconds without a tempo", () => {
@@ -92,7 +92,7 @@ describe("where an edge may go", () => {
     expect(shortestStretch({ ...song, bpm: 60 })).toBe(4);
     expect(trimTo(middle, "in", 250, { ...song, bpm: 60 }).inSeconds).toBe(196);
     expect(trimTo(middle, "out", 20, { ...song, bpm: 60 }).outSeconds).toBe(104);
-    expect(trimTo(middle, "in", 250, untimed, true).inSeconds).toBe(198);
+    expect(trimTo(middle, "in", 250, untimed, "free").inSeconds).toBe(198);
   });
 
   it("asks no more of a song than there is of it", () => {

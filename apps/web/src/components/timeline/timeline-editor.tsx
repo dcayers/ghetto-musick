@@ -23,6 +23,9 @@ import { EffectClip } from "./effect-clip.js";
 import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
 import { MenuAtPoint, SelectedMenu, type MenuTarget } from "./selected-menu.js";
 import { createHand } from "./hand.js";
+import { bothHandlers } from "./both-handlers.js";
+import { LoopBand } from "./loop-band.js";
+import { SnapControl, useSnapKey } from "./snap-control.js";
 import { snapSource } from "./snap-source.js";
 import { FollowToggle, TechniquePalette, ZoomControls } from "./technique-palette.js";
 import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
@@ -45,6 +48,7 @@ import {
 import { useEffectKeys } from "./use-effect-keys.js";
 import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
+import { useLoop } from "./use-loop.js";
 import { useSongMarks } from "./use-song-marks.js";
 import { useSplit, useSplitKey } from "./use-split.js";
 import { fixedEdge, trimRipple, useTrim, type TrimClip, type TrimDraft } from "./use-trim.js";
@@ -111,7 +115,12 @@ import {
 } from "../../lib/workspace-data.js";
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects } from "../../state/set-effects.js";
-import { hasShown, markShown, useTimelineEditor } from "../../state/timeline-editor.js";
+import {
+  hasShown,
+  markShown,
+  snapNow,
+  useTimelineEditor,
+} from "../../state/timeline-editor.js";
 import {
   idNow,
   selectedSetItem,
@@ -173,29 +182,6 @@ interface DropTarget {
 
 /** For a song whose file has not been read, or that has none. */
 const NO_MARKS = { grid: null, cues: [] };
-
-/** What the lanes hear of a pointer, for the two things that listen there. */
-type LanesHandlers = Readonly<
-  Record<
-    "onPointerMove" | "onPointerUp" | "onPointerCancel",
-    (event: ReactPointerEvent<HTMLElement>) => void
-  >
->;
-/** Each of the two knows its own pointer, and at most one has it. */
-const bothHandlers = (a: LanesHandlers, b: LanesHandlers): LanesHandlers => ({
-  onPointerMove: (event) => {
-    a.onPointerMove(event);
-    b.onPointerMove(event);
-  },
-  onPointerUp: (event) => {
-    a.onPointerUp(event);
-    b.onPointerUp(event);
-  },
-  onPointerCancel: (event) => {
-    a.onPointerCancel(event);
-    b.onPointerCancel(event);
-  },
-});
 
 /** True when a clip plays to the end of its song. */
 const isWhole = (clip: TimelineClip): boolean => outOf(clip) >= clip.audioSeconds;
@@ -694,9 +680,9 @@ export function TimelineEditor({
     const outwards = current.edge === "start" ? -moved : moved;
     const pxPerBar = span.secondsPerBar * current.pxPerSecond;
     const raw = current.originBars + outwards / pxPerBar;
-    // With Alt nothing holds it, not even the round numbers. A mix is still
-    // whole bars long.
-    const next = event.altKey
+    // With snapping off nothing holds it, not even the round numbers. A mix is
+    // still whole bars long, so to beats and to bars are the same here.
+    const next = snapNow(event.altKey) === "free"
       ? { bars: clampBars(Math.round(raw), span.longestBars), snap: null }
       : (snapResize(current, raw * span.secondsPerBar, span) ?? {
           bars: snapBars(raw, pxPerBar, span.longestBars),
@@ -961,6 +947,17 @@ export function TimelineEditor({
     gutter: GUTTER_WIDTH,
     isEnabled: order !== null,
   });
+  const loop = useLoop({
+    hand,
+    clips,
+    totalSeconds: endOfSet(clips),
+    scale,
+    rulerRef,
+    scrollerRef,
+    gutter: GUTTER_WIDTH,
+    isEnabled: order !== null,
+    putCursor: cursor.putAt,
+  });
   /** A press on a cue: the cursor to it, and the clip selected as by a press on it. */
   function pressCue(clip: TrimClip, cue: { readonly seconds: number }): void {
     if (order === null) {
@@ -991,6 +988,7 @@ export function TimelineEditor({
       fx.held !== null ||
       effectBox.isHeld ||
       fx.isChipDragged ||
+      loop.isHeld ||
       dragFrom !== null ||
       target !== null,
   });
@@ -999,10 +997,12 @@ export function TimelineEditor({
     isEdgeHeld ||
     fx.held !== null ||
     effectBox.isHeld ||
+    loop.isHeld ||
     useTimelineEditor.getState().scrubSeconds !== null;
   useEffectKeys({ hand, actions: fx.keyActions, scrollerRef, isEnabled: order !== null, isBusy });
   const split = useSplit((trackId) => marks.get(trackId)?.grid ?? null);
   useSplitKey({ onSplit: () => split(null), scrollerRef, isEnabled: order !== null, isBusy });
+  useSnapKey(scrollerRef);
 
   /* --------------------------------------------------------------- menus -- */
 
@@ -1013,7 +1013,7 @@ export function TimelineEditor({
     onRemove: (slot) => order?.remove(slot),
     lanesRef,
     scrollerRef,
-    isEnabled: order !== null,
+    hasSet: order !== null,
   });
 
   /** Everything that can be done to a song's clip, wherever its menu is opened from. */
@@ -1140,6 +1140,7 @@ export function TimelineEditor({
             <FollowToggle onPress={following.toggleFollow} />
           </>
         )}
+        <SnapControl />
         <ZoomControls
           isFitted={pxPerSecond <= fit}
           isWhole={isWholeSetShown}
@@ -1237,7 +1238,17 @@ export function TimelineEditor({
                 scale={scale}
                 clips={clips}
                 cursor={order === null ? null : cursor}
-              />
+                loop={loop}
+              >
+                <LoopBand
+                  loop={loop}
+                  scale={scale}
+                  clips={clips}
+                  endSeconds={endOfSet(clips)}
+                  clearLeft={GUTTER_WIDTH}
+                  moved={ripple === null ? undefined : (seconds) => rippled(seconds, ripple)}
+                />
+              </TimeRuler>
 
               <MetricCurve
                 entries={clips.map((clip) => ({

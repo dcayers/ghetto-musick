@@ -75,7 +75,7 @@ describe("effectText", () => {
 
   it.each([
     [15, 128, "8 bars"],
-    [15, 124, "7.8 bars"],
+    [15, 124, "7¾ bars"],
     [2, 120, "1 bar"],
     // Shorter than a bar is counted in beats, where a DJ counts it.
     [0.5, 120, "1 beat"],

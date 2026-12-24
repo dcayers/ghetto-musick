@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { IconButton } from "./ui.js";
 import { cx, Truncate } from "./primitives.js";
+import { LoopControl } from "./loop-control.js";
 import { letGoOfKeyboard } from "./transport-keys.js";
 import {
   comingSkips,
@@ -276,6 +277,8 @@ function Transport() {
 
         {onSpotify && <SpotifyCredit title={current.title} now={credit} />}
       </div>
+
+      <LoopControl />
 
       {/* The same button either way: Stop, and Stop again. */}
       <IconButton

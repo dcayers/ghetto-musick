@@ -87,6 +87,14 @@ export const NEXT_CUE_KEY = ".";
 /** The letter that splits the song under the timeline's cursor. */
 export const SPLIT_KEY = "s";
 
+/** The letter that turns snapping off on the timeline, and back on. */
+export const SNAP_KEY = "n";
+
+/** The letters that start and end the loop at the timeline's cursor, and the one that turns it on and off. */
+export const LOOP_START_KEY = "i";
+export const LOOP_END_KEY = "o";
+export const LOOP_KEY = "l";
+
 /** True on the platforms whose command key is ⌘ rather than Ctrl. */
 export function isApplePlatform(platform: string): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
@@ -257,7 +265,8 @@ export function shortcutGroups(
     {
       // timeline/use-cursor.ts for the cursor, timeline/transition-block.tsx
       // for a mix's arrows, timeline-editor.tsx for the zoom keys and the
-      // drags of tracks, mixes and techniques, timeline/use-trim.ts for a
+      // drags of tracks, mixes and techniques, timeline/snap-control.tsx for what
+      // they snap to, timeline/use-loop.ts for the loop, timeline/use-trim.ts for a
       // track's in and out points, timeline/use-split.ts for cutting one in
       // two, and timeline/use-effect-editing.ts,
       // use-effect-box.ts and use-effect-keys.ts for everything done to
@@ -267,11 +276,37 @@ export function shortcutGroups(
       shortcuts: [
         {
           inputs: [gesture("Click the ruler"), gesture("drag along it")],
-          action: `Place the cursor, where Play starts; hold ${names.alt} to place it freely`,
+          action: "Place the cursor, where Play starts",
+        },
+        {
+          inputs: [chord(SNAP_KEY.toUpperCase())],
+          action: "Turn snapping off, or back on to bars or beats",
+        },
+        {
+          inputs: [chord(names.alt), gesture("while dragging")],
+          action: "Place it freely; with snapping off, snap it while the key is held",
+        },
+        {
+          inputs: [chord(names.shift), gesture("drag along the ruler")],
+          action: "Loop that part of the set; drag either end to move it",
+        },
+        {
+          inputs: [chord(LOOP_START_KEY.toUpperCase()), chord(LOOP_END_KEY.toUpperCase())],
+          action: "Start or end the loop at the cursor",
+        },
+        {
+          inputs: [chord(LOOP_KEY.toUpperCase())],
+          action: "Turn the loop on or off",
         },
         {
           inputs: [chord("←"), chord("→")],
-          action: "Move the cursor by a beat, from the ruler or the background",
+          action: "Move the focused end of the loop by a beat, or by a bar with Snap to Bars",
+        },
+        { inputs: [chord("Esc")], action: "Clear the loop, from either of its ends" },
+        {
+          inputs: [chord("←"), chord("→")],
+          action:
+            "Move the cursor by a beat, or by a bar with Snap to Bars, from the ruler or the background",
         },
         {
           inputs: [chord("Home"), chord("End")],
@@ -307,15 +342,15 @@ export function shortcutGroups(
         },
         {
           inputs: [gesture("Drag either edge of a track")],
-          action: `Trim where it comes in or goes out, on the beat or a hot cue; hold ${names.alt} to trim freely`,
+          action: "Trim where it comes in or goes out",
         },
         {
           inputs: [chord("←"), chord("→")],
-          action: "Move where the focused track comes in by a beat",
+          action: "Move where the focused track comes in by a beat, or by a bar with Snap to Bars",
         },
         {
           inputs: [chord(names.shift, "←"), chord(names.shift, "→")],
-          action: "Move where the focused track goes out by a beat",
+          action: "Move where the focused track goes out by a beat, or by a bar with Snap to Bars",
         },
         {
           inputs: [chord(SPLIT_KEY.toUpperCase())],
@@ -323,7 +358,7 @@ export function shortcutGroups(
         },
         {
           inputs: [gesture("Drag an effect onto a song")],
-          action: `Add it there, on the beat; hold ${names.alt} to place it freely`,
+          action: "Add it there",
         },
         {
           inputs: [gesture("Drag an effect onto a mix")],
@@ -368,15 +403,20 @@ export function shortcutGroups(
         },
         {
           inputs: [chord("←"), chord("→")],
-          action: "Move the focused effect by a beat, and all that are selected with it",
+          action:
+            "Move the focused effect by a beat, or by a bar with Snap to Bars, and all that are selected with it",
         },
         {
           inputs: [chord(names.shift, "←"), chord(names.shift, "→")],
-          action: "Make the focused effect a beat shorter or longer",
+          action: "Make the focused effect a beat shorter or longer, or a bar with Snap to Bars",
         },
         {
           inputs: [chord("Delete"), chord("Backspace")],
           action: "Remove the selected effects, or the selected track from the set (with undo)",
+        },
+        {
+          inputs: [chord("Delete"), chord("Backspace")],
+          action: "Ask whether to remove the selected mix",
         },
         {
           inputs: [chord(names.shift, "F10"), gesture("Right-click")],

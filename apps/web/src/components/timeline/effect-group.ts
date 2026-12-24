@@ -1,5 +1,5 @@
 import type { SetEffect } from "../../lib/set-effects-api.js";
-import { newSpan, songSeconds, type EffectSong } from "../../lib/set-effects-layout.js";
+import { pasteStart, type AtCursor, type EffectSong } from "../../lib/set-effects-layout.js";
 import { EFFECT_LABEL, spanText } from "../../lib/set-effects.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
 import { beatsOf } from "../../lib/song-grid.js";
@@ -13,12 +13,10 @@ import {
   nudgedBy,
   groupRoom,
   pasted,
-  songsAt,
   type LaidCopies,
 } from "../../lib/timeline-group.js";
-import { usePlayback } from "../../state/playback.js";
 import { useSetEffects, type AddVerb, type NewEffect } from "../../state/set-effects.js";
-import { useTimelineEditor } from "../../state/timeline-editor.js";
+import { snapNow, snapStepLine, useTimelineEditor } from "../../state/timeline-editor.js";
 import { KEY_REST_MS } from "./use-say.js";
 
 /** "Echo", or "3 effects": what an edit is said to have been done to. */
@@ -111,21 +109,11 @@ export function groupEditing({
 
     /**
      * Puts what was copied on a song: at the cursor when it is on it, and where
-     * the song comes in when it is not. Exactly there where the cursor stands,
-     * and on the beat nearest to one that is running along.
+     * the song comes in when it is not.
      */
-    paste: (song: EffectSong): string | null => {
+    paste: (song: EffectSong, cursor: AtCursor): string | null => {
       const { copied } = useTimelineEditor.getState();
-      const { status, audition, positionSeconds } = usePlayback.getState();
-      const isAtCursor = songsAt([song], positionSeconds).length > 0;
-      // While a mix is heard on its own the set's place stands still.
-      const isRunning = status === "playing" && audition === null;
-      const startSeconds = !isAtCursor
-        ? song.inSeconds
-        : isRunning
-          ? newSpan(song, positionSeconds).startSeconds
-          : Math.max(song.inSeconds, songSeconds(song, positionSeconds));
-      const copies = pasted(copied, song, startSeconds);
+      const copies = pasted(copied, song, pasteStart(song, cursor));
       if (copies.laid.length === 0) {
         say(`Nothing was pasted. There is no room before ${song.title} goes out.`);
         return null;
@@ -143,12 +131,12 @@ export function groupEditing({
       return lay(copies, "Duplicate", laidSentence("duplicated", copies, ""));
     },
 
-    /** One beat of the one the key was pressed on, for all of them. */
+    /** One beat or bar of the one the key was pressed on, for all of them. */
     nudge: (effects: readonly SetEffect[], held: SetEffect, direction: -1 | 1): void => {
       const members = membersOf(effects, songs);
       const own = members.find(({ effect }) => effect.id === held.id);
       if (own === undefined) return;
-      const by = nudgedBy(own, direction, members);
+      const by = nudgedBy(own, direction, members, snapStepLine());
       if (by === 0) {
         const room = groupRoom(members);
         const stop = (direction === 1 ? room.stopsOn : room.stopsBack) ?? own;
@@ -176,7 +164,7 @@ export function groupEditing({
         (member) => member.song.itemId !== song.itemId,
       );
       if (members.length === 0) return;
-      const spans = movedToSong(members, song);
+      const spans = movedToSong(members, song, snapNow());
       useSetEffects.getState().updateAll(
         members.map(({ effect }, index) => ({
           effectId: effect.id,
