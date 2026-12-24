@@ -259,9 +259,19 @@ test.describe("beat grids and hot cues on the timeline", () => {
     expect(stops[3]! - stops[0]!).toBeCloseTo(2 * PX_PER_SECOND, 2);
     expect(await lines(2)).toEqual([]);
 
-    // Further out they would run together.
+    // Further out they would run together, so there is one for every other bar,
+    // and the first is still where the song's first bar is.
     await page.getByRole("button", { name: /^Zoom out/ }).click();
-    await expect.poll(() => lines(1)).toEqual([]);
+    const further = PX_PER_SECOND / 1.5;
+    await expect
+      .poll(async () => {
+        const [drawn] = await lines(1);
+        return drawn === undefined ? null : (drawn.stops[3]! - drawn.stops[0]!) / further;
+      })
+      .toBeCloseTo(4, 2);
+    const [thinned] = await lines(1);
+    expect(thinned!.left + thinned!.stops[0]!).toBeCloseTo(0.3 * further, 2);
+    expect(await lines(2)).toEqual([]);
     await page.getByRole("button", { name: "Zoom in (+)" }).click();
     await expect.poll(async () => (await lines(1)).length).toBe(1);
   });
