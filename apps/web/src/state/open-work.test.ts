@@ -40,6 +40,7 @@ vi.mock("../lib/set-api.js", async (importOriginal) => ({
   removeSetItem: vi.fn(),
   reorderSetItem: vi.fn(),
   trimSetItem: vi.fn(),
+  noteSetItem: vi.fn(),
   getSet: vi.fn(),
   listSets: vi.fn(),
   createSet: vi.fn(),
@@ -267,6 +268,10 @@ function serveEverything(): void {
   });
   serve(sets.trimSetItem as never, "trimSetItem", (_id, id, points) => ({
     ...Object.assign(rowOf(songs, id), points),
+  }));
+
+  serve(sets.noteSetItem as never, "noteSetItem", (_id, id, notes) => ({
+    ...Object.assign(rowOf(songs, id), { notes }),
   }));
 
   serve(effects.listSetEffects as never, "listSetEffects", (id) => (id === "s1" ? [...clips] : []));
@@ -583,6 +588,66 @@ describe("Saved", () => {
     expect(hasOpenWork()).toBe(false);
     expect(failures()).toEqual([
       expect.stringMatching(/^Could not split Song A, so it is one clip again\./),
+    ]);
+  });
+
+  it("waits for all of a join: the effects, the song, its notes and the second part", async () => {
+    await openWorkspace();
+    effectsState().create(echoOn("item-a"));
+    state().splitSetItem("item-a", 14);
+    await answerAll();
+    // Notes come from outside: nothing here writes any.
+    for (const song of songs.slice(0, 2)) song.notes = song.id;
+    isAnswering = true;
+    await state().switchSet("s2");
+    await state().switchSet("s1");
+    await flush();
+    isAnswering = false;
+
+    const [first, second] = state().set.items;
+    expect(state().joinSetItems(first!.id, second!.id)).toBe(true);
+    expect(order()).toBe("a b c");
+    const names: string[] = [];
+    for (let turn = 0; turn < 20; turn += 1) {
+      await flush();
+      const [next] = open;
+      if (next === undefined) break;
+      expect(state().saveState).toBe("saving");
+      expect(hasOpenWork()).toBe(true);
+      // The part goes when all that was on it has gone from it.
+      if (next.name === "removeSetItem") expect(names).toHaveLength(3);
+      names.push(next.name);
+      await next.answer();
+    }
+    expect(names).toHaveLength(4);
+    expect(names.slice(0, 3).sort()).toEqual(["noteSetItem", "trimSetItem", "updateSetEffect"]);
+    expect(state().saveState).toBe("saved");
+    expect(hasOpenWork()).toBe(false);
+    expect(songs[0]).toMatchObject({ outSeconds: null, notes: `${first!.id}\n${second!.id}` });
+    expect(lies).toEqual([]);
+  });
+
+  it("waits for what a refused join leaves to be put right", async () => {
+    await openWorkspace();
+    effectsState().create(echoOn("item-a"));
+    state().splitSetItem("item-a", 14);
+    await answerAll();
+    const [first, second] = state().set.items;
+    state().joinSetItems(first!.id, second!.id);
+    await flush();
+    await request("trimSetItem").answer();
+    await request("updateSetEffect").refuse();
+    await flush();
+    expect(order()).toBe("a a b c");
+    // The first part was made longer, and has to be cut short again.
+    expect(songs[0]!.outSeconds).toBeNull();
+    expect(hasOpenWork()).toBe(true);
+    await answerAll();
+    expect(songs[0]!.outSeconds).toBe(14);
+    expect(orderOnServer()).toBe("a a b c");
+    expect(hasOpenWork()).toBe(false);
+    expect(failures()).toEqual([
+      expect.stringMatching(/^Could not join Song A, so it is still in two parts\./),
     ]);
   });
 
@@ -1296,6 +1361,27 @@ describe("any run of all kinds of edits", () => {
   /** What was done and how it was answered, for a run that fails. */
   let did: string[] = [];
 
+  /**
+   * Cuts a song in two, or makes one of the parts of it where there are any.
+   */
+  function splitOrJoin({ below }: ReturnType<typeof dice>): void {
+    const { items } = state().set;
+    const at = items.findIndex(
+      (item, index) =>
+        item.outSeconds != null &&
+        item.trackId === items[index + 1]?.trackId &&
+        item.outSeconds === items[index + 1]!.inSeconds,
+    );
+    if (at !== -1) {
+      state().joinSetItems(items[at]!.id, items[at + 1]!.id);
+      return;
+    }
+    const item = items[below(items.length)];
+    if (item === undefined) return;
+    const [from, to] = [item.inSeconds ?? 0, item.outSeconds ?? 300];
+    state().splitSetItem(item.id, Math.round((from + to) / 2));
+  }
+
   /** Ratings, songs on the canvas, mixes, the set and its effects, in that order. */
   const onScreen = () => [
     state().tracks.map(({ id, energy }) => `${id} ${energy}`).join(),
@@ -1326,12 +1412,17 @@ describe("any run of all kinds of edits", () => {
     expect(lies, did.join("\n")).toEqual([]);
   }
 
-  async function work(seed: number, { refusals = 0, unsaid = 0, losses = 0 }): Promise<void> {
-    const { chance, below } = dice(seed);
+  async function work(
+    seed: number,
+    { refusals = 0, unsaid = 0, losses = 0 },
+    isSplitting: boolean,
+  ): Promise<void> {
+    const luck = dice(seed);
+    const { chance, below } = luck;
     await openWorkspace();
     did = [`seed ${seed}`];
     for (let turn = 0; turn < 16; turn += 1) {
-      const kind = below(11);
+      const kind = below(isSplitting ? 15 : 11);
       const trackId = "abcde"[below(5)]!;
       const item = state().set.items[below(state().set.items.length)];
       const node = state().nodes[below(state().nodes.length)];
@@ -1350,6 +1441,7 @@ describe("any run of all kinds of edits", () => {
       else if (kind === 9 && item) effectsState().create(echoOn(item.id));
       else if (kind === 10 && chance(0.6)) state().undo();
       else if (kind === 10) state().redo();
+      else if (kind > 10) splitOrJoin(luck);
       did.push(`${kind}: ${onScreen().join(" | ")}`);
 
       if (chance(0.4)) await flush();
@@ -1386,8 +1478,9 @@ describe("any run of all kinds of edits", () => {
     ["when none of them does", { unsaid: 1 }],
     ["when all of that happens and more", { refusals: 0.15, unsaid: 0.2, losses: 0.1 }],
   ])("is saved when it says so, %s", async (_when, how) => {
-    for (let seed = 1; seed <= SEEDS; seed += 1) {
-      await work(seed, how);
+    // Every other one with songs that are split and joined as well.
+    for (let seed = 1; seed <= 2 * SEEDS; seed += 1) {
+      await work(seed, how, seed % 2 === 0);
       expectSaved();
       if (Object.keys(how).length === 0) {
         const wrong = failures().filter((said) => /^Could not|server/.test(said));

@@ -1,13 +1,15 @@
 import { useState, type FocusEvent } from "react";
 import { Button, Input, TextField } from "react-aria-components";
-import { RotateCcw, SquareSplitHorizontal, X } from "lucide-react";
+import { FoldHorizontal, RotateCcw, SquareSplitHorizontal, X } from "lucide-react";
 
 import { Field, Section } from "../ui.js";
 import { focusClip } from "../timeline/focus-clip.js";
 import { useTrackBeats } from "../timeline/use-song-marks.js";
+import { useJoin } from "../timeline/use-join.js";
 import { useSplit } from "../timeline/use-split.js";
 import { usePlayedSlot } from "../use-played-slot.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
+import { isFollowedByItself } from "../../lib/timeline-join.js";
 import type { TimelineSlot } from "../../lib/timeline-layout.js";
 import {
   UNTRIMMED,
@@ -66,6 +68,8 @@ function ClipSectionBody({
   const whole = track.durationSeconds;
   const grid = useTrackBeats(track);
   const split = useSplit((trackId) => (trackId === track.id ? grid : null));
+  const join = useJoin();
+  const hasNextPart = useWorkspace((state) => isFollowedByItself(state.set, item.id));
 
   /** Keeps a typed time. The reason when it cannot be, for beside the field. */
   function keep(edge: TrimEdge, typed: number): string | null {
@@ -147,6 +151,20 @@ function ClipSectionBody({
           <SquareSplitHorizontal size={11} aria-hidden="true" />
           Split at the cursor
         </Button>
+        {hasNextPart && (
+          <Button
+            onPress={() => {
+              join(item.id);
+              // Done, this button goes with the second part, and the focus to the clip.
+              const isLeft = isFollowedByItself(useWorkspace.getState().set, item.id);
+              if (!isLeft) focusClip(item.id);
+            }}
+            className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex items-center gap-1 border px-2 py-1 text-label transition-colors"
+          >
+            <FoldHorizontal size={11} aria-hidden="true" />
+            Join with the next part
+          </Button>
+        )}
         <Button
           onPress={() => {
             const { items } = useWorkspace.getState().set;

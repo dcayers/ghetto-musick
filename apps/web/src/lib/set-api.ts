@@ -157,6 +157,20 @@ export async function trimSetItem(
   return data;
 }
 
+/** Changes the notes on one item of the set, and nothing else about it. */
+export async function noteSetItem(
+  setId: string,
+  itemId: string,
+  notes: string | null,
+): Promise<SetItemDto> {
+  const { data, error, response } = await api.PATCH("/v1/sets/{setId}/items/{itemId}", {
+    params: { path: { setId, itemId } },
+    body: { notes },
+  });
+  if (error || !data) fail(response.status, "Failed to change the notes", error);
+  return data;
+}
+
 export async function removeSetItem(setId: string, itemId: string): Promise<void> {
   const { error, response } = await api.DELETE("/v1/sets/{setId}/items/{itemId}", {
     params: { path: { setId, itemId } },
