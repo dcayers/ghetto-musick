@@ -303,8 +303,15 @@ export class SpotifyPlaybackService {
       : // There is something to do without it only when it was pressed for.
         await (isPressed ? this.listInTime(start) : this.listIfPossible(start));
     const isEmpty = devices?.length === 0;
-    if (isPressed ? devices === null || isEmpty : this.isGoingOnUnseen(start)) {
-      return this.startUnseen(start, devices);
+    if (isPressed && (devices === null || isEmpty)) return this.startUnseen(start, devices);
+    if (this.isGoingOnUnseen(start)) {
+      try {
+        return await this.startUnseen(start, devices);
+      } catch (refusal) {
+        // Spotify is not active there any more. The list says what there is.
+        if (!(refusal instanceof SpotifyDeviceProblemError)) throw refusal;
+        this.known.lostUnseen(start.workspaceId);
+      }
     }
     if (devices === null) throw this.problem(start, "device-not-chosen", null);
     if (isEmpty) throw this.problem(start, "no-device", devices);

@@ -22,6 +22,12 @@ import { deviceRef } from "./spotify-devices.js";
  */
 const REMEMBERED_MS = 24 * 60 * 60_000;
 /**
+ * For how long "wherever Spotify is active" stands for the device a set is on,
+ * after it was last heard there. It has no name to go by, so later than that it
+ * may be any device, with somebody else's music on it.
+ */
+const UNSEEN_MS = 15 * 60_000;
+/**
  * For how long the list is given out again to whoever asks what is open. A
  * little less than the gap between two looks of one tab that waits, so that each
  * of its looks is a new one and those of the other tabs are not.
@@ -47,8 +53,11 @@ export class SpotifyKnownDevices {
   /** By workspace, and in there by `ref`. */
   private readonly workspaces = new Map<string, Map<string, Known>>();
 
-  /** Where a song was last started without knowing on which device, and nothing was heard since. */
-  private readonly unseen = new Set<string>();
+  /**
+   * When a song was last started, or heard, on a device that cannot be named: it
+   * went wherever Spotify is active, and nothing that was said since can be sent.
+   */
+  private readonly unseen = new Map<string, number>();
   /** When the account was connected that all of this is about. */
   private readonly connectedAt = new Map<string, string | null>();
 
@@ -68,12 +77,18 @@ export class SpotifyKnownDevices {
 
   /** A song was started wherever Spotify is active, and nothing says where that is. */
   playedUnseen(workspaceId: string): void {
-    this.unseen.add(workspaceId);
+    this.unseen.set(workspaceId, this.now());
   }
 
   /** The last song went to the active device, and that is all there is to go by. */
   isUnseen(workspaceId: string): boolean {
-    return this.unseen.has(workspaceId);
+    const at = this.unseen.get(workspaceId);
+    return at !== undefined && this.now() - at < UNSEEN_MS;
+  }
+
+  /** Spotify is not active on any device, so that song is not on one. */
+  lostUnseen(workspaceId: string): void {
+    this.unseen.delete(workspaceId);
   }
 
   /** Asks Spotify for its whole list. */
@@ -90,7 +105,7 @@ export class SpotifyKnownDevices {
       // Another account's by now, or there is a newer one on its way.
       if (this.listings.get(workspaceId) !== listing) return devices;
       const active = devices.find((device) => device.isActive);
-      if (devices.length > 0 && active?.id !== null) this.unseen.delete(workspaceId);
+      if (active !== undefined && active.id !== null) this.unseen.delete(workspaceId);
       for (const device of devices) this.note(workspaceId, device);
       this.dropOld(workspaceId);
       return devices;
@@ -124,6 +139,7 @@ export class SpotifyKnownDevices {
    */
   heardOf(workspaceId: string, device: SpotifyDevice): void {
     if (device.id !== null) this.unseen.delete(workspaceId);
+    else if (this.isUnseen(workspaceId)) this.playedUnseen(workspaceId);
     this.note(workspaceId, device);
     const last = this.listings.get(workspaceId);
     void last?.devices.then(

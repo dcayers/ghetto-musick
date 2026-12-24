@@ -936,6 +936,41 @@ describe("a device that has no id", () => {
     }
   });
 
+  it("holds while others are open, as long as none of them is the active one", async () => {
+    const world = setup();
+    const { spotify, service, play } = world;
+    spotify.devices = [TV];
+    const listDevices = spotify.listDevices.bind(spotify);
+    spotify.listDevices = async () => [];
+    await play();
+    spotify.listDevices = async (token) => (await listDevices(token)).filter(({ id }) => id !== null);
+    spotify.devices = [TV, device("mac")];
+    await service.devices(WORKSPACE, true);
+    expect((await goOn(world)).device.ref).toBeNull();
+    expect(spotify.devices).toMatchObject([{ type: "TV", isActive: true }, { isActive: false }]);
+
+    // The TV is closed, and the set goes where one goes without a device.
+    spotify.devices = [device("mac")];
+    expect((await goOn(world)).device).toMatchObject({ name: "Device mac" });
+  });
+
+  it("is where the set is for as long as it is heard there, and a quarter of an hour more", async () => {
+    const world = setup();
+    const { spotify, service, play, pass } = world;
+    spotify.devices = [TV];
+    spotify.listDevices = async () => [];
+    await play();
+    for (let look = 0; look < 3; look += 1) {
+      pass(10 * 60);
+      await service.state(WORKSPACE);
+    }
+    pass(14 * 60);
+    await goOn(world);
+    // By then it may be anybody's device, with their own music on it.
+    pass(16 * 60);
+    await expect(goOn(world)).rejects.toMatchObject({ code: "no-device" });
+  });
+
   it("is no reason to go on once another device is the active one", async () => {
     const world = setup();
     const { spotify, service, play } = world;

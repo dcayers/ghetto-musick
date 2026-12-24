@@ -509,6 +509,34 @@ describe("what the message promises", () => {
     expect(h.trouble()?.note).toBe(CHOOSE);
   });
 
+  it("is no start by itself on the one computer that the DJ is asked about", async () => {
+    const h = harness();
+    h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-not-chosen", triedRef: null });
+    h.state.open = listOf(MAC);
+    await h.pass(30);
+    expect(h.starts).toEqual([]);
+    expect(h.trouble()).toMatchObject({ note: CHOOSE, offer: { ref: "mac" } });
+  });
+
+  it("is kept when Spotify says that the device has gone, and has it in its list", async () => {
+    for (const isChosen of [true, false]) {
+      const h = harness();
+      if (isChosen) h.state.chosen = MAC;
+      h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-gone", triedRef: "mac" }, {
+        ref: "mac",
+        name: MAC.name,
+      });
+      h.state.open = listOf(MAC, OFFICE);
+      h.recovery.sawDevices(h.state.open);
+      expect(h.trouble()?.note).toBe(BY_ITSELF);
+      // Not at once: it has only just refused.
+      await h.pass(9);
+      expect(h.starts).toEqual([]);
+      await h.pass(1);
+      expect(h.starts).toEqual(["mac"]);
+    }
+  });
+
   it("is kept when nothing was tried on the device that the set was going to", async () => {
     const h = harness();
     h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-not-chosen", triedRef: null }, {
@@ -523,6 +551,24 @@ describe("what the message promises", () => {
 });
 
 describe("a device that comes and goes, and does not start", () => {
+  it("is tried less and less often, until a press", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    const tries: number[] = [];
+    for (let second = 1; second <= 100; second += 1) {
+      const before = h.starts.length;
+      await h.pass(1);
+      if (h.starts.length === before) continue;
+      tries.push(second);
+      h.fail(CLOSED, { devices: [], problem: "device-gone", triedRef: "mac" }, {
+        ref: "mac",
+        name: MAC.name,
+      });
+    }
+    expect(tries).toEqual([5, 15, 35, 75]);
+  });
+
   it("is tried again no sooner than ten seconds after the last try", async () => {
     const h = harness();
     h.fail();
@@ -557,6 +603,25 @@ describe("a device that comes and goes, and does not start", () => {
     expect(h.trouble()?.phase).toBe("waiting");
     await h.pass(1);
     expect(h.starts).toEqual(["mac", "mac"]);
+  });
+});
+
+describe("a press that takes the place of the app's own start", () => {
+  it("has the message say that it is tried, all the way", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    await h.pass(5);
+    expect(h.recovery.deviceRef).toBe("mac");
+    const notes: (string | null | undefined)[] = [];
+    h.recovery.isPressedInstead(() => {
+      h.move({ status: "paused" });
+      notes.push(h.trouble()?.note);
+      h.move({ status: "playing" });
+    });
+    expect([...notes, h.trouble()?.note]).toEqual(["Trying again.", "Trying again."]);
+    // The start is the DJ's, and not one that is made because of the device.
+    expect(h.recovery.deviceRef).toBeNull();
   });
 });
 

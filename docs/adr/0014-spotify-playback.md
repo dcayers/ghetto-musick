@@ -620,20 +620,21 @@ A device that has closed costs one refused Play more than before. In return no l
 A list that had missed a device once, while a file played, closed it for the browser. The set then came to its Spotify song without naming a device, and with two computers open it was held, although its own was there.
 
 - A set names the device it was going to, whether or not the browser thinks that it is open.
-- When this one has gone, the set goes on where a set goes without a device: to the only computer that is open, while no other device is the active one. The DJ hears of it: "Playing on Office iMac." `mayGoElsewhere` in the Play allows it. The browser leaves it out for a device that the DJ chose, which is used or refused, and for every press.
+- When this one has gone, and the DJ did not move the song there in Spotify, the set goes on where a set goes without a device: to the only computer that is open, while no other device is the active one. The DJ hears of it: "Playing on Office iMac." `mayGoElsewhere` in the Play allows it. The browser leaves it out for a device that the DJ chose, which is used or refused, and for every press.
 - It has gone when Spotify refuses the song there and does not list the device either. A device that Spotify was not asked about may still be there: after a restart of the server that is one it has not heard of. One that is refused and listed at once is not gone for certain. In both cases the set is held, and the DJ is asked.
 - Before the set goes elsewhere the server reads the player. When something is on, or Spotify does not say, the set is held as well: "The device Spotify was going to play on is no longer there …", with "Office iMac is in use. Play there?" below it. The first version of this rule did not look, and started the set over music that the DJ had put on at that computer.
 - A press on a paused set with no device on screen does not make the set forget where it was going. Starting one that was stopped does, as before.
 - When the wait begins without anything having been tried on the device that the set was going to, that device gets its try as soon as it is seen.
 
-**What the message promises is true.** "The song starts by itself when it is ready" is only shown while that can happen. While the device takes no commands, while two computers are open, or while somebody is on another device, it says "Waiting for Spotify. The song starts on the device you choose."
+**What the message promises is true.** "The song starts by itself when it is ready" is only shown while that can happen. While the device takes no commands, while two computers are open, while somebody is on another device, or while the DJ is being asked about the only computer there is, it says "Waiting for Spotify. The song starts on the device you choose." A device that Spotify calls gone and lists in the same moment is one that may be ready soon, so it is tried again after ten seconds.
 
 ### The newest word wins, by time
 
 The device that the player names used to count over the choice whenever it was another than before. A look is made every five seconds, so what it sees first can have happened before the choice.
 
 - The time of a choice is kept. A move counts over it only when the choice is older than the look before the one that sees the move. Otherwise the choice was made in between, and it stays: the song goes on where it is, and the next one goes to the chosen device.
-- A device that the player names within five seconds after FlowGraph has sent a song to another one is the player being late. It is not followed and not announced. The looks are two and seven seconds after a start, so a real move in that time is seen by the second.
+- When the player names the device that was the active one before, within five seconds after FlowGraph has sent a song to another, it is late. That is not followed and not announced. The looks are two and seven seconds after a start, so a real move back in that time is seen by the second. Any other device it names is a move, and the next press goes there. "Before" is the device that the last start named, the one it was heard on, and the one that is active in the list on screen.
+- Moving the song in Spotify is the DJ's word on where the set plays, also when they have chosen nothing in FlowGraph. When that device has gone, the set is held and the DJ is asked. It does not go back to the computer they moved it away from.
 
 What this cannot tell apart: a move made between the last look and a choice, and one made between the choice and the next look. The choice wins both.
 
@@ -641,7 +642,7 @@ What this cannot tell apart: a move made between the last look and a choice, and
 
 When Spotify had fallen behind, the song was put back in its place on the device that had been chosen meanwhile. It moved in the middle, or stopped when that device was closed.
 
-- A start of the very song that is on already, which nobody pressed and no loop came to, goes to the device the song is on. It is not a move, and nothing is said.
+- A start of the very song that is on already, which nobody pressed and no loop came to, goes to the device the song is on. It is not a move, and nothing is said. A song that is split in two is one song, and an edit that moves it in the set is not a loop.
 - The choice counts from the next song, the next jump of a loop, or the next press.
 
 ### What the DJ says yes to is what is done
@@ -651,14 +652,17 @@ When Spotify had fallen behind, the song was put back in its place on the device
 
 ### A device without an id
 
-Spotify may name a device and give no id for it. A Play cannot name it, so the only way there is a Play that names none. A set that was started on such a device was held at its next song, because the player had said something about it. Now it goes on the same way for as long as Spotify is active on it. As soon as Spotify names another active device, the rules for a set decide.
+Spotify may name a device and give no id for it. A Play cannot name it, so the only way there is a Play that names none. A set that was started on such a device was held at its next song, because the player had said something about it. Now it goes on the same way for as long as Spotify is active on it. As soon as Spotify names another active device, or says that none is, the rules for a set decide. So they do a quarter of an hour after the set was last heard there: a Play that names no device goes wherever Spotify is active, and by then that can be somebody's phone with their own music on it.
 
 ### Smaller corrections
 
-- After a start that the app made by itself has failed, the next one on the same device comes no sooner than ten seconds later. A device that came and went in the list was tried every five seconds. That is also at most six plays a minute that nobody pressed for, as in a loop.
+- After a start that the app made by itself has failed, the next one on the same device comes no sooner than ten seconds later, and each one after that waits twice as long. A device that came and went in the list was tried every five seconds, and the DJ heard of each. A press begins to count anew.
+- A list that leaves out the device that the player named less than ten seconds ago counts once those are over, unless either has said something newer. After a pause the transport kept naming a closed device before.
+- When the player says that it is active nowhere, the message says that and no more: "Spotify is no longer active on any device." The device list is read at once, and the transport shows what is open.
 - What the server remembers of a workspace's devices belongs to one connection. When Spotify is disconnected or connected again, it is forgotten: it may be another account.
 
 ### Still not known
 
-- Nothing here was tried on a real account. The five and ten seconds are guesses.
+- Nothing here was tried on a real account. The five and ten seconds and the quarter of an hour are guesses.
+- While a set plays a file, the transport names the device by the last list. When that list has left out the set's own device, it names another than the one the next song goes to, and a press goes to the one it names. The DJ hears "Playing on Ada's phone." when the song starts. To show the set's own device instead would name a closed one in the more common case, that it really has gone.
 - A song that is moved in the Spotify app to a device without an id is not followed. The transport keeps naming the old device, and the next song goes there. To follow it, a start would have to name no device, and so could go to any. Spotify's reference does not say whether a song can be moved to such a device at all.

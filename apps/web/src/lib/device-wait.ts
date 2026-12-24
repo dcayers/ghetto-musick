@@ -86,15 +86,25 @@ function onlyComputer(devices: Devices): SpotifyOpenDevice | undefined {
  * Whether the song can start without a word from the DJ, once something changes
  * about the devices that are open. The screen promises it only then. With two
  * computers open, or somebody on another device, it is for the DJ to say, and
- * one that takes no commands does not get ready by waiting for it.
+ * one that takes no commands does not get ready by waiting for it. Nor is the
+ * song started on a computer that the DJ is being asked about (`offeredRef`).
  */
-export function mayStartByItself(wantedRef: string | null, now: Devices): boolean {
+export function mayStartByItself(
+  wantedRef: string | null,
+  now: Devices,
+  offeredRef: string | null = null,
+): boolean {
   if (wantedRef !== null) {
     const wanted = now.find((device) => device.ref === wantedRef);
     return wanted === undefined || canPlay(wanted);
   }
   const isSomebodyElsewhere = now.some((device) => device.isActive && !isComputer(device));
-  return !isSomebodyElsewhere && now.filter(canPlay).filter(isComputer).length < 2;
+  const [computer, another] = now.filter(canPlay).filter(isComputer);
+  return (
+    !isSomebodyElsewhere &&
+    another === undefined &&
+    (computer === undefined || computer.ref !== offeredRef)
+  );
 }
 
 /** What is known when a list of devices arrives. */
@@ -242,7 +252,12 @@ export class DeviceWait {
       triedRef,
       isNoneTried: problem === "device-gone" || problem === "device-not-chosen",
       offeredRef: null,
-      before: devices ?? (triedRef === null ? [] : null),
+      // Where Spotify says that a device has gone, it is news when it is there,
+      // also when the list of that moment had not noticed.
+      before:
+        problem === "device-gone"
+          ? (devices ?? []).filter((device) => device.ref !== triedRef)
+          : (devices ?? (triedRef === null ? [] : null)),
       gapMs: LOOK_FOR_DEVICE_EVERY_MS,
       cancel: () => undefined,
     };
