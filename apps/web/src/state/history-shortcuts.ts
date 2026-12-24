@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { useBooth } from "./booth.js";
-import { historySettled, useWorkspace } from "./workspace.js";
+import { historySettled, onHistoryStep, useWorkspace } from "./workspace.js";
 
 /**
  * Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, everywhere in the workspace.
@@ -74,21 +74,9 @@ export function stepText(direction: HistoryDirection, label: string): string {
   return `${done}: ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 }
 
-/** Steps that were asked for while another was on its way to the server. */
-const waiting: HistoryDirection[] = [];
+/** How many steps have been asked for here and have not been made yet. */
+let awaited = 0;
 let stopListening: (() => void) | null = null;
-
-/** The entry a step moved from one stack to the other, or null when it moved none. */
-function steppedOver(
-  direction: HistoryDirection,
-  before: ReturnType<typeof useWorkspace.getState>,
-  after: ReturnType<typeof useWorkspace.getState>,
-): string | null {
-  const [from, to] = direction === "undo" ? (["past", "future"] as const) : (["future", "past"] as const);
-  const entry = before[from].at(-1);
-  if (entry === undefined || after[from].at(-1)?.id === entry.id) return null;
-  return after[to].at(-1)?.id === entry.id ? entry.label : null;
-}
 
 /**
  * Undoes or redoes one step of the plan, and says which.
@@ -102,32 +90,21 @@ function steppedOver(
  * said when it happens, because until then which edit it will be is not known.
  */
 export function stepPlan(direction: HistoryDirection): void {
-  const before = useWorkspace.getState();
-  const refusal = direction === "undo" ? before.undo() : before.redo();
-  if (refusal !== null) return;
-  const label = steppedOver(direction, before, useWorkspace.getState());
-  if (label !== null) {
-    before.announce(stepText(direction, label));
-    return;
-  }
-
-  waiting.push(direction);
-  if (stopListening !== null) return;
-  stopListening = useWorkspace.subscribe((after, previous) => {
-    const next = waiting[0];
-    // A step that failed is put back where it was, which from here looks like a
-    // step the other way. Only one that is setting out is being saved.
-    if (next === undefined || after.saveState !== "saving") return;
-    const stepped = steppedOver(next, previous, after);
-    if (stepped === null) return;
-    waiting.shift();
-    after.announce(stepText(next, stepped));
+  awaited += 1;
+  stopListening ??= onHistoryStep((made, entry) => {
+    if (awaited === 0) return;
+    awaited -= 1;
+    useWorkspace.getState().announce(stepText(made, entry.label));
   });
+
+  const { undo, redo } = useWorkspace.getState();
+  const refusal = direction === "undo" ? undo() : redo();
+  if (refusal !== null) awaited -= 1;
   // A failure drops what was waiting behind it, so there may be some left.
   void historySettled().then(() => {
     stopListening?.();
     stopListening = null;
-    waiting.length = 0;
+    awaited = 0;
   });
 }
 

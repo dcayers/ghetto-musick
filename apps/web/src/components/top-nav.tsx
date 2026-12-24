@@ -36,6 +36,7 @@ import { ExportCrateButton } from "./export-crate.js";
 import { SetSwitcher } from "./set-switcher.js";
 import { getSession, signOut } from "../lib/api.js";
 import {
+  everythingSaved,
   useCanRedo,
   useCanUndo,
   useRedoLabel,
@@ -75,6 +76,9 @@ const SAVE_STATE: Record<SaveState, { label: string; tone: "neutral" | "ok" | "w
   saving: { label: "Saving…", tone: "neutral" },
   unsaved: { label: "Unsaved", tone: "warn" },
 };
+
+/** The longest that signing out waits for edits that are on their way to the server. */
+const SIGN_OUT_WAIT_MS = 10_000;
 
 /** Tutorial mode's page. A path the server answers with the app, as it does for "/". */
 const TUTORIAL_PATH = "/tutorial";
@@ -395,6 +399,13 @@ function AccountMenu() {
   const confirmSignOut = async () => {
     setIsBusy(true);
     try {
+      // Edits go to the server one after another, and none is taken from
+      // somebody who has signed out. Not for ever: with a server that is away
+      // the browser asks about them as the page is left.
+      await Promise.race([
+        everythingSaved(),
+        new Promise((resolve) => setTimeout(resolve, SIGN_OUT_WAIT_MS)),
+      ]);
       await signOut();
     } catch (cause) {
       // The session is still live, so the dialog has done its job and the
