@@ -999,12 +999,14 @@ describe("a DJ who uses Spotify at any moment of a pass", () => {
     { answersMs: 600, seesMs: 300, landsMs: 400 },
     { answersMs: 1000, seesMs: 500, landsMs: 500 },
     { answersMs: 1000, seesMs: 100, landsMs: 500 },
+    { answersMs: 3000, seesMs: 1500, landsMs: 500 },
+    { answersMs: 5000, seesMs: 2500, landsMs: 500 },
   ])("undoes a pause only while an answer or a play is on its way: %o", async (is) => {
-    const FINE = 0.1;
     const gap = (is.answersMs - is.seesMs + is.landsMs) / 1000;
+    const FINE = gap > 1.5 ? 0.25 : 0.1;
     let undone = 0;
     // From well before the jump to well after it.
-    for (let at = 9; at < 11.6; at += FINE) {
+    for (let at = 9.7 - gap; at < 11.6; at += FINE) {
       opened += 1;
       world.spotify = new FakeSpotify();
       Object.assign(world.spotify, is);
@@ -1013,11 +1015,11 @@ describe("a DJ who uses Spotify at any moment of a pass", () => {
       state().play();
       // Until the answers of the last case are forgotten.
       await pass(25);
-      while (plays().length < 4) await pass(0.05);
+      while (plays().length < (gap > 1.5 ? 7 : 4)) await pass(0.05);
       await pass(at);
       if (world.spotify.heard === null) continue;
       world.spotify.listenerPauses();
-      await pass(4);
+      await pass(3 + gap);
       if (world.spotify.heard !== null) undone += FINE;
       await end();
     }
