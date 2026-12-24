@@ -861,10 +861,11 @@ const sendNodes = graphWrite(addNodes);
 const removeNodeRequest = graphWrite(removeNode);
 const removeNodesRequest = graphWrite(removeNodes);
 // Not in doubt when it is not answered: the positions are kept and sent again,
-// and the version it goes by says whether the server had taken them.
+// once the graph has been read for whether the server had taken them. See
+// `hearOfLayout`.
 const saveLayoutRequest = graphWrite(saveLayout, null);
 
-/** How often the server has been asked for each song on the canvas. */
+/** How often each song has been put on the canvas, counted when it is asked for. */
 const timesPlaced = new Map<string, number>();
 
 function countPlacements(placements: readonly { readonly trackId: string }[]): void {
@@ -873,13 +874,14 @@ function countPlacements(placements: readonly { readonly trackId: string }[]): v
   }
 }
 
+/** Both in turn with what was sent before about the same songs: see `inSongTurn`. */
 const addNodeRequest: typeof sendNode = (graphId, input) => {
   countPlacements([input]);
-  return sendNode(graphId, input);
+  return inSongTurn([input], () => sendNode(graphId, input));
 };
 const addNodesRequest: typeof sendNodes = (graphId, inputs) => {
   countPlacements(inputs);
-  return sendNodes(graphId, inputs);
+  return inSongTurn(inputs, () => sendNodes(graphId, inputs));
 };
 
 const createTransitionRequest = graphWrite(createTransition);
@@ -1235,6 +1237,7 @@ function inOrderOf<Row extends { readonly id: string }>(
 async function readGraphAgain(): Promise<() => void> {
   const { graphId } = useWorkspace.getState();
   if (graphId === null) return () => {};
+  const startedAt = tick();
   const answer = adaptGraph(await inTime(() => getGraph(graphId)));
   return () => {
     const { nodes, transitions } = useWorkspace.getState();
@@ -1252,6 +1255,7 @@ async function readGraphAgain(): Promise<() => void> {
       showGraph(
         read,
         "The server has the graph differently from how it was shown here, so it was read again.",
+        startedAt,
       );
     }
   };
@@ -1280,8 +1284,11 @@ function forgetOpenWork(): void {
   if (layoutTimer !== null) clearTimeout(layoutTimer);
   layoutTimer = null;
   layoutInFlight = false;
+  unheardLayouts = [];
+  layoutTries = 0;
   for (const id of [...mixSaves.keys()]) forgetMixSave(id);
-  pairTurns.clear();
+  graphTurns.clear();
+  graphTurnAt.clear();
   mixesLeaving.clear();
   cancelledTempIds.clear();
   beingMade.clear();
@@ -1319,9 +1326,26 @@ function forgetOpenWork(): void {
  */
 const LAYOUT_DEBOUNCE_MS = 600;
 
+/**
+ * Most positions one request may carry, which is what `updateLayoutSchema`
+ * allows. Restated, as `MAX_NODES_PER_BATCH` is: the web app does not depend on
+ * `@flowgraph/contracts`.
+ */
+const MAX_POSITIONS_PER_SAVE = 500;
+
 const pendingPositions = new Map<string, NodePosition>();
 let layoutTimer: ReturnType<typeof setTimeout> | null = null;
 let layoutInFlight = false;
+
+/**
+ * The layouts that were sent for the version of the graph that is known here,
+ * and never answered for. The server has taken one of them at the most, or may
+ * yet: each names that version, and there is another one after it.
+ */
+let unheardLayouts: (readonly NodePosition[])[] = [];
+
+/** How often in a row a layout could not be saved. It is said the first time. */
+let layoutTries = 0;
 
 /** Optimistic ids for rows the server has not acknowledged yet. */
 const TEMP_PREFIX = "pending-";
@@ -1443,12 +1467,12 @@ export async function itemOnServer(itemId: string): Promise<string | null> {
  */
 const cancelledTempIds = new Set<string>();
 
-function scheduleLayoutFlush(): void {
+function scheduleLayoutFlush(wait = LAYOUT_DEBOUNCE_MS): void {
   if (layoutTimer !== null) clearTimeout(layoutTimer);
   layoutTimer = setTimeout(() => {
     layoutTimer = null;
     void flushLayout();
-  }, LAYOUT_DEBOUNCE_MS);
+  }, wait);
 }
 
 async function flushLayout(): Promise<void> {
@@ -1460,39 +1484,212 @@ async function flushLayout(): Promise<void> {
     return;
   }
 
-  const state = useWorkspace.getState();
-  const graphId = state.graphId;
-  if (state.source !== "live" || graphId === null || pendingPositions.size === 0) return;
+  const { source, graphId } = useWorkspace.getState();
+  if (source !== "live" || graphId === null || pendingPositions.size === 0) return;
 
-  const batch = [...pendingPositions.values()];
-  pendingPositions.clear();
   layoutInFlight = true;
   useWorkspace.setState({ saveState: "saving" });
-
+  /** What the server will not have, and why. */
+  const refused: NodePosition[] = [];
+  let refusal: unknown = null;
   try {
-    const version = await saveLayoutRequest(graphId, state.graphVersion, batch);
-    useWorkspace.setState({ graphVersion: version });
+    // What is dragged from here on waits for the next flush.
+    const ids = [...pendingPositions.keys()];
+    while (ids.length > 0) {
+      const isKnown = unheardLayouts.length === 0 || (await hearOfLayout(graphId));
+      if (!isKnown) break;
+      const batch = ids
+        .splice(0, MAX_POSITIONS_PER_SAVE)
+        .flatMap((id) => pendingPositions.get(id) ?? []);
+      if (batch.length === 0) continue;
+      for (const { id } of batch) pendingPositions.delete(id);
+      const { next, error } = await sendLayout(graphId, batch);
+      if (next === "later") break;
+      if (next === "again") ids.push(...batch.map(({ id }) => id));
+      if (next === "never") {
+        refused.push(...batch);
+        refusal = error;
+      }
+    }
+    if (refused.length > 0) await takeBackPositions(graphId, refused, refusal);
+  } finally {
+    layoutInFlight = false;
+    if (pendingPositions.size > 0) {
+      // Sooner if something is dragged before that.
+      const wait = READ_AGAIN_MS.first * 2 ** (layoutTries - 1);
+      scheduleLayoutFlush(layoutTries === 0 ? undefined : Math.min(wait, READ_AGAIN_MS.most));
+    }
+    settleSaveState();
+  }
+}
+
+/**
+ * Whether trying again cannot help: the server has looked at a request and will
+ * not have it. A conflict is not that, and has an answer of its own. Nor is a
+ * server that says it was too slow or too busy.
+ */
+const isRefusedForGood = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  error.status >= 400 &&
+  error.status < 500 &&
+  ![408, 409, 429].includes(error.status);
+
+/** When these positions are to be sent again, if they are, and what was wrong. */
+interface LayoutOutcome {
+  readonly next: "saved" | "again" | "later" | "never";
+  readonly error: unknown;
+}
+
+async function sendLayout(
+  graphId: string,
+  batch: readonly NodePosition[],
+): Promise<LayoutOutcome> {
+  const { graphVersion } = useWorkspace.getState();
+  // Rather than lose the drag silently. Where a song has been dragged since,
+  // that is the newer.
+  const keep = () => {
+    for (const position of batch) {
+      if (!pendingPositions.has(position.id)) pendingPositions.set(position.id, position);
+    }
+  };
+  try {
+    knowVersion(await saveLayoutRequest(graphId, graphVersion, batch));
+    return { next: "saved", error: null };
   } catch (error) {
-    if (error instanceof GraphConflictError) {
+    if (isRefusedForGood(error)) return { next: "never", error };
+    if (error instanceof GraphConflictError && unheardLayouts.length === 0) {
       // The version moved under us, so these positions were computed against a
       // graph that no longer exists. Reloading is the recovery the plan asks
       // for; replaying them would be the clobber it forbids.
-      await reloadGraph(graphId, "The graph changed in another window — reloaded.");
-    } else {
-      // Keep the positions so the next flush retries them rather than losing
-      // the drag silently.
-      for (const position of batch) {
-        if (!pendingPositions.has(position.id)) pendingPositions.set(position.id, position);
-      }
-      useWorkspace
-        .getState()
-        .announceFailure(failureText(error, "Could not save where the songs are on the canvas."));
+      await reloadGraph(graphId, CHANGED_ELSEWHERE);
+      return { next: "later", error };
     }
-  } finally {
-    layoutInFlight = false;
-    if (pendingPositions.size > 0) scheduleLayoutFlush();
-    settleSaveState();
+    keep();
+    // It may have moved for one of our own that has got there after all.
+    if (error instanceof GraphConflictError) {
+      return { next: (await hearOfLayout(graphId)) ? "again" : "later", error };
+    }
+    sayLayoutWaits(error);
+    if (!(error instanceof NoAnswerError)) return { next: "later", error };
+    unheardLayouts.push(batch);
+    return { next: "again", error };
   }
+}
+
+const CHANGED_ELSEWHERE = "The graph changed in another window — reloaded.";
+
+/** Takes in the version of a graph whose layout is what it is here. */
+function knowVersion(graphVersion: number): void {
+  useWorkspace.setState({ graphVersion });
+  unheardLayouts = [];
+  layoutTries = 0;
+}
+
+/** Says that a layout is not saved yet: once, however often it is tried again. */
+function sayLayoutWaits(error: unknown): void {
+  layoutTries += 1;
+  if (layoutTries > 1) return;
+  useWorkspace
+    .getState()
+    .announceFailure(failureText(error, "Could not save where the songs are on the canvas."));
+}
+
+/**
+ * Finds out what became of the layouts that were never answered for, before
+ * anything else is sent for the version they were for.
+ *
+ * Where the server had taken one, the version has moved on by one and the songs
+ * are where it put them. That is no change by anybody else, and what has been
+ * dragged since only needs the new version. Resolves to whether there is a
+ * version to go on with.
+ */
+async function hearOfLayout(graphId: string): Promise<boolean> {
+  const { graphVersion } = useWorkspace.getState();
+  const startedAt = tick();
+  let read: AdaptedGraph;
+  try {
+    read = adaptGraph(await inTime(() => getGraph(graphId)));
+  } catch (error) {
+    sayLayoutWaits(error);
+    return false;
+  }
+  // It has none of them. One may still get there, so they are not forgotten.
+  if (read.graphVersion === graphVersion) return true;
+  const places = new Map(read.nodes.map((node) => [node.id, node]));
+  const isThere = ({ id, x, y }: NodePosition): boolean => {
+    const node = places.get(id);
+    return node === undefined || (node.x === x && node.y === y);
+  };
+  if (read.graphVersion !== graphVersion + 1 || !unheardLayouts.some((one) => one.every(isThere))) {
+    showReadGraph(read, CHANGED_ELSEWHERE, startedAt);
+    return false;
+  }
+  knowVersion(read.graphVersion);
+  return true;
+}
+
+/**
+ * Puts songs back where the server has them, for a layout it will not have, and
+ * says which. Not one that has been dragged again since: that gets a try of its
+ * own.
+ */
+async function takeBackPositions(
+  graphId: string,
+  refused: readonly NodePosition[],
+  error: unknown,
+): Promise<void> {
+  const isLast = ({ id }: NodePosition) => !pendingPositions.has(id);
+  const trackIds = useWorkspace
+    .getState()
+    .nodes.filter((node) => refused.some((one) => one.id === node.id && isLast(one)))
+    .map((node) => node.trackId);
+  if (trackIds.length === 0) return;
+
+  let isBack = true;
+  try {
+    const { nodes } = adaptGraph(await inTime(() => getGraph(graphId)));
+    for (const position of refused.filter(isLast)) {
+      const there = nodes.find((node) => node.id === position.id);
+      if (there !== undefined) takeBackPosition(position, there);
+    }
+  } catch {
+    // Not known. It is read until it is, like anything else that is in doubt.
+    inDoubt.add("graph");
+    isBack = false;
+  }
+  const state = useWorkspace.getState();
+  const [where, outcome] =
+    trackIds.length === 1
+      ? [`${titleOf(state, trackIds[0]!)} is`, "so it is back where it was"]
+      : [`${trackIds.length} songs are`, "so they are back where they were"];
+  state.announceFailure(
+    `Could not save where ${where} on the canvas${isBack ? `, ${outcome}` : ""}.${reasonOf(error)}`,
+  );
+}
+
+/** Puts one song back, with the steps that led from there to what was refused. */
+function takeBackPosition({ id, x, y }: NodePosition, there: NodePosition): void {
+  const steps = new Set<number>();
+  const at = { x, y };
+  const isThere = () => at.x === there.x && at.y === there.y;
+  for (const entry of useWorkspace.getState().past.toReversed()) {
+    if (isThere()) break;
+    const row = entry.change.nodes.find((change) => idNow(change.id) === id);
+    // Only what changed is in it, which may be the one of the two.
+    if (!row?.from || !row.to) continue;
+    if ((row.to.x ?? at.x) !== at.x || (row.to.y ?? at.y) !== at.y) break;
+    steps.add(entry.id);
+    Object.assign(at, { x: row.from.x ?? at.x, y: row.from.y ?? at.y });
+  }
+  // A step back from somewhere the song never got to would visibly do nothing.
+  if (isThere()) {
+    correctHistory((entry) => (steps.has(entry.id) ? withoutNode(entry, id) : entry));
+  }
+  useWorkspace.setState((state) => ({
+    nodes: state.nodes.map((node) =>
+      node.id === id && node.x === x && node.y === y ? { ...node, x: there.x, y: there.y } : node,
+    ),
+  }));
 }
 
 /**
@@ -1506,8 +1703,9 @@ function failureText(error: unknown, attempt: string): string {
 }
 
 async function reloadGraph(graphId: string, message: string): Promise<void> {
+  const startedAt = tick();
   try {
-    showGraph(adaptGraph(await inTime(() => getGraph(graphId))), message);
+    showReadGraph(adaptGraph(await inTime(() => getGraph(graphId))), message, startedAt);
   } catch (error) {
     // What is on screen is not what the server has, and that is all that is
     // known. It is read again until it is.
@@ -1530,9 +1728,48 @@ function withUnsentChanges(row: WorkspaceTransition): WorkspaceTransition {
   return { ...row, ...mine };
 }
 
-/** Puts a graph that has been read in place of the one on screen, and says so. */
-function showGraph(detail: AdaptedGraph, message: string): void {
+/**
+ * Shows a graph that was read while edits to it could be on their way. The read
+ * may be from before one of them, or from after it, so the graph stays in doubt
+ * then and is read once more when nothing is open.
+ */
+function showReadGraph(detail: AdaptedGraph, message: string, startedAt: number): void {
+  showGraph(detail, message, startedAt);
+  if (graphWritesOpen > 0 || graphEditedAt > startedAt) inDoubt.add("graph");
+}
+
+/**
+ * The rows of a graph that was read, as they are to be shown.
+ *
+ * What is going on the canvas or off it at that moment is as it is here: the
+ * read cannot know, and a song would vanish while the server has it, or come
+ * back with no row. `isMine` tells which rows that is about, and `isSamePlace`
+ * whether two are of the same song, or are mixes of one kind.
+ */
+function withRowsOnTheirWay<Row extends { readonly id: string }>(
+  read: readonly Row[],
+  shown: readonly Row[],
+  isMine: (row: Row) => boolean,
+  isSamePlace: (a: Row, b: Row) => boolean,
+): readonly Row[] {
+  const stays = shown.filter(
+    (row) => isTempId(row.id) || (isMine(row) && !read.some(({ id }) => id === row.id)),
+  );
+  const isLeaving = (row: Row) => isMine(row) && !shown.some(({ id }) => id === row.id);
+  return [
+    ...read.filter((row) => !isLeaving(row) && !stays.some((mine) => isSamePlace(mine, row))),
+    ...stays,
+  ];
+}
+
+/**
+ * Puts a graph that has been read in place of the one on screen, and says so.
+ * `startedAt` is when the read began.
+ */
+function showGraph(detail: AdaptedGraph, message: string, startedAt: number): void {
   pendingPositions.clear();
+  unheardLayouts = [];
+  layoutTries = 0;
   // Read before the stacks are emptied: losing history the DJ could have
   // used is not chatter, and a message that fades would hide it.
   const before = useWorkspace.getState();
@@ -1540,14 +1777,27 @@ function showGraph(detail: AdaptedGraph, message: string): void {
   queuedSteps.length = 0;
   graphReadAt = tick();
   inDoubt.delete("graph");
-  const transitions = detail.transitions.map(withUnsentChanges);
+  const isOnItsWay = (about: string) =>
+    graphTurns.has(about) || (graphTurnAt.get(about) ?? 0) > startedAt;
+  const nodes = withRowsOnTheirWay(
+    detail.nodes,
+    before.nodes,
+    ({ trackId }) => isOnItsWay(trackId),
+    (a, b) => a.trackId === b.trackId,
+  );
+  const transitions = withRowsOnTheirWay(
+    detail.transitions,
+    before.transitions,
+    (mix) => isOnItsWay(pairOf(mix)),
+    (a, b) => sameEdge(edgeOf(a), edgeOf(b)),
+  ).map((mix) => (detail.transitions.includes(mix) ? withUnsentChanges(mix) : mix));
   for (const id of [...mixSaves.keys()]) {
     if (!transitions.some((tx) => tx.id === id)) forgetMixSave(id);
   }
   useWorkspace.setState((current) => ({
     graphId: detail.graphId,
     graphVersion: detail.graphVersion,
-    nodes: detail.nodes,
+    nodes,
     transitions,
     tracks: mergeTracks(current.tracks, detail.nodeTracks),
     // The reloaded graph is the truth. Every step on either stack — and
@@ -2010,32 +2260,68 @@ function adoptMix(tempId: string, asked: MixValues, row: WorkspaceTransition): v
   void saveMixNow(row.id);
 }
 
-/** The last request about the mixes of each pair of songs, while it is open. */
-const pairTurns = new Map<string, Promise<void>>();
+/**
+ * The last request about each thing on the graph while it is open: a song on
+ * the canvas by its track, and the mixes of two songs by both.
+ */
+const graphTurns = new Map<string, Promise<void>>();
+/** When something was last asked for about each, or answered. */
+const graphTurnAt = new Map<string, number>();
+
+const pairOf = ({
+  sourceTrackId,
+  targetTrackId,
+}: Pick<TransitionIdentity, "sourceTrackId" | "targetTrackId">): string =>
+  `${sourceTrackId} ${targetTrackId}`;
 
 /**
- * Sends something about a mix once what was sent before it about the same two
- * songs has been answered.
+ * Sends something about these once what was sent before it about any of them
+ * has been answered. `send` must not wait for another turn at one of them.
+ */
+function inGraphTurn<T>(about: readonly string[], send: () => Promise<T>): Promise<T> {
+  const before = [...new Set(about.flatMap((one) => graphTurns.get(one) ?? []))];
+  const turn = before.length === 0 ? send() : Promise.all(before).then(send);
+  const isDone = () => {
+    for (const one of about) {
+      graphTurnAt.set(one, tick());
+      if (graphTurns.get(one) === done) graphTurns.delete(one);
+    }
+  };
+  const done: Promise<void> = turn.then(isDone, isDone);
+  for (const one of about) {
+    graphTurnAt.set(one, tick());
+    graphTurns.set(one, done);
+  }
+  return turn;
+}
+
+/**
+ * The turn of a request about mixes of the same two songs.
  *
  * The server keeps one row per pair and technique, and one that was deleted is
  * made again under its old id. So a mix that is taken out and drawn again, or
  * put back, is the same row to it, and which request got there first would
  * decide what is left. What `send` does with an answer is part of the turn.
  */
-function inPairTurn<T>(
-  { sourceTrackId, targetTrackId }: Pick<TransitionIdentity, "sourceTrackId" | "targetTrackId">,
+const inPairTurn = <T>(
+  pair: Pick<TransitionIdentity, "sourceTrackId" | "targetTrackId">,
   send: () => Promise<T>,
-): Promise<T> {
-  const pair = `${sourceTrackId} ${targetTrackId}`;
-  const last = pairTurns.get(pair);
-  const turn = last === undefined ? send() : last.then(send);
-  const isDone = () => {
-    if (pairTurns.get(pair) === done) pairTurns.delete(pair);
-  };
-  const done: Promise<void> = turn.then(isDone, isDone);
-  pairTurns.set(pair, done);
-  return turn;
-}
+): Promise<T> => inGraphTurn([pairOf(pair)], send);
+
+/**
+ * The turn of a request about these songs on the canvas. The same goes for
+ * them: there is one row per song, and placing it answers with that row while
+ * it is there. A removal that gets there late would take off the very row that
+ * was given to a song put straight back.
+ */
+const inSongTurn = <T>(
+  songs: readonly { readonly trackId: string }[],
+  send: () => Promise<T>,
+): Promise<T> =>
+  inGraphTurn(
+    songs.map(({ trackId }) => trackId),
+    send,
+  );
 
 /**
  * Takes the row of a mix back off the server that was removed here before the
@@ -2064,16 +2350,25 @@ function stillOff(nodes: readonly WorkspaceGraphNode[]): readonly WorkspaceGraph
   return off;
 }
 
+/**
+ * Takes songs off the canvas on the server, in their turn, as far as they are
+ * still off the screen by then.
+ */
+const takeNodesOff = (
+  graphId: string,
+  nodes: readonly WorkspaceGraphNode[],
+  isBatch = nodes.length > 1,
+): Promise<void> =>
+  inSongTurn(nodes, async () => {
+    const off = stillOff(nodes);
+    if (off.length === 0) return;
+    if (isBatch) await removeNodesRequest(graphId, idsOf(off));
+    else await removeNodeRequest(graphId, off[0]!.id);
+  });
+
 /** The same for songs on the canvas. */
-function removeUnwantedNodes(graphId: string, made: readonly WorkspaceGraphNode[]): void {
-  const nodes = stillOff(made);
-  if (nodes.length === 0) return;
-  const [only] = nodes;
-  const request =
-    nodes.length === 1 && only !== undefined
-      ? removeNodeRequest(graphId, only.id)
-      : removeNodesRequest(graphId, idsOf(nodes));
-  void request.catch((error: unknown) => {
+function removeUnwantedNodes(graphId: string, nodes: readonly WorkspaceGraphNode[]): void {
+  void takeNodesOff(graphId, nodes).catch((error: unknown) => {
     const songs = titlesOf(
       useWorkspace.getState(),
       nodes.map((node) => node.trackId),
@@ -2544,6 +2839,17 @@ function freeMixId(id: string, tempId: string): void {
         }
       : entry,
   );
+}
+
+/** An entry without what it did to one song on the canvas, or null if that was all of it. */
+function withoutNode(entry: HistoryEntry, nodeId: string): HistoryEntry | null {
+  const row = entry.change.nodes.find((change) => idNow(change.id) === nodeId);
+  const trackId = useWorkspace.getState().nodes.find((node) => node.id === nodeId)?.trackId;
+  const isOther = (op: EditOp) => op.op !== "moveNode" || op.trackId !== trackId;
+  const [revert, reapply] = [entry.revert.filter(isOther), entry.reapply.filter(isOther)];
+  if (revert.length + reapply.length === 0) return null;
+  const nodes = entry.change.nodes.filter((change) => change !== row);
+  return { ...entry, change: { ...entry.change, nodes }, revert, reapply };
 }
 
 /** Drops one entry, for a recovery that has already been taken another way. */
@@ -3379,8 +3685,7 @@ async function runOp(op: ResolvedOp, entryId: number): Promise<string | null> {
     }
 
     case "removeNode":
-      if (stillOff([op.node]).length === 0) return null;
-      await removeNodeRequest(requireGraphId(), op.node.id);
+      await takeNodesOff(requireGraphId(), [op.node]);
       return null;
 
     case "placeNodes": {
@@ -3390,12 +3695,9 @@ async function runOp(op: ResolvedOp, entryId: number): Promise<string | null> {
       return null;
     }
 
-    case "removeNodes": {
-      const nodes = stillOff(op.nodes);
-      if (nodes.length === 0) return null;
-      await removeNodesRequest(requireGraphId(), idsOf(nodes));
+    case "removeNodes":
+      await takeNodesOff(requireGraphId(), op.nodes, true);
       return null;
-    }
 
     case "moveNode":
       // Through the same debounced batch a drag uses, which owns its own
@@ -5541,7 +5843,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const placedBefore = timesPlaced.get(removed.trackId);
     seeThrough(async () => {
       try {
-        await removeNodeRequest(graphId, nodeId);
+        await takeNodesOff(graphId, [removed]);
       } catch (error) {
         // Already undone, or placed again: the node is back on screen and a
         // fresh row has been asked for. Adding it again here would be a second

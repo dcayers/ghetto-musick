@@ -953,12 +953,14 @@ describe("a song put on the canvas again while the server is still answering", (
     openGraph(["a", "b"]);
     const refusal = hold("removeNode", REFUSED);
     state().removeNode("node-b");
-    await undo();
-    await redo();
-    expect(onScreen()).toBe("a");
+    // Each waits for the one before it, so there is nothing to wait for here.
+    state().undo();
+    state().redo();
+    await flush();
     await refusal();
     await settled();
     expect(onScreen()).toBe("a");
+    expect(labels()).toEqual(["Remove that track"]);
     expectAgreement();
     expect(state().saveState).toBe("saved");
   });
