@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveSong } from "../components/tempo/save-song.js";
 import { adaptTrack } from "../lib/adapt.js";
 import * as libraryApi from "../lib/api.js";
+import * as setApi from "../lib/set-api.js";
 import type { WorkspaceTrack } from "../lib/workspace-data.js";
 import { refreshLibrary } from "./library-refresh.js";
 import { timedRead, useWorkspace } from "./workspace.js";
@@ -13,6 +14,11 @@ vi.mock("../lib/api.js", async (importOriginal) => ({
   updateTrack: vi.fn(),
   updateTrackEnergy: vi.fn(),
 }));
+vi.mock("../lib/set-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof setApi>()),
+  getSet: vi.fn(),
+}));
+vi.mock("../lib/set-effects-api.js", () => ({ listSetEffects: vi.fn(async () => []) }));
 
 /**
  * The library is read page by page, so what an import reads can be older than
@@ -79,6 +85,35 @@ function startReading(refresh: () => Promise<void> = refreshLibrary, isTruncated
   );
   const isDone = refresh();
   return async () => {
+    end();
+    await isDone;
+  };
+}
+
+let setsOpened = 0;
+
+/** Starts opening a set with every song in it as it is now, and gives back what ends it. */
+function startOpening(): () => Promise<void> {
+  let end!: () => void;
+  setsOpened += 1;
+  const id = `set-${setsOpened}`;
+  const answer = {
+    set: { id, name: id, targetBpm: null, targetKey: null },
+    items: server.map((song) => ({
+      id: `${id}-${song.id}`,
+      trackId: song.id,
+      notes: null,
+      inSeconds: null,
+      outSeconds: null,
+      track: song,
+    })),
+  };
+  vi.mocked(setApi.getSet).mockImplementationOnce(
+    () => new Promise((resolve) => (end = () => resolve(answer as never))),
+  );
+  const isDone = state().switchSet(id);
+  return async () => {
+    await vi.advanceTimersByTimeAsync(0);
     end();
     await isDone;
   };
@@ -241,6 +276,61 @@ describe("two reads of the library at once", () => {
   });
 });
 
+describe("a song saved while a set is being opened", () => {
+  it("keeps the tempo, the key and the first beat it was given", async () => {
+    const endRead = startOpening();
+    await vi.advanceTimersByTimeAsync(0);
+    await saveSong("a", { bpm: 125, keySignature: "8A", firstBeatSeconds: 0.5 });
+    const saved = shown("a");
+    await endRead();
+    expect(state().set.items).toHaveLength(3);
+    expect(shown("a")).toBe(saved);
+    expect(saved).toMatchObject({ bpm: 125, keySignature: "8A", firstBeatSeconds: 0.5 });
+  });
+
+  it("keeps a rating, whether it has been saved or is still on its way", async () => {
+    let answer!: () => void;
+    const endRead = startOpening();
+    await vi.advanceTimersByTimeAsync(0);
+    state().setTrackEnergy("a", 4);
+    await vi.advanceTimersByTimeAsync(0);
+    library.updateTrackEnergy.mockImplementationOnce(
+      (id, energy) =>
+        new Promise((resolve) => (answer = () => resolve(change(id, { energy }) as never))),
+    );
+    state().setTrackEnergy("b", 5);
+    await vi.advanceTimersByTimeAsync(0);
+    await endRead();
+    expect([shown("a")?.energy, shown("b")?.energy]).toEqual([4, 5]);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown("b")?.energy).toBe(5);
+  });
+
+  it("takes everything else about the song from the set", async () => {
+    const endEarly = startOpening();
+    await endEarly();
+    // Another window, before the next one is read.
+    change("a", { title: "Another title", energy: 4 });
+    change("b", { bpm: 100 });
+    const endRead = startOpening();
+    await vi.advanceTimersByTimeAsync(0);
+    await saveSong("a", { bpm: 125 });
+    await endRead();
+    expect(shown("a")).toMatchObject({ title: "Another title", energy: 4, bpm: 125 });
+    expect(shown("b")?.bpm).toBe(100);
+  });
+
+  it("does not put what the set was read with over a newer read of the library", async () => {
+    const endOpen = startOpening();
+    await vi.advanceTimersByTimeAsync(0);
+    change("b", { bpm: 100 });
+    await startReading()();
+    await endOpen();
+    expect(shown("b")?.bpm).toBe(100);
+  });
+});
+
 /** The same numbers for the same seed, so that a run that fails can be repeated. */
 function seeded(seed: number) {
   let last = seed;
@@ -259,7 +349,7 @@ const details = (track: WorkspaceTrack) => ({
   energy: track.energy,
 });
 
-describe("any run of saves, ratings, imports and reads", () => {
+describe("any run of saves, ratings, imports, reads and sets opened", () => {
   it("never shows an older tempo, key or first beat than was saved", async () => {
     for (let seed = 1; seed <= 200; seed += 1) {
       openLibrary();
@@ -268,7 +358,7 @@ describe("any run of saves, ratings, imports and reads", () => {
       const steps: string[] = [];
       for (let step = 0; step < 25; step += 1) {
         const { id } = server[pick(server.length)]!;
-        const kind = pick(6);
+        const kind = pick(7);
         if (kind === 0) {
           steps.push("import");
           server = [songNamed(`s${seed}-${step}`), ...server];
@@ -276,6 +366,10 @@ describe("any run of saves, ratings, imports and reads", () => {
         } else if (kind === 1) {
           steps.push("tab");
           open.push(startReading(readForTab));
+        } else if (kind === 6) {
+          steps.push("open a set");
+          open.push(startOpening());
+          await vi.advanceTimersByTimeAsync(0);
         } else if (kind === 2 && open.length > 0) {
           const which = pick(open.length);
           steps.push(`end ${which}`);
