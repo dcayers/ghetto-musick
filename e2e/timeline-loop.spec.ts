@@ -2,6 +2,7 @@ import {
   expect,
   test,
   type BrowserContext,
+  type Locator,
   type Page,
   type Request,
   type Route,
@@ -357,6 +358,14 @@ test.describe("snapping and looping on the Timeline", () => {
     await press("ArrowRight");
     expect(await cursorAt()).toBeCloseTo(6.8, 3);
 
+    // Space plays after a choice made with the pointer, and does not open the menu again.
+    await snapMenu().click();
+    await choice("Off").click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await press("Space");
+    await expect.poll(async () => (await transport()).status).toBe("playing");
+    await press("Space");
+
     // It is there after a reload, and N goes back to bars.
     await page.reload();
     await view("Timeline").click();
@@ -476,7 +485,7 @@ test.describe("snapping and looping on the Timeline", () => {
     await expect(said(/^There is no loop yet\./)).toBeVisible();
     await placeCursor(10);
     await press("i");
-    await expect(said("Loop start at 0:10. Press O where it ends.")).toBeVisible();
+    await expect(said("Loop start at 0:10. Press O where it ends, or choose Loop to here.")).toBeVisible();
     await expect(page.getByTestId("loop-mark")).toBeVisible();
     await shot("mark");
     expect(await loop()).toBeNull();
@@ -498,7 +507,7 @@ test.describe("snapping and looping on the Timeline", () => {
     // An end that would be before its start is the end of another.
     await placeCursor(4);
     await press("o");
-    await expect(said("Loop end at 0:04. Press I where it starts.")).toBeVisible();
+    await expect(said(/^Loop end at 0:04\./)).toBeVisible();
     expect(await loop()).toBeNull();
     await ruler().focus();
     await press("Escape");
@@ -507,6 +516,102 @@ test.describe("snapping and looping on the Timeline", () => {
     await drawLoop(2, 6);
     await control().getByRole("button", { name: "Clear the loop" }).click();
     expect(await loop()).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  test("clearing it by key in the transport leaves the focus somewhere", async () => {
+    const clear = control().getByRole("button", { name: "Clear the loop" });
+    await open([LOW.title, HIGH.title]);
+    await drawLoop(2, 6);
+    await clear.focus();
+    await press("Enter");
+    await expect(control()).toHaveCount(0);
+    await expect(ruler()).toBeFocused();
+
+    // In another view there is no ruler, and the transport is only there to play.
+    await drawLoop(2, 6);
+    await press("Space");
+    await view("Graph").click();
+    await clear.focus();
+    await press("Enter");
+    await expect(control()).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeFocused();
+    await page.getByRole("button", { name: "Stop playback" }).click();
+    await view("Timeline").click();
+  });
+
+  test("one end that is marked goes when the music under it does, and says so", async () => {
+    await open([LOW.title, HIGH.title]);
+    const mark = page.getByTestId("loop-mark");
+    await placeCursor(24);
+    await press("i");
+    await expect(mark).toBeVisible();
+    // An edit after it leaves it on its music.
+    await clip(2).focus();
+    await press("Shift+ArrowLeft");
+    await expect.poll(() => sent.length).toBe(1);
+    await expect(mark).toBeVisible();
+    // One before it does not.
+    await clip(1).click();
+    await press("Delete");
+    await expect(mark).toHaveCount(0);
+    await expect(
+      said("The loop start is gone, because the music it was on has moved. Set it again."),
+    ).toBeVisible();
+    await placeCursor(10);
+    await press("o");
+    expect(await loop()).toBeNull();
+    await press("Escape");
+  });
+
+  test("it can be set with a finger, from the loop menu", async () => {
+    await open([LOW.title, HIGH.title]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("tab", { name: "Timeline" }).click();
+    const finger = await context.newCDPSession(page);
+    const tapAt = async (x: number, y: number) => {
+      await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const tap = async (target: Locator) => {
+      const { x, y, width, height } = (await target.boundingBox())!;
+      await tapAt(x + width / 2, y + height / 2);
+    };
+    const menu = page.getByRole("button", { name: "Loop from or to the cursor" });
+    const choose = async (name: string) => {
+      await tap(menu);
+      // It grows as it opens, and a finger lands where it was aimed.
+      const item = page.getByRole("menuitem", { name });
+      await item.click({ trial: true });
+      await shot(`loop-menu-${name.replaceAll(" ", "-").toLowerCase()}`);
+      await tap(item);
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    };
+    const mark = page.getByTestId("loop-mark");
+
+    await tapAt(await xOf(4), await rulerY());
+    await choose("Loop from here");
+    await expect(said(/^Loop start at 0:04\./)).toBeVisible();
+    await expect(mark).toBeVisible();
+    await tapAt(await xOf(12), await rulerY());
+    await choose("Loop to here");
+    expect(await loop()).toEqual([4, 12, true]);
+    // Space is for playing, and not for the menu again.
+    await press("Space");
+    await expect.poll(async () => (await transport()).status).toBe("playing");
+    await press("Space");
+
+    // Half a loop can be taken back as well, which is Escape by key.
+    await tap(control().getByRole("button", { name: "Clear the loop" }));
+    await expect(control()).toHaveCount(0);
+    await choose("Loop to here");
+    await expect(mark).toBeVisible();
+    await choose("Take the loop end away");
+    await expect(mark).toHaveCount(0);
+    expect(await loop()).toBeNull();
+
+    await finger.detach();
+    await page.setViewportSize({ width: 1400, height: 900 });
     expect(sent).toEqual([]);
   });
 
@@ -613,6 +718,29 @@ test.describe("snapping and looping on the Timeline", () => {
     await press("ControlOrMeta+z");
     await expect(mixBlock()).toHaveAccessibleName(/1 bar\b/);
     await expect.poll(() => sent.length).toBeGreaterThan(1);
+  });
+
+  test("in a narrow window the answer gives the focus back to the mix, and shows it", async () => {
+    await open([LOW.title, HIGH.title]);
+    const tab = page.getByRole("tab", { name: "Timeline" });
+    for (const width of [390, 900]) {
+      // Another width is another layout, with a timeline of its own to wait for.
+      await page.setViewportSize({ width, height: 900 });
+      if (width === 390) await tab.click();
+      else await expect(tab).toHaveCount(0);
+      await mixBlock().scrollIntoViewIfNeeded();
+      await mixBlock().focus();
+      await press("Enter");
+      await press("Delete");
+      await expect(cancel()).toBeFocused();
+      await press("Enter");
+      await expect(confirm()).toHaveCount(0);
+      await expect(mixBlock()).toBeFocused();
+      await expect(mixBlock()).toBeInViewport();
+      await shot(`narrow-answer-${width}`);
+    }
+    await page.setViewportSize({ width: 1400, height: 900 });
+    expect(sent).toEqual([]);
   });
 
   test("Spotify is told to play once a pass, and nothing else", async () => {

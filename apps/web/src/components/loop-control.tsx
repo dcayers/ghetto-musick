@@ -1,11 +1,29 @@
 import { Repeat, X } from "lucide-react";
+import type { PressEvent } from "react-aria-components";
 
 import { cx, Truncate } from "./primitives.js";
+import { focusRuler } from "./timeline/focus-clip.js";
 import { IconButton } from "./ui.js";
 import { LOOP_KEY } from "../lib/shortcuts.js";
 import { loopTimes } from "../lib/timeline-loop.js";
 import { toggleLoop, usePlayback } from "../state/playback.js";
 import { useWorkspace } from "../state/workspace.js";
+
+/**
+ * Clears the loop, and this with it. A pointer has no use for the focus, and
+ * Space should play. Anyone else would have to start again from the top of the
+ * page: they go to where a loop is set, or to Play where that is not on screen.
+ */
+function clear({ target, pointerType }: PressEvent): void {
+  if (pointerType === "keyboard" || pointerType === "virtual") {
+    const transport = target.closest('[aria-label="Playback"]');
+    if (!focusRuler()) {
+      transport?.querySelector<HTMLElement>('[aria-label="Play"], [aria-label="Pause"]')?.focus();
+    }
+  }
+  usePlayback.getState().clearLoop();
+  useWorkspace.getState().announce("Loop cleared.");
+}
 
 /**
  * The loop, in the transport: whether it is on, which stretch it is, and a way
@@ -15,7 +33,6 @@ import { useWorkspace } from "../state/workspace.js";
  */
 export function LoopControl() {
   const loop = usePlayback((state) => (state.audition === null ? state.loop : null));
-  const clearLoop = usePlayback((state) => state.clearLoop);
   if (loop === null) return null;
   const isLooped = loop.isOn && loop.refusal === null;
   // What stops it, or else what to expect of it.
@@ -56,10 +73,7 @@ export function LoopControl() {
       <IconButton
         icon={X}
         label="Clear the loop"
-        onPress={() => {
-          clearLoop();
-          useWorkspace.getState().announce("Loop cleared.");
-        }}
+        onPress={clear}
       />
     </div>
   );

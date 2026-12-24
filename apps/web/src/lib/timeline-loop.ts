@@ -118,8 +118,14 @@ export function loopEdgeText(seconds: number, clips: readonly CursorClip[]): str
 /** Said, and shown on the ruler, once one end has been marked and the other has not. */
 export function loopMarkText(edge: LoopEdge, seconds: number): string {
   const at = `Loop ${edge} at ${clockTenths(seconds)}.`;
-  return edge === "start" ? `${at} Press O where it ends.` : `${at} Press I where it starts.`;
+  return edge === "start"
+    ? `${at} Press O where it ends, or choose Loop to here.`
+    : `${at} Press I where it starts, or choose Loop from here.`;
 }
 
+/** Said when an edit has moved the music that the one end was marked on. */
+export const lostMarkText = (edge: LoopEdge): string =>
+  `The loop ${edge} is gone, because the music it was on has moved. Set it again.`;
+
 export const NO_LOOP =
-  "There is no loop yet. Hold Shift and drag along the ruler, or press I and O at the cursor.";
+  "There is no loop yet. Hold Shift and drag along the ruler, or press I and O at the cursor. The loop button above the timeline does the same as the keys.";

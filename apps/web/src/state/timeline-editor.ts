@@ -2,8 +2,9 @@ import { create } from "zustand";
 
 import type { FollowState } from "../lib/timeline-follow.js";
 import type { LoopRegion } from "../lib/playback/loop.js";
+import { resolvedSetItems, setClock } from "../lib/set-clock.js";
 import type { GridLine, Snap } from "../lib/song-grid.js";
-import type { LoopEdge } from "../lib/timeline-loop.js";
+import { lostMarkText, type LoopEdge } from "../lib/timeline-loop.js";
 import type { CopiedEffect } from "../lib/timeline-group.js";
 import {
   DEFAULT_SNAP,
@@ -141,6 +142,50 @@ export function resumeFollowing(): void {
   const { follow, setFollow } = useTimelineEditor.getState();
   if (follow === "away") setFollow("on");
 }
+
+/* ------------------------------------------------------- half of a loop -- */
+
+type Songs = Pick<ReturnType<typeof useWorkspace.getState>, "set" | "tracks" | "transitions">;
+
+/** Two times closer than this are the same one: they are kept to the millisecond. */
+const SAME = 0.0015;
+
+/** What plays at a moment of the set: each song, and where it has got to in itself. */
+function musicAt({ set, tracks, transitions }: Songs, seconds: number) {
+  const songs = resolvedSetItems(set, tracks);
+  return setClock(set, tracks, transitions).slots.flatMap((slot, index) => {
+    const into = seconds - slot.startSeconds;
+    return into < -SAME || into > slot.durationSeconds + SAME
+      ? []
+      : [{ trackId: songs[index]!.track.id, seconds: slot.inSeconds + into }];
+  });
+}
+
+/*
+ * One end of a loop, marked and waiting for the other, is a time on the set's
+ * clock. An edit that puts other music there would have the loop start in a
+ * place the DJ never marked, so the mark goes, and that is said. One that
+ * leaves the music where it was leaves the mark.
+ */
+useWorkspace.subscribe((state, previous) => {
+  const { loopMark, markLoop } = useTimelineEditor.getState();
+  if (loopMark === null) return;
+  const isUntouched =
+    state.set === previous.set &&
+    state.tracks === previous.tracks &&
+    state.transitions === previous.transitions;
+  // A mark is only shown in its own set, and is there again with it.
+  if (isUntouched || state.setId !== previous.setId || state.setId !== loopMark.setId) return;
+  const now = musicAt(state, loopMark.seconds);
+  const isStill = musicAt(previous, loopMark.seconds).some((was) =>
+    now.some(
+      (is) => is.trackId === was.trackId && Math.abs(is.seconds - was.seconds) <= SAME,
+    ),
+  );
+  if (isStill) return;
+  markLoop(null);
+  state.announce(lostMarkText(loopMark.edge));
+});
 
 /* ------------------------------------------------------------ the place -- */
 
