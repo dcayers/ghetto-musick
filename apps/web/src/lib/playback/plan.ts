@@ -89,6 +89,16 @@ export type SpotifyAccess =
   | "reconnect"
   | "permission";
 
+/**
+ * How long the transport is given to move on from a song that ran out before
+ * the plan's end for it, before it is told again.
+ *
+ * It moves at once, so it is only still there because the DJ went back, and
+ * then it is moved on as it was the first time. It is not told at every step:
+ * a mix played round and round may have nothing in it that can be heard.
+ */
+export const MOVE_ON_SECONDS = 0.5;
+
 /** The value of a track's `streamingProvider` for a Spotify track. */
 const SPOTIFY = "spotify";
 

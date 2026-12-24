@@ -797,6 +797,18 @@ describe("PlaybackEngine and a file's real length", () => {
     expect(ended).toEqual([90]);
   });
 
+  it("moves on again when the DJ goes back past its end", () => {
+    const { engine, holding, ended } = harness();
+    engine.sync(MIXED, 70, true, 0);
+    over(holding("t0")!);
+    engine.sync(MIXED, 80, true, 10);
+    // Moved on into the mix, where the deck is still held. Back from there.
+    engine.sync(MIXED, 90, true, 10.05, true);
+    engine.sync(MIXED, 92, true, 12.05);
+    engine.sync(MIXED, 84, true, 12.1, true);
+    expect(ended).toEqual([90, 90]);
+  });
+
   it("leaves a mix alone when the outgoing file runs out inside it", () => {
     const { engine, holding, ended } = harness();
     engine.sync(MIXED, 88, true, 0);
