@@ -14,6 +14,7 @@
 
 import { validateSet, type SetValidationCode } from "@flowgraph/domain";
 
+import { sameSong, type SameSong } from "./same-song.js";
 import { isApproximate, setClock } from "./set-clock.js";
 import { clockTenths } from "./set-effect-text.js";
 import type { TimelineSlot } from "./timeline-layout.js";
@@ -30,6 +31,8 @@ export type SetListTransition =
   | { readonly kind: "planned"; readonly transition: WorkspaceTransition }
   /** Two adjacent tracks the graph has no edge for — the timeline's "Add". */
   | { readonly kind: "missing" }
+  /** The same song again, which no mix can be planned into. */
+  | ({ readonly kind: "same" } & SameSong)
   /** The last row. Nothing follows, which is not the same as a gap. */
   | { readonly kind: "end" };
 
@@ -141,12 +144,23 @@ export function setListRows(
   const byId = new Map(tracks.map((track) => [track.id, track]));
   const resolved = set.items.flatMap((item, setIndex) => {
     const track = byId.get(item.trackId);
-    return track ? [{ itemId: item.id, setIndex, track }] : [];
+    return track ? [{ itemId: item.id, item, setIndex, track }] : [];
+  });
+
+  // The same items in the same order, one slot each. Asked for and not worked
+  // out again here: what a track plays and how far a mix overlaps are the
+  // clock's to say, and a second copy of that had missed trims.
+  const clock = setClock(set, tracks, transitions);
+  const playedAt = (index: number) => ({
+    trackId: resolved[index]!.track.id,
+    ...clock.slots[index]!,
   });
 
   const outgoing: SetListTransition[] = resolved.map((entry, index) => {
     const next = resolved[index + 1];
     if (!next) return { kind: "end" };
+    const same = sameSong(playedAt(index), playedAt(index + 1), entry.track.title);
+    if (same !== null) return { kind: "same", ...same };
     const transition = transitionBetween(transitions, entry.track.id, next.track.id);
     return transition ? { kind: "planned", transition } : { kind: "missing" };
   });
@@ -161,6 +175,8 @@ export function setListRows(
       keySignature: entry.track.keySignature,
       fileMissing: entry.track.source === "missing",
       hasTransitionToNext: outgoing[index]?.kind === "planned",
+      inSeconds: entry.item.inSeconds ?? null,
+      outSeconds: entry.item.outSeconds ?? null,
     })),
   );
   for (const issue of validation.issues) {
@@ -182,11 +198,6 @@ export function setListRows(
       message: streamingOnlyMessage(entry.track),
     });
   });
-
-  // The same items in the same order, one slot each. Asked for and not worked
-  // out again here: what a track plays and how far a mix overlaps are the
-  // clock's to say, and a second copy of that had missed trims.
-  const clock = setClock(set, tracks, transitions);
 
   return resolved.map((entry, index) => {
     const transitionOut = outgoing[index] ?? { kind: "end" };

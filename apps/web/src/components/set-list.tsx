@@ -518,6 +518,14 @@ function TransitionCell({
     return <span className="text-ink-subtle text-label">End of set</span>;
   }
 
+  if (out.kind === "same") {
+    return (
+      <span className="text-ink-muted text-label" title={out.sentence}>
+        {out.text}
+      </span>
+    );
+  }
+
   if (out.kind === "missing") {
     const label = `No transition from ${row.track.title} to ${nextTitle}`;
     return (

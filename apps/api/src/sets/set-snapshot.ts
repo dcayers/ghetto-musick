@@ -142,6 +142,8 @@ export function buildSnapshot(source: SnapshotSource): SnapshotContent {
       keySignature: item.keySignature,
       fileMissing: item.source === "missing",
       hasTransitionToNext: chosen[position] != null,
+      inSeconds: item.inSeconds,
+      outSeconds: item.outSeconds,
     })),
   );
 

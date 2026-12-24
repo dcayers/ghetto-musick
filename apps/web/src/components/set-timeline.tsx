@@ -33,9 +33,9 @@ import {
   useSetSlots,
   type Slot,
 } from "./set-lane.js";
+import { gapsIn, sameSong, type SameSong } from "../lib/same-song.js";
 import { axisLabels, domainFor, metricValue } from "../lib/set-metrics.js";
 import {
-  activeSetTransitionIds,
   barsClause,
   barsText,
   formatDuration,
@@ -173,10 +173,7 @@ export function SetTimeline() {
 
   // Adjacent pairs the graph has no edge for. A reordered set can put two
   // tracks side by side that were never linked, and a planner needs to see it.
-  const gaps = Math.max(
-    0,
-    set.items.length - 1 - activeSetTransitionIds(set, transitions).length,
-  );
+  const gaps = gapsIn(set, transitions);
 
   const isMaximized = panelHeight >= PANEL_LIMITS.timeline.max;
 
@@ -309,6 +306,15 @@ export function SetTimeline() {
                         transition={
                           next ? transitionBetween(transitions, slot.track.id, next.track.id) : null
                         }
+                        same={
+                          next
+                            ? sameSong(
+                                { trackId: slot.track.id, ...clock.slots[position]! },
+                                { trackId: next.track.id, ...clock.slots[position + 1]! },
+                                slot.track.title,
+                              )
+                            : null
+                        }
                         selectedTransitionId={selectedTransitionId}
                         onSelect={selectSetItem}
                         onSelectTransition={selectTransition}
@@ -370,6 +376,7 @@ function TrackSlotWithLink({
   isDropTarget,
   isDragging,
   transition,
+  same,
   selectedTransitionId,
   onSelect,
   onSelectTransition,
@@ -392,6 +399,8 @@ function TrackSlotWithLink({
   isDropTarget: boolean;
   isDragging: boolean;
   transition: WorkspaceTransition | null;
+  /** What is heard there, where the next is the same song. */
+  same: SameSong | null;
   selectedTransitionId: string | null;
   onSelect: (itemId: string) => void;
   onSelectTransition: (transitionId: string) => void;
@@ -539,6 +548,15 @@ function TrackSlotWithLink({
             isSelected={transition.id === selectedTransitionId}
             onPress={() => onSelectTransition(transition.id)}
           />
+        ) : same ? (
+          // Nothing to press: no mix can be planned from a song into itself.
+          <span
+            title={same.sentence}
+            style={{ width: geo.transitionWidth }}
+            className="text-ink-subtle inline-flex h-[88px] shrink-0 items-center justify-center px-1 text-center text-label"
+          >
+            {same.text}
+          </span>
         ) : (
           <AddTransitionBlock
             fromTitle={track.title}

@@ -142,6 +142,19 @@ describe("resolveAdjacentTransitions", () => {
 });
 
 describe("buildSnapshot", () => {
+  it("finds nothing wrong between the two halves of a song that was split", () => {
+    const halves = { 0: { outSeconds: 70 }, 1: { inSeconds: 70 } };
+    const content = buildSnapshot(
+      source(["a", "a", "b"], [transition("ab", "a", "b")], {}, halves),
+    );
+
+    expect(content.validationIssues).toEqual([]);
+    // The mix that followed the song follows its second half.
+    expect(content.transitions).toEqual([
+      expect.objectContaining({ fromPosition: 1, transitionId: "ab" }),
+    ]);
+  });
+
   it("copies the set, its order, and each track's metadata by value", () => {
     const content = buildSnapshot(source(["a", "b"], [transition("ab", "a", "b")]));
 

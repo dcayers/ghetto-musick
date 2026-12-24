@@ -13,6 +13,7 @@ import {
 import { BoothCues } from "./booth-cues.js";
 import { Pill } from "./ui.js";
 import { playedIndex } from "../lib/booth.js";
+import { sameSongAfter } from "../lib/same-song.js";
 import { effectsByItem, type SongEffect } from "../lib/song-effects.js";
 import { barsText, setTrackIds, techniqueSpec } from "../lib/workspace-data.js";
 import type { WorkspaceTrack, WorkspaceTransition } from "../lib/workspace-data.js";
@@ -184,9 +185,18 @@ export function BoothView({ onExit }: { onExit: () => void }) {
   const plannedId = offPlanId === null ? order[index + 1] : undefined;
   const planned = routes.find((tx) => tx.targetTrackId === plannedId) ?? null;
   const route = tookInstead === null ? planned : (routes.find((tx) => tx.id === tookInstead) ?? null);
+  // The next part of a song that is split, or the same song again: nothing was
+  // left out of the plan there, and nothing has to be mixed.
+  const isOnPlan = offPlanId === null && tookInstead === null;
+  const currentItemId = set.items[index]?.id;
+  const same = useMemo(
+    () => (isOnPlan ? sameSongAfter(set, tracks, transitions, currentItemId) : null),
+    [isOnPlan, set, tracks, transitions, currentItemId],
+  );
   // Play goes on to the next song whether or not a transition is planned into
   // it, so while it is followed that song is coming up either way.
-  const targetId = route?.targetTrackId ?? (isFollowing ? plannedId : undefined);
+  const targetId =
+    route?.targetTrackId ?? (isFollowing || same !== null ? plannedId : undefined);
   const target = targetId === undefined ? undefined : trackById.get(targetId);
   // The places in the set the two songs are at, which is what effects are laid
   // on. A song off the running order has none.
@@ -310,7 +320,11 @@ export function BoothView({ onExit }: { onExit: () => void }) {
                 </p>
               ) : (
                 <>
-                  <RouteLine route={route} />
+                  {same === null ? (
+                    <RouteLine route={route} />
+                  ) : (
+                    <p className="text-ink-muted text-center text-title">{same.text}</p>
+                  )}
                   <UpNext
                     track={target}
                     isBranch={tookInstead !== null}
