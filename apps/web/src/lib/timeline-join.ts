@@ -163,11 +163,13 @@ export function joinAt(
     const second = partAfter(parts, first);
     return second === undefined ? [] : [{ first, second }];
   });
-  // A split leaves the cursor right here.
+  // A split leaves the cursor right here. Two that do not follow on can meet as
+  // well, and then the one that comes in may still go with the next.
   const meeting = pairs.find(
     ({ first, second }) => isSame(first.endSeconds, seconds) && isSame(second.startSeconds, seconds),
   );
-  if (meeting !== undefined) return joinOf(inSet, meeting.first, meeting.second);
+  const met = meeting && joinOf(inSet, meeting.first, meeting.second);
+  if (met !== undefined && "first" in met) return met;
 
   // Where a song starts it is in that song: it is the one Play would start.
   const under = parts.filter(
@@ -195,6 +197,7 @@ export function joinAt(
   const joins = pairsWith(meant).map(({ first, second }) => joinOf(inSet, first, second));
   return (
     joins.find((join) => "first" in join) ??
+    met ??
     joins[0] ?? { reason: `${meant.title} has no other part next to it to join it with.` }
   );
 }
