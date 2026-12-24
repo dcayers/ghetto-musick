@@ -462,6 +462,58 @@ describe("Saved", () => {
     expect(lies).toEqual([]);
   });
 
+  it("waits for all of a split: the song, the cut and the effects", async () => {
+    await openWorkspace();
+    effectsState().create(echoOn("item-a"));
+    effectsState().create({ ...echoOn("item-a"), startSeconds: 60 } as NewEffect);
+    await answerAll();
+    expect(state().saveState).toBe("saved");
+
+    state().splitSetItem("item-a", 14);
+    expect(order()).toBe("a a b c");
+    expect(hasOpenWork()).toBe(true);
+    const names: string[] = [];
+    for (let turn = 0; turn < 20; turn += 1) {
+      await flush();
+      const [next] = open;
+      if (next === undefined) break;
+      // Not said while any of it is unanswered.
+      expect(state().saveState).toBe("saving");
+      expect(hasOpenWork()).toBe(true);
+      names.push(next.name);
+      await next.answer();
+    }
+    // One that is moved, one cut in two there, and the song itself.
+    expect([...names].sort()).toEqual([
+      "addSetItem",
+      "createSetEffect",
+      "trimSetItem",
+      "updateSetEffect",
+      "updateSetEffect",
+    ]);
+    expect(state().saveState).toBe("saved");
+    expect(hasOpenWork()).toBe(false);
+    expect(orderOnServer()).toBe("a a b c");
+  });
+
+  it("waits for what a refused split leaves to be put right", async () => {
+    await openWorkspace();
+    state().splitSetItem("item-a", 14);
+    await flush();
+    await request("addSetItem").answer();
+    await request("trimSetItem").refuse();
+    await flush();
+    expect(order()).toBe("a b c");
+    // The second half was made, and has to be taken out again.
+    expect(hasOpenWork()).toBe(true);
+    await answerAll();
+    expect(orderOnServer()).toBe("a b c");
+    expect(hasOpenWork()).toBe(false);
+    expect(failures()).toEqual([
+      expect.stringMatching(/^Could not split Song A, so it is one clip again\./),
+    ]);
+  });
+
   it("waits for a change to a mix that has not been sent yet", async () => {
     await openWorkspace();
     state().addTrackToSet("d");

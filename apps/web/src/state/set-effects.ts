@@ -47,6 +47,7 @@ import {
   type SetEffect,
 } from "../lib/set-effects-api.js";
 import { EFFECT_LABEL } from "../lib/set-effects.js";
+import { splitEffect } from "../lib/timeline-split.js";
 import { sameParams, without } from "./effect-history.js";
 import { setSetEffects } from "./playback.js";
 import {
@@ -699,6 +700,12 @@ function isAsShown(items: readonly SetEffect[]): boolean {
 
 let newSeq = 0;
 
+/** What a clip that is made here is called, whatever row it comes to have. */
+function newId(): string {
+  newSeq += 1;
+  return `new-effect-${newSeq}`;
+}
+
 function titleOn(setItemId: string): string {
   const { set, tracks } = useWorkspace.getState();
   const trackId = set.items.find((item) => item.id === setItemId)?.trackId;
@@ -776,16 +783,15 @@ export const useSetEffects = create<SetEffectsState>((set, get) => ({
     }
 
     const now = new Date().toISOString();
-    const effects = wanted.map((input): SetEffect => {
-      newSeq += 1;
-      return {
+    const effects = wanted.map(
+      (input): SetEffect => ({
         ...input,
-        id: `new-effect-${newSeq}`,
+        id: newId(),
         setId: setId ?? open.id,
         createdAt: now,
         updatedAt: now,
-      };
-    });
+      }),
+    );
     const word = verb === "Add" ? "to" : "on";
     commit({
       kind: "add-effect",
@@ -925,6 +931,8 @@ connectEffectHistory({
 
   show: (ops) => showOps(ops),
 
+  save: (ops) => putRight(ops.map((op) => op.effectId)),
+
   send: async (ops, entryId) => {
     stepInHand = entryId;
     try {
@@ -1007,6 +1015,25 @@ connectEffectHistory({
       lost === back.length ? (lost === 1 ? "its effect" : "its effects") : `${lost} of its effects`
     }.`;
   },
+
+  split: (itemId, secondId, atSeconds) =>
+    useSetEffects
+      .getState()
+      .effects.filter((effect) => effect.setItemId === itemId)
+      .flatMap((from): readonly EffectOp[] => {
+        const { first, second } = splitEffect(from, atSeconds);
+        const op = "changeEffect";
+        if (second === null) return NONE;
+        const to = { ...from, ...second, setItemId: secondId } as SetEffect;
+        if (first === null) return [{ op, effectId: from.id, from, to }];
+
+        const id = newId();
+        const now = new Date().toISOString();
+        return [
+          { op, effectId: from.id, from, to: { ...from, ...first } as SetEffect },
+          { op, effectId: id, from: null, to: { ...to, id, createdAt: now, updatedAt: now } },
+        ];
+      }),
 });
 
 /* ------------------------------------------------------------ following -- */
