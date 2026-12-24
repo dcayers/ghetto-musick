@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "../lib/api.js";
 import { FakeSpotify, TimedAudioElement } from "../lib/playback/fake-listening.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
 import {
@@ -9,6 +10,7 @@ import {
   type WorkspaceTrack,
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
+import { learnLength } from "./learned-lengths.js";
 import { setSpotifyAccess, trackAudioUrl, usePlayback } from "./playback.js";
 import { useWorkspace } from "./workspace.js";
 
@@ -27,8 +29,6 @@ vi.mock("../lib/spotify-api.js", async (original) => ({
   playOnSpotify: (trackId: string, positionMs: number) => world.spotify.play(trackId, positionMs),
   pauseSpotify: () => world.spotify.pause(),
   getSpotifyPlayer: () => world.spotify.look(),
-  // The fake's refusals are already the sentence the server would send.
-  spotifyFailureMessage: (error: unknown) => (error as Error).message,
 }));
 
 const announce = vi.fn();
@@ -38,6 +38,7 @@ const track = (id: string, over: Partial<WorkspaceTrack>): WorkspaceTrack => ({
   ...TRACKS[0]!,
   id,
   title: `Title ${id}`,
+  artist: "The Artist",
   bpm: 120,
   durationSeconds: 100,
   isDemo: false,
@@ -59,19 +60,25 @@ const mix = (from: string, to: string, bars = 5): WorkspaceTransition =>
 
 let opened = 0;
 
-/** Opens a set of these songs, in this order. */
+/**
+ * Opens a set of these songs, in this order, and returns its id. All in one
+ * change of the store, as `openSet` does it.
+ */
 function open(
   tracks: WorkspaceTrack[],
   {
     transitions = [],
     trims = {},
+    setId,
   }: {
     transitions?: WorkspaceTransition[];
     trims?: Record<string, Partial<WorkspaceSetItem>>;
+    /** A set that was open before. A new one without it. */
+    setId?: string;
   } = {},
-): void {
+): string {
   opened += 1;
-  const setId = `set-${opened}`;
+  setId ??= `set-${opened}`;
   const set: WorkspaceSet = {
     id: setId,
     name: "Friday",
@@ -88,6 +95,7 @@ function open(
     announce,
     announceFailure,
   });
+  return setId;
 }
 
 const state = () => usePlayback.getState();
@@ -97,14 +105,14 @@ const files = () =>
 const holds = (trackId: string) =>
   TimedAudioElement.made.some((audio) => audio.src === trackAudioUrl(trackId));
 
-/** Moments at which a file and Spotify were both heard. */
+/** Moments at which a file and a song we had Spotify play were both heard. */
 let together = 0;
 
 /** Lets time go by, listening every ten milliseconds. */
 async function pass(seconds: number): Promise<void> {
   for (let step = 0; step < Math.round(seconds * 100); step += 1) {
     await vi.advanceTimersByTimeAsync(10);
-    if (world.spotify.heard !== null && files().length > 0) together += 1;
+    if (world.spotify.heardFromUs !== null && files().length > 0) together += 1;
   }
 }
 
@@ -112,7 +120,7 @@ async function pass(seconds: number): Promise<void> {
 async function skip(seconds: number): Promise<void> {
   for (let step = 0; step < Math.round(seconds * 20); step += 1) {
     await vi.advanceTimersByTimeAsync(50);
-    if (world.spotify.heard !== null && files().length > 0) together += 1;
+    if (world.spotify.heardFromUs !== null && files().length > 0) together += 1;
   }
 }
 
@@ -123,6 +131,7 @@ beforeEach(() => {
   vi.stubGlobal("Audio", TimedAudioElement);
   TimedAudioElement.lengths = new Map();
   TimedAudioElement.loadMs = 0;
+  TimedAudioElement.started = [];
   world.spotify = new FakeSpotify();
   together = 0;
   announce.mockClear();
@@ -133,6 +142,7 @@ beforeEach(() => {
 afterEach(async () => {
   // Every command answered, and nothing left running for the next test.
   world.spotify.refuses = {};
+  world.spotify.loses = {};
   world.spotify.answersMs = 300;
   state().stop();
   state().stop();
@@ -176,6 +186,301 @@ describe("a Spotify start that fails after the transport has moved on", () => {
     expect(state().status).toBe("playing");
     expect(files()).toEqual(["f"]);
     expect(announceFailure).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Spotify start that fails while the listener's own music is on", () => {
+  const GONE = "Spotify could not find this track.";
+  /** What is pressed while the start is on its way, if anything is. */
+  const presses = [
+    ["nothing is pressed", () => undefined],
+    ["Pause is pressed", () => state().pause()],
+    ["Stop is pressed", () => state().stop()],
+  ] as const;
+
+  it.each(presses)("leaves it on when the start is refused and %s", async (_name, press) => {
+    open([onSpotify("s"), file("f")]);
+    world.spotify.listenerPlays("own-choice");
+    world.spotify.refuses = { play: GONE };
+    state().play();
+    await pass(0.1);
+    press();
+    await pass(3);
+
+    expect(state().status).not.toBe("playing");
+    expect(world.spotify.commands).toEqual(["play s 0"]);
+    expect(world.spotify.wronged).toEqual([]);
+    expect(world.spotify.heard).toBe("own-choice");
+  });
+
+  it.each(presses)(
+    "leaves it on when nobody can say whether the start arrived and %s",
+    async (_name, press) => {
+      open([onSpotify("s"), file("f")]);
+      world.spotify.listenerPlays("own-choice");
+      world.spotify.loses = { play: "before it landed" };
+      state().play();
+      await pass(0.1);
+      press();
+      await pass(3);
+
+      expect(state().status).not.toBe("playing");
+      expect(world.spotify.commands).toEqual(["play s 0"]);
+      expect(world.spotify.heard).toBe("own-choice");
+    },
+  );
+
+  it.each(presses)(
+    "pauses the song when the start did arrive after all and %s",
+    async (_name, press) => {
+      open([onSpotify("s"), file("f")]);
+      world.spotify.listenerPlays("own-choice");
+      world.spotify.loses = { play: "after it landed" };
+      state().play();
+      await pass(0.1);
+      press();
+      await pass(3);
+
+      expect(state().status).not.toBe("playing");
+      expect(world.spotify.commands).toEqual(["play s 0", "pause"]);
+      expect(world.spotify.wronged).toEqual([]);
+      expect(world.spotify.heard).toBeNull();
+    },
+  );
+
+  it.each([
+    ["FlowGraph turned it down", 409, 0],
+    ["there is a limit on requests", 503, 0],
+    ["Spotify did not answer FlowGraph", 502, 1],
+    ["FlowGraph itself failed", 500, 1],
+  ])("asks what is on only when that can have changed: %s", async (_name, status, looks) => {
+    open([onSpotify("s"), file("f")]);
+    world.spotify.listenerPlays("own-choice");
+    vi.spyOn(world.spotify, "play").mockRejectedValueOnce(new ApiError(GONE, status));
+    const look = vi.spyOn(world.spotify, "look");
+    state().play();
+    await pass(3);
+
+    expect(look).toHaveBeenCalledTimes(looks);
+    expect(world.spotify.commands).toEqual([]);
+    expect(world.spotify.heard).toBe("own-choice");
+  });
+
+  it("leaves it on when Spotify cannot be asked either", async () => {
+    open([onSpotify("s"), file("f")]);
+    world.spotify.listenerPlays("own-choice");
+    world.spotify.loses = { play: "before it landed", look: "before it landed" };
+    state().play();
+    await pass(3);
+
+    expect(world.spotify.commands).toEqual(["play s 0"]);
+    expect(world.spotify.heard).toBe("own-choice");
+    expect(announceFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves it on though a song of ours could not be paused before that", async () => {
+    open([onSpotify("s"), onSpotify("t")]);
+    state().play();
+    await pass(3);
+    world.spotify.refuses = { pause: "No." };
+    state().pause();
+    await pass(1);
+    // So they see to it themselves, and put on something else.
+    world.spotify.listenerPlays("own-choice");
+    world.spotify.refuses = { play: GONE };
+    state().step(1);
+    state().play();
+    await pass(3);
+
+    expect(state().status).toBe("paused");
+    expect(world.spotify.wronged).toEqual([]);
+    expect(world.spotify.heard).toBe("own-choice");
+  });
+
+  it("still pauses the song before it, which is ours", async () => {
+    open([onSpotify("s"), onSpotify("t")]);
+    state().play();
+    await pass(3);
+    world.spotify.refuses = { play: GONE };
+    state().step(1);
+    await pass(3);
+
+    expect(state().status).toBe("paused");
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(GONE);
+    expect(world.spotify.commands).toEqual(["play s 0", "play t 0", "pause"]);
+    expect(world.spotify.heard).toBeNull();
+  });
+
+  it("does not start a file over a song that arrived without a word", async () => {
+    open([onSpotify("s"), file("f")]);
+    world.spotify.loses = { play: "after it landed" };
+    state().play();
+    await pass(0.1);
+    state().step(1);
+    await pass(3);
+
+    expect(world.spotify.commands).toEqual(["play s 0", "pause"]);
+    expect(files()).toEqual(["f"]);
+    expect(together).toBe(0);
+  });
+
+  it("does not start a file when Spotify cannot say whether that song is on", async () => {
+    open([onSpotify("s"), file("f")]);
+    world.spotify.loses = { play: "after it landed", look: "before it landed" };
+    state().play();
+    await pass(0.1);
+    state().step(1);
+    await pass(3);
+
+    expect(state().status).toBe("paused");
+    expect(files()).toEqual([]);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      "Spotify may still be playing, and could not be asked. " +
+        "FlowGraph's server could not be reached, so Spotify was not told. " +
+        "Pause it there, then press Play.",
+    );
+    // It can be, by the next Play.
+    world.spotify.loses = {};
+    state().play();
+    await pass(3);
+    expect(files()).toEqual(["f"]);
+    expect(together).toBe(0);
+  });
+});
+
+describe("a pause that fails after the DJ has pressed Play again", () => {
+  const LIMITED = "Spotify is limiting requests right now.";
+
+  it("goes on with the song", async () => {
+    open([onSpotify("s"), file("f")]);
+    state().play();
+    await pass(5);
+    world.spotify.refuses = { pause: LIMITED };
+    state().pause();
+    await pass(0.1);
+    state().play();
+    await pass(2);
+
+    expect(state().status).toBe("playing");
+    expect(world.spotify.heard).toBe("sp-s");
+    expect(world.spotify.commands).toEqual(["play s 0", "pause", "play s 5"]);
+    expect(announceFailure).not.toHaveBeenCalled();
+  });
+
+  it("goes on to the song that was picked meanwhile", async () => {
+    open([onSpotify("s"), onSpotify("t"), file("f")]);
+    state().play();
+    await pass(5);
+    world.spotify.refuses = { pause: LIMITED };
+    state().pause();
+    await pass(0.1);
+    state().step(1);
+    state().play();
+    await pass(2);
+
+    expect(state().status).toBe("playing");
+    expect(world.spotify.heard).toBe("sp-t");
+    expect(announceFailure).not.toHaveBeenCalled();
+  });
+
+  it("does not start a file that was picked meanwhile, and says why", async () => {
+    open([onSpotify("s"), file("f")]);
+    state().play();
+    await pass(5);
+    world.spotify.refuses = { pause: LIMITED };
+    state().pause();
+    await pass(0.1);
+    state().step(1);
+    state().play();
+    await pass(2);
+
+    expect(state().status).toBe("paused");
+    expect(files()).toEqual([]);
+    expect(together).toBe(0);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      `Spotify did not pause. ${LIMITED} Pause it there, then press Play.`,
+    );
+  });
+
+  it("still says so when Pause was pressed once more", async () => {
+    open([onSpotify("s"), file("f")]);
+    state().play();
+    await pass(5);
+    world.spotify.refuses = { pause: LIMITED };
+    state().pause();
+    await pass(0.1);
+    state().play();
+    state().pause();
+    await pass(2);
+
+    expect(state().status).toBe("paused");
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(`Spotify did not pause. ${LIMITED}`);
+  });
+});
+
+describe("opening another set", () => {
+  /** A song without a length in the library, whose length this page has learned. */
+  let learned: WorkspaceTrack;
+  beforeEach(async () => {
+    learned = file(`learned-${opened}`, { durationSeconds: null });
+    TimedAudioElement.lengths.set(trackAudioUrl(learned.id), 30);
+    open([learned]);
+    learnLength(learned.id, 30);
+    await pass(0.1);
+    expect(state().plan.totalSeconds).toBe(30);
+  });
+
+  const fileFrom = file("long", { durationSeconds: 3600 });
+  const spotifyFrom = onSpotify("long", { durationSeconds: 3600 });
+  it.each([
+    // Where the one before is, there is a song on Spotify in the new one.
+    ["a file, at a song on Spotify", fileFrom, 50, []],
+    ["Spotify, at a song on Spotify", spotifyFrom, 50, ["pause"]],
+    // And there, a file.
+    ["a file, at a file", fileFrom, 150, []],
+    ["Spotify, at a file", spotifyFrom, 150, ["pause"]],
+  ])("only stops %s", async (_name, long, seconds, stop) => {
+    world.spotify.lengths.set("sp-long", 3600);
+    TimedAudioElement.lengths.set(trackAudioUrl("long"), 3600);
+    open([long]);
+    state().playFrom(seconds);
+    await pass(3);
+    expect(state().status).toBe("playing");
+    world.spotify.commands.length = 0;
+    TimedAudioElement.started = [];
+
+    open([learned, onSpotify("s"), file("f")]);
+    expect(state().status).toBe("stopped");
+    expect(state().positionSeconds).toBe(0);
+    await pass(3);
+    expect(world.spotify.commands).toEqual(stop);
+    expect(world.spotify.heard).toBeNull();
+    expect(TimedAudioElement.started).toEqual([]);
+  });
+
+  it("keeps the cursor of each, however long the other is", () => {
+    const long = file("long", { durationSeconds: 3600 });
+    const longSet = open([long]);
+    state().seek(2400);
+    const shortSet = open([learned, file("f")]);
+    expect(state().cursorSeconds).toBe(0);
+    state().seek(20);
+
+    open([long], { setId: longSet });
+    expect(state().cursorSeconds).toBe(2400);
+    open([learned, file("f")], { setId: shortSet });
+    expect(state().cursorSeconds).toBe(20);
+  });
+
+  it("keeps the cursor of one that was playing where Play started", async () => {
+    const long = file("long", { durationSeconds: 3600 });
+    TimedAudioElement.lengths.set(trackAudioUrl("long"), 3600);
+    const longSet = open([long]);
+    state().playFrom(2400);
+    await pass(3);
+    open([learned, file("f")]);
+    open([long], { setId: longSet });
+    expect(state().cursorSeconds).toBe(2400);
   });
 });
 
@@ -232,8 +537,8 @@ describe("the listener using Spotify near where the plan stops a song", () => {
 
   it("still moves on when an untrimmed song runs out by itself", async () => {
     // Spotify's copy is four seconds shorter than the library's length.
-    world.spotify.lengths.set("sp-s", 96);
-    open([onSpotify("s"), file("f")]);
+    world.spotify.lengths.set("sp-early", 96);
+    open([onSpotify("early"), file("f")]);
     state().play();
     await skip(98);
 
@@ -356,6 +661,104 @@ describe("a file that is shorter than the library says", () => {
   });
 });
 
+/*
+ * The songs have ids of their own here. What Spotify says of the length of its
+ * copy is remembered by track, for as long as the page is open.
+ */
+describe("seeking back past the real end of a song", () => {
+  it("goes on to the mix at once, for a file", async () => {
+    // A minute shorter than the library says, with a mix over its last ten seconds.
+    TimedAudioElement.lengths.set(trackAudioUrl("a"), 40);
+    open([file("a"), file("b")], { transitions: [mix("a", "b")] });
+    state().play();
+    await skip(42);
+    expect(state().positionSeconds).toBeCloseTo(92, 0);
+
+    // Twice, because the second time is no different.
+    for (let time = 0; time < 2; time += 1) {
+      state().seek(60);
+      await pass(0.5);
+      expect(files()).toEqual(["b"]);
+      expect(state().positionSeconds).toBeCloseTo(90.5, 0);
+    }
+  });
+
+  it("goes on to the file after it at once, for a song on Spotify", async () => {
+    world.spotify.lengths.set("sp-before-file", 80);
+    open([onSpotify("before-file"), file("f")]);
+    state().play();
+    await skip(83);
+    expect(files()).toEqual(["f"]);
+
+    for (let time = 0; time < 2; time += 1) {
+      state().seek(90);
+      await pass(0.5);
+      expect(files()).toEqual(["f"]);
+      expect(state().positionSeconds).toBeCloseTo(100.5, 0);
+    }
+    expect(world.spotify.commands).toEqual(["play before-file 0", "pause"]);
+  });
+
+  it("goes on to the next song at once, when Spotify plays both", async () => {
+    world.spotify.lengths.set("sp-before-song", 80);
+    open([onSpotify("before-song"), onSpotify("t")]);
+    state().play();
+    await skip(83);
+    expect(world.spotify.heard).toBe("sp-t");
+
+    state().seek(90);
+    await pass(1);
+    expect(world.spotify.heard).toBe("sp-t");
+    expect(state().positionSeconds).toBeCloseTo(101, 0);
+    // Nothing was asked for from where there is nothing.
+    expect(world.spotify.commands).toEqual(["play before-song 0", "play t 0", "play t 0"]);
+  });
+
+  describe("before Spotify has said how long its copy is", () => {
+    const openUnknown = (id: string) => {
+      world.spotify.lengths.set(`sp-${id}`, 80);
+      open([onSpotify(id), file("f")]);
+      state().playFrom(85);
+    };
+
+    it("goes on at the first look", async () => {
+      openUnknown("unknown");
+      await pass(3);
+      expect(files()).toEqual(["f"]);
+      expect(state().positionSeconds).toBeCloseTo(100.5, 0);
+    });
+
+    it("takes what Spotify went on to by itself for the listener's", async () => {
+      world.spotify.autoplay = "autoplay-pick";
+      openUnknown("unknown-too");
+      await pass(3);
+      expect(state().status).toBe("paused");
+      expect(announce).toHaveBeenLastCalledWith(
+        "Spotify is playing something else, so the set is paused here.",
+      );
+    });
+  });
+
+  it.each([
+    ["a file", file("paused")],
+    ["a song on Spotify", onSpotify("paused")],
+  ])("goes on when Play is pressed there after a pause, for %s", async (_name, song) => {
+    TimedAudioElement.lengths.set(trackAudioUrl("paused"), 80);
+    world.spotify.lengths.set("sp-paused", 80);
+    open([song, file("b")]);
+    state().play();
+    await skip(83);
+    state().pause();
+    state().seek(90);
+    await pass(1);
+    expect(files()).toEqual([]);
+    state().play();
+    await pass(1);
+    expect(files()).toEqual(["b"]);
+    expect(state().positionSeconds).toBeCloseTo(101, 0);
+  });
+});
+
 describe("the file after songs that are skipped", () => {
   it("is loaded before it is reached", async () => {
     open([file("a"), track("gone", { source: "missing", durationSeconds: 200 }), file("b")]);
@@ -379,11 +782,26 @@ describe("whatever is pressed", () => {
     };
   }
 
-  it.each([1, 2, 3, 4, 5, 6])(
-    "a file and Spotify are never heard together (seed %i)",
+  /** What can go wrong with a command, and mostly does not. */
+  const troubles: ReadonlyArray<Partial<Pick<FakeSpotify, "refuses" | "loses">>> = [
+    {},
+    {},
+    {},
+    {},
+    { refuses: { pause: "No." } },
+    { refuses: { play: "No." } },
+    { loses: { play: "after it landed" } },
+    { loses: { play: "before it landed" } },
+    { loses: { pause: "after it landed" } },
+    { loses: { pause: "before it landed" } },
+  ];
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])(
+    "a file and Spotify are never heard together, and only our own song is paused (seed %i)",
     async (seed) => {
       const roll = dice(seed);
-      const songs = ["a", "b", "c", "d", "e", "f"].map((id, index) =>
+      const ids = ["a", "b", "c", "d", "e", "f"].map((id) => `${id}${seed}`);
+      const songs = ids.map((id, index) =>
         (index + seed) % 2 === 0
           ? file(id, { durationSeconds: 30 })
           : onSpotify(id, { durationSeconds: 30 }),
@@ -412,22 +830,36 @@ describe("whatever is pressed", () => {
       const said: string[] = [];
       for (let press = 0; press < 25; press += 1) {
         const index = roll(presses.length);
-        // A slow Spotify, a quick one, and one that sometimes says no.
+        // A slow Spotify, a quick one, one that sometimes says no, and one
+        // that sometimes is not heard from.
         world.spotify.landsMs = 50 + roll(1500);
         world.spotify.answersMs = world.spotify.landsMs + roll(500);
-        world.spotify.refuses = [{}, {}, {}, { pause: "No." }, { play: "No." }][roll(5)]!;
+        const { refuses = {}, loses = {} } = troubles[roll(troubles.length)]!;
+        Object.assign(world.spotify, { refuses, loses });
+        // Between two runs of Play the listener has Spotify to themselves. In
+        // the middle of one there are the five seconds until it is looked at,
+        // in which a planned pause still stops them (ADR-0014).
+        const isTheirs = state().status !== "playing" && world.spotify.isSettled && roll(3) === 0;
+        if (isTheirs) world.spotify.listenerPlays("own-choice");
         // Mostly from a set that is playing: that is where there is something to leave.
         if (state().status !== "playing" && roll(5) > 0) state().play();
         presses[index]!();
         await pass(0.1 + roll(40) / 10);
-        said.push(`${press}: ${index}, together ${together}`);
+        const { needless, wronged } = world.spotify;
+        said.push(
+          `${press}: ${index}${isTheirs ? " over their music" : ""}, ${JSON.stringify({ refuses, loses })}`,
+        );
+        expect({ together, needless, wronged }, said.join("\n")).toEqual({
+          together: 0,
+          needless: [],
+          wronged: [],
+        });
       }
 
-      expect(together, said.join("\n")).toBe(0);
       // Nothing was asked of Spotify but to play a song from here, and to pause.
       expect(world.spotify.commands.length).toBeGreaterThan(8);
       for (const command of world.spotify.commands) {
-        expect(command).toMatch(/^(play [a-f] \d+|pause)$/);
+        expect(command).toMatch(/^(play [a-f]\d+ \d+|pause)$/);
       }
     },
   );

@@ -44,11 +44,13 @@ import {
   type SpotifyAccess,
 } from "../lib/playback/plan.js";
 import {
+  SpotifyRefusal,
   SpotifyRemote,
   type SpotifyInterruption,
   type SpotifyNowPlaying,
 } from "../lib/playback/spotify-remote.js";
 import { Ticker } from "../lib/playback/ticker.js";
+import { ApiError } from "../lib/api.js";
 import {
   getSpotifyPlayer,
   pauseSpotify,
@@ -192,12 +194,24 @@ const files: PlaybackEngine = new PlaybackEngine({
   onEnded: (positionSeconds) => controller.songEnded(positionSeconds),
 });
 
+/**
+ * True when FlowGraph's API answered that nothing came of a command: it or
+ * Spotify turned it down (4xx), or there is a limit on requests (503). In any
+ * other failure somebody did not answer, and the command may have arrived all
+ * the same.
+ */
+function isRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return (error.status >= 400 && error.status < 500) || error.status === 503;
+}
+
 /** A rejection the remote can show: its message is the sentence for the DJ. */
 async function forSpotify<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (error) {
-    throw new Error(spotifyFailureMessage(error));
+    const message = spotifyFailureMessage(error);
+    throw isRefusal(error) ? new SpotifyRefusal(message) : new Error(message);
   }
 }
 
@@ -218,7 +232,7 @@ const spotify = new SpotifyRemote({
     },
     pause: () => forSpotify(pauseSpotify()),
     observe: async () => {
-      const seen = await getSpotifyPlayer();
+      const seen = await forSpotify(getSpotifyPlayer());
       return {
         deviceName: seen.device?.name ?? null,
         isPlaying: seen.isPlaying,
@@ -489,7 +503,20 @@ refreshPlan();
 /** Where the cursor was left in each set opened since the page was loaded, by set. */
 const cursors = new Map<string, number>();
 
-useWorkspace.subscribe((state, previous) => {
+/** The workspace as the transport last had it. */
+let followed = useWorkspace.getState();
+
+/*
+ * What changed is read from the store and not from what the subscriber is
+ * given. Another subscriber may change the store while it is being told of a
+ * change, as `learned-lengths.ts` does, and that second change arrives here
+ * first. Taken by itself, it would be the songs of a set that is only then
+ * being opened, put to a transport that is still playing the one before.
+ */
+useWorkspace.subscribe(() => {
+  const state = useWorkspace.getState();
+  const previous = followed;
+  followed = state;
   if (state.setId !== previous.setId || state.source !== previous.source) {
     // Another set is a different thing to play, not this one edited.
     controller.abandon();

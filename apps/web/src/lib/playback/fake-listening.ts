@@ -8,6 +8,8 @@
  * is sent and answered some time after that.
  */
 
+import { ApiError } from "../api.js";
+
 /** As much of an `<audio>` element as a deck touches, playing in real time. */
 export class TimedAudioElement {
   static made: TimedAudioElement[] = [];
@@ -15,6 +17,8 @@ export class TimedAudioElement {
   static lengths = new Map<string, number>();
   /** How long a file takes to load. */
   static loadMs = 0;
+  /** Every file that was started, by address, for however short a moment. */
+  static started: string[] = [];
 
   /** The files that can be heard just now, by address. */
   static heard(): string[] {
@@ -99,6 +103,7 @@ export class TimedAudioElement {
     if (this.ended) this.at = 0;
     this.since = performance.now();
     this.isPlaying = true;
+    TimedAudioElement.started.push(this.url);
     return Promise.resolve();
   }
   pause(): void {
@@ -112,7 +117,11 @@ interface SpotifySound {
   readonly spotifyId: string;
   readonly fromSeconds: number;
   readonly since: number;
+  /** On because of a command of ours: the song itself, or what followed it. */
+  readonly isOurs: boolean;
 }
+
+type CommandKind = "play" | "pause" | "look";
 
 /**
  * The listener's Spotify app, behind FlowGraph's API.
@@ -125,10 +134,22 @@ export class FakeSpotify {
   readonly commands: string[] = [];
   /** Music of the listener's own that a command of ours stopped. */
   readonly wronged: string[] = [];
+  /**
+   * Pauses that were sent while nothing we put on could have been sounding,
+   * by what was on instead. A song of ours that ended by itself, or that the
+   * listener paused, still could have been: nobody has told us that it is not.
+   */
+  readonly needless: string[] = [];
   landsMs = 200;
   answersMs = 300;
-  /** Why the next commands fail, by kind. Nothing lands when they do. */
-  refuses: { play?: string; pause?: string; look?: string } = {};
+  /** Why the next commands are refused, by kind. Nothing lands when they are. */
+  refuses: Partial<Record<CommandKind, string>> = {};
+  /**
+   * The next commands whose answer never arrives, by kind, as when the
+   * network goes. Whether the command itself still got there is the point:
+   * from the page the two cannot be told apart.
+   */
+  loses: Partial<Record<CommandKind, "after it landed" | "before it landed">> = {};
   /** What it goes on to by itself when a song is over; nothing without one. */
   autoplay: string | null = null;
   isOpen = true;
@@ -136,6 +157,12 @@ export class FakeSpotify {
   private sound: SpotifySound | null = null;
   private pausedAt = 0;
   private isPlaying = false;
+  private unanswered = 0;
+
+  /** True when nothing has been asked of it that it has yet to answer. */
+  get isSettled(): boolean {
+    return this.unanswered === 0;
+  }
 
   private lengthOf(spotifyId: string): number {
     return this.lengths.get(spotifyId) ?? 100;
@@ -157,7 +184,12 @@ export class FakeSpotify {
       this.pausedAt = 0;
     } else {
       // Its own choice, but only on because of the song that was asked for.
-      this.sound = { spotifyId: this.autoplay, fromSeconds: 0, since: performance.now() };
+      this.sound = {
+        spotifyId: this.autoplay,
+        fromSeconds: 0,
+        since: performance.now(),
+        isOurs: sound.isOurs,
+      };
     }
     return this.now();
   }
@@ -168,13 +200,23 @@ export class FakeSpotify {
     return now?.isPlaying ? now.spotifyId : null;
   }
 
-  private send<T>(kind: "play" | "pause" | "look", land: () => void, answer: () => T): Promise<T> {
+  /** The same, when it is on because of us. */
+  get heardFromUs(): string | null {
+    return this.sound?.isOurs === true ? this.heard : null;
+  }
+
+  private send<T>(kind: CommandKind, land: () => void, answer: () => T): Promise<T> {
     const refusal = this.refuses[kind];
+    const lost = this.loses[kind];
+    this.unanswered += 1;
     return new Promise<T>((resolve, reject) => {
-      if (refusal === undefined) setTimeout(land, this.landsMs);
+      if (refusal === undefined && lost !== "before it landed") setTimeout(land, this.landsMs);
       setTimeout(() => {
-        if (refusal === undefined) resolve(answer());
-        else reject(new Error(refusal));
+        this.unanswered -= 1;
+        // What `fetch` rejects with, and what FlowGraph's API answers.
+        if (lost !== undefined) reject(new TypeError("Failed to fetch"));
+        else if (refusal !== undefined) reject(new ApiError(refusal, 409));
+        else resolve(answer());
       }, this.answersMs);
     });
   }
@@ -185,7 +227,12 @@ export class FakeSpotify {
     return this.send(
       "play",
       () => {
-        this.sound = { spotifyId, fromSeconds: positionMs / 1000, since: performance.now() };
+        this.sound = {
+          spotifyId,
+          fromSeconds: positionMs / 1000,
+          since: performance.now(),
+          isOurs: true,
+        };
         this.isPlaying = true;
       },
       () => ({
@@ -198,13 +245,18 @@ export class FakeSpotify {
 
   readonly pause = () => {
     this.commands.push("pause");
+    if (this.sound?.isOurs !== true) this.needless.push(this.sound?.spotifyId ?? "nothing");
     return this.send(
       "pause",
       () => {
         const now = this.now();
-        if (!now?.isPlaying) return;
-        if (now.spotifyId.startsWith("own-")) this.wronged.push(now.spotifyId);
-        this.listenerPauses();
+        if (now === null) return;
+        if (now.isPlaying) {
+          if (this.sound?.isOurs === false) this.wronged.push(now.spotifyId);
+          this.listenerPauses();
+        }
+        // Stopped, and we know it: from here on nothing of ours is on.
+        if (this.sound !== null) this.sound = { ...this.sound, isOurs: false };
       },
       () => undefined,
     );
@@ -226,8 +278,9 @@ export class FakeSpotify {
               ? null
               : {
                   spotifyId: now.spotifyId,
-                  title: "Spotify's Title",
-                  artist: "Spotify's Artist",
+                  // As the library has it, for a song that was asked for.
+                  title: now.spotifyId.replace(/^sp-/, "Title "),
+                  artist: now.spotifyId.startsWith("sp-") ? "The Artist" : "Somebody Else",
                   album: null,
                   durationMs: this.lengthOf(now.spotifyId) * 1000,
                   artworkUrl: null,
@@ -247,7 +300,7 @@ export class FakeSpotify {
 
   /** The listener puts on something of their own. Name it `own-…`. */
   listenerPlays(spotifyId: `own-${string}`): void {
-    this.sound = { spotifyId, fromSeconds: 0, since: performance.now() };
+    this.sound = { spotifyId, fromSeconds: 0, since: performance.now(), isOurs: false };
     this.isPlaying = true;
   }
 }
