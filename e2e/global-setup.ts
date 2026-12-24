@@ -93,6 +93,13 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       // the browser sends. Without it every state-changing auth route is a 403.
       AUTH_TRUSTED_ORIGINS: webOrigin,
       SERATO_ROOTS: seratoRoot,
+      // A client id that belongs to nobody, so the connect flow runs up to the
+      // point of leaving for Spotify, which `spotify.spec.ts` stubs. All three
+      // are set here so a developer's own `.env` cannot point the run at their
+      // real Spotify app or send the callback's redirect to their dev server.
+      SPOTIFY_CLIENT_ID: "e2e-client-id",
+      SPOTIFY_REDIRECT_URI: `http://127.0.0.1:${apiPort}/v1/integrations/spotify/callback`,
+      WEB_APP_URL: webOrigin,
     },
     stdio: "pipe",
   });

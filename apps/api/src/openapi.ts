@@ -10,6 +10,8 @@ import { SetController } from "./sets/set.controller.js";
 import { SetVersionController } from "./sets/set-version.controller.js";
 import { ImportController } from "./imports/import.controller.js";
 import { ExportController } from "./exports/export.controller.js";
+import { SpotifyController } from "./integrations/spotify/spotify.controller.js";
+import { SpotifyImportController } from "./integrations/spotify/spotify-import.controller.js";
 import { HealthController } from "./health/health.controller.js";
 import { restoreNullability } from "./openapi-nullability.js";
 
@@ -45,7 +47,9 @@ export const API_CONTROLLERS = [
   SetController,
   SetVersionController,
   ImportController,
+  SpotifyImportController,
   ExportController,
+  SpotifyController,
   HealthController,
 ] as const;
 
@@ -76,7 +80,8 @@ export const OPENAPI_CONFIG: SwaggerConfig = {
     { name: "Tracks", description: "The track library" },
     { name: "Graphs", description: "Planning canvas: nodes and transitions" },
     { name: "Sets", description: "Running orders over the library" },
-    { name: "Imports", description: "Read-only Serato library import" },
+    { name: "Imports", description: "Read-only imports from Serato and Spotify" },
+    { name: "Spotify", description: "Connect a Spotify account and browse its playlists" },
     { name: "Exports", description: "New Serato crates from sets — never overwrites" },
     { name: "Health", description: "Liveness and readiness probes" },
   ],

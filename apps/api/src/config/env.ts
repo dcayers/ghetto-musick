@@ -42,6 +42,31 @@ const envSchema = z.object({
         .map((root) => root.trim())
         .filter((root) => root.length > 0),
     ),
+  /**
+   * Client id of the Spotify app this install connects through (ADR-0013).
+   *
+   * Optional: without it the Spotify endpoints report "not configured" and
+   * everything else runs. It is not a secret — the connect flow is PKCE, so
+   * there is no client secret to hold — but it is per-developer, which is why
+   * it is read from the environment instead of being checked in.
+   */
+  SPOTIFY_CLIENT_ID: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value === undefined || value.length === 0 ? undefined : value)),
+  /**
+   * Where Spotify sends the browser back to. Must be registered on the
+   * Spotify app exactly, and Spotify rejects `http://localhost`: plain HTTP
+   * is only accepted on a loopback IP literal with a port. Defaults to the
+   * callback route on `AUTH_BASE_URL`.
+   */
+  SPOTIFY_REDIRECT_URI: z.string().trim().min(1).optional(),
+  /**
+   * Where the browser lands after the Spotify callback. Defaults to the
+   * first of `AUTH_TRUSTED_ORIGINS`, which is the web app.
+   */
+  WEB_APP_URL: z.string().trim().min(1).optional(),
   LOG_QUERIES: z
     .string()
     .optional()
@@ -49,6 +74,61 @@ const envSchema = z.object({
 });
 
 export type Env = z.infer<typeof envSchema>;
+
+/** The callback route Spotify redirects to, as registered on the Spotify app. */
+export const SPOTIFY_CALLBACK_PATH = "/v1/integrations/spotify/callback";
+
+export interface SpotifySettings {
+  /** Undefined when no Spotify app has been configured for this install. */
+  readonly clientId: string | undefined;
+  readonly redirectUri: string;
+  readonly webAppUrl: string;
+}
+
+/**
+ * Resolves the Spotify settings, with their defaults.
+ *
+ * Checked here instead of at the first connect attempt: a redirect URI
+ * Spotify will refuse surfaces as an opaque "INVALID_CLIENT" page on Spotify's
+ * side, long after the mistake and with nothing pointing back at it.
+ */
+export function spotifySettings(env: Env): SpotifySettings {
+  const redirectUri =
+    env.SPOTIFY_REDIRECT_URI ?? new URL(SPOTIFY_CALLBACK_PATH, env.AUTH_BASE_URL).toString();
+  const webAppUrl = env.WEB_APP_URL ?? env.AUTH_TRUSTED_ORIGINS[0] ?? "http://localhost:3000";
+
+  if (env.SPOTIFY_CLIENT_ID !== undefined) {
+    const problem = redirectUriProblem(redirectUri);
+    if (problem !== null) {
+      throw new Error(`Invalid environment configuration:\n  - SPOTIFY_REDIRECT_URI: ${problem}`);
+    }
+  }
+
+  return { clientId: env.SPOTIFY_CLIENT_ID, redirectUri, webAppUrl };
+}
+
+/** Why Spotify would refuse this redirect URI, or null when it would not. */
+export function redirectUriProblem(redirectUri: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    return "must be an absolute URL";
+  }
+
+  if (url.protocol === "https:") return null;
+  if (url.protocol !== "http:") return "must be http or https";
+
+  const loopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (!loopback) {
+    return (
+      "Spotify accepts plain http only on 127.0.0.1 or [::1], not on " +
+      `"${url.hostname}". Use http://127.0.0.1:<port>${url.pathname}`
+    );
+  }
+  if (url.port === "") return "Spotify requires an explicit port on a loopback address";
+  return null;
+}
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const parsed = envSchema.safeParse(source);

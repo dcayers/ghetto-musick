@@ -16,6 +16,7 @@ Decisions that shape the FlowGraph codebase. Each ADR is immutable once accepted
 | [0010](0010-serato-format-scope.md) | Serato format scope — read everything, write crates only | Accepted |
 | [0011](0011-graph-render-budget.md) | React Flow clears the 1k/3k graph budget; no Sigma fallback | Accepted |
 | [0012](0012-library-load.md) | Load the library whole, at the contract's page size, under a 50,000-track ceiling | Accepted |
+| [0013](0013-spotify-connect-and-import.md) | Spotify connect and playlist import — own PKCE client, catalog metadata only | Accepted |
 
 ## Format
 

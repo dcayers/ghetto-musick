@@ -1,0 +1,465 @@
+import { describe, expect, it } from "vitest";
+import type { ConnectedAccount } from "@flowgraph/db";
+
+import type { SpotifySettings } from "../../config/env.js";
+import type {
+  ConnectedAccountInput,
+  ConnectedAccountRepository,
+  RefreshedTokens,
+} from "../connected-account.repository.js";
+import { TokenCipher } from "../token-cipher.js";
+import { InMemoryPendingAuthorizations } from "./pending-authorizations.js";
+import { codeChallengeFor } from "./pkce.js";
+import { SpotifyUpstreamError } from "./spotify-api.js";
+import {
+  SpotifyConnectionService,
+  SpotifyNotConfiguredError,
+  SpotifyNotConnectedError,
+  SpotifyReconnectRequiredError,
+} from "./spotify-connection.service.js";
+import { FakeSpotifyApi } from "./testing/fake-spotify-api.js";
+
+/**
+ * The connect flow and the life of a token, against an in-memory Spotify.
+ *
+ * Most of what is worth testing here is what must *not* happen: a callback
+ * accepted twice, a token stored in the clear, a connection declared dead
+ * because the network blinked, two requests both spending one refresh token.
+ */
+
+const SECRET = "a-test-secret-that-is-at-least-32-characters";
+const REDIRECT = "http://127.0.0.1:4000/v1/integrations/spotify/callback";
+
+const configured: SpotifySettings = {
+  clientId: "client-id",
+  redirectUri: REDIRECT,
+  webAppUrl: "http://localhost:3000",
+};
+
+/** The repository, in memory. One account per workspace, as the unique index enforces. */
+function fakeAccounts() {
+  const rows = new Map<string, ConnectedAccount>();
+
+  const repository = {
+    async find(workspaceId: string) {
+      return rows.get(workspaceId) ?? null;
+    },
+    async connect(workspaceId: string, provider: string, input: ConnectedAccountInput) {
+      const row: ConnectedAccount = {
+        id: `account-${workspaceId}`,
+        workspaceId,
+        provider,
+        ...input,
+        scopes: [...input.scopes],
+        reauthorizationRequiredAt: null,
+        connectedAt: new Date("2026-12-24T00:00:00Z"),
+        updatedAt: new Date("2026-12-24T00:00:00Z"),
+      };
+      rows.set(workspaceId, row);
+      return row;
+    },
+    async saveRefreshedTokens(workspaceId: string, _provider: string, tokens: RefreshedTokens) {
+      const row = rows.get(workspaceId);
+      if (!row) return;
+      rows.set(workspaceId, {
+        ...row,
+        accessTokenCiphertext: tokens.accessTokenCiphertext,
+        accessTokenExpiresAt: tokens.accessTokenExpiresAt,
+        refreshTokenCiphertext: tokens.refreshTokenCiphertext ?? row.refreshTokenCiphertext,
+      });
+    },
+    async markReauthorizationRequired(workspaceId: string, _provider: string, at: Date) {
+      const row = rows.get(workspaceId);
+      if (row) rows.set(workspaceId, { ...row, reauthorizationRequiredAt: at });
+    },
+    async disconnect(workspaceId: string) {
+      return rows.delete(workspaceId);
+    },
+  };
+
+  return { repository: repository as unknown as ConnectedAccountRepository, rows };
+}
+
+function setup(settings: SpotifySettings = configured) {
+  const spotify = new FakeSpotifyApi();
+  const { repository, rows } = fakeAccounts();
+  const cipher = new TokenCipher(SECRET);
+  const clock = { now: new Date("2026-12-24T12:00:00Z") };
+
+  const service = new SpotifyConnectionService(
+    repository,
+    spotify,
+    cipher,
+    new InMemoryPendingAuthorizations(),
+    settings,
+    () => clock.now,
+  );
+
+  const advance = (milliseconds: number) => {
+    clock.now = new Date(clock.now.getTime() + milliseconds);
+  };
+
+  /** Runs the whole connect flow, as a browser going to Spotify and back would. */
+  const connect = async (workspaceId = "w1") => {
+    const { authorizeUrl } = service.beginAuthorization(workspaceId, "u1");
+    const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
+    return service.completeAuthorization({ state, code: spotify.code });
+  };
+
+  return { service, spotify, rows, cipher, advance, connect };
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+describe("connecting", () => {
+  it("sends the browser to Spotify with a challenge only this attempt can answer", async () => {
+    const { service, spotify } = setup();
+
+    const { authorizeUrl } = service.beginAuthorization("w1", "u1");
+    const params = new URL(authorizeUrl).searchParams;
+    await service.completeAuthorization({
+      state: params.get("state") ?? "",
+      code: spotify.code,
+    });
+
+    // The verifier sent to redeem the code hashes to the challenge that went
+    // out in the URL — which is the whole of PKCE.
+    const [exchange] = spotify.exchanges;
+    expect(codeChallengeFor(exchange?.codeVerifier ?? "")).toBe(params.get("code_challenge"));
+    expect(exchange).toMatchObject({ clientId: "client-id", redirectUri: REDIRECT });
+    expect(params.get("redirect_uri")).toBe(REDIRECT);
+  });
+
+  it("stores the account against the workspace that started the attempt", async () => {
+    const { connect, rows, service } = setup();
+
+    expect(await connect("w1")).toEqual({ outcome: "connected", detail: null });
+
+    expect(rows.get("w1")).toMatchObject({
+      userId: "u1",
+      provider: "spotify",
+      externalAccountId: "spotify-account-1",
+      displayName: "Test DJ",
+    });
+    expect(await service.status("w1")).toMatchObject({
+      configured: true,
+      connected: true,
+      needsReconnect: false,
+      displayName: "Test DJ",
+      // 180 days from authorization, which is when Spotify retires the grant.
+      expiresAt: "2027-06-22T12:00:00.000Z",
+    });
+    expect((await service.status("w2")).connected).toBe(false);
+  });
+
+  it("stores the tokens encrypted", async () => {
+    const { connect, rows, cipher } = setup();
+
+    await connect();
+
+    const row = rows.get("w1");
+    expect(JSON.stringify(row)).not.toContain("access-1");
+    expect(JSON.stringify(row)).not.toContain("refresh-1");
+    expect(cipher.decrypt(row?.accessTokenCiphertext ?? "")).toBe("access-1");
+    expect(cipher.decrypt(row?.refreshTokenCiphertext ?? "")).toBe("refresh-1");
+  });
+
+  it("accepts a state once", async () => {
+    // A replayed callback must not redeem anything or overwrite the account.
+    const { service, spotify } = setup();
+    const { authorizeUrl } = service.beginAuthorization("w1", "u1");
+    const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
+
+    await service.completeAuthorization({ state, code: spotify.code });
+    const replay = await service.completeAuthorization({ state, code: spotify.code });
+
+    expect(replay.outcome).toBe("expired");
+    expect(spotify.exchanges).toHaveLength(1);
+  });
+
+  it("rejects a state it never issued", async () => {
+    const { service, spotify, rows } = setup();
+
+    const result = await service.completeAuthorization({ state: "forged", code: spotify.code });
+
+    expect(result.outcome).toBe("expired");
+    expect(spotify.exchanges).toHaveLength(0);
+    expect(rows.size).toBe(0);
+  });
+
+  it("rejects a callback with no state at all", async () => {
+    const { service, spotify } = setup();
+
+    expect((await service.completeAuthorization({ code: spotify.code })).outcome).toBe("expired");
+    expect(spotify.exchanges).toHaveLength(0);
+  });
+
+  it("gives an attempt ten minutes", async () => {
+    const { service, spotify, advance, rows } = setup();
+    const { authorizeUrl } = service.beginAuthorization("w1", "u1");
+    const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
+
+    advance(11 * MINUTE);
+
+    expect((await service.completeAuthorization({ state, code: spotify.code })).outcome).toBe(
+      "expired",
+    );
+    expect(rows.size).toBe(0);
+  });
+
+  it("reports a refusal as a refusal, and spends the state", async () => {
+    const { service, spotify, rows } = setup();
+    const { authorizeUrl } = service.beginAuthorization("w1", "u1");
+    const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
+
+    const denied = await service.completeAuthorization({ state, error: "access_denied" });
+
+    expect(denied).toEqual({ outcome: "denied", detail: null });
+    expect(rows.size).toBe(0);
+    // Pressing Cancel and then replaying the callback with a code gets nowhere.
+    expect((await service.completeAuthorization({ state, code: spotify.code })).outcome).toBe(
+      "expired",
+    );
+  });
+
+  it("fails without storing anything when Spotify will not redeem the code", async () => {
+    const { service, rows } = setup();
+    const { authorizeUrl } = service.beginAuthorization("w1", "u1");
+    const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
+
+    const result = await service.completeAuthorization({ state, code: "wrong-code" });
+
+    expect(result.outcome).toBe("failed");
+    expect(result.detail).not.toContain("wrong-code");
+    expect(rows.size).toBe(0);
+  });
+
+  it("keeps an unexpected error's text out of the log line", async () => {
+    // Only our own errors have fixed messages. Anything else could be
+    // carrying the code or a token in its text.
+    const { service, spotify } = setup();
+    const { authorizeUrl } = service.beginAuthorization("w1", "u1");
+    const state = new URL(authorizeUrl).searchParams.get("state") ?? "";
+    spotify.failNextWith = new Error(`boom while sending code=${spotify.code}`);
+
+    const result = await service.completeAuthorization({ state, code: spotify.code });
+
+    expect(result).toEqual({ outcome: "failed", detail: "unexpected error" });
+  });
+
+  it("replaces the old account when connecting again", async () => {
+    const { connect, rows, cipher, spotify } = setup();
+    await connect();
+    spotify.profile = { accountId: "spotify-account-2", displayName: "Other" };
+
+    await connect();
+
+    expect(rows.size).toBe(1);
+    expect(rows.get("w1")).toMatchObject({ externalAccountId: "spotify-account-2" });
+    expect(cipher.decrypt(rows.get("w1")?.refreshTokenCiphertext ?? "")).toBe("refresh-2");
+  });
+
+  it("sends the browser back to the web app with the outcome", () => {
+    const { service } = setup();
+
+    expect(service.redirectAfterCallback("connected")).toBe(
+      "http://localhost:3000/?spotify=connected",
+    );
+  });
+});
+
+describe("without a Spotify app configured", () => {
+  const unconfigured: SpotifySettings = { ...configured, clientId: undefined };
+
+  it("says so in the status instead of failing", async () => {
+    const { service } = setup(unconfigured);
+
+    expect(await service.status("w1")).toMatchObject({ configured: false, connected: false });
+  });
+
+  it("will not start a connect attempt", () => {
+    const { service } = setup(unconfigured);
+
+    expect(() => service.beginAuthorization("w1", "u1")).toThrow(SpotifyNotConfiguredError);
+  });
+});
+
+describe("using the connection", () => {
+  it("refuses when nothing is connected", async () => {
+    const { service } = setup();
+
+    await expect(service.withAccessToken("w1", async (token) => token)).rejects.toBeInstanceOf(
+      SpotifyNotConnectedError,
+    );
+  });
+
+  it("uses the stored token while it is fresh", async () => {
+    const { service, spotify, connect } = setup();
+    await connect();
+
+    expect(await service.withAccessToken("w1", async (token) => token)).toBe("access-1");
+    expect(spotify.refreshCalls).toBe(0);
+  });
+
+  it("refreshes a token that is about to expire, and keeps the new one", async () => {
+    const { service, spotify, connect, advance, rows, cipher } = setup();
+    await connect();
+    advance(HOUR - 30_000);
+
+    expect(await service.withAccessToken("w1", async (token) => token)).toBe("access-2");
+    expect(cipher.decrypt(rows.get("w1")?.accessTokenCiphertext ?? "")).toBe("access-2");
+    // Not rotated, so the refresh token on file must still be the first one.
+    expect(cipher.decrypt(rows.get("w1")?.refreshTokenCiphertext ?? "")).toBe("refresh-1");
+
+    // And the next call rides on it instead of refreshing again.
+    await service.withAccessToken("w1", async (token) => token);
+    expect(spotify.refreshCalls).toBe(1);
+  });
+
+  it("keeps a rotated refresh token, because the old one is dead", async () => {
+    const { service, spotify, connect, advance, rows, cipher } = setup();
+    await connect();
+    spotify.rotatesRefreshTokens = true;
+    advance(2 * HOUR);
+
+    await service.withAccessToken("w1", async (token) => token);
+    expect(cipher.decrypt(rows.get("w1")?.refreshTokenCiphertext ?? "")).toBe("refresh-2");
+
+    // The proof: a second refresh works, which it would not with the old one.
+    advance(2 * HOUR);
+    expect(await service.withAccessToken("w1", async (token) => token)).toBe("access-3");
+  });
+
+  it("refreshes once when several requests find the token stale together", async () => {
+    // With rotation on, a second refresh would be spending a dead token.
+    const { service, spotify, connect, advance } = setup();
+    await connect();
+    spotify.rotatesRefreshTokens = true;
+    advance(2 * HOUR);
+
+    const tokens = await Promise.all([
+      service.withAccessToken("w1", async (token) => token),
+      service.withAccessToken("w1", async (token) => token),
+      service.withAccessToken("w1", async (token) => token),
+    ]);
+
+    expect(new Set(tokens)).toEqual(new Set(["access-2"]));
+    expect(spotify.refreshCalls).toBe(1);
+  });
+
+  it("recovers when Spotify drops a token before its time", async () => {
+    const { service, spotify, connect } = setup();
+    await connect();
+    spotify.revokeAccessTokens();
+
+    const result = await service.withAccessToken("w1", (token) => spotify.getProfile(token));
+
+    expect(result.accountId).toBe("spotify-account-1");
+    expect(spotify.refreshCalls).toBe(1);
+  });
+
+  it("marks the connection dead when Spotify refuses the refresh token", async () => {
+    const { service, spotify, connect, advance } = setup();
+    await connect();
+    spotify.revokeGrant();
+    advance(2 * HOUR);
+
+    await expect(
+      service.withAccessToken("w1", (token) => spotify.getProfile(token)),
+    ).rejects.toBeInstanceOf(SpotifyReconnectRequiredError);
+    expect(await service.status("w1")).toMatchObject({ connected: true, needsReconnect: true });
+
+    // And it stops asking: a dead grant is not retried on every request.
+    const before = spotify.refreshCalls;
+    await expect(service.withAccessToken("w1", async (token) => token)).rejects.toBeInstanceOf(
+      SpotifyReconnectRequiredError,
+    );
+    expect(spotify.refreshCalls).toBe(before);
+  });
+
+  it("does not declare the connection dead over a failed request", async () => {
+    // A timeout or a 5xx says nothing about the token. Spotify: keep it.
+    const { service, spotify, connect, advance } = setup();
+    await connect();
+    advance(2 * HOUR);
+    spotify.failNextWith = new SpotifyUpstreamError("Spotify could not be reached");
+
+    await expect(service.withAccessToken("w1", async (token) => token)).rejects.toBeInstanceOf(
+      SpotifyUpstreamError,
+    );
+
+    expect((await service.status("w1")).needsReconnect).toBe(false);
+    expect(await service.withAccessToken("w1", async (token) => token)).toBe("access-2");
+  });
+
+  it("treats a grant past 180 days as needing a reconnect, without asking Spotify", async () => {
+    const { service, spotify, connect, advance } = setup();
+    await connect();
+    advance(181 * DAY);
+
+    expect((await service.status("w1")).needsReconnect).toBe(true);
+    await expect(service.withAccessToken("w1", async (token) => token)).rejects.toBeInstanceOf(
+      SpotifyReconnectRequiredError,
+    );
+    expect(spotify.refreshCalls).toBe(0);
+  });
+
+  it("asks for a reconnect when the stored tokens can no longer be read", async () => {
+    // What a changed AUTH_SECRET looks like from here.
+    const { service, connect, rows, advance } = setup();
+    await connect();
+    const row = rows.get("w1");
+    if (row) {
+      const other = new TokenCipher("another-secret-that-is-also-32-characters-long");
+      rows.set("w1", {
+        ...row,
+        accessTokenCiphertext: other.encrypt("x"),
+        refreshTokenCiphertext: other.encrypt("y"),
+      });
+    }
+    advance(MINUTE);
+
+    await expect(service.withAccessToken("w1", async (token) => token)).rejects.toBeInstanceOf(
+      SpotifyReconnectRequiredError,
+    );
+  });
+
+  it("passes through a failure that is not about the token", async () => {
+    const { service, connect, spotify } = setup();
+    await connect();
+
+    await expect(
+      service.withAccessToken("w1", async () => {
+        throw new Error("the caller's own problem");
+      }),
+    ).rejects.toThrow("the caller's own problem");
+    expect(spotify.refreshCalls).toBe(0);
+  });
+});
+
+describe("disconnecting", () => {
+  it("forgets the account and its tokens", async () => {
+    const { service, connect, rows } = setup();
+    await connect();
+
+    await service.disconnect("w1");
+
+    expect(rows.size).toBe(0);
+    expect(await service.status("w1")).toMatchObject({ connected: false, displayName: null });
+    await expect(service.withAccessToken("w1", async (token) => token)).rejects.toBeInstanceOf(
+      SpotifyNotConnectedError,
+    );
+  });
+
+  it("leaves another workspace's connection alone", async () => {
+    const { service, connect, rows } = setup();
+    await connect("w1");
+    await connect("w2");
+
+    await service.disconnect("w1");
+
+    expect([...rows.keys()]).toEqual(["w2"]);
+  });
+});

@@ -44,6 +44,17 @@ const operations = Object.entries(document.paths ?? {}).flatMap(([path, item]) =
 /** Health probes are intentionally unauthenticated. */
 const isPublic = (path: string) => path.startsWith("/health");
 
+/**
+ * Actions that take no input: the session says whose, the path says what.
+ *
+ * Named one by one rather than exempting every body-less POST, so that a POST
+ * which reads a body and merely forgot to declare it still fails the gate.
+ */
+const TAKES_NO_BODY: ReadonlySet<string> = new Set([
+  "POST /v1/integrations/spotify/authorize",
+  "POST /v1/imports/spotify-saved-tracks",
+]);
+
 describe("OpenAPI document", () => {
   it("matches the checked-in artifact", () => {
     // A stale openapi.json means the generated client is stale too, and the
@@ -88,7 +99,20 @@ describe("§8.9 contract gates", () => {
     },
   );
 
-  it.each(operations.filter((o) => o.method === "post" || o.method === "put"))(
+  it.each([...TAKES_NO_BODY])("%s is a real operation that declares no body", (id) => {
+    // Keeps the list honest in both directions: an entry for a route that was
+    // renamed, or one that has since grown a body, must leave the list.
+    const found = operations.find((o) => o.id === id);
+
+    expect(found).toBeDefined();
+    expect(found?.operation.requestBody).toBeUndefined();
+  });
+
+  it.each(
+    operations.filter(
+      (o) => (o.method === "post" || o.method === "put") && !TAKES_NO_BODY.has(o.id),
+    ),
+  )(
     "$id documents a request body schema",
     ({ operation }) => {
       const schema = operation.requestBody?.content?.["application/json"]?.schema as

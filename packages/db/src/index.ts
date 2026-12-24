@@ -22,6 +22,7 @@ export type {
   Prisma,
   LocalFile,
   ImportRun,
+  ConnectedAccount,
 } from "./generated/client.js";
 export { WorkspaceRole, ImportRunStatus } from "./generated/enums.js";
 export type { AudioAnalysis, BeatGridMarker, Marker } from "./generated/client.js";
