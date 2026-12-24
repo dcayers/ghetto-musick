@@ -806,13 +806,32 @@ model Track {
   title  String
   artist String
 
+  // Tempo and key are two columns each: what an import last said, and what the
+  // DJ set by hand, which is the one that counts while there is one (ADR-0019).
+  // An import writes only the first and so cannot reach the second, and
+  // clearing the second leaves what the library last said.
+  //
+  // Neither is called plain `bpm` or `keySignature`, though the imported ones
+  // are still those columns. A reader wants the track's tempo and not one of
+  // its two halves: `tempoOf` and `keyOf` in the API's `track-dto.ts`.
+  //
   // Decimal, not Float — plan §7.2. BPM participates in exact comparisons
   // (transition tempo windows, duplicate detection) where binary float drift
   // produces wrong answers.
-  bpm Decimal? @db.Decimal(6, 2)
+  importedBpm Decimal? @map("bpm") @db.Decimal(6, 2)
+  bpmByHand   Decimal? @db.Decimal(6, 2)
 
-  // Camelot notation, e.g. "8A". Validated at the contract boundary.
-  keySignature  String?
+  // Camelot notation, e.g. "8A". Validated at the contract boundary, and
+  // converted by the import. Rows from before it did can hold "Em".
+  importedKeySignature String? @map("keySignature")
+  keySignatureByHand   String?
+
+  // The first beat of a bar, in seconds from the start of the track's audio,
+  // to the millisecond — ADR-0019. Any bar: the rest are counted from it at the
+  // track's tempo. Only a person sets it. A beat grid read from the track's
+  // file says where the beats are by itself, and outranks this one.
+  firstBeatSeconds Decimal? @db.Decimal(8, 3)
+
   timeSignature String?
 
   // Descriptive metadata the Serato import supplies (ADR-0010). Nullable
@@ -876,7 +895,7 @@ model Track {
   // Cursor pagination index. UUIDv7 is time-ordered (ADR-0003), so
   // (createdAt, id) is a stable, total ordering usable as a cursor.
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
-  @@index([workspaceId, bpm])
+  @@index([workspaceId, importedBpm])
   // Plan §7.4: unique per workspace where the external id is non-null.
   // Postgres treats nulls as distinct, so rows without one do not collide.
   @@unique([workspaceId, sourceProvider, sourceExternalId])

@@ -71,6 +71,17 @@ describe("tenant isolation", () => {
       expect((await repository.update(mine, trackId, { energy: 5 }))?.energy).toBe(5);
     });
 
+    it("does not set another workspace's tempo, key or first beat", async () => {
+      const repository = new TrackRepository(db());
+      const trackId = await seedTrack(db(), mine, { title: "Private" });
+      const before = await db().track.findUniqueOrThrow({ where: { id: trackId } });
+      const byHand = { bpm: 90, keySignature: "1A", firstBeatSeconds: 1 };
+
+      expect(await repository.update(theirs, trackId, byHand)).toBeNull();
+      expect(await db().track.findUniqueOrThrow({ where: { id: trackId } })).toEqual(before);
+      expect(await repository.update(mine, trackId, byHand)).not.toBeNull();
+    });
+
     it("does not locate another workspace's audio file", async () => {
       const repository = new TrackRepository(db());
       const path = "/Volumes/Music/private.mp3";

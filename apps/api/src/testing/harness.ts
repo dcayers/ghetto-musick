@@ -97,8 +97,8 @@ export async function seedTrack(
       workspaceId,
       title: over.title ?? "Untitled",
       artist: over.artist ?? "Unknown artist",
-      bpm: over.bpm ?? 124,
-      keySignature: over.keySignature ?? "8A",
+      importedBpm: over.bpm ?? 124,
+      importedKeySignature: over.keySignature ?? "8A",
       tags: [],
     },
   });

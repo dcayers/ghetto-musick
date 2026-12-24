@@ -166,8 +166,8 @@ describe("Spotify integration", () => {
         sourceProvider: "spotify",
         sourceExternalId: SPOTIFY_ID,
         // Spotify supplies neither, and nothing here may invent them.
-        bpm: null,
-        keySignature: null,
+        importedBpm: null,
+        importedKeySignature: null,
         energy: null,
         tags: [],
         sourceSyncedAt: clock,
@@ -220,8 +220,8 @@ describe("Spotify integration", () => {
           workspaceId,
           title: "Awake",
           artist: "Solomun",
-          bpm: 124,
-          keySignature: "6A",
+          importedBpm: 124,
+          importedKeySignature: "6A",
           genre: "Melodic House",
           energy: 4,
           tags: ["opener"],
@@ -243,7 +243,7 @@ describe("Spotify integration", () => {
         // Serato's and the user's, untouched (§4.1).
         title: "Awake",
         genre: "Melodic House",
-        keySignature: "6A",
+        importedKeySignature: "6A",
         energy: 4,
         tags: ["opener"],
         // Empty before, filled from Spotify.
@@ -251,7 +251,7 @@ describe("Spotify integration", () => {
         durationSeconds: 508,
         version: 2,
       });
-      expect(Number(tracks[0]?.bpm)).toBe(124);
+      expect(Number(tracks[0]?.importedBpm)).toBe(124);
     });
 
     it("keeps what it filled when Serato is imported again", async () => {
@@ -291,7 +291,7 @@ describe("Spotify integration", () => {
       expect(tracks[0]).toMatchObject({
         album: "Nobody",
         durationSeconds: 508,
-        keySignature: "6A",
+        importedKeySignature: "6A",
         genre: "Melodic House",
       });
 
