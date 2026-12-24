@@ -1,3 +1,4 @@
+import type { CrateEntry } from "./export-api.js";
 import { effectCountText } from "./set-effect-text.js";
 import { isTrimmed, type TrimPoints } from "./timeline-trim.js";
 
@@ -17,10 +18,17 @@ export function leftOutOfCrate({
   subject: string;
   /** Null where it is not known, which is not a thing to report. */
   effects: number | null;
-  /** How many tracks are trimmed. */
-  trimmed: number;
+  /**
+   * How many of its tracks are trimmed. Null where it is not known: there is a
+   * trim to lose or there is not, and the DJ is told that it would be lost.
+   */
+  trimmed: number | null;
 }): string | null {
   const laid = effectCountText(effects);
+  if (trimmed === null) {
+    const any = laid === null ? `any trims in ${subject}` : `${subject}’s ${laid} and any trims`;
+    return `A crate only lists tracks, so ${any} will not be in it. A trimmed track plays whole in Serato.`;
+  }
   const trims =
     trimmed === 0
       ? null
@@ -41,7 +49,24 @@ export function leftOutOfCrate({
   return `A crate only lists tracks, so ${missing}.${whole}`;
 }
 
-/** How many of these play less than all of their song. */
-export function trimmedCount(items: readonly Partial<TrimPoints>[]): number {
-  return items.filter(isTrimmed).length;
+/**
+ * How many of a crate's tracks play less than all of their song in the set.
+ *
+ * Of the tracks that are written, each once: a streamed one is not in the
+ * crate to play whole, and one the set plays twice is listed once.
+ */
+export function trimmedCount(
+  items: readonly (Partial<TrimPoints> & { readonly trackId: string })[],
+  entries: readonly Pick<CrateEntry, "trackId" | "status">[],
+): number {
+  const written = new Set(
+    entries
+      .filter(({ status }) => status === "included" || status === "missing")
+      .map(({ trackId }) => trackId),
+  );
+  return new Set(
+    items
+      .filter((item) => isTrimmed(item) && written.has(item.trackId))
+      .map(({ trackId }) => trackId),
+  ).size;
 }

@@ -73,7 +73,9 @@ function ClipSectionBody({
       edge === "in"
         ? { ...stretch, inSeconds: seconds }
         : { ...stretch, outSeconds: whole === null ? seconds : Math.min(seconds, whole) };
-    if (whole !== null && seconds > whole) {
+    // By what is shown, which is tenths: a song is hardly ever a whole number
+    // of them, and the length in this very field is one that can be typed.
+    if (whole !== null && seconds > whole && clockTenths(seconds) !== clockTenths(whole)) {
       return `${track.title} is ${clockTenths(whole)} long.`;
     }
     // Where it ends is not known, so there is nothing to be too close to.
@@ -137,9 +139,16 @@ function ClipSectionBody({
       {/* On the timeline this is a key and an item of the clip's menu, because
           most clips are too narrow for a button that is not in the way. */}
       <Button
-        onPress={() => {
+        onPress={({ target }) => {
+          const sections = target.closest("section")?.parentElement;
           removeSetItem(item.id);
           announce(`${track.title} removed from position ${position} of the set.`);
+          // This goes with the clip, and the focus would go with it: on to the
+          // first of what the inspector still has to say about the track.
+          requestAnimationFrame(() => {
+            if (target.isConnected) return;
+            sections?.querySelector<HTMLElement>(":scope > section button")?.focus();
+          });
         }}
         className="border-border text-ink-muted hover:border-danger hover:text-danger rounded-control mt-2 flex items-center gap-1 border px-2 py-1 text-label transition-colors"
       >
