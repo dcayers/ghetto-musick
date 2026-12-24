@@ -125,8 +125,7 @@ function clustered(count: number, everySeconds: number) {
 }
 
 /** The most starts there were in any one minute. */
-function mostInAMinute(): number {
-  const { playsAt } = world.spotify;
+function mostInAMinute(playsAt: readonly number[] = world.spotify.playsAt): number {
   return Math.max(
     0,
     ...playsAt.map((from) => playsAt.filter((at) => at >= from && at < from + 60 - 1e-6).length),
@@ -1181,9 +1180,70 @@ describe("how often Spotify is told to play", () => {
       state().play();
       await pass(60 * MINUTES);
       expect(plays().length).toBeGreaterThan(0);
-      expect(mostInAMinute()).toBeLessThanOrEqual(6);
+      // The first was pressed for.
+      expect(mostInAMinute(world.spotify.playsAt.slice(1))).toBeLessThanOrEqual(6);
       if (name.endsWith(SHORTEST)) expect(state().status).toBe("playing");
     });
+  });
+
+  /** The longest that nothing was heard for, in so many seconds, with the transport playing. */
+  async function longestSilence(seconds: number): Promise<number> {
+    let [silent, longest] = [0, 0];
+    for (let step = 0; step < seconds * 20; step += 1) {
+      await pass(0.05);
+      const isSilent =
+        state().status === "playing" &&
+        world.spotify.heard === null &&
+        TimedAudioElement.heard().length === 0;
+      silent = isSilent ? silent + 0.05 : 0;
+      longest = Math.max(longest, silent);
+    }
+    return longest;
+  }
+
+  /** So many songs, each so long by the library and so long in Spotify, and a loop round them. */
+  function sixty(lengths: readonly (readonly [library: number, copy: number])[]): void {
+    const songs = lengths.map(([durationSeconds], at) =>
+      onSpotify(fresh(`n${at}-`), { durationSeconds }),
+    );
+    open(songs);
+    lengths.forEach(([, copy], at) => world.spotify.lengths.set(`sp-${songs[at]!.id}`, copy));
+    loop(0, 60);
+  }
+
+  it.each([0, 5, 10, 19, 37, 55])(
+    "always has something to hear when the lengths are right, from %i s",
+    async (from) => {
+      sixty(Array.from({ length: 6 }, () => [10, 10] as const));
+      state().playFrom(from);
+      expect(await longestSilence(150)).toBeLessThan(0.8);
+      expect(state().status).toBe("playing");
+      expect(announceFailure).not.toHaveBeenCalled();
+      expect(plays().length).toBeGreaterThan(14);
+    },
+  );
+
+  it.each([
+    ["six copies are of 3 s in place of 10", [3, 3, 3, 3, 3, 3], 10],
+    ["five of them are", [3, 3, 3, 3, 3, 10], 10],
+    ["one is of 4 s", [10, 10, 4, 10, 10, 10], 10],
+    ["one is, and Play is pressed in the middle of a song", [10, 10, 4, 10, 10, 10], 35],
+  ])("stops and says why in place of a long silence when %s", async (_name, copies, from) => {
+    sixty(copies.map((copy) => [10, copy] as const));
+    state().playFrom(from);
+    expect(await longestSilence(150)).toBeLessThan(1);
+    expect(state().status).toBe("stopped");
+    expect(world.spotify.heard).toBeNull();
+    expect(announceFailure.mock.calls).toEqual([
+      [expect.stringMatching(/^The loop has stopped\. A song in it is over sooner than your/)],
+    ]);
+  });
+
+  it("does not stop for a second or two", async () => {
+    sixty([[10, 10], [10, 8.5], [10, 10], [10, 10], [10, 10], [10, 10]]);
+    state().playFrom(15);
+    expect(await longestSilence(58)).toBeLessThan(2.5);
+    expect(state().status).toBe("playing");
   });
 
   it("puts a song back in its place while there is room for it", async () => {

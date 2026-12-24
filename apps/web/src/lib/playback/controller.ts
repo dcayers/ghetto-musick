@@ -78,6 +78,7 @@ import {
   skippedMessage,
   soundingAt,
   stepTarget,
+  type MovedBy,
   type PlaybackPlan,
 } from "./plan.js";
 
@@ -133,8 +134,8 @@ export interface TransportEngine {
     playing: boolean,
     nowSeconds: number,
     jumped?: boolean,
-    /** It jumped, and nobody pressed for that: a song ran out or failed, or the set was edited. */
-    isBySet?: boolean,
+    /** Who put it there. The clock, when that is left out. */
+    by?: MovedBy,
   ): void;
   reset(): void;
   /**
@@ -142,6 +143,11 @@ export interface TransportEngine {
    * something else has to fall silent first. The clock waits with it.
    */
   readonly waiting?: boolean;
+  /**
+   * True when the loop has come round so soon that Spotify may not be told to
+   * play again for longer than a loop can be left silent.
+   */
+  readonly isTooSoon?: boolean;
   /**
    * Where what is sounding has got to, on the clock of the plan, when the
    * engine knows better than the wall clock: a loop of files runs on the audio
@@ -161,6 +167,8 @@ export interface TransportDeps {
   readonly onChange: (snapshot: TransportSnapshot) => void;
 }
 
+/** Why the transport is held when the browser does not let it make a sound. */
+export const BLOCKED = "The browser blocked the audio from starting. Press Play again.";
 const NOTHING_IN_LOOP = "Nothing in the loop can be played. Move the loop, or turn it off.";
 /**
  * A song that is over this soon after the loop's start had nothing there. More
@@ -307,14 +315,14 @@ export class TransportController {
     }
   }
 
-  private syncEngine(jumped = false, isBySet = false): void {
+  private syncEngine(jumped = false, by: MovedBy = "clock"): void {
     this.deps.engine.sync(
       this.heard(),
       this.position,
       this.status === "playing",
       this.nowSeconds(),
       jumped,
-      isBySet,
+      by,
     );
     this.isWaiting = this.deps.engine.waiting === true;
   }
@@ -490,7 +498,7 @@ export class TransportController {
       return;
     }
     if (this.settleAt(Math.min(this.position, plan.totalSeconds))) {
-      this.syncEngine(true, true);
+      this.syncEngine(true, "set");
       this.publish();
     }
   }
@@ -642,7 +650,8 @@ export class TransportController {
   /**
    * The playhead stays where it is, unless it was going round and the loop's
    * end is now behind it, or the loop has just been turned on behind it. Then
-   * it would never come to the loop, and goes to its start.
+   * it would never come to the loop, and goes to its start. That is no press of
+   * Play: what the listener has on in Spotify by then is left on.
    */
   private changeLoop(loop: LoopNow | null): void {
     if (loop === this.loop) return;
@@ -657,7 +666,7 @@ export class TransportController {
     if (isPlaying) {
       const isBehind = now !== null && this.position >= now.endSeconds;
       if (isBehind && (before === null || this.position < before.endSeconds)) {
-        this.moveTo(now.startSeconds);
+        this.moveTo(now.startSeconds, "", "set");
         return;
       }
       this.syncEngine();
@@ -698,6 +707,21 @@ export class TransportController {
   }
 
   /**
+   * The same in the middle of a pass, or of one that was not played from the
+   * loop's start. Spotify may not be told to play again for so long that the
+   * loop would be silent, with Pause on the button.
+   */
+  private stopTooSoon(): void {
+    const { audition } = this;
+    const loop = this.loopNow();
+    if (audition !== null) this.leaveMix(shortMixMessage(audition.plan, audition), true);
+    else if (loop !== null) {
+      this.halt();
+      this.deps.announceFailure(shortPassMessage(this.plan, loop));
+    }
+  }
+
+  /**
    * The mix being heard was edited, or something before it in the set was.
    *
    * The place is kept in the outgoing song and not on the clock: taking a
@@ -718,7 +742,7 @@ export class TransportController {
     this.audition = after;
     const place = this.position - before.outgoingZeroSeconds + after.outgoingZeroSeconds;
     if (this.settleAt(Math.max(place, after.startSeconds))) {
-      this.syncEngine(true, true);
+      this.syncEngine(true, "set");
       this.publish();
     }
   }
@@ -811,7 +835,7 @@ export class TransportController {
     if (!this.settleAt(this.position)) return;
     this.deps.announce(`Playing from ${formatDuration(this.position)}.`);
     this.setTicking(true);
-    this.syncEngine(true);
+    this.syncEngine(true, "press");
     this.publish();
   }
 
@@ -848,7 +872,7 @@ export class TransportController {
     const said = [lead, `Playing ${this.setName}${where}.`, cutNotice(this.plan)];
     if (!this.settleAt(from, said.filter(Boolean).join(" "))) return;
     this.setTicking(true);
-    this.syncEngine(true);
+    this.syncEngine(true, "press");
     this.publish();
   }
 
@@ -934,7 +958,7 @@ export class TransportController {
     this.setTicking(false);
     this.status = "paused";
     this.syncEngine();
-    this.deps.announceFailure("The browser blocked the audio from starting. Press Play again.");
+    this.deps.announceFailure(BLOCKED);
     this.publish();
   }
 
@@ -971,10 +995,10 @@ export class TransportController {
   }
 
   /** To a place on the clock of what is being played. */
-  private moveTo(position: number, lead = "", isBySet = false): void {
+  private moveTo(position: number, lead = "", by: MovedBy = "press"): void {
     this.lastTickAt = this.deps.now();
     if (!this.settleAt(position, lead)) return;
-    this.syncEngine(true, isBySet);
+    this.syncEngine(true, by);
     this.publish();
   }
 
@@ -1050,7 +1074,7 @@ export class TransportController {
         return;
       }
     }
-    this.moveTo(isRound ? loop.startSeconds : positionSeconds, "", true);
+    this.moveTo(isRound ? loop.startSeconds : positionSeconds, "", "set");
   }
 
   /**
@@ -1114,6 +1138,7 @@ export class TransportController {
     // A settle that moved the position is a jump the decks should follow at
     // once; an ordinary tick lets them be.
     this.syncEngine(this.position !== advanced);
-    this.publish();
+    if (this.deps.engine.isTooSoon === true) this.stopTooSoon();
+    else this.publish();
   }
 }
