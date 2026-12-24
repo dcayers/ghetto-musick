@@ -878,6 +878,25 @@ describe("SpotifyRemote: a file that is due", () => {
     expect(h.calls).toEqual([]);
   });
 
+  it("is not said to have been told to pause when it was only asked", async () => {
+    const plan = loopedPlan(planOf(entry(0, 0, 50), entry(1, 50, 200, { medium: "file" })), {
+      startSeconds: 30,
+      endSeconds: 80,
+    });
+    const h = harness();
+    h.remote.sync(plan, 30, true, 0);
+    await h.answer("play");
+    h.remote.sync(plan, 49.45, true, 19.45);
+    for (let now = 20; now < 40; now += 0.5) {
+      h.remote.sync(plan, 50, true, now);
+      h.runDeferred();
+    }
+    expect(h.commands()).toEqual(["play t0 30000"]);
+    expect(h.failures).toEqual([
+      "Spotify may still be playing. It has not answered. Pause it there, then press Play.",
+    ]);
+  });
+
   it("is given up on, once, when no answer comes", async () => {
     const h = harness();
     await h.started(THEN_FILE);

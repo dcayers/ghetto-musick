@@ -640,7 +640,12 @@ export class SpotifyRemote {
     this.blockedSince ??= this.now;
     if (this.gaveUp || this.now - this.blockedSince < STOP_PATIENCE_SECONDS) return;
     this.gaveUp = true;
-    this.defer(() => this.sayNotStopped("Spotify did not pause. It has not answered."));
+    // Asked whether it is still ours, it has not been told to pause at all.
+    const why =
+      this.held?.state === "pausing"
+        ? "Spotify did not pause. It has not answered."
+        : "Spotify may still be playing. It has not answered.";
+    this.defer(() => this.sayNotStopped(why));
   }
 
   private sayNotStopped(why: string): void {
