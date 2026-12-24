@@ -121,7 +121,7 @@ describe("set versions", () => {
     await effects.deleteEffect(workspaceId, setId, dropped.id);
     await append(await seedTrack(db(), workspaceId, { title: "D" }));
     await sets.updateSet(workspaceId, setId, { name: "Friday (reworked)", targetBpm: 128 });
-    await db().track.update({ where: { id: b }, data: { title: "B (edit)", bpm: 130 } });
+    await db().track.update({ where: { id: b }, data: { title: "B (edit)", importedBpm: 130 } });
     await db().track.update({ where: { id: c }, data: { deletedAt: new Date() } });
     await db().transition.update({ where: { id: ab }, data: { technique: "cut", bars: 4 } });
     await db().transition.delete({ where: { id: ab } });

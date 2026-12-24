@@ -17,8 +17,9 @@ import { newId } from "@flowgraph/contracts";
 export interface TrackUpsert {
   readonly title: string;
   readonly artist: string;
-  readonly bpm: number | null;
-  readonly keySignature: string | null;
+  /** Not the tempo or key the DJ set by hand, which no import can write. */
+  readonly importedBpm: number | null;
+  readonly importedKeySignature: string | null;
   readonly album: string | null;
   readonly genre: string | null;
   readonly durationSeconds: number | null;
@@ -203,6 +204,11 @@ export class ImportRepository {
    * overwrites these fields. It does not touch tags, graph placement, or set
    * membership — those are the user's own work, and an import that discarded
    * them would make re-importing something you avoid doing.
+   *
+   * Nor a tempo, key or first beat set by hand (ADR-0019). Those are columns of
+   * their own, and `TrackUpsert` does not have them. Serato's tempo and key are
+   * written even while the DJ's stand over them, so that clearing one gives
+   * back what the library says now and not what it said when it was set.
    *
    * **A field the import has no value for never erases one that is stored.**
    * A null here means Serato said nothing, not that Serato said "empty": the

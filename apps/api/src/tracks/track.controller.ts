@@ -323,19 +323,24 @@ export class TrackController {
 
   @Patch("/:trackId")
   @ApiOperation({
-    summary: "Rate a track's energy",
+    summary: "Set a track's energy, tempo, key or first beat",
     description:
-      "Sets the caller's own energy rating for a track, 1 (lowest) to 5 " +
-      "(peak), or clears it with null. Energy is the only editable field: " +
-      "the rest of a track's metadata comes from Serato and is overwritten " +
-      "by a re-import, which never touches the rating. Stored transition " +
-      "scores are snapshots and are not recomputed.",
+      "Sets what the caller knows about a track: an energy rating from 1 " +
+      "(lowest) to 5 (peak), its tempo in BPM with at most two decimals, its " +
+      "key in Camelot notation, and the first beat of a bar, in seconds from " +
+      "the start of its audio and kept to the millisecond. A field " +
+      "left out stays as it is; at least one is required. A tempo or key set " +
+      "here outranks an imported one and no import replaces it. Null clears a " +
+      "field: a tempo or key goes back to what the last import said, or to " +
+      "unknown. The rest of a track's metadata comes from Serato and is " +
+      "overwritten by a re-import. Stored transition scores are snapshots and " +
+      "are not recomputed.",
   })
   @ApiParam({ name: "trackId", type: "string", description: "Track UUID." })
-  @ApiBody({ description: "The rating, or null to clear it.", schema: updateTrackSchema })
-  @ApiOkResponse({ description: "The track, with its new rating.", schema: trackSchema })
+  @ApiBody({ description: "The fields to change, null to clear one.", schema: updateTrackSchema })
+  @ApiOkResponse({ description: "The track as it is now.", schema: trackSchema })
   @ApiBadRequestResponse({
-    description: "Malformed track id, or a rating outside 1-5.",
+    description: "Malformed track id, no field to change, or a value out of range.",
     schema: errorResponseSchema,
   })
   @ApiNotFoundResponse({

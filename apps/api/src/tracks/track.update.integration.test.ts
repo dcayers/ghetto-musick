@@ -16,7 +16,8 @@ import { TrackNotFoundError, TrackService } from "./track.service.js";
  * caller's workspace, and that every other writer of the row leaves it alone.
  * The re-import half of that is asserted beside the import's other
  * "leaves the user's own work alone" cases; isolation is in
- * `tenant-isolation.integration.test.ts`.
+ * `tenant-isolation.integration.test.ts`, and the values Serato writes as well
+ * are in `track-by-hand.integration.test.ts`.
  */
 describe("rating a track's energy", () => {
   const db = useDatabase();

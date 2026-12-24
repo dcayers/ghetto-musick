@@ -270,6 +270,20 @@ describe("nullable fields survive conversion", () => {
     );
   });
 
+  it("keeps null for the values a DJ sets by hand, in the PATCH and in the track", () => {
+    // The generator drops keywords it does not know as well as `nullable`, and
+    // a body that has lost one is no longer matched with its contract: every
+    // null in it goes at once.
+    for (const schema of [
+      bodyAt("/v1/tracks/{trackId}", "patch"),
+      schemaAt("/v1/tracks/{trackId}", "patch", "200"),
+    ]) {
+      expect(schema.properties?.bpm?.nullable).toBe(true);
+      expect(schema.properties?.keySignature?.nullable).toBe(true);
+      expect(schema.properties?.firstBeatSeconds?.nullable).toBe(true);
+    }
+  });
+
   it("keeps a non-nullable score non-nullable beside a nullable one", () => {
     // `transitionSchema.score` is nullable; `transitionSuggestionSchema.score`
     // is not. Both are `score: number` on responses of the same document.

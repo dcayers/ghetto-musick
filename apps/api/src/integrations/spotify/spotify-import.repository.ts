@@ -171,8 +171,8 @@ export class SpotifyImportRepository {
    *
    * Bumps `version`, as every other writer of a track does, so a client
    * holding the old one gets a conflict instead of silently overwriting what
-   * the import just changed. Tempo, key, genre, energy and tags are not in
-   * `SpotifyTrackPatch` and so cannot be reached from here.
+   * the import just changed. Tempo, key, first beat, genre, energy and tags
+   * are not in `SpotifyTrackPatch` and so cannot be reached from here.
    */
   async updateTrack(
     workspaceId: string,

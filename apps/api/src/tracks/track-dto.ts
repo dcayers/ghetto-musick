@@ -46,8 +46,29 @@ export function trackSource(track: TrackWithFile): TrackSource | null {
 }
 
 /**
- * Prisma `Decimal` does not survive JSON serialization as a number, so `bpm`
- * is widened on the way out.
+ * A track's tempo: the one set by hand, or else what an import last said.
+ *
+ * The rule is here once, for everything that reads a tempo: the DTO, the
+ * transition scorer and a published set. ADR-0019.
+ */
+export function tempoOf(track: Pick<Track, "importedBpm" | "bpmByHand">): number | null {
+  const bpm = track.bpmByHand ?? track.importedBpm;
+  return bpm === null ? null : Number(bpm);
+}
+
+/**
+ * A track's key, by the same rule. As stored, which for a row imported before
+ * the import converted keys is what Serato wrote.
+ */
+export function keyOf(
+  track: Pick<Track, "importedKeySignature" | "keySignatureByHand">,
+): string | null {
+  return track.keySignatureByHand ?? track.importedKeySignature;
+}
+
+/**
+ * Prisma `Decimal` does not survive JSON serialization as a number, so each is
+ * widened on the way out.
  */
 export function toTrackDto(track: TrackWithFile): TrackDto {
   return {
@@ -55,11 +76,16 @@ export function toTrackDto(track: TrackWithFile): TrackDto {
     workspaceId: track.workspaceId,
     title: track.title,
     artist: track.artist,
-    bpm: track.bpm === null ? null : Number(track.bpm),
+    bpm: tempoOf(track),
     // A Camelot code or null, whatever the row holds. Rows imported before
     // the import converted keys still hold what Serato wrote ("Em"), and every
     // client sorts, filters and labels this field as a Camelot code.
-    keySignature: toCamelot(track.keySignature),
+    keySignature: toCamelot(keyOf(track)),
+    setByHand: {
+      bpm: track.bpmByHand !== null,
+      keySignature: track.keySignatureByHand !== null,
+    },
+    firstBeatSeconds: track.firstBeatSeconds === null ? null : Number(track.firstBeatSeconds),
     timeSignature: track.timeSignature,
     album: track.album,
     genre: track.genre,

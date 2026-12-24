@@ -59,6 +59,26 @@
                       "type": "string",
                       "nullable": true
                     },
+                    "setByHand": {
+                      "type": "object",
+                      "required": [
+                        "bpm",
+                        "keySignature"
+                      ],
+                      "properties": {
+                        "bpm": {
+                          "type": "boolean"
+                        },
+                        "keySignature": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "firstBeatSeconds": {
+                      "type": "number",
+                      "nullable": true
+                    },
                     "timeSignature": {
                       "type": "string",
                       "nullable": true
@@ -436,8 +456,8 @@
                   },
                   "bpm": {
                     "type": "number",
-                    "minimum": 20,
-                    "maximum": 300
+                    "minimum": 40,
+                    "maximum": 250
                   },
                   "keySignature": {
                     "type": "string",
@@ -528,6 +548,26 @@
                           },
                           "keySignature": {
                             "type": "string",
+                            "nullable": true
+                          },
+                          "setByHand": {
+                            "type": "object",
+                            "required": [
+                              "bpm",
+                              "keySignature"
+                            ],
+                            "properties": {
+                              "bpm": {
+                                "type": "boolean"
+                              },
+                              "keySignature": {
+                                "type": "boolean"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "firstBeatSeconds": {
+                            "type": "number",
                             "nullable": true
                           },
                           "timeSignature": {
@@ -997,6 +1037,26 @@
                       "type": "string",
                       "nullable": true
                     },
+                    "setByHand": {
+                      "type": "object",
+                      "required": [
+                        "bpm",
+                        "keySignature"
+                      ],
+                      "properties": {
+                        "bpm": {
+                          "type": "boolean"
+                        },
+                        "keySignature": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "firstBeatSeconds": {
+                      "type": "number",
+                      "nullable": true
+                    },
                     "timeSignature": {
                       "type": "string",
                       "nullable": true
@@ -1463,7 +1523,7 @@
       "patch": {
         "responses": {
           "200": {
-            "description": "The track, with its new rating.",
+            "description": "The track as it is now.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1510,6 +1570,26 @@
                     },
                     "keySignature": {
                       "type": "string",
+                      "nullable": true
+                    },
+                    "setByHand": {
+                      "type": "object",
+                      "required": [
+                        "bpm",
+                        "keySignature"
+                      ],
+                      "properties": {
+                        "bpm": {
+                          "type": "boolean"
+                        },
+                        "keySignature": {
+                          "type": "boolean"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "firstBeatSeconds": {
+                      "type": "number",
                       "nullable": true
                     },
                     "timeSignature": {
@@ -1577,7 +1657,7 @@
             }
           },
           "400": {
-            "description": "Malformed track id, or a rating outside 1-5.",
+            "description": "Malformed track id, no field to change, or a value out of range.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1956,8 +2036,8 @@
         "tags": [
           "Tracks"
         ],
-        "summary": "Rate a track's energy",
-        "description": "Sets the caller's own energy rating for a track, 1 (lowest) to 5 (peak), or clears it with null. Energy is the only editable field: the rest of a track's metadata comes from Serato and is overwritten by a re-import, which never touches the rating. Stored transition scores are snapshots and are not recomputed.",
+        "summary": "Set a track's energy, tempo, key or first beat",
+        "description": "Sets what the caller knows about a track: an energy rating from 1 (lowest) to 5 (peak), its tempo in BPM with at most two decimals, its key in Camelot notation, and the first beat of a bar, in seconds from the start of its audio and kept to the millisecond. A field left out stays as it is; at least one is required. A tempo or key set here outranks an imported one and no import replaces it. Null clears a field: a tempo or key goes back to what the last import said, or to unknown. The rest of a track's metadata comes from Serato and is overwritten by a re-import. Stored transition scores are snapshots and are not recomputed.",
         "parameters": [
           {
             "name": "trackId",
@@ -1970,20 +2050,34 @@
           }
         ],
         "requestBody": {
-          "description": "The rating, or null to clear it.",
+          "description": "The fields to change, null to clear one.",
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "energy"
-                ],
                 "properties": {
                   "energy": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 5,
+                    "nullable": true
+                  },
+                  "bpm": {
+                    "type": "number",
+                    "minimum": 40,
+                    "maximum": 250,
+                    "nullable": true
+                  },
+                  "keySignature": {
+                    "type": "string",
+                    "pattern": "^(?:[1-9]|1[0-2])[AB]$",
+                    "nullable": true
+                  },
+                  "firstBeatSeconds": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 86400,
                     "nullable": true
                   }
                 },
@@ -3834,6 +3928,26 @@
                                 "type": "string",
                                 "nullable": true
                               },
+                              "setByHand": {
+                                "type": "object",
+                                "required": [
+                                  "bpm",
+                                  "keySignature"
+                                ],
+                                "properties": {
+                                  "bpm": {
+                                    "type": "boolean"
+                                  },
+                                  "keySignature": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "firstBeatSeconds": {
+                                "type": "number",
+                                "nullable": true
+                              },
                               "timeSignature": {
                                 "type": "string",
                                 "nullable": true
@@ -4372,6 +4486,26 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "setByHand": {
+                          "type": "object",
+                          "required": [
+                            "bpm",
+                            "keySignature"
+                          ],
+                          "properties": {
+                            "bpm": {
+                              "type": "boolean"
+                            },
+                            "keySignature": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "firstBeatSeconds": {
+                          "type": "number",
+                          "nullable": true
+                        },
                         "timeSignature": {
                           "type": "string",
                           "nullable": true
@@ -4860,6 +4994,26 @@
                               },
                               "keySignature": {
                                 "type": "string",
+                                "nullable": true
+                              },
+                              "setByHand": {
+                                "type": "object",
+                                "required": [
+                                  "bpm",
+                                  "keySignature"
+                                ],
+                                "properties": {
+                                  "bpm": {
+                                    "type": "boolean"
+                                  },
+                                  "keySignature": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "firstBeatSeconds": {
+                                "type": "number",
                                 "nullable": true
                               },
                               "timeSignature": {
@@ -8187,6 +8341,26 @@
                                 "type": "string",
                                 "nullable": true
                               },
+                              "setByHand": {
+                                "type": "object",
+                                "required": [
+                                  "bpm",
+                                  "keySignature"
+                                ],
+                                "properties": {
+                                  "bpm": {
+                                    "type": "boolean"
+                                  },
+                                  "keySignature": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "firstBeatSeconds": {
+                                "type": "number",
+                                "nullable": true
+                              },
                               "timeSignature": {
                                 "type": "string",
                                 "nullable": true
@@ -9508,6 +9682,26 @@
                               },
                               "keySignature": {
                                 "type": "string",
+                                "nullable": true
+                              },
+                              "setByHand": {
+                                "type": "object",
+                                "required": [
+                                  "bpm",
+                                  "keySignature"
+                                ],
+                                "properties": {
+                                  "bpm": {
+                                    "type": "boolean"
+                                  },
+                                  "keySignature": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "firstBeatSeconds": {
+                                "type": "number",
                                 "nullable": true
                               },
                               "timeSignature": {
@@ -10966,6 +11160,26 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "setByHand": {
+                          "type": "object",
+                          "required": [
+                            "bpm",
+                            "keySignature"
+                          ],
+                          "properties": {
+                            "bpm": {
+                              "type": "boolean"
+                            },
+                            "keySignature": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "firstBeatSeconds": {
+                          "type": "number",
+                          "nullable": true
+                        },
                         "timeSignature": {
                           "type": "string",
                           "nullable": true
@@ -11660,6 +11874,26 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "setByHand": {
+                          "type": "object",
+                          "required": [
+                            "bpm",
+                            "keySignature"
+                          ],
+                          "properties": {
+                            "bpm": {
+                              "type": "boolean"
+                            },
+                            "keySignature": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "firstBeatSeconds": {
+                          "type": "number",
+                          "nullable": true
+                        },
                         "timeSignature": {
                           "type": "string",
                           "nullable": true
@@ -12337,6 +12571,26 @@
                         },
                         "keySignature": {
                           "type": "string",
+                          "nullable": true
+                        },
+                        "setByHand": {
+                          "type": "object",
+                          "required": [
+                            "bpm",
+                            "keySignature"
+                          ],
+                          "properties": {
+                            "bpm": {
+                              "type": "boolean"
+                            },
+                            "keySignature": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "firstBeatSeconds": {
+                          "type": "number",
                           "nullable": true
                         },
                         "timeSignature": {

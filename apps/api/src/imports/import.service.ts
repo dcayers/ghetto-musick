@@ -290,13 +290,13 @@ function toTrackUpsert(manifest: SeratoTrackManifest): TrackUpsert {
   return {
     title: manifest.title,
     artist: manifest.artist,
-    bpm: manifest.bpm,
+    importedBpm: manifest.bpm,
     // Serato hands the key over as it is written in the tag: a Camelot code
     // for one track, "Em" for the next. The column holds Camelot codes, so it
     // is converted here, where it comes in. A key that cannot be read is
     // null: on a new row that is "unknown", and on an existing row the update
     // leaves the stored key alone.
-    keySignature: toCamelot(manifest.key),
+    importedKeySignature: toCamelot(manifest.key),
     album: manifest.album,
     genre: manifest.genre,
     durationSeconds: manifest.durationSeconds,

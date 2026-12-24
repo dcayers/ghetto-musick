@@ -45,8 +45,8 @@ describe("listing a 5,000-track library", () => {
         workspaceId,
         title: `Track ${index}`,
         artist: `Artist ${index % 400}`,
-        bpm: 118 + (index % 14),
-        keySignature: `${(index % 12) + 1}A`,
+        importedBpm: 118 + (index % 14),
+        importedKeySignature: `${(index % 12) + 1}A`,
         tags: [],
       })),
     });

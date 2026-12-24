@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@flowgraph/db";
+import type { Prisma, PrismaClient } from "@flowgraph/db";
 import type { StoredTrackAnalysis, TrackWithFile } from "./track-dto.js";
 import type { CreateTrackInput, ListTracksQuery, UpdateTrackInput } from "@flowgraph/contracts";
 import { newId } from "@flowgraph/contracts";
@@ -24,8 +24,9 @@ export class TrackRepository {
         workspaceId,
         title: input.title,
         artist: input.artist,
-        bpm: input.bpm ?? null,
-        keySignature: input.keySignature ?? null,
+        // Somebody typed these in, so they are the DJ's and not an import's.
+        bpmByHand: input.bpm ?? null,
+        keySignatureByHand: input.keySignature ?? null,
         timeSignature: input.timeSignature ?? null,
         tags: input.tags,
       },
@@ -117,6 +118,10 @@ export class TrackRepository {
    * `updateMany` rather than `update` so the workspace is part of the write's
    * own predicate — plan §16.2, scoped at the query — instead of a read that
    * authorises a write issued a moment later.
+   *
+   * A tempo or key goes in the column for one set by hand, and null empties
+   * that column. What an import said is in another, and is not reached from
+   * here. A field that was not sent stays as it is.
    */
   async update(
     workspaceId: string,
@@ -125,7 +130,15 @@ export class TrackRepository {
   ): Promise<TrackWithFile | null> {
     const { count } = await this.prisma.track.updateMany({
       where: { id: trackId, workspaceId, deletedAt: null },
-      data: { energy: input.energy, version: { increment: 1 } },
+      data: {
+        ...(input.energy !== undefined ? { energy: input.energy } : {}),
+        ...(input.bpm !== undefined ? { bpmByHand: input.bpm } : {}),
+        ...(input.keySignature !== undefined ? { keySignatureByHand: input.keySignature } : {}),
+        ...(input.firstBeatSeconds !== undefined
+          ? { firstBeatSeconds: input.firstBeatSeconds }
+          : {}),
+        version: { increment: 1 },
+      },
     });
     if (count === 0) return null;
     return this.findById(workspaceId, trackId);
@@ -142,27 +155,26 @@ export class TrackRepository {
     workspaceId: string,
     query: ListTracksQuery,
   ): Promise<{ items: TrackWithFile[]; nextCursor: string | null }> {
+    const matching: Prisma.TrackWhereInput[] = [];
+    if (query.query) {
+      matching.push({
+        OR: [
+          { title: { contains: query.query, mode: "insensitive" } },
+          { artist: { contains: query.query, mode: "insensitive" } },
+        ],
+      });
+    }
+    if (query.bpmMin !== undefined || query.bpmMax !== undefined) {
+      const range = {
+        ...(query.bpmMin !== undefined ? { gte: query.bpmMin } : {}),
+        ...(query.bpmMax !== undefined ? { lte: query.bpmMax } : {}),
+      };
+      // `tempoOf`, as a query: the imported one counts only where none is set.
+      matching.push({ OR: [{ bpmByHand: range }, { bpmByHand: null, importedBpm: range }] });
+    }
+
     const items = await this.prisma.track.findMany({
-      where: {
-        workspaceId,
-        deletedAt: null,
-        ...(query.query
-          ? {
-              OR: [
-                { title: { contains: query.query, mode: "insensitive" as const } },
-                { artist: { contains: query.query, mode: "insensitive" as const } },
-              ],
-            }
-          : {}),
-        ...(query.bpmMin !== undefined || query.bpmMax !== undefined
-          ? {
-              bpm: {
-                ...(query.bpmMin !== undefined ? { gte: query.bpmMin } : {}),
-                ...(query.bpmMax !== undefined ? { lte: query.bpmMax } : {}),
-              },
-            }
-          : {}),
-      },
+      where: { workspaceId, deletedAt: null, AND: matching },
       include: { localFile: { select: { missing: true } } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: query.limit + 1,
