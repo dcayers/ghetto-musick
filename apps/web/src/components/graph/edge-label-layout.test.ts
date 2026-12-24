@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { Position, getBezierPath } from "@xyflow/react";
 
-import { NODES, TRANSITIONS, techniqueSpec } from "../../lib/workspace-data.js";
+import { ACTIVE_SET, NODES, TRANSITIONS } from "../../lib/workspace-data.js";
+import { edgeLabelParts, edgeLabelText, legsOf, setPathLegs } from "./edge-plan.js";
 import { NODE_HEIGHT, NODE_WIDTH } from "./track-node.js";
 import {
   LABEL_HEIGHT,
   LABEL_ZOOM_FLOOR,
   bezierMidpoint,
+  EDGE_ACTION_GAP,
+  EDGE_ACTION_SIZE,
   counterScale,
   edgeCurvature,
   labelWidth,
+  placeEdgeAction,
   solveEdgeLabels,
   transitionPath,
+  type EdgeActionSide,
   type EdgeGeometry,
   type EdgeLabelPlacement,
   type NodeRect,
@@ -71,6 +76,40 @@ function intersects(
   b: { x0: number; y0: number; x1: number; y1: number },
 ): boolean {
   return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+}
+
+/**
+ * The authored demo graph, built the way `graph-canvas.project()` builds it:
+ * handles on the node midline, the curvature from the parallel offset, and
+ * the whole label's words, the length and the place in the set included.
+ */
+function demoScene(): { edges: EdgeGeometry[]; nodes: NodeRect[] } {
+  const byTrack = new Map(NODES.map((node) => [node.trackId, node]));
+  const path = setPathLegs(ACTIVE_SET, TRANSITIONS);
+  const edges = TRANSITIONS.flatMap((tx) => {
+    const from = byTrack.get(tx.sourceTrackId);
+    const to = byTrack.get(tx.targetTrackId);
+    if (!from || !to) return [];
+    return [
+      edge({
+        id: tx.id,
+        source: { x: from.x + NODE_WIDTH, y: from.y + NODE_HEIGHT / 2 },
+        target: { x: to.x, y: to.y + NODE_HEIGHT / 2 },
+        curvature: edgeCurvature(0),
+        text: edgeLabelText(
+          edgeLabelParts({
+            technique: tx.technique,
+            bars: tx.bars,
+            legs: legsOf(path, tx.id),
+            simplified: false,
+          }),
+        ),
+        isAiSuggested: tx.origin === "ai",
+        hasWarning: tx.warnings.length > 0,
+      }),
+    ];
+  });
+  return { edges, nodes: NODES.map((node) => ({ x: node.x, y: node.y })) };
 }
 
 function own(placement: EdgeLabelPlacement) {
@@ -343,9 +382,7 @@ describe("solveEdgeLabels", () => {
 
   it("keeps every label off every node on the authored demo graph", () => {
     /*
-     * The graph a rendered scan is actually taken against, built the way
-     * `graph-canvas.project()` builds it — handles on the node midline, and the
-     * curvature from the parallel offset.
+     * The graph a rendered scan is actually taken against.
      *
      * Three of these ten labels were measured 100% covered by an opaque track
      * card, and a fourth 70%, by hit-testing every glyph at 1440×900. Two of
@@ -354,24 +391,7 @@ describe("solveEdgeLabels", () => {
      * tracks, so its perpendicular points straight into one of them, and Awake
      * → Afterglow runs *backwards* between two overlapping rectangles.
      */
-    const byTrack = new Map(NODES.map((node) => [node.trackId, node]));
-    const edges = TRANSITIONS.flatMap((tx) => {
-      const from = byTrack.get(tx.sourceTrackId);
-      const to = byTrack.get(tx.targetTrackId);
-      if (!from || !to) return [];
-      return [
-        edge({
-          id: tx.id,
-          source: { x: from.x + NODE_WIDTH, y: from.y + NODE_HEIGHT / 2 },
-          target: { x: to.x, y: to.y + NODE_HEIGHT / 2 },
-          curvature: edgeCurvature(0),
-          text: techniqueSpec(tx.technique).label,
-          isAiSuggested: tx.origin === "ai",
-          hasWarning: tx.warnings.length > 0,
-        }),
-      ];
-    });
-    const nodes: NodeRect[] = NODES.map((node) => ({ x: node.x, y: node.y }));
+    const { edges, nodes } = demoScene();
 
     // The zoom `fitView` opens this graph at in a 1440×900 workspace, the
     // quantised bucket the solver actually receives, and 100%.
@@ -420,5 +440,109 @@ describe("labelWidth", () => {
     expect(labelWidth("Long blend", false, false)).toBeGreaterThan(plain);
     expect(labelWidth("Cut", true, false)).toBeGreaterThan(plain);
     expect(labelWidth("Cut", false, true)).toBeGreaterThan(plain);
+  });
+});
+
+describe("placeEdgeAction", () => {
+  const ZOOM = 1;
+
+  /** The button's box on a side of a label, in flow units. */
+  function actionBox(g: EdgeGeometry, placement: { dx: number; dy: number }, side: EdgeActionSide) {
+    const scale = counterScale(ZOOM);
+    const label = box(g, placement, ZOOM);
+    const size = EDGE_ACTION_SIZE * scale;
+    const gap = EDGE_ACTION_GAP * scale;
+    const cx = (label.x0 + label.x1) / 2;
+    const cy = (label.y0 + label.y1) / 2;
+    const x0 = side.includes("right")
+      ? label.x1 + gap
+      : side.includes("left")
+        ? label.x0 - gap - size
+        : cx - size / 2;
+    const y0 = side.includes("below")
+      ? label.y1 + gap
+      : side.includes("above")
+        ? label.y0 - gap - size
+        : cy - size / 2;
+    return { x0, y0, x1: x0 + size, y1: y0 + size };
+  }
+
+  function solve(edges: EdgeGeometry[], nodes: NodeRect[], transitionId: string) {
+    const placements = solveEdgeLabels({ edges, nodes, zoom: ZOOM });
+    const side = placeEdgeAction({ transitionId, edges, nodes, placements, zoom: ZOOM });
+    return { placements, side };
+  }
+
+  it("sits to the right of a label with room around it", () => {
+    expect(solve([edge({ id: "a" })], [], "a").side).toBe("right");
+  });
+
+  it("moves to another side when a node is in the way, and stays clear of it", () => {
+    const only = edge({ id: "a" });
+    // On its stroke, where the label solver would have moved it further off.
+    const placement = { kind: "own", dx: 0, dy: 0, leader: false } as const;
+    const half = labelWidth(only.text, false, false) / 2;
+    const node = { x: 300 + half + 10, y: -NODE_HEIGHT / 2 };
+    const side = placeEdgeAction({
+      transitionId: "a",
+      edges: [only],
+      nodes: [node],
+      placements: new Map([["a", placement]]),
+      zoom: ZOOM,
+    });
+    expect(side).toBe("left");
+    expect(intersects(actionBox(only, placement, side!), nodeBox(node))).toBe(false);
+  });
+
+  it("never covers another edge's label, wherever the labels crowd", () => {
+    const { edges, nodes } = demoScene();
+    for (const selected of edges) {
+      const { placements, side } = solve(edges, nodes, selected.id);
+      if (side === null) continue;
+      const button = actionBox(selected, own(placements.get(selected.id)!), side);
+      for (const other of edges) {
+        if (other.id === selected.id) continue;
+        expect(
+          intersects(button, box(other, own(placements.get(other.id)!), ZOOM)),
+          `${selected.id} over ${other.id}`,
+        ).toBe(false);
+      }
+      for (const node of nodes) expect(intersects(button, nodeBox(node))).toBe(false);
+    }
+  });
+
+  it("finds room for most of the demo graph's edges", () => {
+    // A placement that gave up too easily would pass the test above by never
+    // drawing a button at all.
+    const { edges, nodes } = demoScene();
+    const found = edges.filter((entry) => solve(edges, nodes, entry.id).side !== null);
+    expect(found.length).toBeGreaterThanOrEqual(edges.length - 1);
+  });
+
+  it("does not move the labels to make room", () => {
+    const { edges, nodes } = demoScene();
+    const before = solveEdgeLabels({ edges, nodes, zoom: ZOOM });
+    const { placements } = solve(edges, nodes, edges[0]!.id);
+    expect(placements).toEqual(before);
+  });
+
+  it("has nowhere to go for an edge that is not on the canvas", () => {
+    expect(solve([edge({ id: "a" })], [], "missing").side).toBeNull();
+  });
+
+  it("gives up rather than covering something when every side is taken", () => {
+    const only = edge({ id: "a" });
+    const placements = new Map([["a", { kind: "own", dx: 0, dy: 0, leader: false } as const]]);
+    const nodes = [
+      { x: 300 - NODE_WIDTH, y: 12 },
+      { x: 300, y: 12 },
+      { x: 300 - NODE_WIDTH, y: -12 - NODE_HEIGHT },
+      { x: 300, y: -12 - NODE_HEIGHT },
+      { x: 300 + 40, y: -NODE_HEIGHT / 2 },
+      { x: 300 - 40 - NODE_WIDTH, y: -NODE_HEIGHT / 2 },
+    ];
+    expect(
+      placeEdgeAction({ transitionId: "a", edges: [only], nodes, placements, zoom: ZOOM }),
+    ).toBeNull();
   });
 });

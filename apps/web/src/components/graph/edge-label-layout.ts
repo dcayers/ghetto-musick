@@ -222,7 +222,7 @@ export interface EdgeGeometry {
   readonly target: FlowPoint;
   /** `edgeCurvature(parallelOffset)`. */
   readonly curvature: number;
-  /** `techniqueSpec(technique).label`. */
+  /** Every word the label draws: `edgeLabelText(edgeLabelParts(…))`. */
   readonly text: string;
   readonly technique: string;
   readonly inActiveSet: boolean;
@@ -658,6 +658,98 @@ export function bezierMidpoint(g: EdgeGeometry): FlowPoint {
   return { x, y };
 }
 
+/* ----------------------------------------------------- the selected edge -- */
+
+/** The edit button's side in CSS px at scale 1: the 24px target floor. */
+export const EDGE_ACTION_SIZE = 24;
+
+/** Gap between the label and the button, in CSS px at scale 1. */
+export const EDGE_ACTION_GAP = 4;
+
+/**
+ * Where the selected edge's button sits against its label, best first.
+ *
+ * Beside the word before above or below it, because that is where a chip's
+ * action is looked for; the corners are the last resort.
+ */
+const EDGE_ACTION_SIDES = [
+  "right",
+  "left",
+  "below",
+  "above",
+  "below-right",
+  "below-left",
+  "above-right",
+  "above-left",
+] as const;
+
+export type EdgeActionSide = (typeof EDGE_ACTION_SIDES)[number];
+
+/**
+ * Which side of the selected edge's label has room for its button, or null
+ * when none has.
+ *
+ * Solved after the labels and never fed back into them. Making room by moving
+ * labels would reshuffle the canvas under the cursor on every selection, which
+ * is the thing `solveEdgeLabels` sorts by id to avoid; so the button takes
+ * what room is left instead.
+ *
+ * Nodes are avoided as well as labels, and as strictly: a node paints over
+ * the label layer, so a button behind one could be neither seen nor pressed.
+ * On a canvas packed tightly enough that all eight sides are taken no button
+ * is drawn, and the double-click, the key and the inspector still open the
+ * same transition.
+ */
+export function placeEdgeAction(input: {
+  readonly transitionId: string;
+  readonly edges: readonly EdgeGeometry[];
+  readonly nodes: readonly NodeRect[];
+  readonly placements: ReadonlyMap<string, EdgeLabelPlacement>;
+  readonly zoom: number;
+}): EdgeActionSide | null {
+  const scale = counterScale(input.zoom);
+
+  const labelRect = (edge: EdgeGeometry): Rect | null => {
+    const placement = input.placements.get(edge.id);
+    if (placement === undefined || placement.kind === "clustered") return null;
+    const mid = bezierMidpoint(edge);
+    return boxAt(
+      { x: mid.x + placement.dx, y: mid.y + placement.dy },
+      labelWidth(edge.text, edge.isAiSuggested, edge.hasWarning) * scale,
+      LABEL_HEIGHT * scale,
+    );
+  };
+
+  const selected = input.edges.find((edge) => edge.id === input.transitionId);
+  const label = selected === undefined ? null : labelRect(selected);
+  if (label === null) return null;
+
+  const centre = { x: label.x + label.w / 2, y: label.y + label.h / 2 };
+  const size = EDGE_ACTION_SIZE * scale;
+  const reachX = label.w / 2 + EDGE_ACTION_GAP * scale + size / 2;
+  const reachY = label.h / 2 + EDGE_ACTION_GAP * scale + size / 2;
+
+  const obstacles: Rect[] = input.nodes.map((node) => ({
+    x: node.x,
+    y: node.y,
+    w: NODE_WIDTH,
+    h: NODE_HEIGHT,
+  }));
+  for (const edge of input.edges) {
+    if (edge.id === input.transitionId) continue;
+    const rect = labelRect(edge);
+    if (rect !== null) obstacles.push(rect);
+  }
+
+  for (const side of EDGE_ACTION_SIDES) {
+    const x = side.includes("right") ? reachX : side.includes("left") ? -reachX : 0;
+    const y = side.includes("below") ? reachY : side.includes("above") ? -reachY : 0;
+    const box = boxAt({ x: centre.x + x, y: centre.y + y }, size, size);
+    if (!obstacles.some((rect) => overlaps(box, rect))) return side;
+  }
+  return null;
+}
+
 /* ---------------------------------------------------------------- context -- */
 
 const EMPTY_PLACEMENTS: ReadonlyMap<string, EdgeLabelPlacement> = new Map();
@@ -685,3 +777,12 @@ export function useEdgeLabelPlacement(transitionId: string | null): EdgeLabelPla
   if (transitionId === null) return NATURAL_PLACEMENT;
   return placements.get(transitionId) ?? NATURAL_PLACEMENT;
 }
+
+/**
+ * The side the selected edge's button takes, reaching it the same way.
+ *
+ * A context of its own rather than a field on the placements: one edge reads
+ * it, and every edge reads those.
+ */
+export const EdgeActionContext: Context<EdgeActionSide | null> =
+  createContext<EdgeActionSide | null>(null);

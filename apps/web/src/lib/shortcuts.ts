@@ -74,6 +74,9 @@ export const SHORTCUT_REFERENCE_KEY = "?";
 /** The letter that, with the platform's command key, opens the command palette. */
 export const COMMAND_PALETTE_KEY = "k";
 
+/** The letter that opens the selected transition in the timeline, from the graph. */
+export const EDIT_IN_TIMELINE_KEY = "e";
+
 /** True on the platforms whose command key is ⌘ rather than Ctrl. */
 export function isApplePlatform(platform: string): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
@@ -115,7 +118,11 @@ export function isCommandPaletteChord(
  * command that performs the action, so the two cannot drift apart.
  */
 export type CommandShortcutId =
-  "undo" | "redo" | "shortcut-reference" | "command-palette";
+  | "undo"
+  | "redo"
+  | "shortcut-reference"
+  | "command-palette"
+  | "edit-in-timeline";
 
 export function commandShortcut(
   id: CommandShortcutId,
@@ -130,6 +137,8 @@ export function commandShortcut(
       return [chord(SHORTCUT_REFERENCE_KEY)];
     case "command-palette":
       return [chord(names.mod, COMMAND_PALETTE_KEY.toUpperCase())];
+    case "edit-in-timeline":
+      return [chord(EDIT_IN_TIMELINE_KEY.toUpperCase())];
   }
 }
 
@@ -163,6 +172,17 @@ export function shortcutGroups(
           action: "Draw a transition from the keyboard",
         },
         { inputs: [chord("Esc")], action: "Cancel a transition being drawn" },
+        {
+          inputs: [
+            gesture("Double-click a transition"),
+            ...commandShortcut("edit-in-timeline", names),
+          ],
+          action: "Edit the selected transition in the timeline",
+        },
+        {
+          inputs: [gesture("Drag a technique from the legend onto a transition")],
+          action: "Change its technique",
+        },
         {
           inputs: [chord(names.mod), gesture("click")],
           action: "Add a track to the selection",
