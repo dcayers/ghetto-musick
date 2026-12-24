@@ -1,11 +1,13 @@
 import "reflect-metadata";
 import { describe, expect, it } from "vitest";
+import { spotifyPlayerConflictSchema, type StartSpotifyPlaybackInput } from "@flowgraph/contracts";
 
 import { NoWorkspaceError, UnauthenticatedError } from "../../auth/workspace-context.js";
 import { SpotifyNoDeviceError, SpotifyRateLimitedError } from "./spotify-api.js";
 import { SpotifyNotConnectedError } from "./spotify-connection.service.js";
 import {
   PlaybackTrackNotFoundError,
+  SpotifyDeviceProblemError,
   SpotifyPlaybackPermissionError,
 } from "./spotify-playback.service.js";
 import { SpotifyPlayerController } from "./spotify-player.controller.js";
@@ -24,6 +26,7 @@ import { SpotifyPlayerController } from "./spotify-player.controller.js";
 type Request = Parameters<SpotifyPlayerController["state"]>[0];
 
 const TRACK = "0190a0a0-0000-7000-8000-000000000001";
+const DEVICE_REF = "abcdefghijklmnopqrstuv";
 
 function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in") {
   const calls: string[] = [];
@@ -35,8 +38,14 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
       if (failure) throw failure;
       return { device: null, isPlaying: false, progressMs: null, item: null };
     },
-    play: async (workspaceId: string, input: { trackId: string; positionMs: number }) => {
-      calls.push(`play:${workspaceId}:${input.trackId}@${input.positionMs}`);
+    devices: async (workspaceId: string) => {
+      calls.push(`devices:${workspaceId}`);
+      if (failure) throw failure;
+      return { devices: [], defaultRef: null };
+    },
+    play: async (workspaceId: string, input: StartSpotifyPlaybackInput) => {
+      const on = input.deviceRef === undefined ? "" : `→${input.deviceRef}`;
+      calls.push(`play:${workspaceId}:${input.trackId}@${input.positionMs}${on}`);
       if (failure) throw failure;
       return {
         spotifyId: "56GaYWGPrKJt6e6SGKKiUD",
@@ -64,6 +73,7 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
   const request = { headers: {} } as unknown as Request;
   const every = [
     () => controller.state(request),
+    () => controller.devices(request),
     () => controller.play({ trackId: TRACK, positionMs: 0 }, request),
     () => controller.pause(request),
   ];
@@ -112,12 +122,17 @@ describe("Spotify player routes", () => {
     const { controller, request, calls } = setup();
 
     await controller.state(request);
-    const started = await controller.play({ trackId: TRACK, positionMs: 42_000 }, request);
+    await controller.devices(request);
+    const started = await controller.play(
+      { trackId: TRACK, positionMs: 42_000, deviceRef: DEVICE_REF },
+      request,
+    );
     const paused = await controller.pause(request);
 
     expect(calls).toEqual([
       "state:workspace-1",
-      `play:workspace-1:${TRACK}@42000`,
+      "devices:workspace-1",
+      `play:workspace-1:${TRACK}@42000→${DEVICE_REF}`,
       "pause:workspace-1",
     ]);
     expect(started.device.name).toBe("Studio Mac");
@@ -129,7 +144,8 @@ describe("Spotify player routes", () => {
     ["a track that is not in the workspace", new PlaybackTrackNotFoundError(), 404],
     ["no Spotify connection", new SpotifyNotConnectedError(), 409],
     ["no permission to control playback", new SpotifyPlaybackPermissionError(), 409],
-    ["no Spotify open", new SpotifyNoDeviceError(), 409],
+    ["no Spotify open", new SpotifyDeviceProblemError("no-device", [], false), 409],
+    ["a read with no device", new SpotifyNoDeviceError(), 409],
     ["a rate limit", new SpotifyRateLimitedError(30, false), 503],
   ])("answers %s with the agreed status", async (_name, error, status) => {
     const { controller, request, failWith } = setup();
@@ -140,6 +156,30 @@ describe("Spotify player routes", () => {
       .catch((thrown: unknown) => thrown);
 
     expect(sent(failure).status).toBe(status);
+  });
+
+  it("sends the reason and the devices beside the sentence, as the contract has them", async () => {
+    const { controller, request, failWith } = setup();
+    const car = {
+      ref: DEVICE_REF,
+      name: "Car",
+      type: "Automobile",
+      isActive: true,
+      isControllable: false,
+    };
+    failWith(new SpotifyDeviceProblemError("device-unusable", [car], false));
+
+    const failure = await controller
+      .play({ trackId: TRACK, positionMs: 0 }, request)
+      .catch((thrown: unknown) => thrown);
+
+    // The error handler adds these two to every body.
+    const body = { ...(sent(failure).body as object), path: "/play", requestId: "1" };
+    expect(spotifyPlayerConflictSchema.parse(body)).toMatchObject({
+      statusCode: 409,
+      code: "device-unusable",
+      details: { devices: [car] },
+    });
   });
 
   it("does not dress up a failure it has no status for", async () => {

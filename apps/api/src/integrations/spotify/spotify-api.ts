@@ -76,8 +76,8 @@ export type SpotifyEntry =
 /**
  * Somewhere the account has Spotify open — ADR-0014.
  *
- * `id` is how a command is aimed at a device that is not the active one. It
- * stays on the server: the web app is told the name and nothing else.
+ * `id` is how a command is aimed at a device. It stays on the server: the web
+ * app is given a reference made from it, which only this API can turn back.
  */
 export interface SpotifyDevice {
   /** Null when Spotify sent none, or one we would not put in a request. */
@@ -181,12 +181,29 @@ export const SAVED_ENTRIES_PAGE_SIZE = 50;
 /* ---------------------------------------------------------------- errors -- */
 
 /**
+ * How a player endpoint turned a request down, for the log.
+ *
+ * Enough to find out afterwards what Spotify meant, and nothing of its free
+ * text: `wording` is which of the sentences we know it was, in our words.
+ */
+export interface SpotifyAnswer {
+  readonly status: number;
+  /** Spotify's machine-readable reason, when it sent one shaped like a code. */
+  readonly reason: string | null;
+  readonly wording: "no active device" | "device not found" | "names a device" | null;
+}
+
+/**
  * Messages on these are fixed strings or Spotify's own short error codes.
  * None may carry a token, an authorization code or a verifier: they are
  * logged, and some are shown to the user.
  */
 export class SpotifyError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** Null when nothing was answered, or by an endpoint that is not a player one. */
+    readonly answer: SpotifyAnswer | null = null,
+  ) {
     super(message);
     this.name = new.target.name;
   }
@@ -204,8 +221,8 @@ export class SpotifyGrantRejectedError extends SpotifyError {
 
 /** The Web API answered 401: the access token is expired or revoked. */
 export class SpotifyUnauthorizedError extends SpotifyError {
-  constructor() {
-    super("Spotify rejected the access token");
+  constructor(answer: SpotifyAnswer | null = null) {
+    super("Spotify rejected the access token", answer);
   }
 }
 
@@ -214,10 +231,11 @@ export class SpotifyUnauthorizedError extends SpotifyError {
  * account that is neither the app's owner nor on its User Management list.
  */
 export class SpotifyForbiddenError extends SpotifyError {
-  constructor() {
+  constructor(answer: SpotifyAnswer | null = null) {
     super(
       "Spotify refused the request. If this Spotify account does not own the " +
         "Spotify app, it has to be added under User Management on that app.",
+      answer,
     );
   }
 }
@@ -230,25 +248,28 @@ export class SpotifyForbiddenError extends SpotifyError {
  * and says its own thing instead of letting it reach a player route.
  */
 export class SpotifyNotFoundError extends SpotifyError {
-  constructor() {
-    super("Spotify has no such playlist, or it is not readable from this account");
+  constructor(answer: SpotifyAnswer | null = null) {
+    super("Spotify has no such playlist, or it is not readable from this account", answer);
   }
 }
 
 /**
- * A player command had nowhere to go: the account has no Spotify open, or the
- * device it was aimed at has gone.
+ * A player command had nowhere to go.
+ *
+ * That is all Spotify says. Whether nothing is open, or something is that
+ * will not take the command, takes a look at the device list, which is
+ * `SpotifyPlaybackService`'s to make.
  */
 export class SpotifyNoDeviceError extends SpotifyError {
-  constructor() {
-    super("Spotify has no device to play on");
+  constructor(answer: SpotifyAnswer | null = null) {
+    super("Spotify has no device to play on", answer);
   }
 }
 
 /** Spotify lets other apps control playback only on a Premium account. */
 export class SpotifyPremiumRequiredError extends SpotifyError {
-  constructor() {
-    super("Spotify requires a Premium account for playback control");
+  constructor(answer: SpotifyAnswer | null = null) {
+    super("Spotify requires a Premium account for playback control", answer);
   }
 }
 
@@ -260,11 +281,13 @@ export class SpotifyRateLimitedError extends SpotifyError {
   constructor(
     readonly retryAfterSeconds: number | null,
     readonly quotaExceeded: boolean,
+    answer: SpotifyAnswer | null = null,
   ) {
     super(
       quotaExceeded
         ? "The Spotify app has used up its request quota"
         : "Spotify is limiting requests right now",
+      answer,
     );
   }
 }
