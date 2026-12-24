@@ -48,6 +48,7 @@ import {
   type LaneStack,
   type TimeScale,
 } from "../../lib/timeline-lanes.js";
+import { beatsOf } from "../../lib/song-grid.js";
 import {
   pointsNear,
   snapPoints,
@@ -153,7 +154,7 @@ export function useEffectEditing({
   function tell(what: string, effect: SetEffect | null, afterMs = 0): void {
     const song = effect === null ? undefined : songOf(effect.setItemId);
     if (effect === null || song === undefined) return;
-    say(`${what}: ${spanText(effect, song.bpm)}.`, afterMs);
+    say(`${what}: ${spanText(effect, beatsOf(song))}.`, afterMs);
   }
 
   /** After what was done: that it will not be heard here, when it will not. */
@@ -165,7 +166,7 @@ export function useEffectEditing({
   function tellMoved(effect: SetEffect, song: EffectSong): void {
     const label = EFFECT_LABEL[effect.kind];
     say(
-      `${label} moved to ${song.title}: ${spanText(effect, song.bpm)}.${plannedNote(song.itemId)}`,
+      `${label} moved to ${song.title}: ${spanText(effect, beatsOf(song))}.${plannedNote(song.itemId)}`,
     );
   }
 
@@ -195,7 +196,7 @@ export function useEffectEditing({
     selectEffect(id);
     const label = EFFECT_LABEL[effect.kind];
     say(
-      `${label} added to ${song.title} at ${spanText(effect, song.bpm)}.${plannedNote(song.itemId)}`,
+      `${label} added to ${song.title} at ${spanText(effect, beatsOf(song))}.${plannedNote(song.itemId)}`,
     );
     return id;
   }
@@ -323,11 +324,12 @@ export function useEffectEditing({
   }
 
   function actionsFor(effect: SetEffect): EffectActions {
+    const own = songOf(effect.setItemId);
     const at = songs.findIndex((song) => song.itemId === effect.setItemId);
     const to = (song: EffectSong | undefined) =>
       song === undefined ? null : { title: song.title, run: () => moveToSong(effect, song) };
     return {
-      step: stepText(songs[at]?.bpm ?? null),
+      step: stepText(own === undefined ? null : beatsOf(own)),
       nudge: (direction) => nudge(effect, direction),
       grow: (direction) => grow(effect, direction),
       duplicate: () => duplicate(effect),
@@ -423,7 +425,7 @@ export function useEffectEditing({
       pointsNear(
         snapPoints(song as LaidSong, source, except),
         seconds,
-        snapReach(scale.pxPerSecond, song.bpm),
+        snapReach(scale.pxPerSecond, beatsOf(song), seconds),
       );
   }
 

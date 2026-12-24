@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -8,13 +9,20 @@ import {
 
 import { useEdgeScroll } from "./use-edge-scroll.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
+import { isTypingTarget } from "../canvas-tools.js";
+import { NEXT_CUE_KEY, PREVIOUS_CUE_KEY } from "../../lib/shortcuts.js";
+import { beatsOf } from "../../lib/song-grid.js";
 import {
+  cueNear,
+  cueStops,
   cursorSentence,
+  nextCue,
   placeCursor,
   stepCursor,
   type CursorClip,
 } from "../../lib/timeline-cursor.js";
 import type { TimeScale } from "../../lib/timeline-lanes.js";
+import { atCueText, snapReach } from "../../lib/timeline-snap.js";
 import { usePlayback } from "../../state/playback.js";
 import { resumeFollowing, useTimelineEditor } from "../../state/timeline-editor.js";
 
@@ -25,8 +33,8 @@ export const CURSOR_KEYS = { "data-cursor-keys": "" } as const;
 const SEEK_REST_MS = 200;
 
 /**
- * Moving the cursor on the timeline: a press or a drag along the ruler, and
- * the arrow keys, Home and End.
+ * Moving the cursor on the timeline: a press or a drag along the ruler, the
+ * arrow keys, Home and End, and a press or a key that takes it to a hot cue.
  *
  * Where it is belongs to the transport. While it is in hand it is drawn where
  * it is held (`scrubSeconds`), and the transport is told as it is let go.
@@ -51,6 +59,7 @@ export function useCursor({
 }) {
   const say = useSay();
   const scrubTo = useTimelineEditor((state) => state.scrubTo);
+  const stops = useMemo(() => cueStops(clips), [clips]);
 
   /* ------------------------------------------------------------ pointer -- */
 
@@ -62,7 +71,26 @@ export function useCursor({
     if (ruler === null) return;
     const { x, isFree } = pointer.current;
     const seconds = (x - ruler.getBoundingClientRect().left) / scale.pxPerSecond;
-    scrubTo(placeCursor(seconds, clips, totalSeconds, isFree));
+    const caught = isFree
+      ? null
+      : cueNear(stops, seconds, (clip) =>
+          snapReach(
+            scale.pxPerSecond,
+            beatsOf(clip),
+            clip.inSeconds + seconds - clip.startSeconds,
+          ),
+        );
+    if (caught === null) scrubTo(placeCursor(seconds, clips, totalSeconds, isFree));
+    else scrubTo(caught.seconds, atCueText(caught.cues[0]!));
+  }
+
+  /** Puts it down somewhere that was pressed, as letting go of it on the ruler does. */
+  function putAt(seconds: number): void {
+    if (!isEnabled) return;
+    stopKeys();
+    usePlayback.getState().seek(seconds);
+    resumeFollowing();
+    say(cursorSentence(seconds, clips));
   }
 
   function letGo(isKept: boolean): void {
@@ -132,10 +160,15 @@ export function useCursor({
     resting.current = undefined;
   }
 
-  function moveByKey(key: string): boolean {
-    const { status, seek, audition, positionSeconds, cursorSeconds } = usePlayback.getState();
+  /** Where the keys move it from: where it is drawn. */
+  function keyedFrom(): number {
+    const { audition, positionSeconds, cursorSeconds } = usePlayback.getState();
     const { scrubSeconds } = useTimelineEditor.getState();
-    const from = scrubSeconds ?? (audition === null ? positionSeconds : cursorSeconds);
+    return scrubSeconds ?? (audition === null ? positionSeconds : cursorSeconds);
+  }
+
+  function moveByKey(key: string): boolean {
+    const from = keyedFrom();
     const to =
       key === "ArrowLeft"
         ? stepCursor(from, -1, clips, totalSeconds)
@@ -147,11 +180,32 @@ export function useCursor({
               ? totalSeconds
               : null;
     if (to === null) return false;
+    moveTo(to);
+    return true;
+  }
+
+  /** To the next hot cue in the set, or the one before, whichever song it is in. */
+  function jumpByKey(direction: -1 | 1): void {
+    const stop = nextCue(stops, keyedFrom(), direction);
+    if (stop !== null) {
+      moveTo(stop.seconds);
+      return;
+    }
+    say(
+      stops.length === 0
+        ? "No song in this set has a hot cue to go to."
+        : `No hot cue ${direction === 1 ? "after" : "before"} the cursor.`,
+      KEY_REST_MS,
+    );
+  }
+
+  function moveTo(to: number): void {
+    const { status, seek } = usePlayback.getState();
     stopKeys();
     say(cursorSentence(to, clips), KEY_REST_MS);
     if (status !== "playing") {
       seek(to);
-      return true;
+      return;
     }
     // Held down, a key repeats thirty times a second, and each seek starts two
     // songs again. The line goes along with the key; the music waits for it.
@@ -161,17 +215,27 @@ export function useCursor({
       scrubTo(null);
       usePlayback.getState().seek(to);
     }, SEEK_REST_MS);
-    return true;
   }
 
-  const keys = useRef(moveByKey);
-  keys.current = moveByKey;
+  const keys = useRef({ moveByKey, jumpByKey });
+  keys.current = { moveByKey, jumpByKey };
   useEffect(() => {
     if (!isEnabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       const { target } = event;
+      // Wherever focus is, as the zoom keys are, but not from under a menu. By
+      // what it types and not where it is: the stop is Shift's on some layouts.
+      const jump = event.key === NEXT_CUE_KEY ? 1 : event.key === PREVIOUS_CUE_KEY ? -1 : null;
+      if (jump !== null) {
+        if (isTypingTarget(target) || isTypingTarget(document.activeElement)) return;
+        if (scrollerRef.current?.closest("[inert]") !== null) return;
+        event.preventDefault();
+        keys.current.jumpByKey(jump);
+        return;
+      }
+      if (event.shiftKey) return;
       // The page itself has the keys when nothing on it was given them, as
       // after a press of one of the buttons above.
       const isOurs =
@@ -180,7 +244,7 @@ export function useCursor({
       // Behind another tab, or under the booth.
       if (!isOurs || scrollerRef.current?.closest("[inert]") !== null) return;
       // The browser would scroll the timeline instead.
-      if (keys.current(event.key)) event.preventDefault();
+      if (keys.current.moveByKey(event.key)) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
@@ -195,5 +259,5 @@ export function useCursor({
     [],
   );
 
-  return { isHeld, handlers };
+  return { isHeld, handlers, putAt };
 }

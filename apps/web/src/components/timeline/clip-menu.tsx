@@ -7,6 +7,7 @@ import {
   Popover,
   Separator,
   SubmenuTrigger,
+  Text,
 } from "react-aria-components";
 import { ChevronRight } from "lucide-react";
 
@@ -15,11 +16,25 @@ import type { EffectKind } from "../../lib/set-effects-api.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
 import { currentPlatform, modifierNames } from "../../lib/shortcuts.js";
 
+/** Putting one end of a clip on a cue, or why that cannot be done. */
+type CueEnd = { readonly run: () => void } | { readonly reason: string };
+
+/** One of the song's hot cues, for a clip to come in or go out at. */
+export interface CueActions extends Readonly<Record<TrimEdge, CueEnd>> {
+  readonly id: string;
+  /** "cue 2, Drop". */
+  readonly name: string;
+  /** Where it is in the song. */
+  readonly time: string;
+}
+
 /** What can be done to where a clip comes in and goes out. */
 export interface TrimActions {
   /** What one press moves a point by: "a beat", or "half a second". */
   readonly step: string;
   readonly nudge: (edge: TrimEdge, direction: -1 | 1) => void;
+  /** The song's cues, worked out as the menu opens. Null when it has none. */
+  readonly cues: (() => readonly CueActions[]) | null;
   /** Null when there is no trim to take off. */
   readonly reset: (() => void) | null;
 }
@@ -68,10 +83,64 @@ interface Item {
   readonly run: () => void;
 }
 
+/** A menu inside the menu: its item, and what opens beside it. */
+const submenu = (id: string, text: string, items: ReactNode) => (
+  <SubmenuTrigger key={id}>
+    <MenuItem id={id} textValue={text} className={MENU_ITEM}>
+      <span className="flex-1">{text}</span>
+      <ChevronRight size={12} aria-hidden="true" className="text-ink-muted shrink-0" />
+    </MenuItem>
+    <Popover className={MENU_POPOVER}>{items}</Popover>
+  </SubmenuTrigger>
+);
+
+/**
+ * The song's cues, for one end of the clip. One that end cannot go to stays in
+ * the list and says why: a pad that was missing would be looked for.
+ */
+function CueItems({
+  label,
+  edge,
+  cues,
+}: {
+  label: string;
+  edge: TrimEdge;
+  cues: readonly CueActions[];
+}) {
+  const verb = edge === "in" ? "Come in" : "Go out";
+  return (
+    <Menu aria-label={label} className="outline-none">
+      {cues.map(({ id, name, time, [edge]: end }) => {
+        const text = `${verb} at ${name}`;
+        return (
+          <MenuItem
+            key={id}
+            id={id}
+            textValue={text}
+            isDisabled={"reason" in end}
+            {...("run" in end ? { onAction: end.run } : {})}
+            // Quieter and not faint, as the others are: this one says why.
+            className="text-ink data-[focused]:bg-surface-hover data-[disabled]:text-ink-subtle flex cursor-pointer items-baseline gap-4 rounded px-2 py-1.5 text-body outline-none data-[disabled]:cursor-default"
+          >
+            <Text slot="label" className="max-w-[16rem] flex-1 truncate">
+              {text}
+            </Text>
+            <Text slot="description" className="text-ink-subtle text-meta whitespace-nowrap">
+              {"reason" in end && `${end.reason} · `}
+              <span className="font-mono tabular-nums">{time}</span>
+            </Text>
+          </MenuItem>
+        );
+      })}
+    </Menu>
+  );
+}
+
 /** The items themselves, for whichever of its triggers opened the menu. */
 export function ClipItems({ label, actions }: { label: string; actions: ClipActions }) {
   const { shift, alt } = modifierNames(currentPlatform());
   const { step, nudge, reset, moveEarlier, moveLater } = actions;
+  const cues = actions.cues?.() ?? null;
   const trims: readonly Item[] = [
     { id: "in-earlier", text: `Come in ${step} earlier`, keys: "←", run: () => nudge("in", -1) },
     { id: "in-later", text: `Come in ${step} later`, keys: "→", run: () => nudge("in", 1) },
@@ -99,17 +168,27 @@ export function ClipItems({ label, actions }: { label: string; actions: ClipActi
       ]}
     >
       {[
-        <SubmenuTrigger key="add-effect">
-          <MenuItem id="add-effect" textValue="Add an effect" className={MENU_ITEM}>
-            <span className="flex-1">Add an effect</span>
-            <ChevronRight size={12} aria-hidden="true" className="text-ink-muted shrink-0" />
-          </MenuItem>
-          <Popover className={MENU_POPOVER}>
-            <EffectItems label={`${label}: add an effect`} onChoose={actions.addEffect} />
-          </Popover>
-        </SubmenuTrigger>,
+        submenu(
+          "add-effect",
+          "Add an effect",
+          <EffectItems label={`${label}: add an effect`} onChoose={actions.addEffect} />,
+        ),
         <Separator key="trim-rule" className="bg-border-quiet my-1 h-px" />,
         ...trims.map(draw),
+        ...(cues === null
+          ? []
+          : [
+              submenu(
+                "in-at-cue",
+                "Come in at a cue",
+                <CueItems label={`${label}: come in at a cue`} edge="in" cues={cues} />,
+              ),
+              submenu(
+                "out-at-cue",
+                "Go out at a cue",
+                <CueItems label={`${label}: go out at a cue`} edge="out" cues={cues} />,
+              ),
+            ]),
         <MenuItem
           key="reset"
           id="reset"

@@ -69,6 +69,65 @@ export function clipFace(width: number): ClipFace {
   };
 }
 
+/* ---------------------------------------------------------------- cues -- */
+
+/**
+ * From this width a clip marks its song's hot cues, as ticks on the waveform.
+ * Under it there is no waveform, and eight ticks over a title are noise.
+ */
+export const CUE_TICKS_CLIP = ACROSS_CLIP;
+/** From this the ticks have their pads' numbers, those with room for one. */
+export const CUE_NUMBERS_CLIP = HEADER_CLIP;
+
+/** Two ticks nearer than this are drawn and pressed as one. */
+const APART = 5;
+/** Room for a number after its tick: a digit in a box, and more for another. */
+const NUMBER_WIDTH = 13;
+const DIGIT_WIDTH = 6;
+
+/** One mark on a clip: a cue, or several with nothing to see between them. */
+export interface CueMark<C> {
+  /** From the clip's left edge. */
+  readonly x: number;
+  /** From left to right, and by pad where they are in the same place. */
+  readonly cues: readonly C[];
+  /** The number on it: "2", or "3+" for several. Null where there is no room. */
+  readonly number: string | null;
+}
+
+/**
+ * The marks of a clip this wide, from the cues that are played on it. `x` is
+ * where each is from the clip's left edge.
+ */
+export function cueMarks<C extends { readonly pad: number }>(
+  cues: readonly { readonly cue: C; readonly x: number }[],
+  width: number,
+): CueMark<C>[] {
+  if (width < CUE_TICKS_CLIP) return [];
+  const groups: { x: number; cues: C[] }[] = [];
+  for (const { cue, x } of [...cues].sort((a, b) => a.x - b.x || a.cue.pad - b.cue.pad)) {
+    const last = groups.at(-1);
+    if (last !== undefined && x - last.x < APART) last.cues.push(cue);
+    else groups.push({ x, cues: [cue] });
+  }
+  return groups.map((group, at) => {
+    const number = `${group.cues[0]!.pad}${group.cues.length > 1 ? "+" : ""}`;
+    const room = (groups[at + 1]?.x ?? width) - group.x;
+    const needs = NUMBER_WIDTH + (number.length - 1) * DIGIT_WIDTH;
+    return { ...group, number: width >= CUE_NUMBERS_CLIP && room >= needs ? number : null };
+  });
+}
+
+/* --------------------------------------------------------------- lines -- */
+
+/**
+ * The narrowest a bar can be for a clip to have its song's bar lines behind
+ * the waveform. Closer than this they are a texture, and hide the shape.
+ *
+ * A bar of 137 BPM is this wide as close as the timeline zooms.
+ */
+export const LEAST_BAR_PX = 14;
+
 /* --------------------------------------------------------------- grips -- */
 
 /** An edge's grip, and the thinner one of a clip with little to spare. */

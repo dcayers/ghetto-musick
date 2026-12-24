@@ -80,6 +80,10 @@ export const EDIT_IN_TIMELINE_KEY = "e";
 /** The letter that plays the selected transition on its own, in any view. A for audition. */
 export const HEAR_MIX_KEY = "a";
 
+/** The two that take the timeline's cursor from hot cue to hot cue. < and > are on them. */
+export const PREVIOUS_CUE_KEY = ",";
+export const NEXT_CUE_KEY = ".";
+
 /** True on the platforms whose command key is ⌘ rather than Ctrl. */
 export function isApplePlatform(platform: string): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
@@ -269,6 +273,14 @@ export function shortcutGroups(
           action: "Take the cursor to the start or the end of the set",
         },
         {
+          inputs: [chord(PREVIOUS_CUE_KEY), chord(NEXT_CUE_KEY)],
+          action: "Take the cursor to the hot cue before or after it, in any song",
+        },
+        {
+          inputs: [gesture("Click a hot cue on a song")],
+          action: "Put the cursor on it",
+        },
+        {
           inputs: [chord("←"), chord("→")],
           action: "Make the focused mix one bar shorter or longer",
         },
@@ -290,7 +302,7 @@ export function shortcutGroups(
         },
         {
           inputs: [gesture("Drag either edge of a track")],
-          action: `Trim where it comes in or goes out, on the beat; hold ${names.alt} to trim freely`,
+          action: `Trim where it comes in or goes out, on the beat or a hot cue; hold ${names.alt} to trim freely`,
         },
         {
           inputs: [chord("←"), chord("→")],

@@ -12,6 +12,7 @@
 
 import type { SetEffect } from "./set-effects-api.js";
 import { clockTenths } from "./set-effect-text.js";
+import { beatsOf } from "./song-grid.js";
 import {
   clamp,
   drawnSpan,
@@ -237,7 +238,8 @@ export interface SnappedSpan extends EffectSpan {
 
 /** A clip taken there by a snap has to be worth having: a beat of it, at least. */
 const isWorthHaving = (span: EffectSpan, song: SongTime): boolean =>
-  span.durationSeconds >= Math.min(snapStep(song.bpm), song.durationSeconds) - SAME;
+  span.durationSeconds >=
+  Math.min(snapStep(beatsOf(song), span.startSeconds), song.durationSeconds) - SAME;
 
 /**
  * A new clip over the part of a song that plays, at a moment on the set's
@@ -250,7 +252,7 @@ export function newSpan(
   near: SnapsNear = NOTHING_NEAR,
 ): SnappedSpan {
   const at = songSeconds(song, setSeconds);
-  const part = { bpm: song.bpm, durationSeconds: song.inSeconds + song.playedSeconds };
+  const part = { ...song, durationSeconds: song.inSeconds + song.playedSeconds };
   const snapped = snapTo(isFree ? [] : near(song, at), ({ seconds }) => {
     const span = placeSpan(seconds, part, true, song.inSeconds);
     return Math.abs(span.startSeconds - seconds) < SAME && isWorthHaving(span, part) ? span : null;
