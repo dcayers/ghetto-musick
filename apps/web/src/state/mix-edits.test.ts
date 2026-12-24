@@ -68,7 +68,14 @@ let mixes: MixRow[] = [];
 let made = 0;
 
 /** What waits for the next request of each kind, oldest first. */
-let held: { request: Request; refusal: Error | null; reply: Promise<void> }[] = [];
+let held: {
+  request: Request;
+  /** Nothing is done, and this is the answer. */
+  refusal: Error | null;
+  /** It is done, and this comes back in place of an answer. */
+  instead?: Error;
+  reply: Promise<void>;
+}[] = [];
 /** Lets every reply go, so that a test that failed halfway cannot hang the next. */
 let releases: (() => void)[] = [];
 /** Every request that arrived, in order. */
@@ -80,7 +87,10 @@ let fate: ((request: Request) => void) | null = null;
 const open = new Map<string, number>();
 let mostOpen = 0;
 
-const REFUSED = new ApiError("The server said no.", 500);
+const REFUSED = new ApiError("The server said no.", 422);
+/** What comes back in place of an answer. Whether anything was done is not said. */
+const GATEWAY = new ApiError("Bad gateway.", 502);
+const DROPPED = new TypeError("Failed to fetch");
 const TAKEN = new graphApi.TransitionConflictError();
 const missing = (what: string) => new ApiError(`${what} not found`, 404);
 
@@ -89,9 +99,14 @@ const missing = (what: string) => new ApiError(`${what} not found`, 404);
  * function is called. A refused one changes nothing on the server; any other
  * has done its work by the time the reply is held.
  */
-function hold(request: Request, refusal: Error | null = null): () => Promise<void> {
+function hold(
+  request: Request,
+  refusal: Error | null = null,
+  instead?: Error,
+): () => Promise<void> {
   let release!: () => void;
-  held.push({ request, refusal, reply: new Promise((resolve) => (release = resolve)) });
+  const reply = new Promise<void>((resolve) => (release = resolve));
+  held.push({ request, refusal, ...(instead ? { instead } : {}), reply });
   releases.push(release);
   return async () => {
     release();
@@ -112,6 +127,7 @@ async function serve<T>(request: Request, about: string, work: () => T): Promise
   }
   const answer = work();
   await next?.reply;
+  if (next?.instead) throw next.instead;
   return answer;
 }
 
@@ -559,6 +575,23 @@ describe("a change to a mix that the server refuses", () => {
     await redo();
     expect(mix()).toMatchObject({ technique: "blend", bars: 32, notes: "mine" });
     expect(failures()).toHaveLength(1);
+  });
+
+  it("is taken back whole when nobody can say what became of it", async () => {
+    openMix();
+    hold("updateTransition", GATEWAY);
+    change({ bars: 32 });
+    change({ technique: "cut" });
+    releases.at(-1)!();
+    await pause();
+    await flush();
+
+    // It was not one of them that was wrong with it, so they are not tried apart.
+    expect(vi.mocked(graphApi.updateTransition)).toHaveBeenCalledTimes(1);
+    expect(mix()).toMatchObject({ technique: "blend", bars: 16 });
+    expect(failures()).toHaveLength(1);
+    await settled();
+    expectAgreement();
   });
 
   it("does not take back what has replaced it", async () => {
@@ -1100,7 +1133,12 @@ describe("any run of changes", () => {
       .sort()
       .join(", ");
 
-  async function work(seed: number, refusals: number, losses = 0): Promise<string[]> {
+  async function work(
+    seed: number,
+    refusals: number,
+    losses = 0,
+    unsaid = 0,
+  ): Promise<string[]> {
     const { chance, below } = dice(seed);
     openMix("bc cut");
     const held: (() => Promise<void>)[] = [];
@@ -1112,6 +1150,15 @@ describe("any run of changes", () => {
         const answer = hold(request, chance(0.5) ? REFUSED : null);
         if (chance(0.3)) late.push(answer);
         did.push(`${arrived.at(-1)} is not answered`);
+        return;
+      }
+      if (unsaid > 0 && chance(unsaid)) {
+        const what = chance(0.5) ? GATEWAY : DROPPED;
+        const isDone = chance(0.6);
+        const answer = isDone ? hold(request, null, what) : hold(request, what);
+        did.push(`${arrived.at(-1)} is ${isDone ? "" : "not "}done: ${what.message}`);
+        if (chance(0.5)) held.push(answer);
+        else void answer();
         return;
       }
       const isRefused = chance(refusals);
@@ -1229,9 +1276,15 @@ describe("any run of changes", () => {
     });
   }
 
-  it("does so when some are never answered, or a minute too late", async () => {
+  it.each([
+    ["some are never answered, or a minute too late", 0.1, 0.25, 0],
+    ["what comes back does not say what was done", 0, 0, 0.4],
+    ["all of that happens", 0.1, 0.1, 0.2],
+  ])("does so when %s", async (_what, refusals, losses, unsaid) => {
     for (let seed = 1; seed <= SEEDS; seed += 1) {
-      const did = await work(seed, 0.1, 0.25);
+      const did = await work(seed, refusals, losses, unsaid);
+      // What nobody could tell is read again, which can take a try or two.
+      if (losses === 0) await minutes(2);
       const agree = () => {
         try {
           expectAgreement();
