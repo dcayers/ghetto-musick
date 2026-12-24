@@ -3,15 +3,19 @@ import { describe, expect, it } from "vitest";
 import {
   isTrimmed,
   movedPoints,
+  notToCueSentence,
   nudgeTrim,
   parseTime,
   playsText,
+  pointsOf,
+  samePoints,
   shortestStretch,
   snapTrim,
   trimLimit,
   trimReadout,
   trimSentence,
   trimTo,
+  typedPoint,
   type Stretch,
   type TrimSong,
 } from "./timeline-trim.js";
@@ -163,8 +167,32 @@ describe("the points that are kept", () => {
   });
 });
 
+describe("the points of an item", () => {
+  const items = [{ id: "one", inSeconds: 8 }, { id: "two", inSeconds: null, outSeconds: 90 }];
+
+  it("are none where it has none, or is not there", () => {
+    expect(pointsOf(items, "one")).toEqual({ inSeconds: 8, outSeconds: null });
+    expect(pointsOf(items, "two")).toEqual({ inSeconds: null, outSeconds: 90 });
+    expect(pointsOf(items, "gone")).toEqual(NONE);
+  });
+
+  it("are the same only while neither has changed", () => {
+    const held = pointsOf(items, "two");
+    expect(samePoints(held, pointsOf(items, "two"))).toBe(true);
+    // What an undo of either end does, under an edge that is held.
+    expect(samePoints(held, NONE)).toBe(false);
+    expect(samePoints(held, { ...held, inSeconds: 8 })).toBe(false);
+  });
+});
+
 describe("what is said", () => {
   const cut = { inSeconds: 32, outSeconds: 222 };
+
+  it("says why an end was not put on a cue", () => {
+    expect(notToCueSentence("Opus", "cue 1, Way in", "it goes out before this")).toBe(
+      "Opus was not trimmed to cue 1, Way in: it goes out before this.",
+    );
+  });
 
   it("gives the edge in hand, and how long is left", () => {
     expect(trimReadout("in", cut)).toBe("in 0:32 · plays 3:10");
@@ -181,6 +209,30 @@ describe("what is said", () => {
     expect(trimLimit("Opus", "out", -1, untimed)).toBe(
       "Opus is as short as it can be: two seconds.",
     );
+  });
+});
+
+describe("a time typed for a song of a known length", () => {
+  it("is the song's end when that is how its length is shown, however it was rounded", () => {
+    // Both are 4:05 on the page: one is a little longer than that, one shorter.
+    expect(typedPoint(245, 245.04)).toBe(245.04);
+    expect(typedPoint(245, 244.96)).toBe(244.96);
+    expect(typedPoint(245, 245)).toBe(245);
+    // And so it is kept as no out point at all.
+    const long = { audioSeconds: 245.04, bpm: 120 };
+    const cut = { inSeconds: 0, outSeconds: 180 };
+    const to = { inSeconds: 0, outSeconds: typedPoint(245, 245.04)! };
+    expect(movedPoints({ inSeconds: null, outSeconds: 180 }, cut, to, long)).toEqual(NONE);
+  });
+
+  it("is itself anywhere before that, and nowhere after it", () => {
+    expect(typedPoint(244.9, 245.04)).toBe(244.9);
+    expect(typedPoint(245.1, 245.04)).toBeNull();
+    expect(typedPoint(900, 245.04)).toBeNull();
+  });
+
+  it("is itself where the length is not known", () => {
+    expect(typedPoint(900, null)).toBe(900);
   });
 });
 

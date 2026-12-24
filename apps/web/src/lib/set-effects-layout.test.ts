@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_PARAMS } from "./set-effects.js";
+import { DEFAULT_PARAMS, toMs } from "./set-effects.js";
 import type { SetEffect } from "./set-effects-api.js";
 import {
   MIN_EFFECT_WIDTH,
+  addedSpan,
   cursorSpan,
   dragged,
   heldMoment,
@@ -15,6 +16,7 @@ import {
   type EffectSong,
   type SnapsNear,
 } from "./set-effects-layout.js";
+import { songGrid } from "./song-grid.js";
 import { timeScale, type TimelineClip } from "./timeline-lanes.js";
 import { pointsNear, type SnapPoint } from "./timeline-snap.js";
 
@@ -270,6 +272,62 @@ describe("adding at the cursor", () => {
 
   it("goes back to a beat with room for it at the very end", () => {
     expect(cursorSpan(songs[0]!, 299.8)).toEqual({ startSeconds: 299.5, durationSeconds: 0.5 });
+  });
+});
+
+describe("adding an effect to a song that comes in or goes out near a beat", () => {
+  /** A song as Serato counted it: 133.99 BPM, with its first beat at 0:00.422. */
+  const grid = songGrid([{ positionMs: 422, bpm: 133.99, beatsUntilNext: null }], null);
+  const beat = 60 / 133.99;
+  const trimmed = (inSeconds: number, outSeconds: number, over: Partial<EffectSong> = {}) => ({
+    ...songOn(clip("late", 1, 100, { inSeconds, durationSeconds: outSeconds - inSeconds })),
+    ...over,
+  });
+
+  it("starts it where the song comes in, with the cursor on another song", () => {
+    // At a cue 10 ms after beat 74, which is as near to one as a cue often is.
+    const song = trimmed(33.569, 200, { grid });
+    expect(addedSpan(song, 10, false)).toEqual({
+      startSeconds: 33.569,
+      durationSeconds: toMs(32 * beat),
+    });
+    expect(addedSpan(song, 10, true).startSeconds).toBe(33.569);
+    // The same as with the cursor standing there.
+    expect(addedSpan(song, 100, false).startSeconds).toBe(33.569);
+  });
+
+  it("starts it where the song comes in, between two beats as well", () => {
+    expect(addedSpan(trimmed(30.2, 200), 10, false).startSeconds).toBe(30.2);
+  });
+
+  it("starts it there with the playhead a moment after it", () => {
+    // Nearest to the beat the song comes in on, not to the one after it.
+    expect(addedSpan(trimmed(33.569, 200, { grid }), 100.05, true).startSeconds).toBe(33.569);
+    // 7.96875 is beat 17 at 128 BPM, and 7.969 is what is stored for it.
+    expect(addedSpan(trimmed(7.969, 200, { bpm: 128 }), 100.05, true).startSeconds).toBe(7.969);
+    // Half a second later it is the next beat's.
+    expect(addedSpan(trimmed(7.969, 200, { bpm: 128 }), 100.4, true).startSeconds).toBe(8.438);
+  });
+
+  it("never starts one before the song comes in", () => {
+    for (let at = 60; at < 200; at += 1) {
+      const inSeconds = toMs(0.422 + at * beat);
+      const song = trimmed(inSeconds, inSeconds + 60, { grid });
+      expect(addedSpan(song, 0, false).startSeconds).toBe(inSeconds);
+      expect(newSpan(song, song.startSeconds).startSeconds).toBe(inSeconds);
+    }
+  });
+
+  it("has the last beat of a song whose out point was rounded down", () => {
+    // Beat 32 at 128 BPM is 15 exactly; beat 29 is 13.59375, kept as 13.594, and
+    // 27 is 12.65625, kept as 12.656.
+    for (const beats of [27, 29, 32]) {
+      const out = toMs((beats * 60) / 128);
+      const song = trimmed(0, out, { bpm: 128 });
+      const last = newSpan(song, song.startSeconds + out);
+      expect(last.startSeconds).toBe(toMs(((beats - 1) * 60) / 128));
+      expect(last.startSeconds + last.durationSeconds).toBeCloseTo(out, 6);
+    }
   });
 });
 

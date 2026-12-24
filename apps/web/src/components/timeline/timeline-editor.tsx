@@ -22,6 +22,7 @@ import type { CuePress } from "./cue-marks.js";
 import { EffectClip } from "./effect-clip.js";
 import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
 import { MenuAtPoint, SelectedMenu, type MenuTarget } from "./selected-menu.js";
+import { createHand } from "./hand.js";
 import { snapSource } from "./snap-source.js";
 import { FollowToggle, TechniquePalette, ZoomControls } from "./technique-palette.js";
 import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
@@ -294,6 +295,8 @@ export function TimelineEditor({
   const [scrollerRef, scrollerWidth] = useElementWidth<HTMLDivElement>();
   const lanesRef = useRef<HTMLDivElement | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
+  /** Every handle here is asked for through it, so only one of them is ever held. */
+  const [hand] = useState(createHand);
 
   /* ------------------------------------------------------------ geometry -- */
 
@@ -625,7 +628,6 @@ export function TimelineEditor({
   };
 
   function startResize(event: ReactPointerEvent<HTMLElement>, position: number, edge: MixEdge) {
-    if (isEdgeHeld || draftRef.current !== null) return;
     const link = links[position];
     const span = spans[position];
     const [from, to] = [slots[position], slots[position + 1]];
@@ -752,6 +754,8 @@ export function TimelineEditor({
   }
 
   const resizing = useHold({
+    hand,
+    what: "edge",
     isHeld: draft !== null,
     // Its handle goes with the song it is drawn beside, not with the mix.
     isGone: draft !== null && heldMixAt !== draft.position,
@@ -762,6 +766,7 @@ export function TimelineEditor({
   /* ---------------------------------------------------------------- trim -- */
 
   const trimming = useTrim({
+    hand,
     clips,
     draft: trimDraft,
     onDraft: onTrimDraft,
@@ -908,6 +913,7 @@ export function TimelineEditor({
     };
   });
   const fx = useEffectEditing({
+    hand,
     songs: effectSongs,
     mixes,
     scale,
@@ -917,13 +923,14 @@ export function TimelineEditor({
     gutter: GUTTER_WIDTH,
   });
   const effectBox = useEffectBox({
+    hand,
     placed,
     stack,
     scale,
     lanesRef,
     scrollerRef,
     gutter: GUTTER_WIDTH,
-    isEnabled: order !== null && !isEdgeHeld,
+    isEnabled: order !== null,
     onSelect: fx.selectAll,
   });
   const litEffects = useMemo(() => new Set(selectedEffectIds), [selectedEffectIds]);
@@ -945,6 +952,7 @@ export function TimelineEditor({
   /* -------------------------------------------------------------- cursor -- */
 
   const cursor = useCursor({
+    hand,
     clips,
     totalSeconds: endOfSet(clips),
     scale,

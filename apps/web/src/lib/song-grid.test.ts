@@ -92,6 +92,22 @@ describe("a steady grid whose first beat is not at 0:00", () => {
     expect(beatBy(real, 1)).toBeCloseTo(0.422 + BEAT, 6);
   });
 
+  it("takes a beat that was stored a hair to the wrong side of a moment as at it", () => {
+    // Every beat of it to the millisecond, half of them rounded up and half down.
+    for (let beat = 0; beat < 300; beat += 1) {
+      const at = 0.422 + beat * BEAT;
+      const stored = Math.round(at * 1000) / 1000;
+      expect(beatFrom(real, stored)).toBeCloseTo(at, 6);
+      expect(beatBy(real, stored)).toBeCloseTo(at, 6);
+    }
+    // Two milliseconds is not a rounding.
+    expect(beatFrom(real, 0.424)).toBeCloseTo(0.422 + BEAT, 6);
+    expect(beatBy(real, 0.42)).toBeCloseTo(0.422 - BEAT, 6);
+    // Unless that is near enough for what it is asked for.
+    expect(beatFrom(real, 0.424, 0.05)).toBeCloseTo(0.422, 6);
+    expect(beatBy(real, 0.42, 0.05)).toBeCloseTo(0.422, 6);
+  });
+
   it("counts the beats and the bars between two moments", () => {
     expect(beatsIn(real, 0.422, 8 * BEAT)).toBeCloseTo(8, 9);
     expect(barsIn(real, 0.422, 8 * BEAT)).toBeCloseTo(2, 9);

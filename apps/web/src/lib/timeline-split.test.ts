@@ -127,6 +127,19 @@ describe("splitEffect", () => {
     expect(splitEffect(effect(), 20)).toMatchObject({ first: null, second: { startSeconds: 20 } });
   });
 
+  it("does not cut a sliver off one that only a rounding puts across the cut", () => {
+    // From beat to beat at 128 BPM, cut on a beat: each kept to the millisecond.
+    const beat = 60 / 128;
+    const ms = (seconds: number) => Math.round(seconds * 1000) / 1000;
+    for (let at = 1; at < 40; at += 1) {
+      const startSeconds = ms(at * beat);
+      const endSeconds = ms((at + 4) * beat);
+      const one = effect({ startSeconds, durationSeconds: ms(endSeconds - startSeconds) });
+      expect(splitEffect(one, ms(at * beat + 0.0004))).toMatchObject({ first: null });
+      expect(splitEffect(one, ms((at + 4) * beat - 0.0004))).toMatchObject({ second: null });
+    }
+  });
+
   it("cuts one that runs across it in two, with the same settings", () => {
     expect(splitEffect(effect(), 24)).toEqual({
       first: { startSeconds: 20, durationSeconds: 4, params: DEFAULT_PARAMS.echo },

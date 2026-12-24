@@ -14,6 +14,7 @@ import { groupEditing, movedSentence, selectedSentence, shifted } from "./effect
 import type { EffectActions } from "./effect-menu.js";
 import type { EffectGrabHandler } from "./effect-clip.js";
 import { snapSource } from "./snap-source.js";
+import type { Hand } from "./hand.js";
 import { useEdgeScroll } from "./use-edge-scroll.js";
 import { isAdding } from "./use-effect-box.js";
 import { letGoOfText, withItsGroup, type EffectKeyActions } from "./use-effect-keys.js";
@@ -22,11 +23,12 @@ import { usePlannedOnly } from "./use-planned-only.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import type { EffectKind, SetEffect } from "../../lib/set-effects-api.js";
 import {
-  cursorSpan,
+  addedSpan,
   dragged,
   heldMoment,
   mixEffectSpan,
   newSpan,
+  plays,
   type EffectGrab,
   type EffectSong,
   type MixSide,
@@ -81,10 +83,6 @@ const DROP_REACH_PX = 24;
 const TRIAL_ID = "trial-effect";
 /** The same for the others of a group that is being copied. */
 const otherTrialId = (index: number): string => `${TRIAL_ID}-${index + 1}`;
-
-/** Whether a song is on at a moment of the set. */
-const plays = (song: EffectSong, seconds: number): boolean =>
-  seconds >= song.startSeconds && seconds < song.startSeconds + song.playedSeconds;
 
 const spanOf = ({ startSeconds, durationSeconds }: EffectSpan): EffectSpan => ({
   startSeconds,
@@ -143,6 +141,7 @@ interface Drag extends EffectGrab {
  * where it is held, and one edit is made when it is let go.
  */
 export function useEffectEditing({
+  hand,
   songs,
   mixes,
   scale,
@@ -151,6 +150,7 @@ export function useEffectEditing({
   scrollerRef,
   gutter,
 }: {
+  hand: Hand;
   /** In playing order. */
   songs: readonly LaidSong[];
   /** By the position of the song going out. Null where none is planned. */
@@ -307,20 +307,12 @@ export function useEffectEditing({
   const newEffect = (kind: EffectKind, song: EffectSong, span: EffectSpan): NewEffect =>
     ({ kind, params: DEFAULT_PARAMS[kind], setItemId: song.itemId, ...span }) as NewEffect;
 
-  /**
-   * At the cursor when it is on this song, and where the song comes in when it
-   * is not. Exactly there where the cursor stands, because the DJ stood it
-   * there; on the beat nearest to one that is running along.
-   */
+  /** At the cursor when it is on this song, and where the song comes in when it is not. */
   function addAtCursor(kind: EffectKind, song: EffectSong): string | null {
     const { status, audition, positionSeconds } = usePlayback.getState();
-    if (!plays(song, positionSeconds)) {
-      return add(newEffect(kind, song, newSpan(song, song.startSeconds)));
-    }
     // While a mix is heard on its own the set's place stands still.
     const isRunning = status === "playing" && audition === null;
-    const span = isRunning ? newSpan(song, positionSeconds) : cursorSpan(song, positionSeconds);
-    return add(newEffect(kind, song, spanOf(span)));
+    return add(newEffect(kind, song, spanOf(addedSpan(song, positionSeconds, isRunning))));
   }
 
   /** An effect over the whole of a mix, on one of its two songs. */
@@ -677,6 +669,7 @@ export function useEffectEditing({
   function letGo(isKept: boolean): void {
     const current = drag.current;
     drag.current = null;
+    hand.letGo(drag);
     setHeld(null);
     if (current === null) return;
     const { trial } = useSetEffects.getState();
@@ -758,6 +751,22 @@ export function useEffectEditing({
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [isHeld]);
 
+  // A press can end where the lanes do not hear it: its clip has gone, with an
+  // undo or another song, and the pointer's events with it. Nothing on the
+  // timeline could be taken hold of again until this was let go. The lanes hear
+  // a release first, so one that they did hear is over by the time it is here.
+  useEffect(() => {
+    const onPointer = (event: PointerEvent) => {
+      if (drag.current?.pointerId !== event.pointerId) return;
+      if (event.type !== "pointermove" || event.buttons === 0) latest.current.letGo(false);
+    };
+    const types = ["pointermove", "pointerup", "pointercancel"] as const;
+    for (const type of types) window.addEventListener(type, onPointer);
+    return () => {
+      for (const type of types) window.removeEventListener(type, onPointer);
+    };
+  }, []);
+
   // Held against an edge of the window, the timeline goes by underneath: the
   // way to a song that is not on screen.
   useEdgeScroll({
@@ -780,7 +789,7 @@ export function useEffectEditing({
   }
 
   const grab: EffectGrabHandler = (event, effect, part) => {
-    if (!takesHold(event) || drag.current !== null) return;
+    if (!takesHold(event) || hand.holding() !== null) return;
     letGoOfText();
     if (isAdding(event)) {
       // This press is about what is selected, and never the start of a drag. On
@@ -797,7 +806,7 @@ export function useEffectEditing({
     if (event.pointerType === "touch" && part === "body" && !isSelected) return;
     const song = songOf(effect.setItemId);
     const place = placeAt(event.clientX, event.clientY);
-    if (song === undefined || place === null) return;
+    if (song === undefined || place === null || !hand.take(drag, "effect")) return;
     // On an edge, or the browser starts selecting text under the pointer. The
     // clip itself is a button, which does not, and which wants the focus.
     if (part !== "body") event.preventDefault();

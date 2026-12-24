@@ -82,6 +82,8 @@ export const DEFAULT_SECONDS = 15;
 
 /** The shortest a clip placed freely can be made. Shorter cannot be heard as anything. */
 const FREE_MIN_SECONDS = 0.05;
+/** As near to a beat as makes no difference to hear: a cue is seldom exactly on one. */
+const ON_BEAT_SECONDS = 0.05;
 
 /** The API keeps times to the millisecond, so nothing finer is ever sent. */
 export const toMs = (seconds: number): number => Math.round(seconds * 1000) / 1000;
@@ -134,8 +136,12 @@ export function placeSpan(
   const room = Math.max(0, durationSeconds - shortest(song, isFree, durationSeconds));
   // The last beat with one after it, not a sliver at the very end. A song can
   // be over before its first beat, and then its start is all there is.
-  const latest = isFree ? room : Math.max(0, beatBy(steps, room));
-  const earliest = isFree ? fromSeconds : Math.max(0, beatFrom(steps, fromSeconds));
+  const latest = isFree ? room : Math.max(0, beatBy(steps, room, ON_BEAT_SECONDS));
+  // A song that comes in a moment after a beat comes in on it, and what is on
+  // that beat starts with the song: never before it, and not a beat later.
+  const earliest = isFree
+    ? fromSeconds
+    : Math.max(fromSeconds, beatFrom(steps, fromSeconds, ON_BEAT_SECONDS));
   const start = clamp(snap(atSeconds, song, isFree), Math.min(earliest, latest), latest);
   const end = grid === null ? start + DEFAULT_SECONDS : barsAfter(grid, start, DEFAULT_BARS);
   return spanBetween(start, end, song);

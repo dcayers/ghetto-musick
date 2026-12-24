@@ -132,17 +132,26 @@ export function cueStops(clips: readonly CursorClip[]): CueStop[] {
     .sort((a, b) => a.seconds - b.seconds || b.order - a.order);
 }
 
-/** The next cue of the set that way, or null when there is none. */
+/** How far past a cue the playhead still counts as on it, on the way back. */
+const JUST_PASSED_SECONDS = 1;
+
+/**
+ * The next cue of the set that way, or null when there is none.
+ *
+ * With the playhead running along, the last one behind it is the one it was
+ * just taken to, and back from there is the one before that. So one it passed
+ * less than a second ago is not gone back to again, unless there is no other.
+ * Previous on the transport does the same with songs.
+ */
 export function nextCue(
   stops: readonly CueStop[],
   seconds: number,
   direction: -1 | 1,
+  isRunning = false,
 ): CueStop | null {
-  return (
-    (direction === 1
-      ? stops.find((stop) => stop.seconds > seconds + SAME)
-      : stops.findLast((stop) => stop.seconds < seconds - SAME)) ?? null
-  );
+  if (direction === 1) return stops.find((stop) => stop.seconds > seconds + SAME) ?? null;
+  const before = (moment: number) => stops.findLast((stop) => stop.seconds < moment) ?? null;
+  return (isRunning ? before(seconds - JUST_PASSED_SECONDS) : null) ?? before(seconds - SAME);
 }
 
 /**
