@@ -15,6 +15,7 @@ import {
   settle,
   silentReason,
   skippedMessage,
+  songSecondsAt,
   soundAt,
   soundingAt,
   soundingNow,
@@ -975,5 +976,100 @@ describe("techniques in the plan", () => {
     expect([a!.mixOut, s!.mixOut]).toEqual([null, null]);
     expect(soundAt(a!, 94).effects).toBe(NO_EFFECTS);
     expect(cutNotice(plan)).toContain("Spotify");
+  });
+});
+
+describe("trimmed songs in the plan", () => {
+  type Points = { inSeconds?: number; outSeconds?: number };
+  const trimmed = (trackIds: string[], ...points: Points[]): WorkspaceSet => {
+    const set = setOf(...trackIds);
+    return { ...set, items: set.items.map((item, index) => ({ ...item, ...points[index] })) };
+  };
+  const effect = (id: string, startSeconds: number, durationSeconds: number): PlaybackEffect => ({
+    id,
+    setItemId: "item-0",
+    kind: "echo",
+    startSeconds,
+    durationSeconds,
+    params: { beats: 0.5, feedback: 0.4, mix: 0.6 },
+  });
+
+  it("starts a song at its in point and ends it at its out point", () => {
+    const plan = buildPlan(
+      trimmed(["a", "b"], { inSeconds: 20, outSeconds: 70 }, { inSeconds: 5 }),
+      [track("a"), track("b")],
+      [],
+    );
+    const [a, b] = plan.entries;
+    expect(a).toMatchObject({ startSeconds: 0, endSeconds: 50, inSeconds: 20 });
+    expect(b).toMatchObject({ startSeconds: 50, endSeconds: 145, inSeconds: 5 });
+    expect(plan.totalSeconds).toBe(145);
+
+    expect(soundAt(a!, 0).offsetSeconds).toBe(20);
+    expect(soundAt(a!, 49).offsetSeconds).toBe(69);
+    expect(soundingAt(plan, 49.9).map(({ entry }) => entry.trackId)).toEqual(["a"]);
+    expect(soundingAt(plan, 50)).toMatchObject([{ entry: { trackId: "b" }, offsetSeconds: 5 }]);
+  });
+
+  it("mixes over the end of what plays, fading over the same music it is cut from", () => {
+    // Out at 60 with 10 s of mix: the fade is over 50 to 60 of the song.
+    const plan = buildPlan(
+      trimmed(["a", "b"], { outSeconds: 60 }, { inSeconds: 30 }),
+      [track("a"), track("b")],
+      [mix("a", "b", 5)],
+    );
+    const [a, b] = plan.entries;
+    expect(b).toMatchObject({ startSeconds: 50, fadeInSeconds: 10 });
+    expect(a).toMatchObject({ endSeconds: 60, fadeOutSeconds: 10 });
+    expect(songSecondsAt(a!, 55)).toBe(55);
+    expect(songSecondsAt(b!, 55)).toBe(35);
+    expect(gainAt(a!, 55)).toBeCloseTo(gainAt(b!, 55));
+    expect(gainAt(a!, 45)).toBe(1);
+  });
+
+  it("plays effects where they are in the song, and not those outside what plays", () => {
+    const before = effect("before", 5, 10);
+    const inside = effect("inside", 30, 10);
+    const after = effect("after", 80, 10);
+    const plan = buildPlan(
+      trimmed(["a", "b"], { inSeconds: 20, outSeconds: 70 }),
+      [track("a"), track("b")],
+      [],
+      undefined,
+      undefined,
+      [before, inside, after],
+    );
+    const [a] = plan.entries;
+    // 30 in the song is 10 on the clock.
+    const sends = (at: number) =>
+      soundAt(a!, at).effects.echoes.map(({ id, send }) => [id, send]);
+    expect(sends(9)).toEqual([["inside", 0]]);
+    expect(sends(12)).toEqual([["inside", 1]]);
+
+    const named = new Set<string>();
+    for (let at = 0; at < plan.totalSeconds; at += 0.25) {
+      for (const id of soundingNow(plan, at, true).effectIds) named.add(id);
+    }
+    expect([...named]).toEqual(["inside"]);
+    expect(soundingNow(plan, 12, true).effectIds).toEqual(["inside"]);
+  });
+
+  it("steps to where a song comes in on the clock, whatever its trim", () => {
+    const plan = buildPlan(
+      trimmed(["a", "b", "c"], { inSeconds: 40 }, { inSeconds: 20, outSeconds: 50 }),
+      [track("a"), track("b"), track("c")],
+      [],
+    );
+    expect(stepTarget(plan, 10, 1)).toBe(60);
+    expect(stepTarget(plan, 61, 1)).toBe(90);
+    expect(nextAudible(plan, 61)?.trackId ?? null).toBe("c");
+  });
+
+  it("trims one of two copies of a song and plays the other whole", () => {
+    const plan = buildPlan(trimmed(["a", "a"], { inSeconds: 90 }), [track("a")], []);
+    expect(plan.entries.map((entry) => [entry.inSeconds, entry.endSeconds])).toEqual([
+      [90, 10],
+      [0, 110],
+    ]);
   });
 });

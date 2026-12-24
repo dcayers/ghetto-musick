@@ -46,7 +46,7 @@ export function MetricCurve({
   height,
   metric,
   domain,
-  selectedTrackId,
+  isSelected: isEntrySelected,
   guides,
   label,
 }: {
@@ -55,7 +55,7 @@ export function MetricCurve({
   height: number;
   metric: OverlayMetric;
   domain: MetricDomain;
-  selectedTrackId: string | null;
+  isSelected: (itemId: string, trackId: string) => boolean;
   /** x positions of the boundary guides — one per transition. */
   guides: readonly number[];
   /** The picture's accessible name. */
@@ -130,7 +130,7 @@ export function MetricCurve({
         )}
 
         {points.map((point) => {
-          const isSelected = point.track.id === selectedTrackId;
+          const isSelected = isEntrySelected(point.itemId, point.track.id);
           return (
             <circle
               key={point.itemId}

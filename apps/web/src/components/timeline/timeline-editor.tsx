@@ -19,7 +19,7 @@ import { EffectClip } from "./effect-clip.js";
 import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
 import { TechniquePalette, ZoomControls } from "./technique-palette.js";
 import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
-import { TrackClip } from "./track-clip.js";
+import { TrackClip, TrimmedAway } from "./track-clip.js";
 import {
   EmptyMixSlot,
   TransitionBlock,
@@ -27,6 +27,7 @@ import {
   type MixEdge,
 } from "./transition-block.js";
 import { useEffectEditing, useShownEffects } from "./use-effect-editing.js";
+import { fixedEdge, useTrim, type TrimDraft } from "./use-trim.js";
 import { placeEffects, type EffectSong } from "../../lib/set-effects-layout.js";
 import { spanReadout, stepText } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
@@ -34,6 +35,7 @@ import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from
 import {
   clipBox,
   deckLane,
+  outOf,
   editorLanes,
   effectsLane,
   spanBox,
@@ -41,15 +43,19 @@ import {
   timeScale,
   timelineClips,
   transitionLane,
+  type Box,
+  type TimelineClip,
 } from "../../lib/timeline-lanes.js";
 import { laneWidth, type TimelineLayout } from "../../lib/timeline-layout.js";
 import {
   mixCentre,
   mixControls,
+  mixExtent,
   mixSpans,
   snapBars,
   type MixSpan,
 } from "../../lib/timeline-mix.js";
+import { trimReadout } from "../../lib/timeline-trim.js";
 import {
   MAX_PX_PER_SECOND,
   ZOOM_STEP,
@@ -57,6 +63,7 @@ import {
   comfortableScale,
   drawnScale,
   fitScale,
+  scrollToHold,
   wheelFactor,
   zoomBy,
 } from "../../lib/timeline-zoom.js";
@@ -68,7 +75,7 @@ import {
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects } from "../../state/set-effects.js";
 import { useTimelineEditor } from "../../state/timeline-editor.js";
-import { useWorkspace } from "../../state/workspace.js";
+import { selectedSetItem, useIsItemSelected, useWorkspace } from "../../state/workspace.js";
 
 const CHART_HEIGHT = 88;
 /** Between the curve and the lanes. */
@@ -106,6 +113,9 @@ interface DropTarget {
   /** The gap a track would go into, or the position of the mix. */
   readonly at: number;
 }
+
+/** True when a clip plays to the end of its song. */
+const isWhole = (clip: TimelineClip): boolean => outOf(clip) >= clip.audioSeconds;
 
 /** Width of an element, tracked. Zero until the first measurement. */
 function useElementWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
@@ -151,6 +161,8 @@ export function TimelineEditor({
   order,
   draft,
   onDraft,
+  trimDraft,
+  onTrimDraft,
   onResize,
   onStep,
   onChooseTechnique,
@@ -168,6 +180,9 @@ export function TimelineEditor({
   order: OrderEditing | null;
   draft: MixDraft | null;
   onDraft: (draft: MixDraft | null) => void;
+  /** The edge of a clip in hand, which `layout` already has where it is held. */
+  trimDraft: TrimDraft | null;
+  onTrimDraft: (draft: TrimDraft | null) => void;
   onResize: (span: MixSpan, bars: number) => void;
   onStep: (span: MixSpan, direction: -1 | 1, stride: "bar" | "stop") => void;
   /** True when it drew a transition where there was none. */
@@ -176,9 +191,11 @@ export function TimelineEditor({
   describedBy: { readonly clip: string; readonly mix: string; readonly effect: string };
 }) {
   const overlayMetric = useWorkspace((state) => state.overlayMetric);
-  const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
+  const isItemSelected = useIsItemSelected();
   const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
+  const selectedEffectId = useSetEffects((state) => state.selectedEffectId);
   const selectTrack = useWorkspace((state) => state.selectTrack);
+  const selectSetItem = useWorkspace((state) => state.selectSetItem);
   const selectTransition = useWorkspace((state) => state.selectTransition);
   const announce = useWorkspace((state) => state.announce);
   const zoom = useTimelineEditor((state) => state.zoom);
@@ -195,16 +212,19 @@ export function TimelineEditor({
   );
   const viewport = scrollerWidth - GUTTER_WIDTH;
   const fit = fitScale(layout.totalSeconds, viewport - LANE_PAD * 2, closestMixes(spans));
-  const pxPerSecond = draft?.pxPerSecond ?? drawnScale(zoom, fit);
+  const pxPerSecond = draft?.pxPerSecond ?? trimDraft?.pxPerSecond ?? drawnScale(zoom, fit);
   const scale = useMemo(() => timeScale(pxPerSecond), [pxPerSecond]);
-  const width = laneWidth(layout, pxPerSecond);
+  const width = Math.max(laneWidth(layout, pxPerSecond), trimDraft?.width ?? 0);
 
   const clips = useMemo(
     () =>
       timelineClips(
         slots.map((slot) => ({ itemId: slot.itemId, trackId: slot.track.id })),
         layout,
-      ),
+      ).map((clip) => {
+        const { title, bpm } = slots[clip.position]!.track;
+        return { ...clip, title, bpm };
+      }),
     [slots, layout],
   );
 
@@ -220,6 +240,7 @@ export function TimelineEditor({
   const controls = mixControls(
     blocks,
     spans.map((span) => mixLabelWidths(links[span.position] ?? null, cuts[span.position] != null)),
+    { from: -LANE_PAD, to: width + LANE_PAD },
   );
 
   /*
@@ -228,53 +249,100 @@ export function TimelineEditor({
    * slides. In time it is the other way round — the set starts at 0:00 and
    * only what follows can move — so the whole lane is drawn shifted by the
    * difference for as long as the edge is held.
+   *
+   * An edge of a clip is the same. The clip's other edge stays where it is,
+   * with the music under it, and it is the edge in hand that moves.
    */
   const held = draft === null ? undefined : spans[draft.position];
+  const trimmed =
+    trimDraft === null ? undefined : clips.find((clip) => clip.itemId === trimDraft.itemId);
   const shift =
     draft?.edge === "end" && held
       ? scale.toX(draft.originSeconds) - scale.toX(held.startSeconds)
-      : 0;
+      : trimDraft !== null && trimmed
+        ? scale.toX(trimDraft.fixedSeconds) -
+          scale.toX(fixedEdge(trimmed, trimDraft.edge)) +
+          trimDraft.panX
+        : 0;
+  const isEdgeHeld = draft !== null || trimDraft !== null;
 
   /* ---------------------------------------------------------------- zoom -- */
 
+  /**
+   * What is selected, where it is drawn: the effect, the mix or the clip being
+   * worked on. A song that is in the set twice, and was picked somewhere that
+   * has it once, is wherever it can be seen.
+   */
+  function selectedBox(): Box | null {
+    const boxes =
+      selectedEffectId !== null
+        ? placed.filter(({ effect }) => effect.id === selectedEffectId).map(({ box }) => box)
+        : selectedTransitionId !== null
+          ? controls
+              .filter((_, index) => links[index]?.id === selectedTransitionId)
+              .map(mixExtent)
+          : clips
+              .filter((clip) => isItemSelected(clip.itemId, clip.trackId))
+              .map((clip) => clipBox(clip, scale));
+    const inContent = boxes.map(({ x, width: wide }) => ({
+      x: GUTTER_WIDTH + LANE_PAD + x,
+      width: wide,
+    }));
+    const left = (scrollerRef.current?.scrollLeft ?? 0) + GUTTER_WIDTH;
+    return inContent.find(({ x, width: wide }) => x + wide > left && x < left + viewport) ?? null;
+  }
+
   /** A moment to put back at the same place on screen once the scale has changed. */
-  const anchor = useRef<{ seconds: number; offset: number } | null>(null);
+  const anchor = useRef<{
+    seconds: number;
+    offset: number;
+    /** True to have the whole of what is selected in the window afterwards. */
+    holdsSelected?: boolean;
+  } | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (anchor.current === null || scroller === null) return;
-    const { seconds, offset } = anchor.current;
+    const { seconds, offset, holdsSelected } = anchor.current;
     anchor.current = null;
     scroller.scrollLeft = GUTTER_WIDTH + LANE_PAD + scale.toX(seconds) - offset;
+    const box = holdsSelected === true ? selectedBox() : null;
+    if (box !== null) {
+      scroller.scrollLeft = scrollToHold(scroller.scrollLeft, box, GUTTER_WIDTH, scrollerWidth);
+    }
   });
 
   /** Scales about a point in the window, or about what is being worked on. */
   function zoomAbout(factor: number, clientX?: number): void {
     const scroller = scrollerRef.current;
-    if (scroller === null || draft !== null) return;
+    if (scroller === null || isEdgeHeld) return;
     const next = zoomBy(pxPerSecond, factor, fit);
     if (next === zoom) return;
 
     const left = scroller.scrollLeft;
     let offset = GUTTER_WIDTH + viewport / 2;
+    let holdsSelected = false;
     if (clientX !== undefined) {
       offset = Math.max(GUTTER_WIDTH, clientX - scroller.getBoundingClientRect().left);
     } else {
-      const selected = spans.find((span) => links[span.position]?.id === selectedTransitionId);
-      const at =
-        selected === undefined || selectedTransitionId === null
-          ? null
-          : GUTTER_WIDTH + LANE_PAD + scale.toX(mixCentre(selected)) - left;
-      if (at !== null && at > GUTTER_WIDTH && at < scrollerWidth) offset = at;
+      const box = selectedBox();
+      if (box !== null) {
+        // The middle of as much of it as is in the window.
+        const from = Math.max(GUTTER_WIDTH, box.x - left);
+        const to = Math.min(scrollerWidth, box.x + box.width - left);
+        offset = (from + to) / 2;
+        holdsSelected = true;
+      }
     }
     anchor.current = {
       seconds: (left + offset - GUTTER_WIDTH - LANE_PAD) / pxPerSecond,
       offset,
+      holdsSelected,
     };
     setZoom(next);
   }
 
   function fitSet(): void {
-    if (draft === null) setZoom(null);
+    if (!isEdgeHeld) setZoom(null);
   }
 
   // One listener each for the life of the view, reading the latest closures:
@@ -406,7 +474,7 @@ export function TimelineEditor({
   };
 
   function startResize(event: ReactPointerEvent<HTMLElement>, position: number, edge: MixEdge) {
-    if (event.button !== 0 || draftRef.current !== null) return;
+    if (event.button !== 0 || isEdgeHeld || draftRef.current !== null) return;
     const link = links[position];
     const span = spans[position];
     if (!link || !span) return;
@@ -476,6 +544,38 @@ export function TimelineEditor({
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [isResizing]);
+
+  /* ---------------------------------------------------------------- trim -- */
+
+  const trimming = useTrim({
+    clips,
+    draft: trimDraft,
+    onDraft: onTrimDraft,
+    pxPerSecond,
+    width,
+    scrollerRef,
+    lanesRef,
+    gutter: GUTTER_WIDTH,
+    onSettled: (settled) => {
+      const scroller = scrollerRef.current;
+      if (scroller === null || trimmed === undefined) return;
+      // Scroll to where the lanes were shifted to, as far as there is anything
+      // to scroll, so letting go moves nothing under the pointer.
+      anchor.current = {
+        seconds: fixedEdge(trimmed, settled.edge),
+        offset:
+          GUTTER_WIDTH +
+          LANE_PAD +
+          scale.toX(settled.fixedSeconds) +
+          settled.panX -
+          scroller.scrollLeft,
+      };
+    },
+  });
+  const pickedId = useWorkspace((state) => selectedSetItem(state)?.id ?? null);
+  /** The one clip being worked on, whose trimmed-off audio is hinted at. */
+  const selectedClip =
+    order === null ? undefined : (trimmed ?? clips.find((clip) => clip.itemId === pickedId));
 
   /* --------------------------------------------------------------- drops -- */
 
@@ -561,11 +661,14 @@ export function TimelineEditor({
 
   const effectSongs = useMemo<readonly EffectSong[]>(
     () =>
-      clips.map((clip) => {
-        const { track } = slots[clip.position]!;
-        return { ...clip, title: track.title, bpm: track.bpm };
-      }),
-    [clips, slots],
+      clips.map((clip) => ({
+        ...clip,
+        // To an effect a song's length is all of its audio, which is where one
+        // may be. The clip's is how long it plays.
+        durationSeconds: clip.audioSeconds,
+        playedSeconds: clip.durationSeconds,
+      })),
+    [clips],
   );
   const fx = useEffectEditing({
     songs: effectSongs,
@@ -576,7 +679,6 @@ export function TimelineEditor({
     gutter: GUTTER_WIDTH,
     isEnabled: order !== null,
   });
-  const selectedEffectId = useSetEffects((state) => state.selectedEffectId);
   /** Written on the first empty lane, while there is nothing on either. */
   const laneHint = useSetEffects(({ status, effects: laid }) =>
     status === "failed"
@@ -717,7 +819,7 @@ export function TimelineEditor({
                 height={CHART_HEIGHT}
                 metric={overlayMetric}
                 domain={domain}
-                selectedTrackId={selectedTrackId}
+                isSelected={isItemSelected}
                 guides={spans.map((span) => scale.toX(mixCentre(span)))}
                 label={curveLabel(overlayMetric, slots.length, "against elapsed time")}
               />
@@ -729,6 +831,7 @@ export function TimelineEditor({
                   "relative",
                   fx.held !== null &&
                     (fx.held.part === "body" ? "cursor-grabbing" : "cursor-ew-resize"),
+                  isEdgeHeld && "cursor-ew-resize",
                 )}
                 style={{ marginTop: LANES_MARGIN, height: stack.height, width }}
               >
@@ -758,6 +861,17 @@ export function TimelineEditor({
                   </div>
                 ))}
 
+                {/* Before the clips, so it is under every one of them. */}
+                {selectedClip !== undefined && (
+                  <TrimmedAway
+                    track={slots[selectedClip.position]!.track}
+                    clip={selectedClip}
+                    box={clipBox(selectedClip, scale)}
+                    lane={deckLane(stack, selectedClip.deck)}
+                    pxPerSecond={pxPerSecond}
+                  />
+                )}
+
                 {/* An ordered list because the order is the content: a screen
                     reader announces "list, 6 items" and each clip's position,
                     and Tab goes through it in the order it plays, back and forth
@@ -782,12 +896,13 @@ export function TimelineEditor({
                           clip={clip}
                           layout={layout}
                           box={clipBox(clip, scale)}
+                          pxPerSecond={pxPerSecond}
                           lane={deckLane(stack, clip.deck)}
                           total={total}
                           hintId={order === null ? undefined : describedBy.clip}
-                          isSelected={slot.track.id === selectedTrackId}
-                          // The shift moves what sticks along with the rest.
-                          stickyLeft={GUTTER_WIDTH + 8 - shift}
+                          isSelected={isItemSelected(slot.itemId, slot.track.id)}
+                          clearLeft={GUTTER_WIDTH + 8}
+                          shift={shift}
                           editing={
                             order === null
                               ? null
@@ -798,6 +913,19 @@ export function TimelineEditor({
                                   onRemove: () => order.remove(slot),
                                   onAddEffect: (kind) =>
                                     fx.addAtPlayhead(kind, effectSongs[position]!),
+                                  trim: {
+                                    isTrimmed: clip.inSeconds > 0 || !isWhole(clip),
+                                    held: trimmed === clip ? trimDraft!.edge : null,
+                                    readout:
+                                      trimmed === clip && trimDraft!.points !== null
+                                        ? trimReadout(trimDraft!.edge, trimDraft!.stretch)
+                                        : null,
+                                    step: stepText(clip.bpm),
+                                    actions: trimming.actionsFor(clip),
+                                    onGrab: (event, edge) => trimming.start(event, clip, edge),
+                                    handlers: trimming.handlers,
+                                    onKeyDown: (event) => trimming.onClipKeyDown(event, clip),
+                                  },
                                   dragProps: {
                                     draggable: true,
                                     onDragStart: (event) => {
@@ -818,7 +946,12 @@ export function TimelineEditor({
                                   },
                                 }
                           }
-                          onSelect={() => selectTrack(slot.track.id)}
+                          onSelect={() =>
+                            // One half of a lone pair is not an item of the set.
+                            order === null
+                              ? selectTrack(slot.track.id)
+                              : selectSetItem(slot.itemId)
+                          }
                         />
                         {placed
                           .filter((entry) => entry.clip.itemId === slot.itemId)
@@ -902,7 +1035,8 @@ export function TimelineEditor({
                     <div
                       key={span.position}
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-y-0"
+                      // Over a selected clip too, which is above the others.
+                      className="pointer-events-none absolute inset-y-0 z-[4]"
                       style={{
                         left: block.x,
                         width: block.width,

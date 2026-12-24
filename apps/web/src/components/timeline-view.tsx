@@ -17,9 +17,10 @@ import { SetChecks } from "./timeline/set-checks.js";
 import { TimelineEditor, type MixDraft } from "./timeline/timeline-editor.js";
 import { useMediums } from "./timeline/use-mediums.js";
 import { usePairFocus } from "./timeline/use-pair-focus.js";
+import type { TrimDraft } from "./timeline/use-trim.js";
 import { KEY_REST_MS, useSay } from "./timeline/use-say.js";
 import type { TransitionTechnique } from "../lib/graph-api.js";
-import { clockText, setClock } from "../lib/set-clock.js";
+import { clockText, pairSet, setClock } from "../lib/set-clock.js";
 import { cutReason, mixLengthText, stepBars, type MixSpan } from "../lib/timeline-mix.js";
 import { outsideSetReason } from "../lib/timeline-pair.js";
 import {
@@ -71,6 +72,7 @@ export function TimelineView() {
   const effectHintId = useId();
   const pairId = useId();
   const [draft, setDraft] = useState<MixDraft | null>(null);
+  const [trimDraft, setTrimDraft] = useState<TrimDraft | null>(null);
 
   const setOrder = useMemo(() => setSlots.map((slot) => slot.track.id), [setSlots]);
   const { pair, leave } = usePairFocus(setOrder);
@@ -80,28 +82,19 @@ export function TimelineView() {
   /* ---------------------------------------------------- what is on it -- */
 
   /** The pair as a two-track set, so everything below draws it the same way. */
-  const pairSet = useMemo<WorkspaceSet | null>(
-    () =>
-      pair === null
-        ? null
-        : {
-            ...set,
-            items: [
-              { id: "pair-from", trackId: pair.sourceTrackId, notes: null },
-              { id: "pair-to", trackId: pair.targetTrackId, notes: null },
-            ],
-          },
+  const asSet = useMemo<WorkspaceSet | null>(
+    () => (pair === null ? null : pairSet(set, pair)),
     [pair, set],
   );
   const slots = useMemo<readonly Slot[]>(
     () =>
-      pairSet === null
+      asSet === null
         ? setSlots
-        : pairSet.items.flatMap((item, index) => {
+        : asSet.items.flatMap((item, index) => {
             const track = tracks.find((candidate) => candidate.id === item.trackId);
             return track ? [{ index, itemId: item.id, track }] : [];
           }),
-    [pairSet, setSlots, tracks],
+    [asSet, setSlots, tracks],
   );
 
   /** The transition out of each slot as it is saved, or null where there is none. */
@@ -129,18 +122,34 @@ export function TimelineView() {
     };
   }, [saved, transitions, pair, drafted, draftBars]);
 
+  // The same for the edge of a clip.
+  const trimmedItem = trimDraft?.itemId ?? null;
+  const trimmedTo = trimDraft?.points ?? null;
+  const plannedSet = useMemo<WorkspaceSet>(
+    () =>
+      trimmedTo === null
+        ? set
+        : {
+            ...set,
+            items: set.items.map((item) =>
+              item.id === trimmedItem ? { ...item, ...trimmedTo } : item,
+            ),
+          },
+    [set, trimmedItem, trimmedTo],
+  );
+
   // The set clock the List view and the bottom panel read too, so all three
   // state the same times.
   const setLayout = useMemo(
-    () => setClock(set, tracks, planned.transitions),
-    [set, tracks, planned.transitions],
+    () => setClock(plannedSet, tracks, planned.transitions),
+    [plannedSet, tracks, planned.transitions],
   );
   const pairLayout = useMemo(
     () =>
-      pairSet === null || planned.pair === null
+      asSet === null || planned.pair === null
         ? null
-        : setClock(pairSet, tracks, [planned.pair]),
-    [pairSet, tracks, planned.pair],
+        : setClock(asSet, tracks, [planned.pair]),
+    [asSet, tracks, planned.pair],
   );
   const layout = pairLayout ?? setLayout;
 
@@ -348,7 +357,8 @@ export function TimelineView() {
         ) : (
           <>
             <span id={reorderHintId} className="sr-only">
-              Alt+Left or Alt+Right moves this track in the set.
+              Left or Right arrow moves where this track comes in by a beat. With Shift, it moves
+              where it goes out. Alt+Left or Alt+Right moves the track in the set.
             </span>
             <span id={lengthHintId} className="sr-only">
               Left or Right arrow makes the mix one bar shorter or longer. With Shift, it goes to
@@ -367,6 +377,8 @@ export function TimelineView() {
               order={isPair ? null : { move: editing.move, remove: editing.remove, insert }}
               draft={draft}
               onDraft={setDraft}
+              trimDraft={trimDraft}
+              onTrimDraft={setTrimDraft}
               onResize={(span, bars) => resize(span, bars)}
               onStep={step}
               onChooseTechnique={chooseTechnique}

@@ -307,9 +307,9 @@ test.describe("effects on the Timeline", () => {
     await page.keyboard.press("ArrowLeft");
     await expect(effect("Filter: Low-pass closing, on Low Road at 0:03.5, 4 bars")).toBeFocused();
     await page.keyboard.press("Shift+ArrowRight");
-    await expect(effect("Filter: Low-pass closing, on Low Road at 0:03.5, 4.3 bars")).toBeVisible();
+    await expect(effect("Filter: Low-pass closing, on Low Road at 0:03.5, 4¼ bars")).toBeVisible();
     // Said once, where the keys came to rest.
-    await expect(page.getByText("Filter on Low Road: 0:03.5, 4.3 bars.").first()).toBeAttached();
+    await expect(page.getByText("Filter on Low Road: 0:03.5, 4¼ bars.").first()).toBeAttached();
     await page.keyboard.press("Shift+ArrowLeft");
     await page.keyboard.press("ArrowRight");
     await expect(effect("Filter: Low-pass closing, on Low Road at 0:04, 4 bars")).toBeVisible();

@@ -20,7 +20,7 @@ const MIX: Audition = {
   plan: EMPTY_PLAN,
   startSeconds: 0,
   endSeconds: 10,
-  outgoingStartSeconds: 0,
+  outgoingZeroSeconds: 0,
   inSet: true,
   blocker: null,
   note: null,

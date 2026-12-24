@@ -99,3 +99,26 @@ export function comfortableScale(
   const narrowest = Math.min(MIX_COMFORT_PX / overlapSeconds, widest);
   return Math.min(MAX_PX_PER_SECOND, Math.max(narrowest, Math.min(widest, current)));
 }
+
+/** Between what is held in view and the edges of the window. */
+const HOLD_MARGIN_PX = 8;
+
+/**
+ * The scroll position nearest to this one that has the whole of a box in the
+ * window, clear of the gutter. A box wider than the window cannot be, and is
+ * left where it is.
+ *
+ * `box` is measured from the start of what scrolls, and `gutter` is how much of
+ * the window's left the lanes' names cover.
+ */
+export function scrollToHold(
+  scrollLeft: number,
+  box: { readonly x: number; readonly width: number },
+  gutter: number,
+  windowWidth: number,
+): number {
+  const from = gutter + HOLD_MARGIN_PX;
+  const to = windowWidth - HOLD_MARGIN_PX;
+  if (box.width > to - from) return scrollLeft;
+  return Math.min(box.x - from, Math.max(box.x + box.width - to, scrollLeft));
+}

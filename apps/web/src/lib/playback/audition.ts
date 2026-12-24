@@ -13,6 +13,7 @@
  * belongs in the set at all. Its two songs are planned as a set of two.
  */
 
+import { pairSet } from "../set-clock.js";
 import { isPlayedBySet } from "../timeline-pair.js";
 import type { WorkspaceSet, WorkspaceTrack, WorkspaceTransition } from "../workspace-data.js";
 import {
@@ -82,10 +83,12 @@ export interface Audition extends AuditionWindow {
   /** What is heard: the window's part of the set, or of the two songs alone. */
   readonly plan: PlaybackPlan;
   /**
-   * Where the outgoing song starts, on the plan's clock. A place in the mix is
-   * held against this when an edit moves the mix along the set.
+   * Where the outgoing song's own 0:00 falls on the plan's clock, which is
+   * before it comes in when it is trimmed. A place in the mix is held against
+   * this when an edit moves the mix along the set, or trims the song, so what
+   * is being listened to stays under the ear.
    */
-  readonly outgoingStartSeconds: number;
+  readonly outgoingZeroSeconds: number;
   /** True when the open set plays this mix, so that the clock is the set's. */
   readonly inSet: boolean;
   /** Why it cannot be heard, in sentences; null when some of it can. */
@@ -137,7 +140,7 @@ export function auditionOf(
     from: outgoing.title,
     into: incoming.title,
     plan: clipPlan(plan, window),
-    outgoingStartSeconds: outgoing.startSeconds,
+    outgoingZeroSeconds: outgoing.startSeconds - outgoing.inSeconds,
     inSet,
     blocker: blockerOf(outgoing, incoming),
     note: noteOn(outgoing, incoming),
@@ -147,13 +150,7 @@ export function auditionOf(
 /** The two songs as a set of their own, joined by this transition and no other. */
 function pairPlan(transition: WorkspaceTransition, source: AuditionSource): PlaybackPlan {
   return buildPlan(
-    {
-      ...source.set,
-      items: [
-        { id: "pair-from", trackId: transition.sourceTrackId, notes: null },
-        { id: "pair-to", trackId: transition.targetTrackId, notes: null },
-      ],
-    },
+    pairSet(source.set, transition),
     source.tracks,
     [transition],
     source.unplayable,

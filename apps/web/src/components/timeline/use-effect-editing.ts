@@ -38,7 +38,7 @@ import {
 import { deckAt, type LaneStack, type TimeScale } from "../../lib/timeline-lanes.js";
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects, withTrial, type NewEffect } from "../../state/set-effects.js";
-import { useWorkspace } from "../../state/workspace.js";
+import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
 
 /** A press that has moved less than this is a press, not a drag. */
 const DRAG_THRESHOLD_PX = 3;
@@ -51,6 +51,10 @@ const SCROLL_STEP_PX = 14;
 
 /** The id of a clip that is being tried out and has not been made. */
 const TRIAL_ID = "trial-effect";
+
+/** Whether a song is on at a moment of the set. */
+const plays = (song: EffectSong, seconds: number): boolean =>
+  seconds >= song.startSeconds && seconds < song.startSeconds + song.playedSeconds;
 
 const spanOf = ({ startSeconds, durationSeconds }: EffectSpan): EffectSpan => ({
   startSeconds,
@@ -168,28 +172,36 @@ export function useEffectEditing({
   const newEffect = (kind: EffectKind, song: EffectSong, span: EffectSpan): NewEffect =>
     ({ kind, params: DEFAULT_PARAMS[kind], setItemId: song.itemId, ...span }) as NewEffect;
 
-  /** At the playhead when it is on this song, and at the song's start when it is not. */
+  /**
+   * A new clip over the part of a song that plays, at a moment on the set's
+   * clock. Cut short where the song goes out: past there it would not be heard.
+   */
+  const spanOn = (song: EffectSong, seconds: number, isFree = false): EffectSpan =>
+    placeSpan(
+      song.inSeconds + seconds - song.startSeconds,
+      { bpm: song.bpm, durationSeconds: song.inSeconds + song.playedSeconds },
+      isFree,
+      song.inSeconds,
+    );
+
+  /** At the playhead when it is on this song, and where the song comes in when it is not. */
   function addAtPlayhead(kind: EffectKind, song: EffectSong): string | null {
-    const at = usePlayback.getState().positionSeconds - song.startSeconds;
-    const isOnSong = at >= 0 && at < song.durationSeconds;
-    return add(newEffect(kind, song, placeSpan(isOnSong ? at : 0, song)));
+    const { positionSeconds } = usePlayback.getState();
+    const at = plays(song, positionSeconds) ? positionSeconds : song.startSeconds;
+    return add(newEffect(kind, song, spanOn(song, at)));
   }
 
-  /** The selected effect's song, or the selected track where it is playing, or first. */
+  /** The selected effect's song, the selected clip, or the selected track where it is playing, or first. */
   function selectedSong(): EffectSong | undefined {
     const { selectedEffectId, effects } = useSetEffects.getState();
     const selected = effects.find((effect) => effect.id === selectedEffectId);
     if (selected !== undefined) return songOf(selected.setItemId);
-    const { selectedTrackId } = useWorkspace.getState();
+    const workspace = useWorkspace.getState();
+    const item = selectedSetItem(workspace);
+    if (item !== null) return songOf(item.id);
     const { positionSeconds } = usePlayback.getState();
-    const plays = songs.filter((song) => song.trackId === selectedTrackId);
-    return (
-      plays.find(
-        (song) =>
-          positionSeconds >= song.startSeconds &&
-          positionSeconds < song.startSeconds + song.durationSeconds,
-      ) ?? plays[0]
-    );
+    const copies = songs.filter((song) => song.trackId === workspace.selectedTrackId);
+    return copies.find((song) => plays(song, positionSeconds)) ?? copies[0];
   }
 
   function pressChip(kind: EffectKind): void {
@@ -527,7 +539,7 @@ export function useEffectEditing({
       if (useSetEffects.getState().trial !== null) tryOut(null);
       return false;
     }
-    const span = placeSpan(place.seconds - song.startSeconds, song, isFree);
+    const span = spanOn(song, place.seconds, isFree);
     show({
       ...newEffect(chip, song, span),
       id: TRIAL_ID,

@@ -6,9 +6,9 @@ import type { EffectKind } from "../../lib/set-effects-api.js";
 import { EFFECT_KINDS, EFFECT_LABEL } from "../../lib/set-effects.js";
 import { currentPlatform, modifierNames } from "../../lib/shortcuts.js";
 
-const POPOVER =
+export const MENU_POPOVER =
   "border-border bg-surface-overlay min-w-[170px] overflow-y-auto rounded-md border p-1 shadow-lg";
-const ITEM =
+export const MENU_ITEM =
   "text-ink data-[focused]:bg-surface-hover flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-body outline-none data-[disabled]:cursor-default data-[disabled]:opacity-40";
 
 /**
@@ -30,14 +30,14 @@ export function AddEffectMenu({
   return (
     <MenuTrigger>
       {children}
-      <Popover placement="bottom" className={POPOVER}>
+      <Popover placement="bottom" className={MENU_POPOVER}>
         <Menu
           aria-label={label}
           className="outline-none"
           onAction={(kind) => onChoose(kind as EffectKind)}
         >
           {EFFECT_KINDS.map((kind) => (
-            <MenuItem key={kind} id={kind} textValue={EFFECT_LABEL[kind]} className={ITEM}>
+            <MenuItem key={kind} id={kind} textValue={EFFECT_LABEL[kind]} className={MENU_ITEM}>
               <EffectMark kind={kind} size={14} />
               {EFFECT_LABEL[kind]}
             </MenuItem>
@@ -103,7 +103,7 @@ export function EffectMenu({
   return (
     <MenuTrigger>
       {children}
-      <Popover placement="bottom end" className={POPOVER}>
+      <Popover placement="bottom end" className={MENU_POPOVER}>
         <Menu aria-label={label} className="outline-none">
           {items.flatMap((group, index) => [
             ...(index === 0
@@ -115,7 +115,7 @@ export function EffectMenu({
                 id={item.id}
                 textValue={item.text}
                 onAction={item.run}
-                className={ITEM}
+                className={MENU_ITEM}
               >
                 <span className="max-w-[16rem] flex-1 truncate">{item.text}</span>
                 {item.keys !== undefined && (

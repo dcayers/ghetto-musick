@@ -179,8 +179,14 @@ export function adaptSetItem(dto: SetItemDto): WorkspaceSetItem {
   // `notes` is NOT dropped, and that is load-bearing: undoing "remove from set"
   // replays an `addSetItem`, and an item adapted without its note would come
   // back stripped of the one thing the DJ typed about it. Silent data loss
-  // wearing the word "Undo".
-  return { id: dto.id, trackId: dto.trackId, notes: dto.notes };
+  // wearing the word "Undo". The in and out points are here for the same reason.
+  return {
+    id: dto.id,
+    trackId: dto.trackId,
+    notes: dto.notes,
+    inSeconds: dto.inSeconds,
+    outSeconds: dto.outSeconds,
+  };
 }
 
 export interface AdaptedSet {

@@ -16,10 +16,17 @@
  * `set-clock.ts`, so every surface states the same start times and total, and
  * the ruler's last tick is the total in each header.
  *
- * A track is drawn for its whole length, on one of two deck lanes
+ * A track is drawn for as long as it plays, on one of two deck lanes
  * (`timeline-lanes.ts`), so a planned mix is a real overlap between the tail
  * of one clip and the head of the next. The mix itself belongs to the
  * transition, whose block spans exactly that overlap (`timeline-mix.ts`).
+ *
+ * ## In and out points
+ *
+ * A set can bring a track in late or take it out early (ADR-0018). `duration`
+ * above is then the stretch between the two points, not the whole song, and
+ * this is the only place that works it out: every start, total, mix and
+ * playhead follows from it. `playedStretch` says how odd points are read.
  *
  * ## Unknown lengths
  *
@@ -29,6 +36,9 @@
  * known durations, or `FALLBACK_SECONDS` when none is known — and flagged, so
  * the view can draw it as provisional and mark every time after it as
  * approximate. The assumption is never shown as the track's length.
+ *
+ * An out point settles it. Where the track stops is then known, whatever is
+ * left in the file after that, so nothing about it is assumed.
  */
 
 /**
@@ -57,7 +67,12 @@ export function secondsPerBar(bpm: number | null | undefined): number {
 export const FALLBACK_SECONDS = 360;
 
 export interface TimelineEntryInput {
+  /** The whole track's length, however much of it plays. */
   readonly durationSeconds: number | null;
+  /** Where in its own audio the track comes in. Null or absent is its start. */
+  readonly inSeconds?: number | null;
+  /** Where it goes out. Null or absent is its end. */
+  readonly outSeconds?: number | null;
   /**
    * The track's tempo, which sets how long a bar of the mix out of it lasts.
    * Null or absent when unknown; the mix is then counted at the estimate.
@@ -73,9 +88,13 @@ export interface TimelineEntryInput {
 export interface TimelineSlot {
   /** When the track comes in, in seconds from the start of the set. */
   readonly startSeconds: number;
-  /** The length laid out — the real one, or the assumed one. */
+  /** How long it plays for: from its in point to its out point. */
   readonly durationSeconds: number;
-  /** True when `durationSeconds` is an assumption, not the track's length. */
+  /** Where in its own audio it comes in. 0 when it has no in point. */
+  readonly inSeconds: number;
+  /** The whole song's length, the assumed one where it is not known. */
+  readonly audioSeconds: number;
+  /** True when `durationSeconds` rests on an assumed length. */
   readonly assumed: boolean;
   /** Seconds the mix into the next track overlaps this one. 0 on the last. */
   readonly overlapSeconds: number;
@@ -106,50 +125,102 @@ export function assumedDuration(known: readonly number[]): number {
     : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
+/** The part of a track that the set plays, in the track's own time. */
+export interface PlayedStretch {
+  readonly inSeconds: number;
+  readonly outSeconds: number;
+  /** The whole audio the stretch is part of. */
+  readonly audioSeconds: number;
+  /** True when where it ends is an assumption. */
+  readonly assumed: boolean;
+}
+
+/**
+ * What a track's in and out points come to, for a track of this length.
+ *
+ * The points are kept as they were set, and the song's length can change after
+ * that: a file is replaced by a shorter edit, or the library learns a length
+ * it did not have. So a point can end up outside the audio. An out point past
+ * the end is the end. An in point that leaves nothing to play is the start:
+ * the song plays whole, which shows on the timeline and can be put right
+ * there, where a clip with no length could be neither seen nor taken hold of.
+ *
+ * With no length known, an in point is the one thing known to be inside the
+ * audio, so it always counts. Half of the assumed length is still taken to
+ * follow it, or a late one would leave a track that plays for no time at all.
+ */
+export function playedStretch(
+  { durationSeconds, inSeconds, outSeconds }: Omit<TimelineEntryInput, "mixBarsToNext">,
+  assumedSeconds: number,
+): PlayedStretch {
+  const from = Math.max(0, inSeconds ?? 0);
+  if (durationSeconds !== null && durationSeconds > 0) {
+    const until = Math.min(durationSeconds, outSeconds ?? durationSeconds);
+    return {
+      inSeconds: from < until ? from : 0,
+      outSeconds: until,
+      audioSeconds: durationSeconds,
+      assumed: false,
+    };
+  }
+  const isEndKnown = outSeconds !== null && outSeconds !== undefined && outSeconds > from;
+  const until = isEndKnown ? outSeconds : Math.max(assumedSeconds, from + assumedSeconds / 2);
+  return {
+    inSeconds: from,
+    outSeconds: until,
+    audioSeconds: Math.max(assumedSeconds, until),
+    assumed: !isEndKnown,
+  };
+}
+
 /**
  * The longest a mix between two tracks can be, in seconds.
  *
  * A mix cannot be longer than either track it joins: a 64-bar blend into a
  * 90-second interlude would otherwise start the interlude before the track it
  * follows. Half of the shorter one, so every track keeps a stretch of its own
- * between the mix into it and the mix out of it.
+ * between the mix into it and the mix out of it. It is what plays that counts:
+ * a song trimmed to a minute has a minute to mix in.
  */
 export function longestOverlap(ownSeconds: number, nextSeconds: number): number {
   return Math.min(ownSeconds, nextSeconds) / 2;
 }
 
 export function layoutTimeline(entries: readonly TimelineEntryInput[]): TimelineLayout {
-  const known = entries
-    .map((entry) => entry.durationSeconds)
-    .filter((value): value is number => value !== null && value > 0);
-  const needsAssumption = known.length < entries.length;
-  const stand = needsAssumption ? assumedDuration(known) : null;
-
-  const durations = entries.map((entry) =>
-    entry.durationSeconds !== null && entry.durationSeconds > 0
-      ? { seconds: entry.durationSeconds, assumed: false }
-      : { seconds: stand ?? FALLBACK_SECONDS, assumed: true },
+  // Whole lengths, not played ones: what is being guessed is how long a song
+  // is, and a trim says nothing about that.
+  const stand = assumedDuration(
+    entries
+      .map((entry) => entry.durationSeconds)
+      .filter((value): value is number => value !== null),
   );
+  const stretches = entries.map((entry) => playedStretch(entry, stand));
 
   const slots: TimelineSlot[] = [];
   let start = 0;
   let approximateFrom: number | null = null;
 
   entries.forEach((entry, index) => {
-    const own = durations[index]!;
-    const next = durations[index + 1];
+    const own = stretches[index]!;
+    const next = stretches[index + 1];
+    const seconds = own.outSeconds - own.inSeconds;
     if (own.assumed && approximateFrom === null) approximateFrom = start;
 
     const bars = next ? entry.mixBarsToNext : null;
     const overlap =
       bars === null || bars <= 0 || next === undefined
         ? 0
-        : Math.min(bars * secondsPerBar(entry.bpm), longestOverlap(own.seconds, next.seconds));
+        : Math.min(
+            bars * secondsPerBar(entry.bpm),
+            longestOverlap(seconds, next.outSeconds - next.inSeconds),
+          );
 
-    const handover = start + own.seconds - overlap;
+    const handover = start + seconds - overlap;
     slots.push({
       startSeconds: start,
-      durationSeconds: own.seconds,
+      durationSeconds: seconds,
+      inSeconds: own.inSeconds,
+      audioSeconds: own.audioSeconds,
       assumed: own.assumed,
       overlapSeconds: overlap,
       handoverSeconds: handover,
@@ -160,7 +231,7 @@ export function layoutTimeline(entries: readonly TimelineEntryInput[]): Timeline
   return {
     slots,
     totalSeconds: Math.round(start),
-    assumedSeconds: stand,
+    assumedSeconds: stretches.some((stretch) => stretch.assumed) ? stand : null,
     approximateFrom,
   };
 }

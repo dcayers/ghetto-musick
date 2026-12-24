@@ -19,8 +19,9 @@ import {
   type SetVersionTransition,
 } from "../lib/set-version-api.js";
 import { assumedLengthNote, clockText } from "../lib/set-clock.js";
-import { effectCountText, effectText } from "../lib/set-effect-text.js";
-import { layoutTimeline } from "../lib/timeline-layout.js";
+import { clockTenths, effectCountText, effectText } from "../lib/set-effect-text.js";
+import { layoutTimeline, type TimelineSlot } from "../lib/timeline-layout.js";
+import { isTrimmed, playsText } from "../lib/timeline-trim.js";
 import { barsText, formatDuration, isUnsetBars, techniqueSpec } from "../lib/workspace-data.js";
 import { useWorkspace } from "../state/workspace.js";
 import { useRegisterCommands } from "../state/commands.js";
@@ -376,6 +377,8 @@ function VersionDetail({
       const bars = index < items.length - 1 ? byFrom.get(item.position)?.bars : null;
       return {
         durationSeconds: item.durationSeconds,
+        inSeconds: item.inSeconds,
+        outSeconds: item.outSeconds,
         bpm: item.bpm,
         mixBarsToNext: isUnsetBars(bars) ? null : (bars as number),
       };
@@ -416,7 +419,9 @@ function VersionDetail({
       <ValidationSummary issues={validation.issues} algorithmVersion={validation.algorithmVersion} />
 
       <ol className="flex flex-col">
-        {items.map((item) => {
+        {items.map((item, index) => {
+          const slot = clock.slots[index]!;
+          const plays = slot.assumed ? null : slot.durationSeconds;
           const transition = byFrom.get(item.position);
           const isLast = item.position === items.length - 1;
           return (
@@ -438,9 +443,10 @@ function VersionDetail({
                   <Bpm value={item.bpm} />
                   <CamelotKey value={item.keySignature} />
                   <span className="text-ink-subtle w-10 text-right font-mono text-meta tabular-nums">
-                    {formatDuration(item.durationSeconds)}
+                    {formatDuration(plays)}
                   </span>
                 </div>
+                {isTrimmed(item) && <TrimLine slot={slot} wholeSeconds={item.durationSeconds} />}
                 <TrackEffects
                   title={item.title}
                   bpm={item.bpm}
@@ -456,6 +462,19 @@ function VersionDetail({
         })}
       </ol>
     </article>
+  );
+}
+
+/** How much of a published track plays, where that is not all of it. */
+function TrimLine({ slot, wholeSeconds }: { slot: TimelineSlot; wholeSeconds: number | null }) {
+  const from = clockTenths(slot.inSeconds);
+  const stretch = { inSeconds: slot.inSeconds, outSeconds: slot.inSeconds + slot.durationSeconds };
+  return (
+    <p className="text-ink-muted mt-0.5 pl-7 text-meta tabular-nums">
+      {slot.assumed
+        ? `Trimmed: from ${from} to its end`
+        : `Trimmed: ${from} to ${clockTenths(stretch.outSeconds)}, ${playsText(stretch, wholeSeconds)}`}
+    </p>
   );
 }
 

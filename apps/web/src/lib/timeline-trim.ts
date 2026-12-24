@@ -1,0 +1,171 @@
+/**
+ * Trimming a clip: where its in and out points may go, what they snap to, and
+ * what is said about them (ADR-0018).
+ *
+ * Pure, so "it stopped at the end of the song" is tested without a pointer.
+ * Every time here is the song's own, counted from the start of its audio. How
+ * a trim moves everything after it on the set's clock is `timeline-layout.ts`'s
+ * business and none of this module's.
+ */
+
+import { clockTenths } from "./set-effect-text.js";
+import { clamp, hasTempo, nextStep, snapStep, toMs } from "./set-effects.js";
+import type { TrimPoints } from "./set-api.js";
+import { secondsPerBar } from "./timeline-layout.js";
+
+export type { TrimPoints };
+
+/** The point being moved: where the clip comes in, or where it goes out. */
+export type TrimEdge = "in" | "out";
+
+/** The part of the song that plays, with neither end left to be worked out. */
+export interface Stretch {
+  readonly inSeconds: number;
+  readonly outSeconds: number;
+}
+
+/** What a trim has to know about the song under the clip. */
+export interface TrimSong {
+  /** The whole song's length, or the one assumed for it. */
+  readonly audioSeconds: number;
+  /** Null when it is not known, and beats cannot be counted. */
+  readonly bpm: number | null;
+}
+
+/**
+ * The least of a song that can be left: one bar, or as long as one usually is.
+ *
+ * Shorter is not a song any more but a sample, and at most zooms it is a clip
+ * too thin to take hold of again.
+ */
+const SHORTEST_WITHOUT_TEMPO = 2;
+
+export function shortestStretch(song: TrimSong): number {
+  const least = hasTempo(song.bpm) ? secondsPerBar(song.bpm) : SHORTEST_WITHOUT_TEMPO;
+  return Math.min(least, song.audioSeconds);
+}
+
+/**
+ * The stretch with one point somewhere else and the other where it was.
+ *
+ * Snapped to the beat, or to half a second when the tempo is not known. The
+ * end of the audio is somewhere to snap to as well: a song hardly ever ends on
+ * a beat, and one pulled out to its end should play to its end.
+ */
+export function trimTo(
+  stretch: Stretch,
+  edge: TrimEdge,
+  toSeconds: number,
+  song: TrimSong,
+  isFree = false,
+): Stretch {
+  const least = shortestStretch(song);
+  const step = snapStep(song.bpm);
+  const { audioSeconds } = song;
+  if (edge === "in") {
+    const at = isFree ? toSeconds : Math.round(toSeconds / step) * step;
+    const latest = Math.max(0, stretch.outSeconds - least);
+    return { ...stretch, inSeconds: toMs(clamp(at, 0, latest)) };
+  }
+  const isAtEnd = !isFree && audioSeconds - toSeconds < step / 2;
+  const at = isFree ? toSeconds : isAtEnd ? audioSeconds : Math.round(toSeconds / step) * step;
+  const earliest = Math.min(audioSeconds, stretch.inSeconds + least);
+  return {
+    ...stretch,
+    outSeconds: Math.min(audioSeconds, toMs(clamp(at, earliest, audioSeconds))),
+  };
+}
+
+/** One beat earlier or later at one end, or null when it can go no further. */
+export function nudgeTrim(
+  stretch: Stretch,
+  edge: TrimEdge,
+  direction: -1 | 1,
+  song: TrimSong,
+): Stretch | null {
+  const from = edge === "in" ? stretch.inSeconds : stretch.outSeconds;
+  // Placed freely, because the next beat is already a beat: snapping it again
+  // would pull the last one before the end of the song back to the end.
+  const next = trimTo(stretch, edge, nextStep(from, direction, song.bpm), song, true);
+  const to = edge === "in" ? next.inSeconds : next.outSeconds;
+  return Math.abs(to - from) < 0.0015 ? null : next;
+}
+
+/**
+ * The points to keep once a stretch has been moved.
+ *
+ * An end that is the song's own is kept as no point at all, so a song that
+ * turns out to be longer still plays to its end. An out point that was not
+ * moved is kept just as it was stored, wherever that is: only an edit to it
+ * may change what it says.
+ */
+export function movedPoints(
+  stored: TrimPoints,
+  from: Stretch,
+  to: Stretch,
+  song: TrimSong,
+): TrimPoints {
+  const out = to.outSeconds >= song.audioSeconds ? null : to.outSeconds;
+  return {
+    inSeconds: to.inSeconds <= 0 ? null : to.inSeconds,
+    outSeconds: to.outSeconds === from.outSeconds ? stored.outSeconds : out,
+  };
+}
+
+export const UNTRIMMED: TrimPoints = { inSeconds: null, outSeconds: null };
+
+/** True when a set item has either point, whether or not it takes anything off. */
+export function isTrimmed(points: Partial<TrimPoints>): boolean {
+  return (points.inSeconds ?? null) !== null || (points.outSeconds ?? null) !== null;
+}
+
+/* --------------------------------------------------------------- words -- */
+
+/** The clip's numbers over it while an edge is held: "in 0:32 · plays 3:10". */
+export function trimReadout(edge: TrimEdge, stretch: Stretch): string {
+  const at = edge === "in" ? stretch.inSeconds : stretch.outSeconds;
+  return `${edge} ${clockTenths(at)} · ${playsText(stretch)}`;
+}
+
+/** The same as a sentence: "Opus comes in at 0:32 and plays 3:10." */
+export function trimSentence(title: string, edge: TrimEdge, stretch: Stretch): string {
+  const at = clockTenths(edge === "in" ? stretch.inSeconds : stretch.outSeconds);
+  return `${title} ${edge === "in" ? "comes in" : "goes out"} at ${at} and ${playsText(stretch)}.`;
+}
+
+/** Why a point would not move any further, for a key that did nothing. */
+export function trimLimit(
+  title: string,
+  edge: TrimEdge,
+  direction: -1 | 1,
+  song: TrimSong,
+): string {
+  if (edge === "in" && direction === -1) return `${title} already plays from its start.`;
+  if (edge === "out" && direction === 1) return `${title} already plays to its end.`;
+  return `${title} is as short as it can be: ${hasTempo(song.bpm) ? "one bar" : "two seconds"}.`;
+}
+
+/** "plays 3:10", or "plays 3:10 of 4:02" beside a length that is known. */
+export function playsText(stretch: Stretch, ofSeconds: number | null = null): string {
+  const plays = `plays ${clockTenths(stretch.outSeconds - stretch.inSeconds)}`;
+  return ofSeconds === null ? plays : `${plays} of ${clockTenths(ofSeconds)}`;
+}
+
+/**
+ * A time as it is typed: "1:30", "1:30.5", "90" or "1:02:03". Null when it is
+ * not one. A comma is a decimal point on many keyboards.
+ */
+export function parseTime(text: string): number | null {
+  const parts = text.trim().replace(",", ".").split(":");
+  if (parts.length > 3) return null;
+  let seconds = 0;
+  for (const [index, part] of parts.entries()) {
+    const isLast = index === parts.length - 1;
+    if (!(isLast ? /^\d+(\.\d+)?$|^\.\d+$/ : /^\d+$/).test(part)) return null;
+    const value = Number(part);
+    // "1:75" is a slip, not a minute and seventy-five seconds.
+    if (index > 0 && value >= 60) return null;
+    seconds = seconds * 60 + value;
+  }
+  return toMs(seconds);
+}

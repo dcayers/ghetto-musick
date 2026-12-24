@@ -5,7 +5,8 @@
  *
  * The arithmetic is `layoutTimeline`'s (`timeline-layout.ts`): each planned
  * mix brings the next track in early by its overlap, clamped to half the
- * shorter track; a track of unknown length is counted at an assumed length,
+ * shorter track; a track with an in or an out point is counted for the stretch
+ * between them; a track of unknown length is counted at an assumed length,
  * and every time after it is marked approximate. This module only resolves
  * the open set into that layout's input and words its times.
  */
@@ -16,41 +17,72 @@ import {
   isUnsetBars,
   transitionBetween,
   type WorkspaceSet,
+  type WorkspaceSetItem,
   type WorkspaceTrack,
   type WorkspaceTransition,
 } from "./workspace-data.js";
 
+/** One place in the running order, with the track that plays there. */
+export interface ResolvedSetItem {
+  readonly item: WorkspaceSetItem;
+  readonly track: WorkspaceTrack;
+}
+
 /**
- * The set's tracks in running order, one per layout slot.
+ * The set in running order, one entry per layout slot.
  *
  * An item whose track the store does not hold is skipped, as every view skips
  * it, so its neighbours become adjacent. Exported because the player walks the
  * same slots: it has to agree with the clock about which track is which.
  */
-export function resolvedSetTracks(
+export function resolvedSetItems(
   set: WorkspaceSet,
   tracks: readonly WorkspaceTrack[],
-): WorkspaceTrack[] {
+): ResolvedSetItem[] {
   const byId = new Map(tracks.map((track) => [track.id, track]));
   return set.items.flatMap((item) => {
     const track = byId.get(item.trackId);
-    return track ? [track] : [];
+    return track ? [{ item, track }] : [];
   });
 }
 
-/** The set's layout, over `resolvedSetTracks`. */
+/**
+ * Two songs as a set of their own, for a mix between them that the set does
+ * not play. Trimmed as the set has them where it plays one straight after the
+ * other, which is a second transition between two neighbours; whole otherwise.
+ */
+export function pairSet(
+  set: WorkspaceSet,
+  { sourceTrackId, targetTrackId }: Pick<WorkspaceTransition, "sourceTrackId" | "targetTrackId">,
+): WorkspaceSet {
+  const at = set.items.findIndex(
+    (item, index) =>
+      item.trackId === sourceTrackId && set.items[index + 1]?.trackId === targetTrackId,
+  );
+  return {
+    ...set,
+    items: [
+      { ...set.items[at], id: "pair-from", trackId: sourceTrackId, notes: null },
+      { ...(at === -1 ? {} : set.items[at + 1]), id: "pair-to", trackId: targetTrackId, notes: null },
+    ],
+  };
+}
+
+/** The set's layout, over `resolvedSetItems`. */
 export function setClock(
   set: WorkspaceSet,
   tracks: readonly WorkspaceTrack[],
   transitions: readonly WorkspaceTransition[],
 ): TimelineLayout {
-  const resolved = resolvedSetTracks(set, tracks);
+  const resolved = resolvedSetItems(set, tracks);
   return layoutTimeline(
-    resolved.map((track, index) => {
+    resolved.map(({ item, track }, index) => {
       const next = resolved[index + 1];
-      const bars = next ? transitionBetween(transitions, track.id, next.id)?.bars : null;
+      const bars = next ? transitionBetween(transitions, track.id, next.track.id)?.bars : null;
       return {
         durationSeconds: track.durationSeconds,
+        inSeconds: item.inSeconds ?? null,
+        outSeconds: item.outSeconds ?? null,
         bpm: track.bpm,
         mixBarsToNext: isUnsetBars(bars) ? null : (bars as number),
       };

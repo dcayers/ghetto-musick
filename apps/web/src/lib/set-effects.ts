@@ -51,6 +51,7 @@ export const DEFAULT_PARAMS: { readonly [K in EffectKind]: EffectParams<K> } = {
 
 /** What an edit has to know about the song a clip sits on. */
 export interface SongTime {
+  /** The whole song's, however much of it the set plays: a clip may sit anywhere in it. */
   readonly durationSeconds: number;
   /** Null when it is not known, and beats cannot be counted. */
   readonly bpm: number | null;
@@ -73,12 +74,12 @@ const UNKNOWN_STEP_SECONDS = 0.5;
 const FREE_MIN_SECONDS = 0.05;
 
 /** The API keeps times to the millisecond, so nothing finer is ever sent. */
-const toMs = (seconds: number): number => Math.round(seconds * 1000) / 1000;
+export const toMs = (seconds: number): number => Math.round(seconds * 1000) / 1000;
 
 /** Rounds down, for a length that must not run past the end of the song. */
 const floorMs = (seconds: number): number => Math.floor(seconds * 1000 + 1e-6) / 1000;
 
-const clamp = (value: number, low: number, high: number): number =>
+export const clamp = (value: number, low: number, high: number): number =>
   Math.max(low, Math.min(high, value));
 
 /** True when a song's tempo is known, so positions are beats and lengths bars. */
@@ -103,13 +104,25 @@ function shortest(song: SongTime, isFree: boolean): number {
   return Math.min(isFree ? FREE_MIN_SECONDS : snapStep(song.bpm), song.durationSeconds);
 }
 
-/** A new clip at a moment: the default length, cut short where the song ends. */
-export function placeSpan(atSeconds: number, song: SongTime, isFree = false): EffectSpan {
+/**
+ * A new clip at a moment: the default length, cut short where the song ends.
+ *
+ * Of a song that comes in late, `fromSeconds` is where. Together with a song
+ * whose length is where it goes out, that lays a new clip over what plays,
+ * where it will be heard. It can be moved off it afterwards.
+ */
+export function placeSpan(
+  atSeconds: number,
+  song: SongTime,
+  isFree = false,
+  fromSeconds = 0,
+): EffectSpan {
   const step = snapStep(song.bpm);
   const room = Math.max(0, song.durationSeconds - shortest(song, isFree));
   // The last beat with one after it, not a sliver at the very end.
   const latest = isFree ? room : Math.floor(room / step + 1e-6) * step;
-  const start = clamp(snap(atSeconds, song.bpm, isFree), 0, latest);
+  const earliest = isFree ? fromSeconds : Math.max(0, Math.ceil(fromSeconds / step - 1e-6)) * step;
+  const start = clamp(snap(atSeconds, song.bpm, isFree), Math.min(earliest, latest), latest);
   const length = hasTempo(song.bpm) ? DEFAULT_BARS * secondsPerBar(song.bpm) : DEFAULT_SECONDS;
   return spanBetween(start, start + length, song);
 }
@@ -169,7 +182,7 @@ function spanBetween(start: number, end: number, song: SongTime): EffectSpan {
 }
 
 /** The next beat that way. Between two beats, the nearer end of the gap comes first. */
-function nextStep(seconds: number, direction: -1 | 1, bpm: number | null): number {
+export function nextStep(seconds: number, direction: -1 | 1, bpm: number | null): number {
   const step = snapStep(bpm);
   const beats = seconds / step;
   const nearest = Math.round(beats);
@@ -230,9 +243,12 @@ export function drawnSpan(
 export interface EffectTarget {
   readonly itemId: string;
   readonly deck: "a" | "b";
-  /** On the set's clock. */
+  /** When it comes in, on the set's clock. */
   readonly startSeconds: number;
-  readonly durationSeconds: number;
+  /** Where in its own audio it comes in. */
+  readonly inSeconds: number;
+  /** How long it plays. */
+  readonly playedSeconds: number;
 }
 
 /**
@@ -256,7 +272,7 @@ export function songAt<T extends EffectTarget>(
     if (song.deck !== deck) continue;
     const away = Math.max(
       song.startSeconds - setSeconds,
-      setSeconds - (song.startSeconds + song.durationSeconds),
+      setSeconds - (song.startSeconds + song.playedSeconds),
       0,
     );
     if (away > best || (nearest !== null && away >= best)) continue;
@@ -299,8 +315,10 @@ export function stackRows(boxes: readonly Box[]): { rows: number[]; count: numbe
  * "1:00, 0:15 long" when it is not.
  */
 export function spanText(span: EffectSpan, bpm: number | null): string {
-  const { starts, lasts, bars } = spanWords(span, bpm);
-  return bars === null ? `${starts}, ${lasts} long` : `${starts}, ${bars}`;
+  const { starts, lasts } = spanWords(span, bpm);
+  return hasTempo(bpm)
+    ? `${starts}, ${barsText(span.durationSeconds, bpm)}`
+    : `${starts}, ${lasts} long`;
 }
 
 /** What one press of an arrow key moves a clip by, in this song. */
