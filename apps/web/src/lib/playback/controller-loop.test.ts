@@ -252,6 +252,18 @@ describe("playing round a loop", () => {
     expect(failures).toEqual(["Nothing in the loop can be played. Move the loop, or turn it off."]);
   });
 
+  it("gives the loop another go once it has been moved", () => {
+    const { controller, pass, status } = harness();
+    controller.setLoop(region(80, 100));
+    controller.play();
+    pass(0.05);
+    controller.songEnded(100);
+    controller.setLoop(region(60, 90));
+    pass(0.05);
+    controller.songEnded(100);
+    expect(status()).toBe("playing");
+  });
+
   it("goes on round one that has a little of the song in it", () => {
     const { controller, pass, status } = harness();
     controller.setLoop(region(80, 100));

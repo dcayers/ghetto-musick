@@ -488,6 +488,7 @@ export class TransportController {
     const before = this.loopNow();
     this.loop = loop;
     this.saidInLoop = null;
+    this.silentPasses = 0;
     const now = this.loopNow();
     if (isPlaying) {
       const isBehind = now !== null && this.position >= now.endSeconds;
@@ -623,6 +624,7 @@ export class TransportController {
   private start(from: number, lead = ""): void {
     this.audition = null;
     this.saidInLoop = null;
+    this.silentPasses = 0;
     this.origin = from;
     this.isPlaced = false;
     this.status = "playing";

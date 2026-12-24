@@ -262,19 +262,19 @@ afterEach(() => {
 const region = (startSeconds: number, endSeconds: number) => ({ startSeconds, endSeconds });
 
 describe("a loop of files", () => {
-  it("comes round every sixteen seconds of the audio clock, exactly", async () => {
+  it("comes round every four seconds of the audio clock, exactly", async () => {
     TimedAudioContext.drift = 1.001;
     const { state } = await load([song("a")]);
-    state().setLoop(region(40, 56));
+    state().setLoop(region(40, 44));
     state().play();
-    await pass(16 * 6);
+    await pass(4 * 8);
 
     const starts = voices();
-    expect(starts.length).toBeGreaterThanOrEqual(6);
+    expect(starts.length).toBeGreaterThanOrEqual(8);
     for (const [index, { song: id, clock, at }] of starts.entries()) {
       expect(id).toBe("a");
       expect(at).toBeCloseTo(40, 9);
-      if (index > 0) expect(clock - starts[index - 1]!.clock).toBeCloseTo(16, 9);
+      if (index > 0) expect(clock - starts[index - 1]!.clock).toBeCloseTo(4, 9);
     }
     // Never a gap, and never two of the song at once.
     expect(longestSilence()).toBeLessThanOrEqual(1);

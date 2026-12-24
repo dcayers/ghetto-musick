@@ -51,6 +51,19 @@ const json = (route: Route, body: unknown) =>
 interface Recorded {
   __heard: { tap: AnalyserNode | null };
   __recorded?: Float32Array[];
+  /** How many times a song has been started from memory. */
+  __laid: number;
+}
+
+/** Counts them. Runs in the page, before any of its scripts. */
+function countLaid(): void {
+  const recorded = window as unknown as Recorded;
+  recorded.__laid = 0;
+  const { start } = AudioBufferSourceNode.prototype;
+  AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, ...args) {
+    recorded.__laid += 1;
+    return start.apply(this, args);
+  } as typeof start;
 }
 
 test.describe("snapping and looping on the Timeline", () => {
@@ -157,6 +170,15 @@ test.describe("snapping and looping on the Timeline", () => {
     sent.length = 0;
   };
 
+  /**
+   * Waits until the loop is heard from memory. The first pass or so is the
+   * deck's, while its songs are decoded. A pass is laid out while the one
+   * before it is on, so with one song more than it has, one of them is.
+   */
+  const heardFromMemory = (songsInLoop: number) =>
+    expect
+      .poll(() => page.evaluate(() => (window as unknown as Recorded).__laid), { timeout: 30_000 })
+      .toBeGreaterThan(songsInLoop);
   /** Records everything the page plays from now on, sample by sample. */
   const startRecording = () =>
     page.evaluate(async () => {
@@ -225,6 +247,7 @@ test.describe("snapping and looping on the Timeline", () => {
     // A context made by hand does not take the config's viewport.
     context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     await context.addInitScript(listenIn);
+    await context.addInitScript(countLaid);
     await context.route(
       /^https:\/\/[a-z0-9.-]*(spotify\.com|scdn\.co|spotifycdn\.com)\//,
       (route) => route.abort(),
@@ -514,8 +537,7 @@ test.describe("snapping and looping on the Timeline", () => {
     await ruler().focus();
     await press("Space");
     await expect.poll(async () => (await transport()).at).toBeGreaterThan(10);
-    // The first pass or so is the deck's, while the song is decoded.
-    await page.waitForTimeout(4_500);
+    await heardFromMemory(1);
     await startRecording();
     await page.waitForTimeout(12_500);
     const { quietest, differences } = await readRecording(2, 5);
@@ -536,7 +558,7 @@ test.describe("snapping and looping on the Timeline", () => {
     await ruler().focus();
     await press("Space");
     await expect.poll(async () => (await transport()).at).toBeGreaterThan(17.5);
-    await page.waitForTimeout(5_000);
+    await heardFromMemory(2);
     await startRecording();
     await page.waitForTimeout(9_300);
     // Off, and it plays on to the end of the set without a gap.
