@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
   Dialog,
@@ -35,7 +35,7 @@ import {
 } from "../lib/set-version-api.js";
 import { leftOutOfCrate, trimmedCount } from "../lib/crate-notes.js";
 import { useSetEffects } from "../state/set-effects.js";
-import { useWorkspace } from "../state/workspace.js";
+import { hasOpenWork, useWorkspace } from "../state/workspace.js";
 import { useRegisterCommands } from "../state/commands.js";
 
 /**
@@ -58,6 +58,10 @@ import { useRegisterCommands } from "../state/commands.js";
  * The live set stays one choice away, and the dialog says plainly which edits
  * each choice does and does not include. A set never published exports live,
  * because that is all there is.
+ *
+ * **The live set waits for changes to save**, as Publish does and in the same
+ * words. A crate is made from what the server has, and while an edit is on its
+ * way that is not what is on screen. A published version waits for nothing.
  */
 
 export const DEMO_EXPORT_HINT =
@@ -300,6 +304,13 @@ function ExportCrateForm({
   const hasPreviewed = useRef(false);
   const lastSource = useRef(source);
 
+  // Not once the crate is being written or has been: it is the one that was
+  // shown, whatever is changed after it.
+  const isUnsaved = useWorkspace((state) => state.saveState !== "saved");
+  const isWaiting =
+    source === "live" && isUnsaved && phase.kind !== "writing" && phase.kind !== "done";
+  const waitingId = useId();
+
   const loadPreview = useCallback(
     async (forSource: ExportSource, forName: string) => {
       const ticket = ++request.current;
@@ -325,6 +336,14 @@ function ExportCrateForm({
   );
 
   useEffect(() => {
+    if (isWaiting) {
+      // The list on screen, and one that is on its way, are of the set as it
+      // was. It is asked for again, and at once, when this is over.
+      request.current += 1;
+      hasPreviewed.current = false;
+      setPhase({ kind: "loading" });
+      return;
+    }
     // Immediately on open or a change of source; after typing, once it settles.
     const sourceChanged = lastSource.current !== source;
     lastSource.current = source;
@@ -332,7 +351,7 @@ function ExportCrateForm({
     hasPreviewed.current = true;
     const timer = setTimeout(() => void loadPreview(source, name), delay);
     return () => clearTimeout(timer);
-  }, [source, name, loadPreview]);
+  }, [source, name, isWaiting, loadPreview]);
 
   const chooseSource = (next: ExportSource) => {
     if (next === source) return;
@@ -350,12 +369,15 @@ function ExportCrateForm({
   const isCurrent = previewed === previewKey(source, name) && phase.kind !== "loading";
   const canWrite =
     phase.kind === "ready" &&
+    !isWaiting &&
     isCurrent &&
     !phase.preview.nameTaken &&
     phase.preview.includedCount > 0;
 
   const write = async () => {
-    if (phase.kind !== "ready") return;
+    // The button is off while anything is unsaved. This is for an edit made in
+    // the moment before it is.
+    if (phase.kind !== "ready" || (source === "live" && hasOpenWork())) return;
     const shown = phase.preview;
     setPhase({ kind: "writing", preview: shown });
     try {
@@ -410,7 +432,13 @@ function ExportCrateForm({
       </TextField>
 
       <div className="mt-2 min-h-[1.25rem] text-body" aria-live="polite">
-        {preview && <Destination preview={preview} />}
+        {isWaiting ? (
+          <p id={waitingId} className="text-ink-muted">
+            Waiting for changes to save
+          </p>
+        ) : (
+          preview && <Destination preview={preview} />
+        )}
       </div>
 
       {phase.kind === "failed" && (
@@ -433,7 +461,7 @@ function ExportCrateForm({
       {preview && (
         <EntryList preview={preview} leftOut={leftOut} />
       )}
-      {phase.kind === "loading" && (
+      {phase.kind === "loading" && !isWaiting && (
         <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
       )}
 
@@ -449,6 +477,7 @@ function ExportCrateForm({
           <Button
             onPress={() => void write()}
             isDisabled={!canWrite}
+            {...(isWaiting ? { "aria-describedby": waitingId } : {})}
             className="border-border text-ink hover:border-accent hover:bg-accent-muted rounded-control border px-2.5 py-1.5 text-body transition-colors disabled:opacity-40"
           >
             {busy ? "Writing…" : "Write crate"}
