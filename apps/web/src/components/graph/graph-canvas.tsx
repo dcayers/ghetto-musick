@@ -6,6 +6,7 @@ import {
   useState,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from "react";
 import {
   Background,
@@ -29,6 +30,7 @@ import { buildTrackGraph } from "@flowgraph/domain";
 import { NODE_HEIGHT, NODE_WIDTH, TrackNode, type TrackNodeData } from "./track-node.js";
 import { TransitionEdge, type TransitionEdgeData } from "./transition-edge.js";
 import {
+  EdgeActionContext,
   EdgeLabelLayoutContext,
   // The zoom at which nodes simplify and edge labels stop shrinking is one
   // number, declared once. It used to live here and be hand-copied into
@@ -36,12 +38,29 @@ import {
   // the shared layout module is what breaks that cycle.
   LABEL_ZOOM_FLOOR as SIMPLIFY_BELOW_ZOOM,
   edgeCurvature,
+  placeEdgeAction,
   solveEdgeLabels,
+  type EdgeActionSide,
   type EdgeGeometry,
+  type EdgeLabelPlacement,
   type NodeRect,
 } from "./edge-label-layout.js";
 import { EdgeMarkerDefs } from "./edge-markers.js";
+import {
+  edgeLabelParts,
+  edgeLabelText,
+  edgeName,
+  legsOf,
+  setPathLegs,
+  type SetLeg,
+} from "./edge-plan.js";
+import { TECHNIQUE_MIME, endTechniqueDrag, hoverTechniqueDrag } from "./technique-drag.js";
 import { TechniqueLegend } from "./technique-legend.js";
+import {
+  editInTimeline,
+  pendingTransitionFocus,
+  registerTransitionFocus,
+} from "./timeline-link.js";
 import { ShortcutReference, useShortcutReferenceKey } from "../shortcut-reference.js";
 import { useCanvasCommands } from "./canvas-commands.js";
 import {
@@ -51,6 +70,7 @@ import {
   isTypingTarget,
   type CanvasTool,
 } from "../canvas-tools.js";
+import { EDIT_IN_TIMELINE_KEY } from "../../lib/shortcuts.js";
 import { suggestTechnique } from "../../lib/suggest-technique.js";
 import { registerCanvasViewport } from "../../lib/canvas-viewport.js";
 import {
@@ -63,17 +83,14 @@ import { TRACK_LIST_MIME, readTrackList } from "../../lib/library-selection.js";
 import { placeTrack, placeTracks } from "../../state/place-tracks.js";
 import { EmptyState, cx } from "../primitives.js";
 import { IconButton } from "../ui.js";
-import { barsClause, setTrackIds, techniqueSpec } from "../../lib/workspace-data.js";
+import { TECHNIQUES, setTrackIds, techniqueSpec } from "../../lib/workspace-data.js";
 import type {
   WorkspaceGraphNode,
   WorkspaceSet,
   WorkspaceTrack,
   WorkspaceTransition,
 } from "../../lib/workspace-data.js";
-import {
-  useActiveSetTransitionIds,
-  useWorkspace,
-} from "../../state/workspace.js";
+import { useWorkspace } from "../../state/workspace.js";
 import { useSeratoImport } from "../../state/use-serato-import.js";
 
 /**
@@ -123,6 +140,16 @@ const FIT_VIEW_OPTIONS = {
 } as const;
 
 /**
+ * Framing for a transition: both of its tracks, and some of what is around
+ * them. The Focus selection action's own framing, with less padding because
+ * two cards and the gap between them already bring their surroundings.
+ */
+const TRANSITION_FRAMING = { padding: 0.5, maxZoom: 1.2, minZoom: MIN_ZOOM } as const;
+
+/** How many frames to wait for a label the camera is still bringing into view. */
+const LABEL_FOCUS_FRAMES = 30;
+
+/**
  * Middle and right mouse buttons.
  *
  * While the marquee owns the left button, panning still has to be reachable —
@@ -163,7 +190,8 @@ interface ProjectionInput {
   readonly graphNodes: readonly WorkspaceGraphNode[];
   readonly transitions: readonly WorkspaceTransition[];
   readonly activeSet: WorkspaceSet;
-  readonly activeSetTransitionIds: ReadonlySet<string>;
+  /** Which transitions the open set plays, and where in its order. */
+  readonly setPath: ReadonlyMap<string, readonly SetLeg[]>;
   readonly selectedTrackId: string | null;
   readonly selectedTransitionId: string | null;
   readonly multiSelectedTrackIds: readonly string[];
@@ -198,7 +226,7 @@ function project(input: ProjectionInput): {
     graphNodes,
     transitions,
     activeSet,
-    activeSetTransitionIds,
+    setPath,
     selectedTrackId,
     selectedTransitionId,
     multiSelectedTrackIds,
@@ -324,8 +352,6 @@ function project(input: ProjectionInput): {
     // inside it (§17).
     const sourceTrack = trackById.get(source);
     const targetTrack = trackById.get(target);
-    const endpoints =
-      sourceTrack && targetTrack ? ` from ${sourceTrack.title} to ${targetTrack.title}` : "";
 
     // Zero for a lone route; ±1, ±2 … for parallel ones, so each gets its own
     // arc and its own label position.
@@ -338,8 +364,7 @@ function project(input: ProjectionInput): {
       parallelOffset = seen === 0 ? 0 : Math.ceil(seen / 2) * (seen % 2 === 1 ? 1 : -1);
     }
 
-    const spec = techniqueSpec(transition.technique);
-    const inActiveSet = activeSetTransitionIds.has(transition.id);
+    const legs = legsOf(setPath, transition.id);
     const isAiSuggested = transition.origin === "ai";
     const hasWarning = transition.warnings.length > 0;
 
@@ -366,11 +391,17 @@ function project(input: ProjectionInput): {
        * "clustered"`.
        */
       focusable: false,
-      // The length is omitted when it has not been chosen: interpolating the
-      // null announced "…, null bars" on every unrefined transition. Same
-      // guard as the edge label in `transition-edge.tsx`, which React Flow
-      // renders over this one — one predicate, so the two cannot drift.
-      ariaLabel: `${spec.label}${endpoints}${barsClause(transition.bars)}`,
+      // The name the label chip in `transition-edge.tsx` carries too. One
+      // function builds both: written twice, one of them announced
+      // "…, null bars" on every transition with no length set.
+      ariaLabel: edgeName({
+        technique: transition.technique,
+        bars: transition.bars,
+        legs,
+        fromTitle: sourceTrack?.title ?? null,
+        toTitle: targetTrack?.title ?? null,
+        isAiSuggested,
+      }),
       // Alternatives must stay clickable at their thin weight, so the hit area
       // is widened well past the stroke.
       interactionWidth: 18,
@@ -378,7 +409,7 @@ function project(input: ProjectionInput): {
         transitionId: transition.id,
         technique: transition.technique,
         parallelOffset,
-        inActiveSet,
+        legs,
         isAiSuggested,
         hasWarning,
       },
@@ -393,9 +424,16 @@ function project(input: ProjectionInput): {
       source: { x: sourceNode.x + NODE_WIDTH, y: sourceNode.y + NODE_HEIGHT / 2 },
       target: { x: targetNode.x, y: targetNode.y + NODE_HEIGHT / 2 },
       curvature: edgeCurvature(parallelOffset),
-      text: spec.label,
+      text: edgeLabelText(
+        edgeLabelParts({
+          technique: transition.technique,
+          bars: transition.bars,
+          legs,
+          simplified,
+        }),
+      ),
       technique: transition.technique,
-      inActiveSet,
+      inActiveSet: legs.length > 0,
       isAiSuggested,
       hasWarning,
     });
@@ -467,9 +505,12 @@ function adoptProjection(current: CanvasNode[], projected: CanvasNode[]): Canvas
 }
 
 /**
- * The graph node an event happened inside, by node id — or null.
+ * The node or edge an event happened inside, by id, or null.
  *
- * React Flow marks its node wrapper with `data-id`, and that attribute is what
+ * `known` is what decides which: a map keyed by node id finds nodes, one keyed
+ * by transition id finds edges, by their stroke or by their label.
+ *
+ * React Flow marks its wrappers with `data-id`, and that attribute is what
  * its own focus moves between, so it is the right thing to read. What is not
  * right is trusting the nearest one: every handle carries a compound `data-id`
  * of its own (`<nodeId>-<handleId>-<type>`), and the wrapper's class name is
@@ -477,7 +518,10 @@ function adoptProjection(current: CanvasNode[], projected: CanvasNode[]): Canvas
  * `data-id` ancestor and returns the first the projection actually recognises.
  * An id this canvas does not know is not a node, whatever it is attached to.
  */
-function nodeIdAt(target: EventTarget | null, known: ReadonlyMap<string, string>): string | null {
+function idAt(
+  target: EventTarget | null,
+  known: { has(id: string): boolean },
+): string | null {
   let from = target instanceof Element ? target : null;
   while (from) {
     const candidate = from.closest("[data-id]");
@@ -487,6 +531,35 @@ function nodeIdAt(target: EventTarget | null, known: ReadonlyMap<string, string>
     from = candidate.parentElement;
   }
   return null;
+}
+
+/** The nodes a transition runs between, for `fitView`. Only those on the canvas. */
+function transitionEnds(transitionId: string): { id: string }[] {
+  const { transitions, nodes } = useWorkspace.getState();
+  const transition = transitions.find((candidate) => candidate.id === transitionId);
+  if (!transition) return [];
+  return nodes
+    .filter(
+      (node) =>
+        node.trackId === transition.sourceTrackId || node.trackId === transition.targetTrackId,
+    )
+    .map((node) => ({ id: node.id }));
+}
+
+/**
+ * Moves focus to an edge's label, the one tab stop a transition has.
+ *
+ * Returns false when the label is not in the DOM, which is the ordinary state
+ * of an edge outside the viewport. Never scrolls: the canvas is a transformed
+ * plane inside a clipped box, and the browser's scroll-into-view would shift
+ * the box instead of the camera.
+ */
+function focusEdgeLabel(transitionId: string): boolean {
+  const label = document.querySelector<HTMLElement>(
+    `.react-flow__edgelabel-renderer [data-id="${CSS.escape(transitionId)}"] button`,
+  );
+  label?.focus({ preventScroll: true });
+  return label !== null;
 }
 
 /* ------------------------------------------------------------- empty state -- */
@@ -516,6 +589,23 @@ function PendingAction({ label }: { label: string }) {
   );
 }
 
+/** Hands the solved layout to every `TransitionEdge` under it. */
+function EdgeLayoutProvider({
+  placements,
+  actionSide,
+  children,
+}: {
+  placements: ReadonlyMap<string, EdgeLabelPlacement>;
+  actionSide: EdgeActionSide | null;
+  children: ReactNode;
+}) {
+  return (
+    <EdgeLabelLayoutContext.Provider value={placements}>
+      <EdgeActionContext.Provider value={actionSide}>{children}</EdgeActionContext.Provider>
+    </EdgeLabelLayoutContext.Provider>
+  );
+}
+
 /* ----------------------------------------------------------------- canvas -- */
 
 function Canvas() {
@@ -535,7 +625,7 @@ function Canvas() {
   const batchEdit = useWorkspace((state) => state.batchEdit);
   const announce = useWorkspace((state) => state.announce);
 
-  const activeSetTransitionIds = useActiveSetTransitionIds();
+  const setPath = useMemo(() => setPathLegs(activeSet, transitions), [activeSet, transitions]);
 
   const { screenToFlowPosition, zoomIn, zoomOut, zoomTo, fitView, setViewport, getZoom } =
     useReactFlow<CanvasNode, CanvasEdge>();
@@ -672,11 +762,6 @@ function Canvas() {
 
   const simplified = zoom < SIMPLIFY_BELOW_ZOOM;
 
-  // The selector mints a fresh Set every render by design, so the projection is
-  // keyed on its contents. Keying on the Set itself would rebuild every node
-  // and edge object each time the tool or the minimap toggled.
-  const activeSetKey = [...activeSetTransitionIds].join("|");
-
   const projection = useMemo(
     () =>
       project({
@@ -684,7 +769,7 @@ function Canvas() {
         graphNodes,
         transitions,
         activeSet,
-        activeSetTransitionIds,
+        setPath,
         selectedTrackId,
         selectedTransitionId,
         multiSelectedTrackIds,
@@ -695,7 +780,7 @@ function Canvas() {
       graphNodes,
       transitions,
       activeSet,
-      activeSetKey,
+      setPath,
       selectedTrackId,
       selectedTransitionId,
       multiSelectedTrackIds,
@@ -726,6 +811,27 @@ function Canvas() {
         zoom: zoomBucket,
       }),
     [projection.geometry, projection.nodeRects, zoomBucket],
+  );
+
+  /** The side of the selected edge's label its button goes on. */
+  const edgeActionSide = useMemo(
+    () =>
+      selectedTransitionId === null
+        ? null
+        : placeEdgeAction({
+            transitionId: selectedTransitionId,
+            edges: projection.geometry,
+            nodes: projection.nodeRects,
+            placements,
+            zoom: zoomBucket,
+          }),
+    [selectedTransitionId, projection.geometry, projection.nodeRects, placements, zoomBucket],
+  );
+
+  /** Every edge drawn, by transition id. Edge ids are transition ids. */
+  const drawnTransitionIds = useMemo(
+    () => new Set(projection.edges.map((edge) => edge.id)),
+    [projection.edges],
   );
 
   /**
@@ -982,7 +1088,8 @@ function Canvas() {
   );
 
   /**
-   * Escape cancels an armed connection; Backspace removes the selected track.
+   * Escape cancels an armed connection; Backspace removes the selected track;
+   * E opens the selected transition in the timeline.
    *
    * Bound to the canvas wrapper rather than to `window` so it only fires while
    * focus is inside the graph — the tool rail's own accelerators are global,
@@ -1008,7 +1115,7 @@ function Canvas() {
        * React Flow puts there and what its focus actually moves between.
        */
       if (tool === "connect" && (event.key === "Enter" || event.key === " ")) {
-        const nodeId = nodeIdAt(event.target, trackIdByNodeId);
+        const nodeId = idAt(event.target, trackIdByNodeId);
         const pickedTrackId = nodeId ? trackIdByNodeId.get(nodeId) : undefined;
         if (pickedTrackId) {
           event.preventDefault();
@@ -1024,6 +1131,26 @@ function Canvas() {
         setConnectFrom(null);
         setTool("select");
         announce("Connection cancelled.");
+        return;
+      }
+
+      /*
+       * E opens a transition in the timeline.
+       *
+       * The edge the focus is on wins over the one that is selected: they
+       * differ while the DJ is tabbing across the labels, and there the key
+       * means the one being read out.
+       */
+      if (
+        event.key.toLowerCase() === EDIT_IN_TIMELINE_KEY &&
+        !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) &&
+        !isTypingTarget(event.target)
+      ) {
+        const transitionId =
+          idAt(event.target, drawnTransitionIds) ?? useWorkspace.getState().selectedTransitionId;
+        if (transitionId === null) return;
+        event.preventDefault();
+        editInTimeline(transitionId);
         return;
       }
 
@@ -1044,13 +1171,49 @@ function Canvas() {
       // can offer a recovery that actually restores them.
       state.removeNode(node.id, track?.title ?? null);
     },
-    [tool, announce, trackIdByNodeId, pickForConnection],
+    [tool, announce, trackIdByNodeId, drawnTransitionIds, pickForConnection],
   );
+
+  /**
+   * Gives a transition the technique dropped on it.
+   *
+   * The same store action as the inspector's picker, which is this gesture's
+   * keyboard route, so a clash with another route on the pair is refused and
+   * rolled back in the same words.
+   */
+  const applyTechnique = useCallback((transitionId: string, technique: string) => {
+    const state = useWorkspace.getState();
+    const transition = state.transitions.find((candidate) => candidate.id === transitionId);
+    // A payload is a string from outside, and only a known technique is
+    // something the API will store.
+    if (!transition || !Object.hasOwn(TECHNIQUES, technique)) return;
+    const title = (trackId: string) =>
+      state.tracks.find((track) => track.id === trackId)?.title ?? "a track";
+    const pair = `${title(transition.sourceTrackId)} into ${title(transition.targetTrackId)}`;
+    const { label } = techniqueSpec(technique);
+
+    // Selected either way, so the inspector shows the transition just aimed at.
+    state.selectTransition(transitionId);
+    if (transition.technique === technique) {
+      state.announce(`${pair} is already ${label}.`);
+      return;
+    }
+    state.updateTransition(transitionId, { technique });
+    state.announce(`${pair} changed to ${label}.`);
+  }, []);
 
   const handleDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       event.preventDefault();
       setIsDropTarget(false);
+
+      const technique = event.dataTransfer.getData(TECHNIQUE_MIME);
+      if (technique) {
+        endTechniqueDrag();
+        const transitionId = idAt(event.target, drawnTransitionIds);
+        if (transitionId !== null) applyTechnique(transitionId, technique);
+        return;
+      }
 
       // A drag of several selected rows places them as one block, centred
       // where it was dropped — the same route the library's Place action
@@ -1071,39 +1234,101 @@ function Canvas() {
       // is already placed, so that drop is not met with silence.
       placeTrack(trackId, screenToFlowPosition({ x: event.clientX, y: event.clientY }));
     },
-    [screenToFlowPosition],
+    [screenToFlowPosition, applyTechnique, drawnTransitionIds],
   );
 
-  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer.types.includes("application/flowgraph-track")) return;
-    // Without preventDefault the browser refuses the drop entirely.
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    setIsDropTarget(true);
-  }, []);
+  const handleDragOver = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (event.dataTransfer.types.includes(TECHNIQUE_MIME)) {
+        // Only an edge takes a technique. Anywhere else the drop is left
+        // refused, so the cursor says so before the button is released.
+        const transitionId = idAt(event.target, drawnTransitionIds);
+        hoverTechniqueDrag(transitionId);
+        if (transitionId === null) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        return;
+      }
+      if (!event.dataTransfer.types.includes("application/flowgraph-track")) return;
+      // Without preventDefault the browser refuses the drop entirely.
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      setIsDropTarget(true);
+    },
+    [drawnTransitionIds],
+  );
 
   const handleDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
     // `dragleave` also fires crossing into a child, which would strobe the
     // highlight across every node the cursor passes over.
     if (event.currentTarget.contains(event.relatedTarget as HTMLElement | null)) return;
     setIsDropTarget(false);
+    hoverTechniqueDrag(null);
   }, []);
 
   /* Viewport ------------------------------------------------------------- */
 
   const focusNodeId =
     graphNodes.find((node) => node.trackId === selectedTrackId)?.id ?? null;
+  const canFocusSelection =
+    focusNodeId !== null ||
+    (selectedTransitionId !== null && drawnTransitionIds.has(selectedTransitionId));
 
   const handleFitView = useCallback(() => {
     void fitView({ ...FIT_VIEW_OPTIONS, duration: 200 });
   }, [fitView]);
 
+  /** Centres a transition, then puts focus on its label. */
+  const focusTransition = useCallback(
+    (transitionId: string) => {
+      const ends = transitionEnds(transitionId);
+      if (ends.length === 0) return;
+      void fitView({ ...TRANSITION_FRAMING, nodes: ends, duration: 200 }).then(() => {
+        // After the move, for the reason the palette's "show on the canvas"
+        // gives: only what is in view is in the DOM.
+        requestAnimationFrame(() => focusEdgeLabel(transitionId));
+      });
+    },
+    [fitView],
+  );
+
+  /*
+   * "Show in graph", from the timeline.
+   *
+   * The canvas is not mounted while the timeline is up, so the request is
+   * usually already waiting when this renders for the first time. Then it
+   * decides the opening fit rather than following it: one camera position, not
+   * the whole graph for a moment and the transition after.
+   */
+  const [openOn] = useState(pendingTransitionFocus);
+  const [openingFit] = useState(() => {
+    const nodes = openOn === null ? [] : transitionEnds(openOn);
+    return nodes.length === 0 ? FIT_VIEW_OPTIONS : { ...TRANSITION_FRAMING, nodes };
+  });
+  useEffect(() => registerTransitionFocus(focusTransition), [focusTransition]);
+  useEffect(() => {
+    if (openOn === null) return;
+    // React Flow draws an edge only once its nodes are measured, a few frames
+    // after this. Bounded, because an edge with an end that is not on the
+    // canvas never arrives.
+    let frames = 0;
+    let handle = requestAnimationFrame(function attempt() {
+      if (focusEdgeLabel(openOn) || (frames += 1) >= LABEL_FOCUS_FRAMES) return;
+      handle = requestAnimationFrame(attempt);
+    });
+    return () => cancelAnimationFrame(handle);
+  }, [openOn]);
+
   const handleFocusSelection = useCallback(() => {
+    if (selectedTransitionId !== null) {
+      focusTransition(selectedTransitionId);
+      return;
+    }
     if (!focusNodeId) return;
     // Generous padding so the neighbours a node connects to stay in frame —
     // a track alone on screen tells you nothing about its route.
     void fitView({ nodes: [{ id: focusNodeId }], padding: 1.2, maxZoom: 1.2, duration: 200 });
-  }, [fitView, focusNodeId]);
+  }, [fitView, focusNodeId, focusTransition, selectedTransitionId]);
 
   const handleResetViewport = useCallback(() => {
     void setViewport({ x: 0, y: 0, zoom: 1 }, { duration: 200 });
@@ -1146,7 +1371,7 @@ function Canvas() {
           React Flow renders edges deep inside its own tree, so context is
           the only seam that does not mean threading a map through props it
           has no say over. */}
-      <EdgeLabelLayoutContext.Provider value={placements}>
+      <EdgeLayoutProvider placements={placements} actionSide={edgeActionSide}>
         <ReactFlow<CanvasNode, CanvasEdge>
           nodes={nodes}
           edges={projection.edges}
@@ -1172,10 +1397,20 @@ function Canvas() {
           onEdgeClick={(event, edge) => {
             event.stopPropagation();
             selectTransition(edge.id);
+            // A stroke cannot hold focus, so its label takes it: that is where
+            // the keys that act on the selected edge are heard, and where a
+            // click on the label itself would have left the DJ.
+            focusEdgeLabel(edge.id);
+          }}
+          // Reached from the label too. It is drawn through a portal, but
+          // React's events still travel up through the edge it belongs to.
+          onEdgeDoubleClick={(event, edge) => {
+            event.stopPropagation();
+            editInTimeline(edge.id);
           }}
           onPaneClick={() => clearSelection()}
           fitView
-          fitViewOptions={FIT_VIEW_OPTIONS}
+          fitViewOptions={openingFit}
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
           // Viewport culling — plan §9.4 mitigation 2, ADR-0011.
@@ -1275,7 +1510,7 @@ function Canvas() {
             />
           )}
         </ReactFlow>
-      </EdgeLabelLayoutContext.Provider>
+      </EdgeLayoutProvider>
 
       <CanvasToolbar
         tool={tool}
@@ -1311,16 +1546,18 @@ function Canvas() {
       >
         <span
           className="inline-flex"
-          {...(focusNodeId === null ? { title: "Select a track to focus on it" } : {})}
+          {...(canFocusSelection
+            ? {}
+            : { title: "Select a track or a transition to focus on it" })}
         >
           <IconButton
             icon={Crosshair}
             label={
-              focusNodeId === null
-                ? "Focus selection — select a track first"
-                : "Focus selection"
+              canFocusSelection
+                ? "Focus selection"
+                : "Focus selection — select a track or a transition first"
             }
-            isDisabled={focusNodeId === null}
+            isDisabled={!canFocusSelection}
             onPress={handleFocusSelection}
             size={14}
           />

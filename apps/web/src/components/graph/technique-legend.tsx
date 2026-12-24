@@ -1,11 +1,13 @@
-import { useId, useMemo } from "react";
+import { Fragment, useId, useMemo } from "react";
 import { Button } from "react-aria-components";
 import { AlertTriangle, ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 import {
   deriveTechniqueLegend,
   legendEntryLabel,
   legendEntryTechniques,
+  type TechniqueLegendEntry,
 } from "../../lib/technique-legend.js";
+import { TECHNIQUES, type TechniqueSpec } from "../../lib/workspace-data.js";
 import { useStoredFlag } from "../../state/use-stored-flag.js";
 import { useRegisterCommands } from "../../state/commands.js";
 import { FLOATING_CHROME } from "../canvas-tools.js";
@@ -15,6 +17,7 @@ import {
   STROKE_WIDTH,
   type EdgeWeight,
 } from "./edge-markers.js";
+import { TECHNIQUE_MIME, endTechniqueDrag, startTechniqueDrag } from "./technique-drag.js";
 
 /**
  * The key to the canvas's transition code, floating over the graph.
@@ -34,15 +37,27 @@ import {
  * The rows are derived from the same definitions the edge draws from, and the
  * swatch is `TechniqueMark` — the miniature the timeline, booth and inspector
  * already share — so the key cannot describe a stroke the canvas never paints.
+ *
+ * Open, it is also where a technique is picked up: each name drags onto an
+ * edge to change that edge's technique. The inspector's Technique picker does
+ * the same thing from the keyboard.
  */
 
 const ENTRIES = deriveTechniqueLegend();
+
+/** The techniques one row covers: the row names them, and a drag needs their ids. */
+function techniquesOf(entry: TechniqueLegendEntry): TechniqueSpec[] {
+  return Object.values(TECHNIQUES).filter(
+    (spec) => spec.family === entry.family && spec.dash === entry.dash,
+  );
+}
 
 const STORAGE_KEY = "flowgraph.canvas.legend-open";
 
 /** How the three edge weights are named in words. Keyed by the edge's own type. */
 const ROUTE_ROWS: readonly { weight: EdgeWeight; label: string }[] = [
-  { weight: "set", label: "In the set" },
+  // The numbers a set edge's label carries are part of the code too.
+  { weight: "set", label: "In the set, with its place (2 → 3)" },
   { weight: "alt", label: "Alternative route" },
   { weight: "selected", label: "Selected" },
 ];
@@ -126,12 +141,23 @@ export function TechniqueLegend({ className }: { className?: string }) {
                     {entry.familyLabel}
                   </span>{" "}
                   <span className="text-ink-muted">
-                    {legendEntryTechniques(entry)}
+                    {entry.techniques.length === 0
+                      ? legendEntryTechniques(entry)
+                      : techniquesOf(entry).map((spec, index) => (
+                          <Fragment key={spec.id}>
+                            {index > 0 && ", "}
+                            <DraggableTechnique spec={spec} />
+                          </Fragment>
+                        ))}
                   </span>
                 </span>
               </li>
             ))}
           </ul>
+
+          <p aria-hidden="true" className="text-ink-subtle mt-1.5 text-meta">
+            Drag a technique onto an edge to change it.
+          </p>
 
           <LegendHeading className="mt-2 mb-1">Route</LegendHeading>
           <ul className="flex flex-col gap-1">
@@ -202,6 +228,34 @@ export function TechniqueLegend({ className }: { className?: string }) {
         )}
       </Button>
     </div>
+  );
+}
+
+/**
+ * One technique's name, to be dragged onto an edge.
+ *
+ * Underlined with dots rather than boxed: eleven boxes would turn a key into a
+ * toolbar, and the line under the word, the grab cursor and the sentence below
+ * the list say it can be picked up. The row it sits in is hidden from the
+ * accessibility tree, as it was, because a drag is not something a screen
+ * reader user can do here; the inspector's picker is.
+ */
+function DraggableTechnique({ spec }: { spec: TechniqueSpec }) {
+  return (
+    <span
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.setData(TECHNIQUE_MIME, spec.id);
+        event.dataTransfer.effectAllowed = "copy";
+        startTechniqueDrag(spec.id);
+      }}
+      // Fires however the drag ends, Escape included, so an edge cannot be
+      // left lit by a drag that is over.
+      onDragEnd={endTechniqueDrag}
+      className="hover:text-ink decoration-ink-subtle cursor-grab whitespace-nowrap underline decoration-dotted underline-offset-2 active:cursor-grabbing"
+    >
+      {spec.label}
+    </span>
   );
 }
 

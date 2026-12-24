@@ -33,6 +33,7 @@ import { cx } from "./primitives.js";
 import { useLibraryCommands } from "./library/library-commands.js";
 import { useSetPublishCommands } from "./set-versions.js";
 import { ShortcutInputs } from "./shortcut-reference.js";
+import { useTransitionCommands } from "./inspector/transition-commands.js";
 
 /**
  * ⌘K / Ctrl+K: every action the workspace can take right now, by name.
@@ -60,6 +61,8 @@ export function CommandPalette() {
   // And Publish: its button lives in the timeline panel, which a collapsed
   // panel, the Timeline/List views and the phone's tabs all take away.
   useSetPublishCommands();
+  // And the selected transition's: it stays selected across all three views.
+  useTransitionCommands();
   useCommandPaletteKey(() => setOpen((open) => !open));
 
   useEffect(() => {

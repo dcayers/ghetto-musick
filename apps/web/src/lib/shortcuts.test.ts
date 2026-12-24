@@ -166,6 +166,10 @@ describe("commandShortcut", () => {
     expect(inputsFor("Open the command palette")).toEqual(
       commandShortcut("command-palette", names),
     );
+    // Listed beside the double-click that does the same.
+    expect(inputsFor("Edit the selected transition in the timeline")).toEqual(
+      expect.arrayContaining([...commandShortcut("edit-in-timeline", names)]),
+    );
   });
 
   it("prints the palette chord with the platform's command key", () => {

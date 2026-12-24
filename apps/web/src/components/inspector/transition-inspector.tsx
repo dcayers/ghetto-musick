@@ -10,7 +10,15 @@ import {
   SelectValue,
   TextField,
 } from "react-aria-components";
-import { AlertTriangle, ArrowRight, ChevronDown, Pencil, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  Clock,
+  Pencil,
+  Share2,
+  Trash2,
+} from "lucide-react";
 import {
   harmonicRelation,
   harmonicScore,
@@ -41,6 +49,7 @@ import {
 } from "../../lib/workspace-data.js";
 import { secondsPerBar } from "../../lib/timeline-layout.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
+import { editInTimeline, showInGraph } from "../graph/timeline-link.js";
 
 /**
  * Transition inspector — §10.
@@ -168,9 +177,10 @@ function TransitionBody({
         {/* Sticky so the pair stays visible while the detail list scrolls — the
             whole inspector is meaningless without knowing which mix it is. */}
         <header className="bg-surface border-border-quiet sticky top-0 z-10 border-b p-3">
-          <p className="text-ink-subtle text-section font-medium uppercase">
-            Transition
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-ink-subtle text-section font-medium uppercase">Transition</p>
+            <OtherViewButton transitionId={transition.id} />
+          </div>
           <div className="mt-1.5 flex items-center gap-2">
             <TransitionEnd track={from} role="From" />
             <ArrowRight size={14} className="text-ink-subtle shrink-0" aria-hidden="true" />
@@ -488,6 +498,29 @@ function TransitionBody({
 }
 
 /* -------------------------------------------------------------- fragments -- */
+
+/**
+ * The same transition in the other view.
+ *
+ * From the timeline, its edge; from anywhere else, its block in the timeline.
+ * One button in one place, so going there and back is two presses without
+ * looking for the second.
+ */
+function OtherViewButton({ transitionId }: { transitionId: string }) {
+  const inTimeline = useWorkspace((state) => state.view === "timeline");
+  // The view switcher's own glyphs, so the button shows where it goes.
+  const Icon = inTimeline ? Share2 : Clock;
+
+  return (
+    <Button
+      onPress={() => (inTimeline ? showInGraph(transitionId) : editInTimeline(transitionId))}
+      className="border-border bg-surface-raised text-ink hover:border-border-strong rounded-control flex shrink-0 items-center gap-1.5 border px-2 py-1 text-label transition-colors"
+    >
+      <Icon size={12} aria-hidden="true" className="text-ink-muted" />
+      {inTimeline ? "Show in graph" : "Edit in timeline"}
+    </Button>
+  );
+}
 
 function TransitionEnd({ track, role }: { track: WorkspaceTrack; role: string }) {
   return (

@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useContext, type CSSProperties } from "react";
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -7,17 +7,27 @@ import {
   type EdgeProps,
 } from "@xyflow/react";
 import { Button } from "react-aria-components";
-import { AlertTriangle, Sparkles } from "lucide-react";
-import { TECHNIQUE_COLOR, barsClause, techniqueSpec } from "../../lib/workspace-data.js";
+import { AlertTriangle, Clock, Sparkles } from "lucide-react";
+import { TECHNIQUE_COLOR, isUnsetBars, techniqueSpec } from "../../lib/workspace-data.js";
+import { EDIT_IN_TIMELINE_KEY } from "../../lib/shortcuts.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 import { cx } from "../primitives.js";
+import { Hint } from "../ui.js";
 import {
+  EDGE_ACTION_GAP,
+  EDGE_ACTION_SIZE,
+  EdgeActionContext,
+  LABEL_ZOOM_FLOOR,
   counterScale,
   edgeCurvature,
   transitionPath,
   useEdgeLabelPlacement,
+  type EdgeActionSide,
 } from "./edge-label-layout.js";
 import { STROKE_OPACITY, STROKE_WIDTH, arrowMarkerId, type EdgeWeight } from "./edge-markers.js";
+import { edgeLabelParts, edgeName, type SetLeg } from "./edge-plan.js";
+import { useTechniqueOver } from "./technique-drag.js";
+import { editInTimeline } from "./timeline-link.js";
 
 /**
  * A transition on the canvas.
@@ -26,6 +36,11 @@ import { STROKE_OPACITY, STROKE_WIDTH, arrowMarkerId, type EdgeWeight } from "./
  * greyscale: hue names the family, the dash pattern separates families that
  * sit near each other on the wheel, and the label spells it out. Any one of
  * the three alone is a guess.
+ *
+ * The label carries the rest of the plan as well: the length in bars, and for
+ * an edge the open set plays, which two places in the running order it joins.
+ * Those are the timeline block's own words, so an edge and its block read as
+ * the same thing.
  *
  * §13 governs the two weights. An edge off the active set is thinned and
  * quietened but never hidden — the alternatives are the point of the graph,
@@ -37,10 +52,13 @@ export interface TransitionEdgeData extends Record<string, unknown> {
   readonly technique: string;
   /** Lateral offset among parallel routes on the same pair: 0, then alternating outward. */
   readonly parallelOffset: number;
-  readonly inActiveSet: boolean;
+  /** Where the open set plays this transition. Empty for an alternative route. */
+  readonly legs: readonly SetLeg[];
   readonly isAiSuggested: boolean;
   readonly hasWarning: boolean;
 }
+
+const NO_LEGS: readonly SetLeg[] = [];
 
 export const TransitionEdge = memo(function TransitionEdge({
   data,
@@ -82,11 +100,11 @@ export const TransitionEdge = memo(function TransitionEdge({
 
   const spec = techniqueSpec(data?.technique ?? "blend");
   const color = TECHNIQUE_COLOR[spec.family];
-  const inActiveSet = data?.inActiveSet ?? false;
+  const legs = data?.legs ?? NO_LEGS;
   const isAiSuggested = data?.isAiSuggested ?? false;
   const hasWarning = data?.hasWarning ?? false;
 
-  const weight: EdgeWeight = selected ? "selected" : inActiveSet ? "set" : "alt";
+  const weight: EdgeWeight = selected ? "selected" : legs.length > 0 ? "set" : "alt";
   const strokeWidth = STROKE_WIDTH[weight];
   const strokeOpacity = STROKE_OPACITY[weight];
 
@@ -109,17 +127,28 @@ export const TransitionEdge = memo(function TransitionEdge({
 
   const from = useTrackById(transition?.sourceTrackId);
   const to = useTrackById(transition?.targetTrackId);
-  const endpoints = from && to ? ` from ${from.title} to ${to.title}` : "";
   const ariaLabel =
-    // `barsClause` omits the clause rather than interpolating the null: a
-    // template literal reads a null as the word "null", so this announced
-    // "Echo out, null bars" for every transition drawn and not yet refined.
-    `${spec.label}${endpoints}${barsClause(transition?.bars)}` +
-    (isAiSuggested ? ", AI suggested" : "") +
-    // The quieter stroke is the only thing that says "alternative" on screen;
-    // it has to be said out loud too (§17).
-    (inActiveSet ? "" : ", alternative route") +
-    (selected ? ", selected" : "");
+    edgeName({
+      technique: spec.id,
+      bars: transition?.bars,
+      legs,
+      fromTitle: from?.title ?? null,
+      toTitle: to?.title ?? null,
+      isAiSuggested,
+    }) + (selected ? ", selected" : "");
+  const label = edgeLabelParts({
+    technique: spec.id,
+    bars: transition?.bars,
+    legs,
+    // The solver sized the label from the same threshold (`simplified` in
+    // `graph-canvas`), so the words drawn are the words it made room for.
+    simplified: zoom < LABEL_ZOOM_FLOOR,
+  });
+
+  // A technique held over this edge, waiting to be dropped on it.
+  const offered = useTechniqueOver(transitionId);
+  const offeredColor =
+    offered === null ? null : TECHNIQUE_COLOR[techniqueSpec(offered).family];
 
   const warnings = transition?.warnings ?? [];
   const warningLabel =
@@ -137,6 +166,23 @@ export const TransitionEdge = memo(function TransitionEdge({
           stroke="var(--color-accent)"
           strokeWidth={strokeWidth + 6}
           strokeOpacity={0.3}
+          strokeLinecap="round"
+          className="pointer-events-none"
+        />
+      )}
+
+      {offeredColor !== null && (
+        // The colour the edge would take, under the one it has. In the
+        // technique's own hue rather than the accent: nothing is selected yet,
+        // and the hue answers "what will this become" before the drop does.
+        // The stroke and the word stay as they are, because swapping them
+        // resizes the label under the cursor that is aiming at it.
+        <path
+          d={path}
+          fill="none"
+          stroke={offeredColor}
+          strokeWidth={strokeWidth + 10}
+          strokeOpacity={0.45}
           strokeLinecap="round"
           className="pointer-events-none"
         />
@@ -188,6 +234,10 @@ export const TransitionEdge = memo(function TransitionEdge({
             // The renderer's container is pointer-events:none so edges stay
             // clickable through it; the label has to opt back in.
             className="nodrag nopan absolute flex items-center gap-1"
+            // React Flow puts the same attribute on the edge itself. The label
+            // is portalled out of that element, so it carries its own for a
+            // drop or a keypress on the label to be traced to its transition.
+            data-id={transitionId ?? undefined}
             onClick={(event) => event.stopPropagation()}
             style={{
               /*
@@ -227,6 +277,9 @@ export const TransitionEdge = memo(function TransitionEdge({
                 selected && "ring-accent ring-1",
               )}
               style={{
+                ...(offeredColor !== null
+                  ? { outline: `2px solid ${offeredColor}`, outlineOffset: 1 }
+                  : {}),
                 // Dynamic per technique, so it cannot come from a utility class.
                 color,
                 /*
@@ -242,10 +295,30 @@ export const TransitionEdge = memo(function TransitionEdge({
                  */
               }}
             >
+              {label.position !== null && (
+                // The set's path, in ink and behind a rule of its own. Not
+                // violet: the canvas can hold a whole set's worth of these,
+                // and among them the one selected edge has to stay findable.
+                <span className="text-ink border-border-quiet border-r pr-1 font-mono text-meta tabular-nums">
+                  {label.position}
+                </span>
+              )}
               {isAiSuggested && (
                 <Sparkles size={9} aria-hidden="true" className="text-accent-text" />
               )}
-              {spec.label}
+              {label.technique}
+              {label.bars !== null && (
+                <span
+                  className={cx(
+                    "font-mono text-meta tabular-nums",
+                    // Absence is a dash and a step quieter, as it is on the
+                    // set's cards: never a zero, and never a number.
+                    isUnsetBars(transition?.bars) ? "text-ink-subtle" : "text-ink-muted",
+                  )}
+                >
+                  {label.bars}
+                </span>
+              )}
             </Button>
 
             {hasWarning && (
@@ -258,9 +331,60 @@ export const TransitionEdge = memo(function TransitionEdge({
                 <AlertTriangle size={11} aria-hidden="true" />
               </span>
             )}
+
+            {selected && transitionId !== null && <EditInTimeline transitionId={transitionId} />}
           </div>
         </EdgeLabelRenderer>
       )}
     </>
   );
 });
+
+/** Where each side sits, against the label's own box rather than its solved width. */
+const EDGE_ACTION_STYLE: Readonly<Record<"x" | "y", Readonly<Record<string, CSSProperties>>>> = {
+  x: {
+    left: { right: "100%", marginRight: EDGE_ACTION_GAP },
+    right: { left: "100%", marginLeft: EDGE_ACTION_GAP },
+    centre: { left: "50%", marginLeft: -EDGE_ACTION_SIZE / 2 },
+  },
+  y: {
+    above: { bottom: "100%", marginBottom: EDGE_ACTION_GAP },
+    below: { top: "100%", marginTop: EDGE_ACTION_GAP },
+    centre: { top: "50%", marginTop: -EDGE_ACTION_SIZE / 2 },
+  },
+};
+
+function edgeActionStyle(side: EdgeActionSide): CSSProperties {
+  const x = side.includes("left") ? "left" : side.includes("right") ? "right" : "centre";
+  const y = side.includes("above") ? "above" : side.includes("below") ? "below" : "centre";
+  return { ...EDGE_ACTION_STYLE.x[x], ...EDGE_ACTION_STYLE.y[y] };
+}
+
+/**
+ * The selected edge's own way into the timeline.
+ *
+ * Out of the label's flow, on the side `placeEdgeAction` found room: were it
+ * in the row, appearing on the first click would slide the word out from
+ * under the second click of a double-click.
+ */
+function EditInTimeline({ transitionId }: { transitionId: string }) {
+  const side = useContext(EdgeActionContext);
+  if (side === null) return null;
+
+  return (
+    <span className="absolute" style={edgeActionStyle(side)}>
+      <Hint label={`Edit in timeline (${EDIT_IN_TIMELINE_KEY.toUpperCase()})`}>
+        <Button
+          onPress={() => editInTimeline(transitionId)}
+          aria-label="Edit in timeline"
+          aria-keyshortcuts={EDIT_IN_TIMELINE_KEY.toUpperCase()}
+          className="border-border bg-surface-raised text-ink-muted hover:border-border-strong hover:text-ink rounded-control grid place-items-center border transition-colors"
+          style={{ width: EDGE_ACTION_SIZE, height: EDGE_ACTION_SIZE }}
+        >
+          {/* The Timeline view's own glyph, from the view switcher. */}
+          <Clock size={13} aria-hidden="true" />
+        </Button>
+      </Hint>
+    </span>
+  );
+}
