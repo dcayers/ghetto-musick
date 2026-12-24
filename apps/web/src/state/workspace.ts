@@ -1033,6 +1033,7 @@ export function inTime<Answer>(
     if (about === null || (about === "set" && useWorkspace.getState().setId !== setId)) return;
     inDoubt.add(about);
   };
+  const request = send();
   return new Promise((resolve, reject) => {
     let isGivenUp = false;
     const timer = setTimeout(() => {
@@ -1048,7 +1049,7 @@ export function inTime<Answer>(
       doubt();
       settleSaveState();
     };
-    send().then(
+    request.then(
       (answer) => hear(() => resolve(answer)),
       (error: unknown) => hear(() => reject(error)),
     );
