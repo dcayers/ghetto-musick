@@ -12,7 +12,8 @@ import { swapInAudioLibrary } from "./fixture-library.js";
  * in `hand-grid.test.ts`. Here most taps are made against a clock that stands
  * still in between, so that what comes out is one number.
  *
- * The set has two songs of a minute each with a mix of eight bars between them.
+ * The set has two songs of a minute each with a mix of eight bars between them,
+ * and gets a third, faster one at the end.
  */
 
 const ACCOUNT = {
@@ -71,8 +72,9 @@ test.describe("a tempo set by hand", () => {
     );
   const transport = () =>
     page.evaluate(async (path) => {
-      const { cursorSeconds, loop } = (await import(path)).usePlayback.getState();
+      const { status, cursorSeconds, loop } = (await import(path)).usePlayback.getState();
       return {
+        status: status as string,
         cursor: cursorSeconds as number,
         loop: loop === null ? null : ([loop.startSeconds, loop.endSeconds] as [number, number]),
       };
@@ -80,7 +82,7 @@ test.describe("a tempo set by hand", () => {
 
   const order = () => page.getByRole("list", { name: "Running order" });
   const clip = (position: number) =>
-    order().getByRole("button", { name: new RegExp(`^Position ${position} of 2, `) });
+    order().getByRole("button", { name: new RegExp(`^Position ${position} of \\d+, `) });
   const clipBody = (position: number) =>
     order().locator("li[data-item]").nth(position - 1).locator("[data-clip-body]");
   const inspector = () =>
@@ -313,6 +315,7 @@ test.describe("a tempo set by hand", () => {
       "The server could not save this. Try again.",
     );
     await expect(tempo()).toHaveValue("124.5");
+    await expect(button("Save")).toBeFocused();
     await page.unrouteAll({ behavior: "wait" });
   });
 
@@ -338,9 +341,13 @@ test.describe("a tempo set by hand", () => {
 
   test("tapping along to a song that plays here sets its first beat too", async () => {
     await openFor(FILE);
+    // A tempo that is there already is right, and closer than taps come.
+    await tempo().fill("120");
     await button("Play the song").click();
     await expect(button("Pause the song")).toBeVisible();
-    await expect.poll(() => heardAt(FILE)).toBeGreaterThan(0.2);
+    // A file that was slow to start is moved once, a second in, to where the
+    // set's clock is. Taps on either side of that have no first beat in common.
+    await expect.poll(() => heardAt(FILE)).toBeGreaterThan(1.8);
 
     // In real time, as the audio runs: what the page's clock is told would be
     // no time at all to the player.
@@ -350,6 +357,7 @@ test.describe("a tempo set by hand", () => {
       await page.waitForTimeout(500);
     }
     await expect(tapped()).toHaveText(/^1[012]\d(\.\d)? BPM from 6 taps$/);
+    await expect(tempo()).toHaveValue("120");
     await expect(firstBeat()).toHaveValue(/^0:0\d\.\d{3}$/);
     await expect(dialog()).toContainText("Taken from your first tap");
     const taken = await firstBeat().inputValue();
@@ -357,7 +365,9 @@ test.describe("a tempo set by hand", () => {
     expect(Math.abs(Number(taken.slice(2)) - from)).toBeLessThan(0.15);
     await button("Pause the song").click();
     await expect(button("Play the song")).toBeVisible();
-    await tempo().fill("120");
+    // The taps only offer theirs, unless they come to the same.
+    const byTaps = (await tapped().innerText()).split(" ")[0]!;
+    await expect(button(`Use your taps ${byTaps}`)).toHaveCount(byTaps === "120" ? 0 : 1);
 
     // One that is typed is the DJ's, and the taps only offer another.
     await firstBeat().fill("0:00.42");
@@ -448,6 +458,65 @@ test.describe("a tempo set by hand", () => {
     expect(sent).toEqual([]);
   });
 
+  test("the keys stay with the dialog when a button there has done all it can", async () => {
+    await openFor(TIMED);
+    const tap = button("Tap the beat");
+    await tempo().fill("126.9");
+    await button("Round to 127").click();
+    await expect(button("Round")).toBeDisabled();
+    await expect(tap).toBeFocused();
+    await page.keyboard.press("t");
+    await expect(tapped()).toHaveText("3 more taps");
+    await page.keyboard.press("Space");
+    await expect(tapped()).toHaveText("2 more taps");
+
+    // From a field to a button that goes on working, it stays on the button.
+    await tempo().fill("60");
+    await button("Double").click();
+    await expect(tempo()).toHaveValue("120");
+    await expect(button("Double")).toBeFocused();
+
+    // By the keyboard too, and at the end of what a tempo can be.
+    await tempo().fill("80");
+    await button("Halve").focus();
+    await page.keyboard.press("Enter");
+    await expect(tempo()).toHaveValue("40");
+    await expect(button("Halve")).toBeDisabled();
+    await expect(tap).toBeFocused();
+
+    // Not even a Space that reaches the page behind plays the set.
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement).blur();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    });
+    expect((await transport()).status).toBe("stopped");
+    await expect(tap).toBeFocused();
+
+    // The list of keys gives it back to what opened it.
+    const picker = dialog().getByRole("button", { name: /Key$/ });
+    await picker.click();
+    await page.getByRole("option", { name: "3B", exact: true }).click();
+    await expect(picker).toBeFocused();
+    await page.waitForTimeout(150);
+    await expect(picker).toBeFocused();
+
+    // A press beside the dialog loses nothing, and Escape is there to leave.
+    await page.mouse.click(5, 5);
+    await expect(tempo()).toHaveValue("40");
+    await page.waitForTimeout(2_100);
+    await page.keyboard.press("t");
+    await expect(tapped()).toHaveText("3 more taps");
+    await page.keyboard.press("Escape");
+    await expect(dialog()).toBeHidden();
+
+    // With nothing in it to lose, a press beside it is enough.
+    await openFor(TIMED);
+    await expect(tempo()).toHaveValue("174");
+    await page.mouse.click(5, 5);
+    await expect(dialog()).toBeHidden();
+    expect(sent).toEqual([]);
+  });
+
   test("clearing it brings the ways to set it back", async () => {
     await openFor(STREAMED);
     await expect(tempo()).toHaveValue("124.5");
@@ -478,6 +547,34 @@ test.describe("a tempo set by hand", () => {
     await expect.poll(async () => (await barsOn(2))?.first).toBeCloseTo(1.25, 2);
     // The button is gone, and the keyboard is on the clip that had it.
     await expect(clip(2)).toBeFocused();
+  });
+
+  test("a fast song has bar lines too, at any zoom, and says which bars they are", async () => {
+    await call("post", `/v1/sets/${setId}/items`, { trackId: trackIds.get(TIMED) });
+    await page.reload();
+    await openTimeline();
+    // Its tempo came with it, and nobody has said where a bar starts.
+    expect(await barsOn(3)).toBeNull();
+
+    await openFor(TIMED);
+    await firstBeat().fill("0:00.3");
+    await save();
+    expect(sent).toEqual([{ firstBeatSeconds: 0.3 }]);
+    await expect(
+      page.getByText(`Saved ${TIMED}: first beat at 0:00.300.`, { exact: true }).first(),
+    ).toBeAttached();
+
+    // A bar of 174 BPM is eleven pixels, so there is a line for every other one.
+    const barSeconds = 240 / 174;
+    await expect.poll(async () => (await barsOn(3))?.first).toBeCloseTo(0.3, 2);
+    expect((await barsOn(3))!.bar).toBeCloseTo(2 * barSeconds, 2);
+    await clip(3).scrollIntoViewIfNeeded();
+    await clip(3).hover();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "Bars counted from 0:00.300, set by hand. A line every 2 bars, a wider one every 16",
+    );
+    await page.getByRole("button", { name: /^Zoom out/ }).click();
+    await expect.poll(async () => (await barsOn(3)) !== null).toBe(true);
   });
 
   test("the page reported no errors", () => {

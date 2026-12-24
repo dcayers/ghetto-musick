@@ -121,8 +121,9 @@ export function cueMarks<C extends { readonly pad: number }>(
 /* --------------------------------------------------------------- lines -- */
 
 /**
- * The narrowest a bar can be for a clip to have its song's bar lines behind
- * the waveform. Closer than this they are a texture, and hide the shape.
+ * The least there is from one bar line to the next behind a waveform. Closer
+ * than this they are a texture, and hide the shape, so there is a line for only
+ * some of the bars (`timeline-bar-lines.ts`).
  *
  * A bar of 137 BPM is this wide as close as the timeline zooms.
  */

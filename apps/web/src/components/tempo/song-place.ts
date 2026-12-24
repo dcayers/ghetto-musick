@@ -50,13 +50,29 @@ export function cursorInSong(
 const playedEntry = (plan: PlaybackPlan, trackId: string): PlaybackEntry | null =>
   plan.entries.find((entry) => entry.trackId === trackId && isAudible(entry)) ?? null;
 
+/**
+ * When a song is first heard with no other, so that what the DJ taps along to
+ * is this one. A mix with Spotify on either side is a cut in the middle of it,
+ * and after an echo out the song before rings on until the mix is over.
+ */
+export function aloneFrom({ entries }: PlaybackPlan, entry: PlaybackEntry): number {
+  const before = entries[entries.indexOf(entry) - 1];
+  return Math.max(
+    entry.soundFromSeconds,
+    entry.startSeconds + entry.fadeInSeconds,
+    before !== undefined && isAudible(before) ? before.soundUntilSeconds : 0,
+  );
+}
+
 export interface SongPlace {
   readonly isHeard: boolean;
-  /** Plays it, from where the mix into it is over and it is heard alone. Null when it cannot be. */
+  /** Plays it, from where it is heard alone. Null when it cannot be. */
   readonly play: (() => void) | null;
   readonly pause: () => void;
   /** How far into it this moment is. Null while it is not being heard. */
   readonly now: () => number | null;
+  /** Spotify plays it, and is only asked every few seconds how far into it that is. */
+  readonly isOnSpotify: boolean;
   /** Where the cursor was in it as the dialog opened. */
   readonly cursorSeconds: number | null;
 }
@@ -71,9 +87,13 @@ export function useSongPlace(trackId: string): SongPlace {
     play:
       entry === null
         ? null
-        : () => usePlayback.getState().playFrom(entry.startSeconds + entry.fadeInSeconds),
+        : () => {
+            const { plan, playFrom } = usePlayback.getState();
+            playFrom(aloneFrom(plan, entry));
+          },
     pause: () => usePlayback.getState().pause(),
     now: () => songNow(trackId),
+    isOnSpotify: entry?.medium === "spotify",
     cursorSeconds,
   };
 }
