@@ -17,7 +17,8 @@ const WAIT_WHEN_NOT_SAID_SECONDS = 30;
 const WAIT_FOR_QUOTA_SECONDS = 5 * 60;
 
 interface Limit {
-  readonly until: number;
+  readonly since: number;
+  readonly forMs: number;
   readonly quotaExceeded: boolean;
 }
 
@@ -41,9 +42,18 @@ export class SpotifyRateLimits {
   check(workspaceId: string): void {
     const limit = this.limits.get(workspaceId);
     if (limit === undefined) return;
-    const left = Math.ceil((limit.until - this.now()) / 1000);
+    const left = Math.ceil(this.leftMs(workspaceId, limit) / 1000);
     if (left > 0) throw new SpotifyRateLimitedError(left, limit.quotaExceeded);
     this.limits.delete(workspaceId);
+  }
+
+  /** How much of a limit is left. Never more than Spotify said, whatever happens to the clock. */
+  private leftMs(workspaceId: string, limit: Limit): number {
+    const now = this.now();
+    if (now >= limit.since) return limit.since + limit.forMs - now;
+    // Set back. How much had gone by is lost, so it is counted from here.
+    this.limits.set(workspaceId, { ...limit, since: now });
+    return limit.forMs;
   }
 
   /**
@@ -53,10 +63,14 @@ export class SpotifyRateLimits {
   after(workspaceId: string, error: unknown): unknown {
     if (!(error instanceof SpotifyRateLimitedError)) return error;
     const { quotaExceeded, answer } = error;
-    const seconds =
-      error.retryAfterSeconds ??
-      (quotaExceeded ? WAIT_FOR_QUOTA_SECONDS : WAIT_WHEN_NOT_SAID_SECONDS);
-    this.limits.set(workspaceId, { until: this.now() + seconds * 1000, quotaExceeded });
+    let seconds = error.retryAfterSeconds;
+    if (seconds === null) {
+      // A guess does not cut short what Spotify said before.
+      const limit = this.limits.get(workspaceId);
+      const left = limit === undefined ? 0 : Math.ceil(this.leftMs(workspaceId, limit) / 1000);
+      seconds = Math.max(quotaExceeded ? WAIT_FOR_QUOTA_SECONDS : WAIT_WHEN_NOT_SAID_SECONDS, left);
+    }
+    this.limits.set(workspaceId, { since: this.now(), forMs: seconds * 1000, quotaExceeded });
     return new SpotifyRateLimitedError(seconds, quotaExceeded, answer);
   }
 }

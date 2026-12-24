@@ -25072,7 +25072,9 @@
                         "no-device",
                         "device-unusable",
                         "device-gone",
-                        "no-active-device"
+                        "no-active-device",
+                        "device-not-chosen",
+                        "in-use"
                       ]
                     },
                     "details": {
@@ -25345,6 +25347,100 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid query.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "errors",
+                        "errorCount"
+                      ],
+                      "properties": {
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "code"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
+                              },
+                              "expected": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "errorCount": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "401": {
             "description": "No valid session.",
             "content": {
@@ -25576,7 +25672,9 @@
                         "no-device",
                         "device-unusable",
                         "device-gone",
-                        "no-active-device"
+                        "no-active-device",
+                        "device-not-chosen",
+                        "in-use"
                       ]
                     },
                     "details": {
@@ -25784,7 +25882,18 @@
           "Spotify"
         ],
         "summary": "List the devices Spotify is open on",
-        "description": "Every device Spotify lists for the connected account now, with whether it is active and whether it takes commands from other apps. `ref` is what to send with Play to choose one; it is FlowGraph's own name for the device, not Spotify's id. `defaultRef` is where Play goes when none is chosen. Read live; nothing is stored. An empty list does not prove that no Spotify is open: it is also what an app signed in to another account looks like, and Spotify leaves some device models out.",
+        "description": "Every device Spotify lists for the connected account now, with whether it is active and whether it takes commands from other apps. `ref` is what to send with Play to choose one; it is FlowGraph's own name for the device, not Spotify's id. `defaultRef` is where Play goes when none is chosen. Read live, or a few seconds ago for somebody else in the workspace; nothing is stored. An empty list does not prove that no Spotify is open: it is also what an app signed in to another account looks like, and Spotify leaves some device models out.",
+        "parameters": [
+          {
+            "name": "fresh",
+            "in": "query",
+            "required": false,
+            "description": "Ask Spotify in any case. Defaults to false.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "security": [
           {
             "sessionCookie": []
@@ -26264,7 +26373,9 @@
                         "no-device",
                         "device-unusable",
                         "device-gone",
-                        "no-active-device"
+                        "no-active-device",
+                        "device-not-chosen",
+                        "in-use"
                       ]
                     },
                     "details": {
@@ -26499,6 +26610,14 @@
                   "deviceRef": {
                     "type": "string",
                     "pattern": "^[0-9A-Za-z_-]{22}$"
+                  },
+                  "startedBy": {
+                    "type": "string",
+                    "enum": [
+                      "press",
+                      "set",
+                      "wait"
+                    ]
                   }
                 },
                 "additionalProperties": false

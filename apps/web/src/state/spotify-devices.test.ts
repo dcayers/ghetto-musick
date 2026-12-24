@@ -10,6 +10,7 @@ import {
 import {
   chooseSpotifyDevice,
   forgetSpotifyDevices,
+  goWithShownDevice,
   learnSpotifyDevices,
   onSpotifyDevices,
   playsOn,
@@ -23,14 +24,14 @@ import { useWorkspace } from "./workspace.js";
 
 const world = vi.hoisted(() => ({
   asked: 0,
-  answer: (): Promise<unknown> => Promise.resolve(null),
+  answer: (_isFresh: boolean): Promise<unknown> => Promise.resolve(null),
 }));
 
 vi.mock("../lib/spotify-api.js", async (original) => ({
   ...(await original<typeof SpotifyApi>()),
-  listSpotifyDevices: () => {
+  listSpotifyDevices: (isFresh = false) => {
     world.asked += 1;
-    return world.answer();
+    return world.answer(isFresh);
   },
 }));
 
@@ -66,6 +67,40 @@ beforeEach(() => {
 });
 
 describe("where Spotify will play", () => {
+  it("is settled by a press of Play, for the songs that come later", () => {
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    goWithShownDevice();
+    expect(state().playedOn).toEqual({ ref: "mac", name: "The mac", isOpen: true });
+
+    // Pressed again with nothing to be seen, it is not that one any more.
+    learnSpotifyDevices(listOf(null));
+    goWithShownDevice();
+    expect(state().playedOn).toBeNull();
+  });
+
+  it("asks for a choice when there is neither an active device nor a computer", () => {
+    learnSpotifyDevices(listOf(null, device("speaker", { type: "Speaker" })));
+    expect(whereSpotifyPlays(state())).toBe("Spotify: no device chosen");
+    expect(refToPlayOn(state())).toBeNull();
+  });
+
+  it("is what the answer says that was on its way when Play was pressed, and no later one", async () => {
+    vi.useFakeTimers();
+    world.answer = () => Promise.resolve(listOf("mac", MAC));
+    const reading = readSpotifyDevices();
+    goWithShownDevice();
+    await reading;
+    expect(state().playedOn).toMatchObject({ ref: "mac" });
+
+    forgetSpotifyDevices();
+    world.answer = () => Promise.reject(new Error("Bad gateway"));
+    const failing = readSpotifyDevices().catch(() => undefined);
+    goWithShownDevice();
+    await failing;
+    learnSpotifyDevices(listOf("mac", MAC));
+    expect(state().playedOn).toBeNull();
+  });
+
   it("is the device the server would take, until the DJ chooses", () => {
     learnSpotifyDevices(listOf("mac", PHONE, MAC));
     expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
@@ -177,6 +212,35 @@ describe("reading the devices", () => {
     expect(heard).toHaveLength(1);
     expect(state()).toMatchObject({ isReading: false, failure: null });
     expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
+  });
+
+  it("shows what has just been opened, also when an older answer is on its way", async () => {
+    world.answer = (isFresh) =>
+      Promise.resolve(isFresh ? listOf("mac", MAC, PHONE) : listOf("mac", MAC));
+    world.asked = 0;
+    const looking = readSpotifyDevices();
+    const opening = [readSpotifyDevices(true), readSpotifyDevices(true)];
+    await looking;
+    expect(state().list?.devices).toEqual([MAC]);
+    await Promise.all(opening);
+    expect(state().list?.devices).toEqual([MAC, PHONE]);
+    expect(world.asked).toBe(2);
+  });
+
+  it("gives up on an answer that does not come, and asks again after that", async () => {
+    vi.useFakeTimers();
+    world.answer = () => new Promise(() => undefined);
+    const failure = readSpotifyDevices().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await pass(25);
+    expect(await failure).toBeInstanceOf(Error);
+    expect(state().isReading).toBe(false);
+
+    world.answer = () => Promise.resolve(listOf("mac", MAC));
+    await readSpotifyDevices();
+    expect(state().list?.devices).toEqual([MAC]);
   });
 
   it("keeps what it knew when it is turned away, and says why", async () => {

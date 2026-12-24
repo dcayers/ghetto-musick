@@ -77,7 +77,7 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
   const request = { headers: {} } as unknown as Request;
   const every = [
     () => controller.state(request),
-    () => controller.devices(request),
+    () => controller.devices({ fresh: false }, request),
     () => controller.play({ trackId: TRACK, positionMs: 0 }, request),
     () => controller.pause(request),
   ];
@@ -126,7 +126,7 @@ describe("Spotify player routes", () => {
     const { controller, request, calls } = setup();
 
     await controller.state(request);
-    await controller.devices(request);
+    await controller.devices({ fresh: false }, request);
     const started = await controller.play(
       { trackId: TRACK, positionMs: 42_000, deviceRef: DEVICE_REF },
       request,

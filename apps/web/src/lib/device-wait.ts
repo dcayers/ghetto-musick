@@ -12,10 +12,12 @@ import {
  * ## Which device
  *
  * Music that starts by itself has to come out of something the DJ expects it
- * from. A device that has appeared is started on only when it is the one they
- * chose, or, with none chosen, a computer that Play would go to: they are
- * sitting at one. Any other is offered, and stays an offer until they say yes.
- * The choice is asked for with every list, so one made while this waits counts.
+ * from. So a device that has appeared is started on when it is the one they
+ * chose, or, with none chosen, the one the set was on or was shown to go to.
+ * When there was none of those either, it is the only computer that is open:
+ * they are sitting at it. Any other is offered, another computer too, and stays
+ * an offer until they say yes. The choice is asked for with every list, so one
+ * made while this waits counts.
  *
  * ## How often, and for how long
  *
@@ -45,6 +47,8 @@ type Devices = readonly SpotifyOpenDevice[];
 export interface FoundDevice {
   readonly ref: string;
   readonly name: string;
+  /** Somebody is using it, or was until a moment ago. */
+  readonly isActive: boolean;
   /** False when it was there all along, and has only now been woken up. */
   readonly isNew: boolean;
 }
@@ -55,24 +59,54 @@ export interface NextDevice {
   readonly isToStart: boolean;
 }
 
+/** The device the song is waiting for. */
+export interface WantedDevice {
+  readonly ref: string;
+  /** The DJ chose it. Otherwise the set was on it, or was shown to go there. */
+  readonly isChosen: boolean;
+}
+
 const canPlay = (device: SpotifyOpenDevice) => device.isControllable && device.ref !== null;
 const isComputer = (device: SpotifyOpenDevice) => device.type?.toLowerCase() === "computer";
 
 /**
+ * The computer to start on when no device was chosen or known: the only one that
+ * is open, and only while no other device is the active one. The server has the
+ * same rule for a set that comes to its first song on Spotify.
+ */
+function onlyComputer(devices: Devices): SpotifyOpenDevice | undefined {
+  const [computer, another] = devices.filter(canPlay).filter(isComputer);
+  if (computer === undefined || another !== undefined) return undefined;
+  return devices.some((device) => device.isActive && device.ref !== computer.ref)
+    ? undefined
+    : computer;
+}
+
+/** What is known when a list of devices arrives. */
+export interface Before {
+  /** The devices that were there. */
+  readonly devices: Devices;
+  /** The one that the Play that failed was sent to. Null when it named none. */
+  readonly triedRef: string | null;
+  /** That Play was sent to none of those: the one it was for had gone, or there was none. */
+  readonly isNoneTried: boolean;
+  readonly wanted: WantedDevice | null;
+  readonly offeredRef: string | null;
+}
+
+/**
  * What to do about the devices that are open now.
  *
- * A device that was listed when Play failed and is listed the same way now is
- * not news. Starting on it would fail as it did before, every few seconds. News
- * is one that was not there, or that was asleep and is active.
+ * A device that Play failed on and that is listed the same way now is not news.
+ * Starting on it would fail as it did before, every few seconds. News is one
+ * that was not there, or that was asleep and is active.
  *
- * `isGone` says that the device Play was going to has left. Then the others are
- * worth offering although they were there all along: nothing was tried on them.
+ * What is offered stays the same for as long as it is there: the question must
+ * not change under the DJ's finger.
  */
 export function nextDevice(
-  before: Devices,
-  now: SpotifyDeviceList,
-  chosenRef: string | null,
-  isGone: boolean,
+  { devices: before, triedRef, isNoneTried, wanted, offeredRef }: Before,
+  now: Devices,
 ): NextDevice | null {
   const old = (device: SpotifyOpenDevice) =>
     before.find((other) => other.ref === device.ref && canPlay(other));
@@ -80,24 +114,38 @@ export function nextDevice(
     const was = old(device);
     return was === undefined || (device.isActive && !was.isActive);
   };
+  // Play may have named none and the server picked one. Then a second try is
+  // the only way to know, and that one names it.
+  const isUntried = ({ ref }: SpotifyOpenDevice) => ref !== triedRef;
   const found = (device: SpotifyOpenDevice, isToStart: boolean): NextDevice => ({
-    device: { ref: device.ref!, name: device.name, isNew: old(device) === undefined },
+    device: {
+      ref: device.ref!,
+      name: device.name,
+      isActive: device.isActive,
+      isNew: old(device) === undefined,
+    },
     isToStart,
   });
 
-  const usable = now.devices.filter(canPlay);
-  const isDefault = (device: SpotifyOpenDevice) => device.ref === now.defaultRef;
-  const target = usable.find((device) =>
-    chosenRef === null ? isDefault(device) : device.ref === chosenRef,
-  );
-  if (target !== undefined && isNews(target) && (chosenRef !== null || isComputer(target))) {
+  const usable = now.filter(canPlay);
+  const target =
+    wanted === null ? onlyComputer(now) : usable.find((device) => device.ref === wanted.ref);
+  const isChosen = wanted?.isChosen === true;
+  if (target !== undefined && (isNews(target) || (isChosen && isUntried(target)))) {
     return found(target, true);
   }
   // The chosen one is there, as it was when Play failed. It may yet wake up.
-  if (chosenRef !== null && target !== undefined) return null;
+  if (isChosen && target !== undefined) return null;
 
-  const others = chosenRef !== null || isGone ? usable : usable.filter(isNews);
-  const other = others.find(isDefault) ?? others[0];
+  const isWantedGone = wanted !== null && target === undefined;
+  const others = usable.filter(
+    (device) => isWantedGone || isNews(device) || (isNoneTried && isUntried(device)),
+  );
+  const other =
+    others.find((device) => device.ref === offeredRef) ??
+    others.find((device) => device.isActive) ??
+    others.find(isComputer) ??
+    others[0];
   return other === undefined ? null : found(other, false);
 }
 
@@ -121,9 +169,9 @@ export interface DeviceWaitDeps {
   readonly after: (ms: number, callback: () => void) => () => void;
   /** Asks for the list. Whoever reads it, for whatever reason, hands it to `saw`. */
   readonly look: () => Promise<unknown>;
-  /** The device the DJ has chosen, as of now. */
-  readonly chosenRef: () => string | null;
-  /** To start on. The wait is over. */
+  /** The device the song is waiting for, as of now. Null when any may do. */
+  readonly wanted: () => WantedDevice | null;
+  /** To start on. The wait is over, unless it is told to go on (`resume`). */
   readonly onFound: (device: FoundDevice) => void;
   /** To ask the DJ about, or null when there is none (any more). The wait goes on. */
   readonly onOffer: (device: FoundDevice | null) => void;
@@ -136,15 +184,19 @@ export interface DeviceWaitDeps {
 export interface NoDevice {
   /**
    * What Spotify listed when it failed, or null when it would not say. Then
-   * the first list that is read is what there was.
+   * the first list that is read is what there was, if that Play named a device.
    */
   readonly devices: Devices | null;
   readonly problem: SpotifyDeviceProblem;
+  /** The device it named. */
+  readonly triedRef: string | null;
 }
 
 interface Wait {
   readonly until: number;
-  readonly isGone: boolean;
+  readonly triedRef: string | null;
+  readonly isNoneTried: boolean;
+  offeredRef: string | null;
   /** The devices that are no news. Null until it is known what there was. */
   before: Devices | null;
   gapMs: number;
@@ -153,6 +205,8 @@ interface Wait {
 
 export class DeviceWait {
   private wait: Wait | null = null;
+  /** The wait that ended in a device, and the last list there is. */
+  private ended: { readonly wait: Wait; list: SpotifyDeviceList } | null = null;
 
   constructor(private readonly deps: DeviceWaitDeps) {}
 
@@ -162,41 +216,70 @@ export class DeviceWait {
   }
 
   /** Until then, or for the whole of `LOOK_FOR_DEVICE_MS`. */
-  start({ devices, problem }: NoDevice, until: number | null = null): void {
+  start({ devices, problem, triedRef }: NoDevice, until: number | null = null): void {
     this.stop();
     const wait: Wait = {
       until: until ?? this.deps.now() + LOOK_FOR_DEVICE_MS,
-      isGone: problem === "device-gone",
-      before: devices,
+      triedRef,
+      isNoneTried: problem === "device-gone" || problem === "device-not-chosen",
+      offeredRef: null,
+      before: devices ?? (triedRef === null ? [] : null),
       gapMs: LOOK_FOR_DEVICE_EVERY_MS,
       cancel: () => undefined,
     };
     this.wait = wait;
     this.next(wait);
+    // What is open came with the refusal, so the DJ is asked in the same breath.
+    const next = devices === null || !wait.isNoneTried ? null : this.nextIn(wait, devices);
+    if (next?.isToStart === false) this.offer(wait, next.device);
   }
 
   stop(): void {
     this.wait?.cancel();
     this.wait = null;
+    this.ended = null;
+  }
+
+  /** Goes on after all: the device that was found is not the one that is wanted now. */
+  resume(): void {
+    const { ended } = this;
+    if (ended === null) return;
+    this.ended = null;
+    this.wait = ended.wait;
+    this.next(ended.wait);
+    this.saw(ended.list);
   }
 
   /** A list that was read, by this or by anything else. */
   saw(list: SpotifyDeviceList): void {
     const { wait } = this;
-    if (wait === null) return;
+    if (wait === null) {
+      if (this.ended !== null) this.ended.list = list;
+      return;
+    }
     // A list can be there before the timer is, when the machine has slept.
     if (this.deps.now() >= wait.until) {
       this.runOut();
       return;
     }
     wait.before = stillNoNews(wait.before ?? list.devices, list.devices);
-    const next = nextDevice(wait.before, list, this.deps.chosenRef(), wait.isGone);
+    const next = this.nextIn(wait, list.devices);
     if (next?.isToStart === true) {
       this.stop();
+      this.ended = { wait, list };
       this.deps.onFound(next.device);
     } else {
-      this.deps.onOffer(next?.device ?? null);
+      this.offer(wait, next?.device ?? null);
     }
+  }
+
+  private nextIn(wait: Wait, now: Devices): NextDevice | null {
+    return nextDevice({ ...wait, devices: wait.before ?? [], wanted: this.deps.wanted() }, now);
+  }
+
+  private offer(wait: Wait, device: FoundDevice | null): void {
+    wait.offeredRef = device?.ref ?? null;
+    this.deps.onOffer(device);
   }
 
   private runOut(): void {

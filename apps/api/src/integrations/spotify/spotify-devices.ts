@@ -49,19 +49,28 @@ export function toOpenDevice(workspaceId: string, device: SpotifyDevice): Spotif
   };
 }
 
+const isComputer = (device: SpotifyDevice) => device.type?.toLowerCase() === "computer";
+
 /**
- * Where to play when the DJ has not said.
+ * Where a press of Play goes when the DJ has not said.
  *
  * The active device; otherwise a computer, because the person pressing Play
- * is at one; otherwise anything that will take a command.
+ * is at one. Not to any other: a speaker that happens to be on is one to ask
+ * about.
  */
 export function pickDevice(devices: readonly SpotifyDevice[]): TargetDevice | null {
   const targets = devices.filter(isControllable);
 
-  return (
-    targets.find((device) => device.isActive) ??
-    targets.find((device) => device.type?.toLowerCase() === "computer") ??
-    targets[0] ??
-    null
-  );
+  return targets.find((device) => device.isActive) ?? targets.find(isComputer) ?? null;
+}
+
+/**
+ * Where a start goes that nobody pressed, when the DJ has not said and has not
+ * been shown either: to the only computer that is open. With another device
+ * active, that is where the listener is, and it is not for the app to say.
+ */
+export function pickUnasked(devices: readonly SpotifyDevice[]): TargetDevice | null {
+  const [computer, another] = devices.filter(isControllable).filter(isComputer);
+  if (computer === undefined || another !== undefined) return null;
+  return devices.some((device) => device.isActive && device.id !== computer.id) ? null : computer;
 }

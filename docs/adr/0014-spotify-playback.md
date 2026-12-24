@@ -302,8 +302,8 @@ This is all of it. Nothing else goes to Spotify for playback.
 |---|---|---|
 | Sent | play this track from this position, optionally on a named device | Play, and every jump, change of song or pass of a loop that lands on a Spotify song |
 | Sent | pause | Pause, Stop, the end of a set, a file that is due |
-| Read | the player's state | §5; and once before a song starts by itself on a device that has been waited for (the last amendment) |
-| Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play that names a device Spotify has not spoken of for a minute; after a Play that names none, to say where it went |
+| Read | the player's state | §5; and before a song starts by itself on a device that has been waited for, by the app and again by the server (the last amendment) |
+| Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play that names a device Spotify has not spoken of for a minute; before a Play that names none, to decide where it goes |
 
 Nothing moves playback from one device to another, changes the volume, or touches the queue. No scope was added.
 
@@ -330,9 +330,11 @@ Still a 409 with a sentence. Beside it, `code` says which case it is, and `detai
 | `no-device` | Spotify lists nothing for the account. Closed, open under another account, or idle and not listed: Spotify does not say which, so the sentence covers all three. |
 | `device-unusable` | The device this Play named, or every device when it named none, takes no commands from other apps. |
 | `device-gone` | The device this Play was going to is not there any more, and another one is. With none there at all it is `no-device`. |
-| `no-active-device` | Spotify says it has no active device, and the list does not explain it or could not be read. |
+| `no-active-device` | Spotify says it has no active device, and the list does not explain it or could not be read. Also when it turns down a named device that is listed and idle, in words we do not know. |
+| `device-not-chosen` | The Play named no device, and none that is open is one to start on without asking (the last amendment). Or nobody pressed Play and the list could not be read. |
+| `in-use` | A song that has waited was about to start by itself, and Spotify is playing something (the last amendment). |
 
-A 404 that is in none of the words we know is not taken to be about the track until the list has been read. With no active device in it, or without the device that was named, it is one of the four above. Otherwise, or when the list cannot be read either, the track is what is missing.
+A 404 that is in none of the words we know is not taken to be about the track until the list has been read. With no active device in it, or with the named one gone or idle, it is one of the cases above. Otherwise, or when the list cannot be read either, the track is what is missing.
 
 The other refusals (no connection, no permission, no Premium, a track Spotify does not have) are as they were and carry no code. A 503 has `details.retryAfterSeconds` when Spotify is to be left alone for a while. Device names are in `details` and not in the sentence, because the sentence is also written to the log.
 
@@ -351,7 +353,7 @@ One line in the API log for every Play or pause in which Spotify turned somethin
 
 ### The DJ can choose a device, by a name of ours for it
 
-`GET /v1/integrations/spotify/player/devices` lists the open devices: name, type, whether it is active, whether it takes commands, and a `ref`. `defaultRef` is where Play goes with none chosen: the active device, else a computer, else any that takes commands. Play takes an optional `deviceRef`.
+`GET /v1/integrations/spotify/player/devices` lists the open devices: name, type, whether it is active, whether it takes commands, and a `ref`. `defaultRef` is where a press of Play goes with none chosen: the active device, else a computer. Without either it is null, and the DJ is asked. Play takes an optional `deviceRef`.
 
 `ref` is a digest of the workspace and Spotify's id for the device. It is not the id itself, although the id is no secret of the kind the token is:
 
@@ -435,7 +437,7 @@ An independent review of the two amendments before this one found ten faults, tw
 
 ### The wait never starts over other music
 
-A device that was idle and is active now counts as having appeared. Playing something on it is how that happens, and "Play any song in the Spotify app for a moment" is what the DJ had just been told to do. So before the wait starts anything it reads the player, once:
+A device that was idle and is active now counts as having appeared. Playing something on it is how that happens, and "Play any song in the Spotify app for a moment" is what the DJ had just been told to do. So before the wait starts anything it reads the player:
 
 | The player | What happens |
 |---|---|
@@ -448,14 +450,16 @@ In the last three the wait is over. There is one press to go on, and what is pre
 
 The transport, the choice of device and the time are looked at again after the answer. A Stop, another song, another device or the end of the three minutes in the meantime means that nothing starts.
 
-**Two tabs do not start one over the other.** Both see the device appear, and for a moment after the first one's start Spotify does not say yet that anything is on. A start that nobody pressed is therefore made only by the tab that has the turn, a lock that the browser keeps for all tabs of the app (Web Locks), for ten seconds. The other rests, and says so. A press takes the turn from whoever has it. Two browsers, or two computers, do not know of each other: there the read of the player is all there is.
+**Two tabs do not start one over the other.** Both see the device appear, and for a moment after the first one's start Spotify does not say yet that anything is on. A start that nobody pressed is therefore made only by the tab that has the turn, a lock that the browser keeps for all tabs of the app (Web Locks), until ten seconds after the song was sent. The other rests, and says so. A press takes the turn from whoever has it. Two browsers, or two computers, do not know of each other: there the read of the player is all there is.
 
 ### The wait starts only where the DJ would expect it
 
 | | Starts by itself on | Offers, with a button |
 |---|---|---|
 | A device was chosen | that device | another one, when the chosen one is gone or takes no commands |
-| None was chosen | a computer, when it is also the one Play goes to | a phone, a speaker, a TV, or anything else that appears |
+| None was chosen | the device the set was on or was shown to go to; when there was none, the only computer that is open | a phone, a speaker, a TV, another computer, or anything else that appears |
+
+The second row is as the last amendment has it.
 
 "Kitchen speaker is open. Play there?" Saying yes makes it the choice. The wait goes on beside the offer, and the offer goes when its device does. What was chosen is read when a list arrives, not when the wait starts, so choosing a device during the wait works.
 
@@ -468,7 +472,7 @@ Spotify does not promise that a device keeps its id. One that comes back with a 
 The transport showed the device from its last look, and a Play with no choice made went to whichever was active by then. Now every Play names the device that is shown. If that one has gone the server refuses, and the DJ is asked.
 
 - It cost one read of the device list before each start. The next amendment does without it nearly always.
-- When nothing was known to be open nothing can be named. Then, or if Spotify starts on another device than it was told to, the list is read again and the DJ is told: "Playing on Ada's phone."
+- When nothing was known to be open nothing can be named. The server decides then, by the rules of the last amendment. Wherever the song starts that the screen did not say, the DJ is told: "Playing on Ada's phone."
 - A song that the DJ moves to another device in Spotify is followed there, for the songs after it as well. The transport's look at the player (§5) sees it, and `device` in that answer has a `ref` for it. The next amendment has the rule.
 
 **Only a choice has a tick.** The device that Play goes to without one says "Default". It could not be chosen before: it was ticked already, and pressing it did nothing.
@@ -525,3 +529,71 @@ A song that was moved to the phone in the Spotify app was pulled back to the Mac
 - It is said once: "Playing on Ada's phone." So is a song that Spotify put elsewhere than it was sent, at the first look after the start.
 - Only our own song counts. Where the listener's own music is on says nothing about where the set goes.
 - When the set is not playing, nothing of ours can be moved. Then a device list that has another active device is the newest there is, and the transport shows that one.
+
+## Amendment (2026-12-25): a start that nobody pressed
+
+The same review found that sound could still start on a device the DJ had neither chosen nor been shown. A set that came to its first Spotify song by itself played on whatever was open: a speaker in the kitchen, or the phone that somebody was listening to. The rules below are decisions the owner may change.
+
+### Every Play says what it comes from
+
+`startedBy` goes with it. The browser knows it, and the server decides by it where the song may go.
+
+| `startedBy` | What it is | With no device named it goes to |
+|---|---|---|
+| `press` | The DJ pressed Play, a place on the ruler, Next, Try again or Play there | the active device, else a computer |
+| `set` | A set that is playing comes to the song: from a file, from another song, at a loop's jump | the only computer that is open, while no other device is the active one |
+| `wait` | A song that found no device, now that there is one | (always names one) |
+
+Left out, it is `press`.
+
+A named device is used or refused, as before. What changed is what gets named:
+
+- A press names the device on screen.
+- A set that goes on names the chosen device, or else the one it was last on while that is open. A device that was on screen when the DJ pressed Play counts as that, also when the first Spotify song is an hour away. The DJ saw it and pressed. When the app was still looking for a device at the press, the one it then shows counts.
+- A press with no device on screen forgets where an earlier set was. That device was not what the DJ saw.
+- When there was none of those, nothing is named and the table decides.
+- A press counts for the song that it was for, and for ten seconds. After that the same song in the set is a start that nobody pressed. Starts that the app makes by itself are never a press.
+
+**Nothing else is started on.** The server answers `device-not-chosen` and the set is held: "The set is paused here. It is not clear on which device Spotify should play, so nothing was started. Choose a device for it." The device that is open is offered below it. **Play there**, or a choice where the transport says "Spotify: no device chosen", goes on from there with one press.
+
+The only computer is started on because it is the common case: the DJ opens Spotify on the machine they sit at. Not while another device is the active one, because a start on the computer would silence what is on there.
+
+**When nothing is listed, or the list cannot be read, a press still plays.** It goes to Spotify with no device, which is the one that is active, and the DJ hears of it at the first look at the player. Spotify leaves some models out of its list and may be playing on one, so an empty list is not the last word for a press. When Spotify then says that nothing is active, the answer is `no-device` or `no-active-device`, as before.
+
+A start that nobody pressed is held in both cases, with one exception. When the song before it was started that way, and neither the list nor the player could be read since, the next one goes the same way. The DJ hears the set on that device, and a set that plays is never stopped because the list could not be read.
+
+### The wait goes to a device that was known, and asks about any other
+
+- Another computer than the one that was on screen is offered, not started on. So is either of two that are open.
+- After a Play that failed, choosing a device that is open and was not tried starts the song on it. Nobody has to press twice. When nobody can say which one was tried, the chosen one is.
+- After `device-not-chosen` the wait says "The song starts on the device you choose, or by itself when it is ready on a computer." Once the wait is over it says that it is, and a choice starts nothing.
+- The app's own try on the device that came back is not a press. What is on screen at that moment, such as a phone that is the active one, does not become the set's device.
+- "Spotify is ready on Ada's MacBook … Press Try again to play the set." means that device. **Try again** goes there, also when the phone is the active one by then, unless the DJ has chosen another since.
+- An offer keeps its device for as long as it is listed. The question does not change under the DJ's finger when the list has another order.
+- A device with music on it "is in use" and not "is open".
+- A choice made while Spotify is being asked does not end the wait. The song goes on waiting for that device.
+
+### Three looks before the song that waited
+
+The listener can put something on between the app's look at the player and the song. The gap was as long as a read of the device list, and Spotify may be late to say that something plays.
+
+1. The app reads the player when the device has appeared.
+2. When the device was already the active one, somebody has just used it. The app reads the player again a second and a half later.
+3. The server reads it once more, after the device list and right before the song. When something is on it answers `in-use` with the device it is on, and the DJ is told as after the first look.
+
+When one of them fails, nothing is started. The gap that is left is one request to Spotify, and it cannot be closed from outside. This is for the wait only. A set that goes on from one song on Spotify to the next has its own look (§5). One that comes from a file has none: music that the listener has put on by then can be replaced by the song. That is still open.
+
+### Many tabs ask Spotify once
+
+Two tabs that waited sent 24 reads of the device list a minute. The server now gives a read that is on its way to everyone who asks, and its answer for four seconds after that, so two tabs send 12. It is kept for each workspace and account. A Play does not go by such an answer: it reads the list itself, or knows its device (the amendment before this one). The answer is dropped as soon as Spotify is heard to be active on another device than it says.
+
+A DJ who opens the choice of devices, presses **Look again** or comes back to the window has just opened Spotify somewhere, and an answer from four seconds ago would not show it. Those three ask with `fresh=true`, and Spotify is asked each time, except while it has said to be left alone.
+
+### Smaller corrections
+
+- The time to leave Spotify alone never lasts longer than Spotify said, also when the server's clock is set back. A refusal that gives no time does not cut short one that did.
+- A tab that waits long for an answer keeps its turn until the song was sent. The turn ran out after ten seconds before, and another tab was blamed for it. When Spotify does not say within 20 seconds what is on, nothing is started. A read of the device list that is not answered in that time has failed, and the wait goes on with the next.
+
+### Still not known
+
+Nothing here was tried on a real account either. How late Spotify is to say that something plays is not documented, so the second and a half is a guess.
