@@ -149,6 +149,13 @@ export function usePlayheadView({
     if (isEnabled && isRunning(state)) latest.current.follow(state);
   });
 
+  /**
+   * The view is somewhere else: by a scroll, or by a jump the DJ asked for, which
+   * takes it from the playhead just as their own scroll does. Whatever makes
+   * such a jump says so at once. The browser's own word comes with the next
+   * frame, after a tick of the transport may have gone back to the playhead, and
+   * not at all where another scale has left the scroll position as it was.
+   */
   function onScroll(): void {
     const scroller = scrollerRef.current;
     if (scroller === null || shown.current !== viewKey) return;

@@ -505,7 +505,8 @@ function Editor({
     // pointer now is something else.
     const { scrollLeft } = scroller;
     const isThere = Math.abs(toContentX(seconds) - offset - scrollLeft) <= 1;
-    lastHeld.current = isThere ? { seconds, offset, scrollLeft } : null;
+    lastHeld.current = isThere ? { seconds, offset, scrollLeft, pxPerSecond } : null;
+    following.onScroll();
   });
 
   /**
@@ -567,6 +568,7 @@ function Editor({
     }
     const before = scroller.scrollLeft;
     scroller.scrollLeft = toContentX(seconds) - offset;
+    following.onScroll();
     return Math.abs(scroller.scrollLeft - before) > 1;
   }
 
@@ -718,6 +720,7 @@ function Editor({
     } else if (centre < scroller.scrollLeft + GUTTER_WIDTH || centre > scroller.scrollLeft + scrollerWidth) {
       scroller.scrollLeft = centre - GUTTER_WIDTH - viewport / 2;
     }
+    following.onScroll();
     arriving.current = null;
     const takeFocus = () => {
       // On a phone the timeline can be behind another tab, and taking focus

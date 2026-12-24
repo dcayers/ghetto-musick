@@ -122,8 +122,8 @@ export class WaveformLibrary {
   private readonly looked = new Set<string>();
   private lookingUp: string[] = [];
   private readonly queue: WaitingQueue;
-  /** The finer shapes, oldest first. */
-  private readonly fine = new Map<string, Peaks>();
+  /** The finer shapes, oldest first, each with the file it is of. */
+  private readonly fine = new Map<string, KeptShape>();
   /** Tracks whose finer shape could not be had, and will not be this time round. */
   private readonly withoutFine = new Set<string>();
 
@@ -172,9 +172,13 @@ export class WaveformLibrary {
     return this.queue.want(trackId, first);
   }
 
-  /** A track's finer shape, or null until there is one. */
+  /**
+   * A track's finer shape, or null until there is one. Never that of a file
+   * which has been replaced since.
+   */
   getFine(trackId: string): Peaks | null {
-    return this.fine.get(trackId) ?? null;
+    const shape = this.fine.get(trackId);
+    return shape !== undefined && shape.fileKey === this.fileKeys.get(trackId) ? shape.peaks : null;
   }
 
   subscribeFine(trackId: string, listener: () => void): () => void {
@@ -187,7 +191,7 @@ export class WaveformLibrary {
    * stops asking.
    */
   wantFine(trackId: string): () => void {
-    const isKnown = this.fine.has(trackId) || this.withoutFine.has(trackId);
+    const isKnown = this.getFine(trackId) !== null || this.withoutFine.has(trackId);
     if (isKnown || this.sources.fileOf(trackId) === null) return NOTHING_TO_RELEASE;
     return this.queue.want(fineOf(trackId));
   }
@@ -270,12 +274,12 @@ export class WaveformLibrary {
     const { sources } = this;
     // The song's own shape is asked for first, and settles which file this is.
     const key = this.fileKeys.get(trackId);
-    if (key === undefined || this.fine.has(trackId)) return;
+    if (key === undefined || this.getFine(trackId) !== null) return;
     try {
       const kept = await sources.fineStore.get([trackId]).catch(() => null);
       const shape = kept?.get(trackId);
       if (shape?.fileKey === key) {
-        this.setFine(trackId, shape.peaks);
+        this.setFine(trackId, shape);
         return;
       }
       // Out of reach just now, and what is known of it is from another day.
@@ -291,12 +295,14 @@ export class WaveformLibrary {
 
   /** In the store for when it is asked for, and in memory if it is being asked for now. */
   private async keepFine(trackId: string, shape: KeptShape): Promise<void> {
-    if (this.listeners.has(fineOf(trackId))) this.setFine(trackId, shape.peaks);
+    if (this.listeners.has(fineOf(trackId))) this.setFine(trackId, shape);
     await this.sources.fineStore.put(trackId, shape).catch(() => undefined);
   }
 
-  private setFine(trackId: string, peaks: Peaks): void {
-    this.fine.set(trackId, peaks);
+  private setFine(trackId: string, shape: KeptShape): void {
+    // Deleted first, so that setting it again makes it the newest.
+    this.fine.delete(trackId);
+    this.fine.set(trackId, shape);
     for (const listener of [...(this.listeners.get(fineOf(trackId)) ?? [])]) listener();
     for (const held of this.fine.keys()) {
       if (this.fine.size <= FINE_HELD_IN_MEMORY) return;
