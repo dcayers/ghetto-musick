@@ -26,7 +26,7 @@ import {
 } from "react-aria-components";
 import { Check, ChevronDown, Pause, Play } from "lucide-react";
 
-import { refusalOf, saveSong } from "./save-song.js";
+import { refusalOf, savedSentence, saveSong } from "./save-song.js";
 import { useSetTempo } from "./set-tempo.js";
 import { useSongPlace, type SongPlace } from "./song-place.js";
 import { cx } from "../primitives.js";
@@ -187,14 +187,15 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
     if (edits === null) return;
     setIsSaving(true);
     setRefusal(null);
+    let saved: WorkspaceTrack;
     try {
-      await saveSong(track.id, edits);
+      saved = await saveSong(track.id, edits);
     } catch (error) {
       setRefusal(refusalOf(error));
       setIsSaving(false);
       return;
     }
-    announce(savedSentence(track.id, track.title));
+    announce(savedSentence(saved, edits));
     onClose();
   };
 
@@ -367,16 +368,6 @@ function firstBeatHint(hasOwnGrid: boolean, isTapped: boolean): string {
   return isTapped
     ? "Taken from your first tap, so it is approximate too. Beats and bars are counted from here."
     : "A time in the song, like 0:00.42. Beats and bars are counted from here.";
-}
-
-/** What the song is now, for the status line. The saved row is in the library by then. */
-function savedSentence(trackId: string, title: string): string {
-  const saved = useWorkspace.getState().tracks.find((track) => track.id === trackId);
-  const facts = [
-    saved?.bpm == null ? "no tempo" : `${tempoText(saved.bpm)} BPM`,
-    saved?.keySignature == null ? "no key" : `key ${saved.keySignature}`,
-  ];
-  return `Saved ${title}: ${facts.join(", ")}.`;
 }
 
 /* --------------------------------------------------------------- tapping -- */

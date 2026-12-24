@@ -12,7 +12,8 @@ import { swapInAudioLibrary } from "./fixture-library.js";
  * in `hand-grid.test.ts`. Here most taps are made against a clock that stands
  * still in between, so that what comes out is one number.
  *
- * The set has two songs of a minute each with a mix of eight bars between them.
+ * The set has two songs of a minute each with a mix of eight bars between them,
+ * and gets a third, faster one at the end.
  */
 
 const ACCOUNT = {
@@ -80,7 +81,7 @@ test.describe("a tempo set by hand", () => {
 
   const order = () => page.getByRole("list", { name: "Running order" });
   const clip = (position: number) =>
-    order().getByRole("button", { name: new RegExp(`^Position ${position} of 2, `) });
+    order().getByRole("button", { name: new RegExp(`^Position ${position} of \\d+, `) });
   const clipBody = (position: number) =>
     order().locator("li[data-item]").nth(position - 1).locator("[data-clip-body]");
   const inspector = () =>
@@ -478,6 +479,34 @@ test.describe("a tempo set by hand", () => {
     await expect.poll(async () => (await barsOn(2))?.first).toBeCloseTo(1.25, 2);
     // The button is gone, and the keyboard is on the clip that had it.
     await expect(clip(2)).toBeFocused();
+  });
+
+  test("a fast song has bar lines too, at any zoom, and says which bars they are", async () => {
+    await call("post", `/v1/sets/${setId}/items`, { trackId: trackIds.get(TIMED) });
+    await page.reload();
+    await openTimeline();
+    // Its tempo came with it, and nobody has said where a bar starts.
+    expect(await barsOn(3)).toBeNull();
+
+    await openFor(TIMED);
+    await firstBeat().fill("0:00.3");
+    await save();
+    expect(sent).toEqual([{ firstBeatSeconds: 0.3 }]);
+    await expect(
+      page.getByText(`Saved ${TIMED}: first beat at 0:00.300.`, { exact: true }).first(),
+    ).toBeAttached();
+
+    // A bar of 174 BPM is eleven pixels, so there is a line for every other one.
+    const barSeconds = 240 / 174;
+    await expect.poll(async () => (await barsOn(3))?.first).toBeCloseTo(0.3, 2);
+    expect((await barsOn(3))!.bar).toBeCloseTo(2 * barSeconds, 2);
+    await clip(3).scrollIntoViewIfNeeded();
+    await clip(3).hover();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "Bars counted from 0:00.300, set by hand. A line every 2 bars, a wider one every 16",
+    );
+    await page.getByRole("button", { name: /^Zoom out/ }).click();
+    await expect.poll(async () => (await barsOn(3)) !== null).toBe(true);
   });
 
   test("the page reported no errors", () => {
