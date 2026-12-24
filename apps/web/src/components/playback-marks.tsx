@@ -36,6 +36,12 @@ function isInSet(state: PlaybackState): boolean {
 const TIME_WIDTH = 64;
 
 /**
+ * The scale from which the playhead's time has tenths where it stands: a tenth
+ * is two pixels wide there. Any further out, it would say more than is drawn.
+ */
+const PX_PER_SECOND_FOR_TENTHS = 20;
+
+/**
  * The cursor on the Timeline view: a hairline down the ruler and the lanes,
  * with its time on the ruler.
  *
@@ -81,6 +87,7 @@ export function TimelinePlayhead({
           {...place}
           seconds={scrub ?? (isMoving ? position : moved(position))}
           caught={caught}
+          isStill={!isMoving || scrub !== null}
         />
       )}
     </>
@@ -93,6 +100,7 @@ function CursorLine({
   layout,
   caught,
   isQuiet = false,
+  isStill = false,
 }: {
   seconds: number;
   scale: TimeScale;
@@ -100,12 +108,18 @@ function CursorLine({
   /** What it is snapped to while it is in hand. */
   caught: string | null;
   isQuiet?: boolean;
+  /** Paused, or in hand. */
+  isStill?: boolean;
 }) {
   const x = scale.toX(seconds);
   const isNearEnd = x > scale.toX(layout.totalSeconds) - TIME_WIDTH && x > TIME_WIDTH;
-  // To the tenth where it stands still and was put there by hand. Tenths
-  // that run are a blur, and say nothing.
-  const time = isQuiet ? cursorClock(seconds, endOfSet(layout.slots)) : formatDuration(seconds);
+  // To the tenth where it stands still and was put there by hand, and where it
+  // was paused once a tenth can be seen. Tenths that run are a blur, and say
+  // nothing.
+  const time =
+    isQuiet || (isStill && scale.pxPerSecond >= PX_PER_SECOND_FOR_TENTHS)
+      ? cursorClock(seconds, endOfSet(layout.slots))
+      : formatDuration(seconds);
   return (
     <div
       aria-hidden="true"
