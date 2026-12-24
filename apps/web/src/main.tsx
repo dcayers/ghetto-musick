@@ -32,7 +32,7 @@ import { SetList } from "./components/set-list.js";
 import { TimelineView } from "./components/timeline-view.js";
 import { InspectorPanel } from "./components/inspector/inspector-panel.js";
 import { EmptyState } from "./components/primitives.js";
-import { useWorkspace } from "./state/workspace.js";
+import { timedRead, useWorkspace } from "./state/workspace.js";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -66,6 +66,17 @@ function App() {
     retry: false,
   });
 
+  /**
+   * Whoever signs in next may not be who was here, so nothing read for one is
+   * left for the other: not in the query cache, and not in the store, which
+   * otherwise goes on holding the workspace it has open.
+   */
+  const startOver = () => {
+    queryClient.clear();
+    useWorkspace.getState().closeWorkspace();
+    setSessionKey((key) => key + 1);
+  };
+
   if (useDemo) return <WorkspaceShell />;
 
   if (isPending) {
@@ -76,16 +87,7 @@ function App() {
     );
   }
 
-  const signIn = (
-    <SignIn
-      onSignedIn={() => {
-        queryClient.clear();
-        setSessionKey((key) => key + 1);
-      }}
-    />
-  );
-
-  if (isUnauthenticated(error)) return signIn;
+  if (isUnauthenticated(error)) return <SignIn onSignedIn={startOver} />;
 
   /*
    * The API is not answering.
@@ -128,14 +130,7 @@ function App() {
     );
   }
 
-  return (
-    <Workspace
-      onSessionExpired={() => {
-        queryClient.clear();
-        setSessionKey((key) => key + 1);
-      }}
-    />
-  );
+  return <Workspace onSessionExpired={startOver} />;
 }
 
 const ACTION_CLASS =
@@ -277,18 +272,35 @@ function Workspace({ onSessionExpired }: { onSessionExpired: () => void }) {
 }
 
 /**
- * Loads one graph and the track library, then hands both to the store.
+ * Loads one graph, one set and the track library, and opens them in the store.
  *
  * The shell is not rendered until the store actually holds live data. It would
  * otherwise mount against the demo snapshot for a frame and then swap, which
  * reads as the user's workspace briefly containing someone else's tracks.
+ *
+ * What these queries hold is the workspace as it was read. Once it is open the
+ * store has the only copy that knows of any edit, so it is opened once, and
+ * what is read afterwards is offered to the store rather than put in it. That
+ * includes the first read again, when this mounts a second time: the screen
+ * for an API that stopped answering takes it down and brings it back.
  */
 function LiveWorkspace({ graphId }: { graphId: string }) {
   const hydrateLive = useWorkspace((state) => state.hydrateLive);
-  const source = useWorkspace((state) => state.source);
+  const refreshGraph = useWorkspace((state) => state.refreshGraph);
+  const replaceTracks = useWorkspace((state) => state.replaceTracks);
+  const isOpen = useWorkspace((state) => state.source === "live");
 
-  const graph = useQuery({ queryKey: ["graph", graphId], queryFn: () => getGraph(graphId) });
-  const tracks = useQuery({ queryKey: ["tracks", "all"], queryFn: listAllTracks });
+  // Both are read again when the DJ comes back to this browser tab, for what
+  // another one has changed. How that is fitted in with what has been edited
+  // here is the store's to decide: see "reading again" in `state/workspace.ts`.
+  const graph = useQuery({
+    queryKey: ["graph", graphId],
+    queryFn: () => timedRead(() => getGraph(graphId)),
+  });
+  const tracks = useQuery({
+    queryKey: ["tracks", "all"],
+    queryFn: () => timedRead(listAllTracks),
+  });
 
   /**
    * The set to open, resolved in one query.
@@ -296,9 +308,8 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
    * A workspace may legitimately have no set, and that is a value rather than
    * an error — `null` flows through to an empty timeline that says so. The
    * set opened is the one the DJ last had open, or the newest; after that the
-   * store owns which set is open (`switchSet`), so this never refetches on its
-   * own — a background refetch would re-hydrate the workspace and wipe the
-   * undo history to show the same set again.
+   * store owns which set is open (`switchSet`) and what is in it, so this
+   * never refetches on its own and its answer is used once.
    */
   const setQuery = useQuery({
     queryKey: ["set", "active"],
@@ -306,25 +317,39 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
     staleTime: Infinity,
   });
 
-  const graphData = graph.data;
-  const trackData = tracks.data;
+  const graphRead = graph.data;
+  const trackRead = tracks.data;
   const setData = setQuery.data;
   const setLoaded = setQuery.isSuccess;
 
   useEffect(() => {
-    if (!graphData || !trackData || !setLoaded) return;
+    if (isOpen || !graphRead || !trackRead || !setLoaded) return;
     hydrateLive({
-      graph: adaptGraph(graphData),
-      tracks: trackData.items.map(adaptTrack),
+      graph: adaptGraph(graphRead.data),
+      tracks: trackRead.data.items.map(adaptTrack),
       set: setData ? adaptSet(setData) : null,
       // Said by the library panel for as long as it holds, not announced
       // once: a toast fades, and every sort and filter after it would still
       // be over a partial list.
-      libraryTruncated: trackData.truncated,
+      libraryTruncated: trackRead.data.truncated,
     });
-  }, [graphData, trackData, setData, setLoaded, hydrateLive]);
+  }, [isOpen, graphRead, trackRead, setData, setLoaded, hydrateLive]);
 
-  const error = graph.error ?? tracks.error ?? setQuery.error;
+  useEffect(() => {
+    if (isOpen && graphRead) refreshGraph(adaptGraph(graphRead.data), graphRead.startedAt);
+  }, [isOpen, graphRead, refreshGraph]);
+
+  useEffect(() => {
+    if (!isOpen || !trackRead) return;
+    replaceTracks(trackRead.data.items.map(adaptTrack), {
+      truncated: trackRead.data.truncated,
+      startedAt: trackRead.startedAt,
+    });
+  }, [isOpen, trackRead, replaceTracks]);
+
+  // Only while there is nothing to show. A read that failed on coming back to
+  // the tab leaves the open workspace as good as it was.
+  const error = isOpen ? null : (graph.error ?? tracks.error ?? setQuery.error);
   if (error) {
     return (
       <div className="grid h-screen place-items-center">
@@ -349,7 +374,7 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
     );
   }
 
-  if (source !== "live") {
+  if (!isOpen) {
     return (
       <div className="grid h-screen place-items-center">
         <EmptyState title="Loading workspace…" />
