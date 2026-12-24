@@ -3,6 +3,7 @@ import { newId } from "@flowgraph/contracts";
 
 import { useDatabase, seedWorkspace } from "../../testing/harness.js";
 import { ImportRepository, externalKey } from "../../imports/import.repository.js";
+import { ImportService } from "../../imports/import.service.js";
 import { TrackRepository } from "../../tracks/track.repository.js";
 import { TrackService } from "../../tracks/track.service.js";
 import { ConnectedAccountRepository } from "../connected-account.repository.js";
@@ -251,6 +252,53 @@ describe("Spotify integration", () => {
         version: 2,
       });
       expect(Number(tracks[0]?.bpm)).toBe(124);
+    });
+
+    it("keeps what it filled when Serato is imported again", async () => {
+      // Both imports, in the order a DJ runs them. Serato lists the track
+      // with no album and no length, Spotify fills them, and Serato is
+      // imported again with nothing more to say about either.
+      const serato = new ImportService(
+        new ImportRepository(db()),
+        { discoverRoots: () => [], scan: () => ({ root: "/x", tracks: [] }) },
+        ["/nonexistent"],
+      );
+      const listed = {
+        filePath: null,
+        location: "streaming",
+        fileType: "streaming",
+        title: "Awake",
+        artist: "Solomun",
+        album: null,
+        genre: "Melodic House",
+        bpm: 124,
+        key: "6A",
+        durationSeconds: null,
+        streamingProvider: "spotify",
+        streamingId: SPOTIFY_ID,
+      } as const;
+
+      await serato.applyManifests(workspaceId, [listed]);
+      spotify.playlistEntries.set("pl1", [
+        trackEntry(SPOTIFY_ID, { title: "Awake", artist: "Solomun", album: "Nobody", durationSeconds: 508 }),
+      ]);
+      await imports.importPlaylist(workspaceId, "pl1");
+
+      await serato.applyManifests(workspaceId, [listed]);
+
+      const tracks = await tracksIn(workspaceId);
+      expect(tracks).toHaveLength(1);
+      expect(tracks[0]).toMatchObject({
+        album: "Nobody",
+        durationSeconds: 508,
+        keySignature: "6A",
+        genre: "Melodic House",
+      });
+
+      // So the two imports settle: a second Spotify import has nothing left
+      // to fill, where it used to refill what Serato had just emptied.
+      const again = await imports.importPlaylist(workspaceId, "pl1");
+      expect(again).toMatchObject({ unchanged: 1, run: { tracksUpdated: 0 } });
     });
 
     it("leaves a track the Serato import will find by the same id", async () => {

@@ -125,6 +125,173 @@ describe("Serato import", () => {
     expect(Number(after.bpm)).toBe(130);
   });
 
+  describe("a field Serato has no value for", () => {
+    // A null in a manifest is Serato saying nothing. The Spotify import
+    // (ADR-0013) fills a streaming track's album and length, and a re-import
+    // that wrote the manifest's nulls back would empty them every time.
+    // Against the database because the rule is which columns the UPDATE
+    // names, and only Postgres can say what a statement left alone.
+    const kinds = [
+      ["streaming", streaming],
+      ["local-file", local],
+    ] as const;
+
+    const onlyTrack = () => db().track.findFirstOrThrow({ where: { workspaceId } });
+
+    it.each(kinds)(
+      "keeps a %s track's album and length when the manifest has neither",
+      async (_kind, entry) => {
+        const bare = entry({ album: null, durationSeconds: null });
+        await service.applyManifests(workspaceId, [bare]);
+        const created = await onlyTrack();
+        // What another source leaves behind on the row.
+        await db().track.update({
+          where: { id: created.id },
+          data: { album: "Nobody Is Not Loved", durationSeconds: 508 },
+        });
+
+        const counts = await service.applyManifests(workspaceId, [bare]);
+
+        expect(counts).toMatchObject({ tracksCreated: 0, tracksUpdated: 1 });
+        expect(await onlyTrack()).toMatchObject({
+          id: created.id,
+          album: "Nobody Is Not Loved",
+          durationSeconds: 508,
+        });
+      },
+    );
+
+    it.each(kinds)(
+      "still replaces a %s track's album and length when the manifest has them",
+      async (_kind, entry) => {
+        await service.applyManifests(workspaceId, [entry({ album: null, durationSeconds: null })]);
+        const created = await onlyTrack();
+        await db().track.update({
+          where: { id: created.id },
+          data: { album: "Nobody Is Not Loved", durationSeconds: 508 },
+        });
+
+        // Serato outranks whoever filled these (§4.1), so its value lands.
+        await service.applyManifests(workspaceId, [
+          entry({ album: "Nobody Is Not Loved (Remixes)", durationSeconds: 431 }),
+        ]);
+
+        expect(await onlyTrack()).toMatchObject({
+          id: created.id,
+          album: "Nobody Is Not Loved (Remixes)",
+          durationSeconds: 431,
+        });
+      },
+    );
+
+    it.each(kinds)(
+      "keeps a %s track's tempo, key and genre when Serato stops reporting them",
+      async (_kind, entry) => {
+        // A manifest with no tempo is not a measurement of no tempo.
+        await service.applyManifests(workspaceId, [
+          entry({ bpm: 124, key: "6A", genre: "Melodic House", album: "Nobody", durationSeconds: 508 }),
+        ]);
+
+        await service.applyManifests(workspaceId, [
+          entry({ bpm: null, key: null, genre: null, album: null, durationSeconds: null }),
+        ]);
+
+        const track = await onlyTrack();
+        expect(track).toMatchObject({
+          keySignature: "6A",
+          genre: "Melodic House",
+          album: "Nobody",
+          durationSeconds: 508,
+        });
+        expect(Number(track.bpm)).toBe(124);
+      },
+    );
+
+    it("decides each field on its own", async () => {
+      await service.applyManifests(workspaceId, [
+        local({ bpm: 124, key: "6A", genre: "Melodic House", album: "Nobody", durationSeconds: 508 }),
+      ]);
+
+      await service.applyManifests(workspaceId, [
+        local({ bpm: 126, key: null, genre: "Techno", album: null, durationSeconds: 510 }),
+      ]);
+
+      const track = await onlyTrack();
+      expect(track).toMatchObject({
+        // Reported this time, so replaced.
+        genre: "Techno",
+        durationSeconds: 510,
+        // Not reported this time, so kept.
+        keySignature: "6A",
+        album: "Nobody",
+      });
+      expect(Number(track.bpm)).toBe(126);
+    });
+
+    it("keeps the provider id of a streaming track matched on title and artist", async () => {
+      // An entry whose id could not be read still finds its row, by title
+      // and artist. Writing its missing id back would cut the row loose from
+      // Spotify, and the next Spotify import would add the track a second time.
+      await service.applyManifests(workspaceId, [streaming()]);
+
+      const counts = await service.applyManifests(workspaceId, [
+        streaming({ streamingProvider: null, streamingId: null }),
+      ]);
+
+      expect(counts).toMatchObject({ tracksCreated: 0, tracksUpdated: 1 });
+      expect(await onlyTrack()).toMatchObject({
+        sourceProvider: "spotify",
+        sourceExternalId: "56GaYWGPrKJt6e6SGKKiUD",
+      });
+    });
+
+    it("keeps what was known about a file that has gone missing", async () => {
+      // An unplugged drive. The file is recorded as missing; its type, size
+      // and modified time are what was last seen, not nothing.
+      const volume = mkdtempSync(join(tmpdir(), "flowgraph-volume-"));
+      try {
+        const onVolume = new ImportService(new ImportRepository(db()), stubSource, [volume]);
+        const path = join(volume, "Music", "Awake.mp3");
+        mkdirSync(join(volume, "Music"));
+        // Not audio: the import only stats it, and nothing here reads inside.
+        writeFileSync(path, "twelve bytes");
+
+        await onVolume.applyManifests(workspaceId, [local({ filePath: "Music/Awake.mp3" })]);
+        const seen = await db().localFile.findFirstOrThrow({ where: { workspaceId } });
+        expect(seen).toMatchObject({ missing: false, fileType: "mp3", sizeBytes: 12n });
+        expect(seen.fileModifiedAt).not.toBeNull();
+
+        rmSync(path);
+        const counts = await onVolume.applyManifests(workspaceId, [
+          local({ filePath: "Music/Awake.mp3", fileType: null }),
+        ]);
+
+        expect(counts).toMatchObject({ tracksUpdated: 1, filesMissing: 1 });
+        const gone = await db().localFile.findFirstOrThrow({ where: { workspaceId } });
+        expect(gone).toMatchObject({
+          id: seen.id,
+          missing: true,
+          fileType: "mp3",
+          sizeBytes: 12n,
+        });
+        expect(gone.fileModifiedAt).toEqual(seen.fileModifiedAt);
+
+        // And when the drive is back with a different file, that is what
+        // the row says.
+        writeFileSync(path, "twenty-two bytes, now.");
+        await onVolume.applyManifests(workspaceId, [local({ filePath: "Music/Awake.mp3" })]);
+
+        expect(await db().localFile.findFirstOrThrow({ where: { workspaceId } })).toMatchObject({
+          id: seen.id,
+          missing: false,
+          sizeBytes: 22n,
+        });
+      } finally {
+        rmSync(volume, { recursive: true, force: true });
+      }
+    });
+  });
+
   it("matches a streaming entry on its provider id after a retitle", async () => {
     await service.applyManifests(workspaceId, [streaming({ title: "Locket" })]);
     await service.applyManifests(workspaceId, [streaming({ title: "Locket [E]" })]);

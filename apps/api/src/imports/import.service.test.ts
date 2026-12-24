@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { SeratoTrackManifest } from "@flowgraph/serato";
 
 import { ImportService } from "./import.service.js";
-import { externalKey, streamingKey, type ImportRepository } from "./import.repository.js";
+import {
+  externalKey,
+  streamingKey,
+  withoutNulls,
+  type ImportRepository,
+} from "./import.repository.js";
 
 /**
  * These tests are about one guarantee: **re-import is idempotent** (§12.4).
@@ -67,7 +72,9 @@ function fakeRepository() {
 
     updateTrackWithFile: vi.fn(async (_workspaceId, trackId, track, file) => {
       const existing = tracks.get(trackId);
-      if (existing) tracks.set(trackId, { ...existing, ...track });
+      // As the real one does: a field the manifest has no value for is not
+      // written, so it cannot erase the one that is stored.
+      if (existing) tracks.set(trackId, { ...existing, ...withoutNulls(track) });
       if (file) filesByHash.set(file.canonicalPathHash, { trackId, missing: file.missing });
     }),
   };

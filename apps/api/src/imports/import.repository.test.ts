@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { streamingKey } from "./import.repository.js";
+import { streamingKey, withoutNulls } from "./import.repository.js";
 
 /**
- * The exact key a streaming track without a provider id is matched on.
+ * The two pure helpers a re-import leans on.
  *
- * A re-import finds its row by this string, so a change to it, however
- * small, turns every such track into a new one.
+ * What they do to a row is proved against Postgres in
+ * `import.integration.test.ts`. These pin the parts that need no database:
+ * the exact key a streaming track is matched on, and exactly which fields an
+ * update leaves out.
  */
 
 describe("streamingKey", () => {
@@ -30,5 +32,31 @@ describe("streamingKey", () => {
 
   it("keeps apart two tracks whose title and artist only agree when run together", () => {
     expect(streamingKey("ab", "c")).not.toBe(streamingKey("a", "bc"));
+  });
+});
+
+describe("withoutNulls", () => {
+  it("leaves out every field that is null, so an update does not name its column", () => {
+    const fields = withoutNulls({ title: "Awake", album: null, durationSeconds: null, bpm: 124 });
+
+    expect(fields).toEqual({ title: "Awake", bpm: 124 });
+    // Absent, not present-and-undefined: Prisma reads the two the same way,
+    // but a spread over a stored row would not.
+    expect(Object.keys(fields)).toEqual(["title", "bpm"]);
+  });
+
+  it("keeps values that are merely falsy", () => {
+    // `missing: false` is a fact about a file, and a zero-byte file has a
+    // size. Only null means there is nothing to write.
+    expect(withoutNulls({ missing: false, sizeBytes: 0n, title: "", count: 0 })).toEqual({
+      missing: false,
+      sizeBytes: 0n,
+      title: "",
+      count: 0,
+    });
+  });
+
+  it("returns nothing to write when the source knew nothing", () => {
+    expect(withoutNulls({ album: null, genre: null })).toEqual({});
   });
 });
