@@ -115,6 +115,19 @@ test.describe("hearing effects on local files", () => {
       ["/src/state/playback.ts", to] as const,
     );
 
+  /**
+   * Waits for these tones to be heard and those to be gone, all in one
+   * reading. The analyser looks back over the last 170 ms, so just after a
+   * change it holds some of the sound from before it: one tone having arrived
+   * does not mean that another has left yet.
+   */
+  const expectTones = ({ heard = [], gone = [] }: { heard?: number[]; gone?: number[] }) =>
+    expect(async () => {
+      const levels = await levelsAt(page, [...heard, ...gone]);
+      for (const level of levels.slice(0, heard.length)) expect(level).toBeGreaterThan(HEARD);
+      for (const level of levels.slice(heard.length)) expect(level).toBeLessThan(GONE);
+    }).toPass({ timeout: 15_000 });
+
   /** Lays effects over the set's songs. `on` is the song's place in the set. */
   const layOver = (effects: Array<Record<string, unknown> & { on: number }>) =>
     page.evaluate(
@@ -183,11 +196,8 @@ test.describe("hearing effects on local files", () => {
     await expect(strip()).toContainText(FIRST.title);
     await expect.poll(() => contextStates(page)).toEqual(["running"]);
     await expect.poll(seconds).toBeGreaterThan(1);
-    await expect
-      .poll(async () => Math.min(...(await levelsAt(page, [FIRST.lowHz, FIRST.highHz]))))
-      .toBeGreaterThan(HEARD);
-    // The other song is not on yet.
-    expect(Math.max(...(await levelsAt(page, [SECOND.highHz])))).toBeLessThan(GONE);
+    // Both ends of it, and nothing yet of the other song.
+    await expectTones({ heard: [FIRST.lowHz, FIRST.highHz], gone: [SECOND.highHz] });
     // Nothing is laid over it, and nothing says there is.
     expect((await sounding()).names).toEqual([]);
   });
@@ -197,8 +207,7 @@ test.describe("hearing effects on local files", () => {
       { on: 0, kind: "filter", params: { mode: "highpass", from: 0.7, to: 0.7 } },
     ]);
 
-    await expect.poll(async () => (await levelsAt(page, [FIRST.lowHz]))[0]).toBeLessThan(GONE);
-    expect((await levelsAt(page, [FIRST.highHz]))[0]).toBeGreaterThan(HEARD);
+    await expectTones({ heard: [FIRST.highHz], gone: [FIRST.lowHz] });
     await expect(strip().getByText("High-pass")).toBeVisible();
     expect((await sounding()).effectIds).toEqual(["clip-0"]);
 
@@ -207,12 +216,11 @@ test.describe("hearing effects on local files", () => {
       { on: 0, kind: "eq", params: { lowDb: 0, midDb: 0, highDb: -26 } },
       { on: 0, kind: "gain", params: { from: 0.5, to: 0.5 } },
     ]);
-    await expect.poll(async () => (await levelsAt(page, [FIRST.lowHz]))[0]).toBeGreaterThan(HEARD);
-    expect((await levelsAt(page, [FIRST.highHz]))[0]).toBeLessThan(GONE);
+    await expectTones({ heard: [FIRST.lowHz], gone: [FIRST.highHz] });
     await expect(strip().getByText("EQ · Level")).toBeVisible();
 
     await layOver([]);
-    await expect.poll(async () => (await levelsAt(page, [FIRST.highHz]))[0]).toBeGreaterThan(HEARD);
+    await expectTones({ heard: [FIRST.lowHz, FIRST.highHz] });
     await expect(strip().getByText("EQ · Level")).toBeHidden();
   });
 
@@ -224,9 +232,7 @@ test.describe("hearing effects on local files", () => {
     await strip().getByRole("button", { name: "Play", exact: true }).click();
     await expect.poll(() => contextStates(page)).toEqual(["running"]);
     await expect.poll(seconds).toBeGreaterThan(held + 0.5);
-    await expect
-      .poll(async () => (await levelsAt(page, [FIRST.lowHz]))[0])
-      .toBeGreaterThan(HEARD);
+    await expectTones({ heard: [FIRST.lowHz] });
   });
 
   test("a planned echo out stops the song at the middle and brings the next one in", async () => {
@@ -250,16 +256,19 @@ test.describe("hearing effects on local files", () => {
       )
       .toBe(4);
 
-    await seek(14.5);
+    // Far enough before the middle for a slow machine to look around.
+    await seek(13);
     await expect(strip().getByText("Echo out")).toBeVisible();
-    expect((await levelsAt(page, [SECOND.highHz]))[0]).toBeLessThan(GONE);
+    await expectTones({ heard: [FIRST.highHz], gone: [SECOND.highHz] });
 
-    await expect.poll(seconds).toBeGreaterThan(16.2);
-    await expect.poll(async () => (await levelsAt(page, [SECOND.highHz]))[0]).toBeGreaterThan(HEARD);
+    await expect.poll(seconds, { intervals: [100] }).toBeGreaterThan(16.2);
+    await expectTones({ heard: [SECOND.highHz] });
     // The first song is still there, only as its echo, and dying away.
     const ringing = (await levelsAt(page, [FIRST.highHz]))[0]!;
-    await expect.poll(seconds).toBeGreaterThan(18.5);
-    expect((await levelsAt(page, [FIRST.highHz]))[0]).toBeLessThan(ringing - 10);
+    expect(ringing).toBeGreaterThan(GONE);
+    await expect
+      .poll(async () => (await levelsAt(page, [FIRST.highHz]))[0])
+      .toBeLessThan(ringing - 10);
   });
 
   test("stopping puts the strip away and lets the graph sleep", async () => {
