@@ -5,6 +5,7 @@ import { endOfSet, placeCursor } from "../../lib/timeline-cursor.js";
 import { cutAt, splitSentence, splitSongs } from "../../lib/timeline-split.js";
 import { SPLIT_KEY } from "../../lib/shortcuts.js";
 import { usePlayback } from "../../state/playback.js";
+import { snapNow } from "../../state/timeline-editor.js";
 import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
 import { isInEditor, useEditorKeys } from "./use-effect-keys.js";
 import { useSay } from "./use-say.js";
@@ -15,8 +16,8 @@ import { useSay } from "./use-say.js";
  *
  * Given an item, that one: it was asked for in its own menu, or beside it in
  * the inspector. Given null, the song the cursor is in. Exactly at the cursor
- * where that stands, because the DJ stood it there, and on the beat nearest to
- * one that is running along.
+ * where that stands, because the DJ stood it there, and on what is snapped to
+ * nearest to one that is running along.
  *
  * What is selected and what has the focus stay as they are. The first half is
  * the clip that was there.
@@ -30,7 +31,7 @@ export function useSplit(gridOf: (trackId: string) => SongGrid | null): (itemId:
     // While a mix is heard on its own the set's place stands still.
     const isRunning = status === "playing" && audition === null;
     const seconds = isRunning
-      ? placeCursor(positionSeconds, songs, endOfSet(songs))
+      ? placeCursor(positionSeconds, songs, endOfSet(songs), snapNow())
       : positionSeconds;
     const cut = cutAt(songs, seconds, {
       itemId,

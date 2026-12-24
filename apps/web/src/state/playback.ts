@@ -21,7 +21,8 @@
  *
  * The cursor is the transport's place in the set, so it is there while
  * nothing plays: `positionSeconds` with `status` "stopped" is where Play will
- * start. Each set keeps its own for as long as the page is open.
+ * start. Each set keeps its own for as long as the page is open, and its loop,
+ * which is a stretch that Play goes round and round in.
  */
 
 import { useMemo } from "react";
@@ -32,8 +33,12 @@ import type { PlaybackEffect } from "../lib/playback/effects.js";
 import { PlaybackEngine, type DeckFailure } from "../lib/playback/engine.js";
 import {
   TransportController,
+  type LoopNow,
   type TransportSnapshot,
 } from "../lib/playback/controller.js";
+import { FilesPlayer } from "../lib/playback/files-player.js";
+import { LoopAudio, decodeFrom } from "../lib/playback/loop-audio.js";
+import type { LoopRegion } from "../lib/playback/loop.js";
 import {
   NOTHING_SOUNDING,
   buildPlan,
@@ -57,6 +62,7 @@ import {
   playOnSpotify,
   spotifyFailureMessage,
 } from "../lib/spotify-api.js";
+import { NO_LOOP, loopTimes } from "../lib/timeline-loop.js";
 import type { WorkspaceTransition } from "../lib/workspace-data.js";
 import { learnLength } from "./learned-lengths.js";
 import { useWorkspace } from "./workspace.js";
@@ -101,6 +107,14 @@ export interface PlaybackState extends TransportSnapshot {
   hearMix: (transitionId: string) => void;
   /** Whether a mix heard on its own starts over at its end. */
   setLooping: (looping: boolean) => void;
+  /**
+   * Puts the loop round a stretch of the set. Answers with why not when it
+   * cannot be looped, and then the loop is as it was. A first loop is on, and
+   * one that is moved stays on or off, unless `isOn` says.
+   */
+  setLoop: (region: LoopRegion, isOn?: boolean) => string | null;
+  turnLoop: (isOn: boolean) => void;
+  clearLoop: () => void;
   /** To a place in the mix being heard, on its own clock. `seek` is the set's. */
   seekInMix: (positionSeconds: number) => void;
 }
@@ -169,7 +183,7 @@ const output = new AudioOutput({
   onLost: () => files.replaceDecks(),
 });
 
-const files: PlaybackEngine = new PlaybackEngine({
+const decks: PlaybackEngine = new PlaybackEngine({
   createDeck: output.createDeck,
   urlFor: trackAudioUrl,
   onFailure: (trackId, failure) => {
@@ -193,6 +207,12 @@ const files: PlaybackEngine = new PlaybackEngine({
   onMeasured: learnLength,
   onEnded: (positionSeconds) => controller.songEnded(positionSeconds),
 });
+
+const files: FilesPlayer = new FilesPlayer(
+  decks,
+  new LoopAudio(decodeFrom(trackAudioUrl)),
+  () => output.stage,
+);
 
 /**
  * True when FlowGraph's API answered that nothing came of a command: it or
@@ -283,6 +303,9 @@ const controller: TransportController = new TransportController({
     get waiting() {
       return spotify.blocking;
     },
+    get heardAt() {
+      return files.heardAt;
+    },
     reset: () => {
       files.reset();
       spotify.reset();
@@ -298,6 +321,7 @@ const controller: TransportController = new TransportController({
       ...snapshot,
       soundingNow: unlessSame(state.soundingNow, whatSounds(snapshot)),
     }));
+    if (snapshot.loop?.isOn !== true) files.forgetLoop();
     if (snapshot.status === "playing") sayWhatCannotBeHeard(snapshot);
   },
 });
@@ -443,6 +467,9 @@ export const usePlayback = create<PlaybackState>(() => ({
   },
   setLooping: (looping) => controller.setLooping(looping),
   seekInMix: (positionSeconds) => controller.seekInMix(positionSeconds),
+  setLoop: (region, isOn) => controller.setLoop(region, isOn),
+  turnLoop: (isOn) => controller.turnLoop(isOn),
+  clearLoop: () => controller.clearLoop(),
 }));
 
 /** From a stop, a file that would not play before may have come back since. */
@@ -450,6 +477,20 @@ function tryFilesAgain(): void {
   if (controller.snapshot().status !== "stopped" || unplayable.size === 0) return;
   unplayable.clear();
   refreshPlan();
+}
+
+/** Turns the loop on or off, and says so. There may be none, or one that cannot be looped now. */
+export function toggleLoop(): void {
+  const { announce, announceFailure } = useWorkspace.getState();
+  const { loop, turnLoop } = usePlayback.getState();
+  if (loop === null) {
+    announce(NO_LOOP);
+    return;
+  }
+  turnLoop(!loop.isOn);
+  if (loop.isOn) announce("Loop off.");
+  else if (loop.refusal !== null) announceFailure(loop.refusal);
+  else announce(`Loop on, ${loopTimes(loop)}.`);
 }
 
 /** Hears a mix on its own, or stops it when it is the one being heard. */
@@ -502,6 +543,8 @@ refreshPlan();
 
 /** Where the cursor was left in each set opened since the page was loaded, by set. */
 const cursors = new Map<string, number>();
+/** The same for its loop. */
+const loops = new Map<string, LoopNow | null>();
 
 /** The workspace as the transport last had it. */
 let followed = useWorkspace.getState();
@@ -521,9 +564,12 @@ useWorkspace.subscribe(() => {
     // Another set is a different thing to play, not this one edited.
     controller.abandon();
     if (previous.setId !== null) {
-      cursors.set(previous.setId, controller.snapshot().cursorSeconds);
+      const { cursorSeconds, loop } = controller.snapshot();
+      cursors.set(previous.setId, cursorSeconds);
+      loops.set(previous.setId, loop);
     }
-    controller.open(state.setId === null ? 0 : (cursors.get(state.setId) ?? 0));
+    if (state.setId === null) controller.open(0);
+    else controller.open(cursors.get(state.setId) ?? 0, loops.get(state.setId) ?? null);
     unplayable.clear();
   }
   const isEdited =

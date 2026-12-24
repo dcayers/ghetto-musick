@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 
+import { cx } from "../primitives.js";
+
 /**
  * Where the thing in hand is, over it while it is held.
  *
@@ -11,11 +13,14 @@ export function Readout({
   text,
   clearLeft,
   testId,
+  isBelow = false,
 }: {
   text: string;
   /** Pixels at the left of the window that the lanes' names cover. */
   clearLeft: number;
   testId: string;
+  /** Under it, for what is at the top of the timeline. */
+  isBelow?: boolean;
 }) {
   const ref = useRef<HTMLSpanElement | null>(null);
   useLayoutEffect(() => {
@@ -33,7 +38,10 @@ export function Readout({
       ref={ref}
       aria-hidden="true"
       data-testid={testId}
-      className="border-border bg-surface-overlay text-ink rounded-control pointer-events-none absolute bottom-full left-1/2 z-30 mb-1 border px-2 py-1 font-mono text-label whitespace-nowrap tabular-nums shadow-lg"
+      className={cx(
+        "border-border bg-surface-overlay text-ink rounded-control pointer-events-none absolute left-1/2 z-30 border px-2 py-1 font-mono text-label whitespace-nowrap tabular-nums shadow-lg",
+        isBelow ? "top-full mt-1" : "bottom-full mb-1",
+      )}
     >
       {text}
     </span>

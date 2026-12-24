@@ -10,15 +10,24 @@ import {
   heldMoment,
   mixEffectSpan,
   newSpan,
+  pasteStart,
   placeEffects,
   playedPart,
   trimNotes,
+  type AtCursor,
   type EffectSong,
   type SnapsNear,
 } from "./set-effects-layout.js";
-import { songGrid } from "./song-grid.js";
+import { songGrid, type Snap } from "./song-grid.js";
 import { timeScale, type TimelineClip } from "./timeline-lanes.js";
 import { pointsNear, type SnapPoint } from "./timeline-snap.js";
+
+const cursorAt = (
+  seconds: number,
+  isRunning: boolean,
+  snap: Snap = "beat",
+  places: AtCursor["places"] = [],
+): AtCursor => ({ seconds, isRunning, snap, places });
 
 /** Two five-minute songs at 120 BPM, the second coming in half a minute early. */
 const clip = (
@@ -134,7 +143,7 @@ describe("dragging a clip", () => {
   const body = { part: "body" as const, origin, offsetSeconds: 10 };
 
   it("keeps the point that was taken hold of under the pointer", () => {
-    expect(dragged(body, { seconds: 110.1, deck: "a" }, songs, "one", false)).toEqual({
+    expect(dragged(body, { seconds: 110.1, deck: "a" }, songs, "one", "beat")).toEqual({
       setItemId: "one",
       startSeconds: 100,
       durationSeconds: 16,
@@ -142,22 +151,22 @@ describe("dragging a clip", () => {
   });
 
   it("moves to the song under the pointer, and tells two at one moment apart by deck", () => {
-    expect(dragged(body, { seconds: 290, deck: "b" }, songs, "one", false)).toMatchObject({
+    expect(dragged(body, { seconds: 290, deck: "b" }, songs, "one", "beat")).toMatchObject({
       setItemId: "two",
       startSeconds: 10,
     });
-    expect(dragged(body, { seconds: 290, deck: "a" }, songs, "one", false)).toMatchObject({
+    expect(dragged(body, { seconds: 290, deck: "a" }, songs, "one", "beat")).toMatchObject({
       setItemId: "one",
       startSeconds: 280,
     });
   });
 
   it("stays on the song it was last on while it is between two", () => {
-    expect(dragged(body, { seconds: 400, deck: "a" }, songs, "one", false)).toMatchObject({
+    expect(dragged(body, { seconds: 400, deck: "a" }, songs, "one", "beat")).toMatchObject({
       setItemId: "one",
       startSeconds: 284,
     });
-    expect(dragged(body, { seconds: 400, deck: "a" }, songs, "three", false)).toMatchObject({
+    expect(dragged(body, { seconds: 400, deck: "a" }, songs, "three", "beat")).toMatchObject({
       setItemId: "three",
       startSeconds: 0,
     });
@@ -165,13 +174,13 @@ describe("dragging a clip", () => {
 
   it("stretches the edge that is held, on its own song whatever the pointer is over", () => {
     const end = { part: "end" as const, origin, offsetSeconds: 0 };
-    expect(dragged(end, { seconds: 90.1, deck: "b" }, songs, "one", false)).toEqual({
+    expect(dragged(end, { seconds: 90.1, deck: "b" }, songs, "one", "beat")).toEqual({
       setItemId: "one",
       startSeconds: 60,
       durationSeconds: 30,
     });
     const start = { part: "start" as const, origin, offsetSeconds: 0 };
-    expect(dragged(start, { seconds: 50.13, deck: "a" }, songs, "one", true)).toMatchObject({
+    expect(dragged(start, { seconds: 50.13, deck: "a" }, songs, "one", "free")).toMatchObject({
       startSeconds: 50.13,
     });
   });
@@ -194,8 +203,8 @@ describe("snapping to what is there", () => {
   const cursor = { seconds: 101.3, text: "at the cursor" };
 
   it("takes the start of a moved clip there, off the beat", () => {
-    const at = (seconds: number, isFree = false) =>
-      dragged(body, { seconds, deck: "a" }, songs, "one", isFree, with2s(cursor));
+    const at = (seconds: number, snap: Snap = "beat") =>
+      dragged(body, { seconds, deck: "a" }, songs, "one", snap, with2s(cursor));
     expect(at(100)).toEqual({
       setItemId: "one",
       startSeconds: 101.3,
@@ -204,14 +213,14 @@ describe("snapping to what is there", () => {
     });
     // Out of reach there is the beat, and Alt is neither.
     expect(at(98.1)).toEqual({ setItemId: "one", startSeconds: 98, durationSeconds: 16 });
-    expect(at(100.123, true)).toMatchObject({ startSeconds: 100.123 });
-    expect(at(100.123, true)).not.toHaveProperty("snap");
+    expect(at(100.123, "free")).toMatchObject({ startSeconds: 100.123 });
+    expect(at(100.123, "free")).not.toHaveProperty("snap");
   });
 
   it("takes its end there when that is nearer", () => {
     const near = with2s(cursor, { seconds: 116.8, text: "start of the mix" });
     // The start is 1.3 away from the cursor and the end 0.8 from the mix.
-    expect(dragged(body, { seconds: 100, deck: "a" }, songs, "one", false, near)).toEqual({
+    expect(dragged(body, { seconds: 100, deck: "a" }, songs, "one", "beat", near)).toEqual({
       setItemId: "one",
       startSeconds: 100.8,
       durationSeconds: 16,
@@ -222,12 +231,12 @@ describe("snapping to what is there", () => {
   it("passes over a point the clip cannot be put at", () => {
     const near = with2s({ seconds: 299, text: "end of Echo" }, { seconds: 300, text: "the end" });
     // Starting at 299 it would run past the end of the song. Ending at 300 it fits.
-    expect(dragged(body, { seconds: 283, deck: "a" }, songs, "one", false, near)).toMatchObject({
+    expect(dragged(body, { seconds: 283, deck: "a" }, songs, "one", "beat", near)).toMatchObject({
       startSeconds: 283,
       snap: { text: "end of Echo" },
     });
     const past = with2s({ seconds: 301, text: "past it" });
-    expect(dragged(body, { seconds: 285, deck: "a" }, songs, "one", false, past)).toEqual({
+    expect(dragged(body, { seconds: 285, deck: "a" }, songs, "one", "beat", past)).toEqual({
       setItemId: "one",
       startSeconds: 284,
       durationSeconds: 16,
@@ -237,10 +246,10 @@ describe("snapping to what is there", () => {
   it("stretches an edge there, and not onto the clip's other one", () => {
     const end = { part: "end" as const, origin, offsetSeconds: 0 };
     expect(
-      dragged(end, { seconds: 100, deck: "a" }, songs, "one", false, with2s(cursor)),
+      dragged(end, { seconds: 100, deck: "a" }, songs, "one", "beat", with2s(cursor)),
     ).toMatchObject({ startSeconds: 60, durationSeconds: 41.3, snap: cursor });
     const own = with2s({ seconds: 60.1, text: "start of EQ" });
-    expect(dragged(end, { seconds: 60.3, deck: "a" }, songs, "one", false, own)).toEqual({
+    expect(dragged(end, { seconds: 60.3, deck: "a" }, songs, "one", "beat", own)).toEqual({
       setItemId: "one",
       startSeconds: 60,
       durationSeconds: 0.5,
@@ -248,16 +257,16 @@ describe("snapping to what is there", () => {
   });
 
   it("starts a new clip there, inside what is played", () => {
-    expect(newSpan(songs[0]!, 100, false, with2s(cursor))).toEqual({
+    expect(newSpan(songs[0]!, 100, "beat", with2s(cursor))).toEqual({
       startSeconds: 101.3,
       durationSeconds: 16,
       snap: cursor,
     });
     const late = songOn(clip("late", 0, 0, { inSeconds: 50, durationSeconds: 200 }));
     // Fifty seconds in on the clock is a hundred into the song.
-    expect(newSpan(late, 50, false, with2s(cursor))).toMatchObject({ startSeconds: 101.3 });
+    expect(newSpan(late, 50, "beat", with2s(cursor))).toMatchObject({ startSeconds: 101.3 });
     const before = with2s({ seconds: 49, text: "end of Echo" });
-    expect(newSpan(late, 0, false, before)).toEqual({ startSeconds: 50, durationSeconds: 16 });
+    expect(newSpan(late, 0, "beat", before)).toEqual({ startSeconds: 50, durationSeconds: 16 });
   });
 });
 
@@ -287,33 +296,58 @@ describe("adding an effect to a song that comes in or goes out near a beat", () 
   it("starts it where the song comes in, with the cursor on another song", () => {
     // At a cue 10 ms after beat 74, which is as near to one as a cue often is.
     const song = trimmed(33.569, 200, { grid });
-    expect(addedSpan(song, 10, false)).toEqual({
+    expect(addedSpan(song, cursorAt(10, false))).toEqual({
       startSeconds: 33.569,
       durationSeconds: toMs(32 * beat),
     });
-    expect(addedSpan(song, 10, true).startSeconds).toBe(33.569);
+    expect(addedSpan(song, cursorAt(10, true)).startSeconds).toBe(33.569);
     // The same as with the cursor standing there.
-    expect(addedSpan(song, 100, false).startSeconds).toBe(33.569);
+    expect(addedSpan(song, cursorAt(100, false)).startSeconds).toBe(33.569);
   });
 
   it("starts it where the song comes in, between two beats as well", () => {
-    expect(addedSpan(trimmed(30.2, 200), 10, false).startSeconds).toBe(30.2);
+    expect(addedSpan(trimmed(30.2, 200), cursorAt(10, false)).startSeconds).toBe(30.2);
   });
 
   it("starts it there with the playhead a moment after it", () => {
     // Nearest to the beat the song comes in on, not to the one after it.
-    expect(addedSpan(trimmed(33.569, 200, { grid }), 100.05, true).startSeconds).toBe(33.569);
+    expect(addedSpan(trimmed(33.569, 200, { grid }), cursorAt(100.05, true)).startSeconds).toBe(33.569);
     // 7.96875 is beat 17 at 128 BPM, and 7.969 is what is stored for it.
-    expect(addedSpan(trimmed(7.969, 200, { bpm: 128 }), 100.05, true).startSeconds).toBe(7.969);
+    expect(addedSpan(trimmed(7.969, 200, { bpm: 128 }), cursorAt(100.05, true)).startSeconds).toBe(7.969);
     // Half a second later it is the next beat's.
-    expect(addedSpan(trimmed(7.969, 200, { bpm: 128 }), 100.4, true).startSeconds).toBe(8.438);
+    expect(addedSpan(trimmed(7.969, 200, { bpm: 128 }), cursorAt(100.4, true)).startSeconds).toBe(8.438);
+  });
+
+  it("puts it on a bar line with bars, but for a cursor that stands on something", () => {
+    const bars = songGrid([{ positionMs: 400, bpm: 120, beatsUntilNext: null }], 120);
+    const song = trimmed(10, 200, { grid: bars });
+    const start = (cursor: AtCursor) => {
+      expect(addedSpan(song, cursor).startSeconds).toBeCloseTo(pasteStart(song, cursor), 6);
+      return pasteStart(song, cursor);
+    };
+    // The song comes in at 100 on the set's clock, and has a bar line at 20.4.
+    for (const isRunning of [false, true]) {
+      expect(start(cursorAt(110.9, isRunning, "bar"))).toBe(20.4);
+      expect(start(cursorAt(110.9, isRunning, "free"))).toBeCloseTo(20.9, 6);
+    }
+    expect(start(cursorAt(110.95, true))).toBe(20.9);
+    expect(start(cursorAt(110.95, false))).toBeCloseTo(20.95, 6);
+    // On a cue, and where the song comes in.
+    const places = [
+      { seconds: 21.13, text: "at cue 2" },
+      { seconds: 10, text: "where late comes in" },
+    ];
+    expect(start(cursorAt(111.13, false, "bar", places))).toBeCloseTo(21.13, 6);
+    expect(start(cursorAt(100, false, "bar", places))).toBe(10);
+    // Without a grid nobody knows where its bars are.
+    expect(pasteStart({ ...song, grid: null }, cursorAt(110.9, false, "bar"))).toBeCloseTo(20.9, 6);
   });
 
   it("never starts one before the song comes in", () => {
     for (let at = 60; at < 200; at += 1) {
       const inSeconds = toMs(0.422 + at * beat);
       const song = trimmed(inSeconds, inSeconds + 60, { grid });
-      expect(addedSpan(song, 0, false).startSeconds).toBe(inSeconds);
+      expect(addedSpan(song, cursorAt(0, false)).startSeconds).toBe(inSeconds);
       expect(newSpan(song, song.startSeconds).startSeconds).toBe(inSeconds);
     }
   });
@@ -416,7 +450,7 @@ describe("effects on a trimmed song", () => {
     expect(held).toBe(270);
     // Ten seconds to the right of where it is drawn is ten seconds into what plays.
     const grab = { part: "body" as const, origin: early, offsetSeconds: 0 };
-    expect(dragged(grab, { seconds: held + 10, deck: "b" }, [song], "two", false)).toEqual({
+    expect(dragged(grab, { seconds: held + 10, deck: "b" }, [song], "two", "beat")).toEqual({
       setItemId: "two",
       startSeconds: 70,
       durationSeconds: 16,
@@ -428,7 +462,7 @@ describe("effects on a trimmed song", () => {
     const over = effect("e", "two", 190, 60);
     expect(heldMoment("end", over, song)).toBe(410);
     const grab = { part: "end" as const, origin: over, offsetSeconds: 0 };
-    expect(dragged(grab, { seconds: 405, deck: "b" }, [song], "two", false)).toMatchObject({
+    expect(dragged(grab, { seconds: 405, deck: "b" }, [song], "two", "beat")).toMatchObject({
       startSeconds: 190,
       durationSeconds: 5,
     });

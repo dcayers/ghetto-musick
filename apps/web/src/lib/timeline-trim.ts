@@ -15,8 +15,13 @@ import {
   barLengthAt,
   beatLengthAt,
   beatsOf,
+  lineBy,
+  lineFrom,
+  lineIn,
   nearestLine,
   stepsOf,
+  type GridLine,
+  type Snap,
   type SongBeats,
 } from "./song-grid.js";
 import { snapTo, type SnapPoint } from "./timeline-snap.js";
@@ -62,31 +67,39 @@ export function shortestStretch(song: TrimSong, atSeconds = 0): number {
 /**
  * The stretch with one point somewhere else and the other where it was.
  *
- * Snapped to the beat, or to half a second when the tempo is not known. The
- * two ends of the audio are somewhere to snap to as well: a song hardly ever
- * starts or ends on a beat, and one pulled out to its end should play to its
- * end.
+ * Snapped to the beat or the bar line, or to half a second when the tempo is
+ * not known. The two ends of the audio are somewhere to snap to as well: a song
+ * hardly ever starts or ends on a beat, and one pulled out to its end should
+ * play to its end.
  */
 export function trimTo(
   stretch: Stretch,
   edge: TrimEdge,
   toSeconds: number,
   song: TrimSong,
-  isFree = false,
+  snap: Snap = "beat",
 ): Stretch {
-  const steps = stepsOf(beatsOf(song));
-  const beat = nearestLine(steps, toSeconds);
+  const beats = beatsOf(song);
+  const steps = stepsOf(beats);
+  const line = snap === "free" ? null : lineIn(beats, snap);
+  const isOnBars = line === "bar";
+  const nearest = line === null ? toSeconds : nearestLine(steps, toSeconds, line);
   const { audioSeconds } = song;
   if (edge === "in") {
-    const isAtStart = Math.abs(toSeconds) < Math.abs(beat - toSeconds);
-    const at = isFree ? toSeconds : isAtStart ? 0 : beat;
-    const latest = Math.max(0, stretch.outSeconds - shortestStretch(song, stretch.outSeconds));
-    return { ...stretch, inSeconds: toMs(clamp(at, 0, latest)) };
+    const isAtStart = Math.abs(toSeconds) < Math.abs(nearest - toSeconds);
+    const last = stretch.outSeconds - shortestStretch(song, stretch.outSeconds);
+    const latest = Math.max(0, isOnBars ? lineBy(steps, last, line) : last);
+    return { ...stretch, inSeconds: toMs(clamp(isAtStart ? 0 : nearest, 0, latest)) };
   }
-  const isAtEnd = audioSeconds - toSeconds < beatLengthAt(steps, toSeconds) / 2;
-  const at = isFree ? toSeconds : isAtEnd ? audioSeconds : beat;
-  const least = shortestStretch(song, stretch.inSeconds);
-  const earliest = Math.min(audioSeconds, stretch.inSeconds + least);
+  // The end wins over a beat that is as near, and a bar line only when it is
+  // nearer: the last one can be most of a bar before the end.
+  const left = audioSeconds - toSeconds;
+  const isAtEnd =
+    line !== null &&
+    left < (isOnBars ? Math.abs(nearest - toSeconds) : beatLengthAt(steps, toSeconds) / 2);
+  const at = isAtEnd ? audioSeconds : nearest;
+  const first = stretch.inSeconds + shortestStretch(song, stretch.inSeconds);
+  const earliest = Math.min(audioSeconds, isOnBars ? lineFrom(steps, first, line) : first);
   return {
     ...stretch,
     outSeconds: Math.min(audioSeconds, toMs(clamp(at, earliest, audioSeconds))),
@@ -95,7 +108,8 @@ export function trimTo(
 
 /**
  * As `trimTo`, taking the first of the points near the edge that it can be put
- * at before the beat. `near` is nearest first, and empty when it is free.
+ * at before the beat or the bar line. `near` is nearest first, and empty when
+ * it is free.
  */
 export function snapTrim(
   stretch: Stretch,
@@ -103,15 +117,15 @@ export function snapTrim(
   toSeconds: number,
   song: TrimSong,
   near: readonly SnapPoint[],
-  isFree = false,
+  snap: Snap = "beat",
 ): { readonly stretch: Stretch; readonly snap: SnapPoint | null } {
   const snapped = snapTo(near, ({ seconds }) => {
-    const placed = trimTo(stretch, edge, seconds, song, true);
+    const placed = trimTo(stretch, edge, seconds, song, "free");
     const at = edge === "in" ? placed.inSeconds : placed.outSeconds;
     return Math.abs(at - seconds) < SAME ? placed : null;
   });
   return snapped === null
-    ? { stretch: trimTo(stretch, edge, toSeconds, song, isFree), snap: null }
+    ? { stretch: trimTo(stretch, edge, toSeconds, song, snap), snap: null }
     : { stretch: snapped.placed, snap: snapped.point };
 }
 
@@ -135,22 +149,26 @@ export function trimToCue(
   if (left <= 0) return { reason: edge === "in" ? "it goes out before this" : "it comes in after this" };
   const least = shortestStretch(song, edge === "in" ? outSeconds : inSeconds);
   if (left < least - SAME) return { reason: `would leave less than ${shortestText(song)}` };
-  return { stretch: trimTo(stretch, edge, cueSeconds, song, true) };
+  return { stretch: trimTo(stretch, edge, cueSeconds, song, "free") };
 }
 
-/** One beat earlier or later at one end, or null when it can go no further. */
+/** One beat or bar earlier or later at one end, or null when it can go no further. */
 export function nudgeTrim(
   stretch: Stretch,
   edge: TrimEdge,
   direction: -1 | 1,
   song: TrimSong,
+  line: GridLine = "beat",
 ): Stretch | null {
   const from = edge === "in" ? stretch.inSeconds : stretch.outSeconds;
-  // Placed freely, because the next beat is already a beat: snapping it again
-  // would pull the last one before the end of the song back to the end.
-  const next = trimTo(stretch, edge, nextStep(from, direction, beatsOf(song)), song, true);
+  const beats = beatsOf(song);
+  // A beat is placed freely, because the next one is already a beat: snapping
+  // it again would pull the last one before the end of the song back to the end.
+  const snap = lineIn(beats, line) === "bar" ? "bar" : "free";
+  const next = trimTo(stretch, edge, nextStep(from, direction, beats, line), song, snap);
   const to = edge === "in" ? next.inSeconds : next.outSeconds;
-  return Math.abs(to - from) < SAME ? null : next;
+  // Held to a bar line, the only one left can be the other way.
+  return (to - from) * direction < SAME ? null : next;
 }
 
 /**

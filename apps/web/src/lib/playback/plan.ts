@@ -179,6 +179,11 @@ export interface PlaybackPlan {
    * round. The engine loads what is heard there before it is needed.
    */
   readonly repeatFromSeconds?: number;
+  /**
+   * That is a loop the DJ set on the Timeline (`loop.ts`), and not a mix heard
+   * on its own. Files in it are looped on the audio clock.
+   */
+  readonly isRegion?: true;
 }
 
 export const EMPTY_PLAN: PlaybackPlan = { entries: [], totalSeconds: 0 };

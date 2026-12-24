@@ -12,13 +12,13 @@ import type { Box, Lane } from "../../lib/timeline-lanes.js";
 import {
   COMPACT_LABEL_WIDTH,
   MIX_HANDLE_WIDTH,
-  barCount,
   mixLengthText,
   type MixControl,
   type MixSpan,
 } from "../../lib/timeline-mix.js";
 import { withSnap } from "../../lib/timeline-snap.js";
 import {
+  barCount,
   TECHNIQUE_COLOR,
   isUnsetBars,
   techniqueSpec,

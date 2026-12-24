@@ -41,7 +41,7 @@ export function useRegisteredCommands(): readonly Command[] {
  * mounted layout registers how to bring one forward, and commands ask for it
  * by name rather than knowing which layout is up.
  */
-export type Surface = "library" | "graph";
+export type Surface = "library" | "graph" | "inspector";
 
 let revealer: ((surface: Surface) => void) | null = null;
 

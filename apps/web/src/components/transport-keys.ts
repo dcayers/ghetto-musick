@@ -27,12 +27,13 @@ const SPACE_IS_TAKEN = [
 ].join(",");
 
 /**
- * Where it would only select what is selected already, and the ruler, which
- * has arrow keys and no use for it. The view switcher is the one that matters
+ * Where it would only select what is selected already, and the ruler and the
+ * loop's handles on it, which have arrow keys and no use for it. The view switcher is the one that matters
  * most: a press of "Timeline" leaves the focus on it.
  */
 const SPACE_IS_FREE = [
   "[data-cursor-keys]",
+  "[data-loop-handle]",
   "[role=radio][aria-checked=true]",
   "[role=tab][aria-selected=true]",
   "[data-clip-body] button[aria-current=true]",
