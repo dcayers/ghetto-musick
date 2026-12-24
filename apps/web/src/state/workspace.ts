@@ -35,11 +35,18 @@ import {
   trimSetItem,
   type TrimPoints,
 } from "../lib/set-api.js";
-import { ApiError, api, updateTrackEnergy } from "../lib/api.js";
+import { ApiError, api, isUnreachable, updateTrackEnergy } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
 import { mixPlacements } from "../lib/placement-layout.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
-import { coalesceEffects, effectOps, inverseEffect, without, withOps } from "./effect-history.js";
+import {
+  coalesceEffects,
+  effectOps,
+  inverseEffect,
+  leaveSongOut,
+  without,
+  withOps,
+} from "./effect-history.js";
 import {
   GraphConflictError,
   TransitionConflictError,
@@ -1015,6 +1022,9 @@ const asStored = (row: WorkspaceTransition, here: WorkspaceTransition): Workspac
  * nothing about what it has now: what is on screen is sent in any case, also
  * where that is what had been confirmed. Otherwise a change that was undone
  * would come back a minute later.
+ *
+ * For an edit to the set, the same goes for an answer that says nothing about
+ * what became of it: see `mayBeDone`.
  */
 
 /**
@@ -1031,6 +1041,18 @@ export class NoAnswerError extends Error {
     this.name = "NoAnswerError";
   }
 }
+
+/**
+ * Whether a request that failed can have been carried out for all that is
+ * known. It was not answered in time, or the connection broke, or the answer is
+ * a gateway's, or the server came to grief over it: a 5xx can come after the
+ * write. Any other answer is a refusal, and nothing has been done.
+ */
+export const mayBeDone = (error: unknown): boolean =>
+  error instanceof NoAnswerError || isUnreachable(error);
+
+const isNotFound = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 404;
 
 /** The rating is that of the track with this id. */
 type InDoubt = "set" | "graph" | `rating ${string}`;
@@ -1107,7 +1129,11 @@ export function inTime<Answer>(
     };
     request.then(
       (answer) => hear(() => resolve(answer)),
-      (error: unknown) => hear(() => reject(error)),
+      (error: unknown) =>
+        hear(() => {
+          if (about === "set" && mayBeDone(error)) doubt();
+          reject(error);
+        }),
     );
   });
 }
@@ -1240,22 +1266,27 @@ async function readSetAgain(): Promise<() => void> {
   return () => {
     const { setId: openId, set, past, future } = useWorkspace.getState();
     if (openId !== setId) return;
+    const leftOver = halvesLeftOver(read.set.items, (id) => effects?.isOn(id) ?? false);
+    const items = read.set.items.filter((item) => !leftOver.includes(item));
+    for (const half of leftOver) trackSetWrite(takeOffQuietly(setId, read.set.items, half));
     const isSame =
-      read.set.items.length === set.items.length &&
-      read.set.items.every((item, index) => sameItem(item, set.items[index]!));
+      items.length === set.items.length &&
+      items.every((item, index) => sameItem(item, set.items[index]!));
     if (isSame && !effects?.isNew) return;
 
-    for (const { id } of read.set.items) remade.delete(id);
+    for (const { id } of items) remade.delete(id);
     const [kept, keptToo] = [historyForSet(past), historyForSet(future)];
+    // Before the songs. One that comes back with its song is otherwise sent as
+    // it was here, over what has just been read.
+    effects?.take();
     useWorkspace.setState((state) => ({
-      set: { ...state.set, items: read.set.items },
-      selectedTrackId: trackSelectedIn(state, read.set.items),
+      set: { ...state.set, items },
+      selectedTrackId: trackSelectedIn(state, items),
       tracks: mergeTracks(state.tracks, read.itemTracks),
       past: kept.kept,
       future: keptToo.kept,
       undoOffer: null,
     }));
-    effects?.take();
     const lost = kept.dropped + keptToo.dropped > 0;
     useWorkspace
       .getState()
@@ -1383,6 +1414,7 @@ function forgetOpenWork(): void {
   trimSaves.clear();
   trimsHeard.clear();
   givenUp.clear();
+  unwantedHalves.clear();
   settledTrimEntries.clear();
   energyWrites.clear();
 
@@ -3214,6 +3246,7 @@ function takeBack(change: EditChange, since: number): void {
       future: state.future.filter((entry) => !isMoot(entry)),
     };
   });
+  if (unmade.size > 0) effectHistory?.leaveOut(isOnOneOf(unmade));
   const back = [...strays].map(
     ([effectId, to]): EffectOp => ({ op: "changeEffect", effectId, from: null, to }),
   );
@@ -3261,32 +3294,22 @@ function withRoom<Row extends { readonly id: string }>(
   });
 }
 
+/** Whether an effect is on one of these songs, given by the rows they have now. */
+const isOnOneOf =
+  (songs: ReadonlySet<string>) =>
+  (effect: SetEffect | null): boolean =>
+    effect !== null && songs.has(idNow(effect.setItemId));
+
 /**
  * What is left of an entry about a row the server never made: what it did to
- * effects on other songs, and nothing else, unless it took an effect off that
- * song again. Then it is of the effect going from where it had been before to
- * where it is now.
- *
- * `strays` gathers, oldest entry first, what each effect was before it was put
- * on the song. Those still in it at the end have to go back to that.
+ * effects on other songs, and nothing else. For `strays`, see `leaveSongOut`.
  */
 function leaveOut(
   entry: HistoryEntry,
   unmade: ReadonlySet<string>,
   strays: Map<string, SetEffect | null>,
 ): readonly HistoryEntry[] {
-  const isUnmade = (effect: SetEffect | null) =>
-    effect !== null && unmade.has(idNow(effect.setItemId));
-  const left = effectOps(entry).flatMap((op) => {
-    if (!isUnmade(op.from) && !isUnmade(op.to)) return [op];
-    if (!strays.has(op.effectId)) strays.set(op.effectId, op.from);
-    if (isUnmade(op.to)) return [];
-
-    const from = strays.get(op.effectId) ?? null;
-    strays.delete(op.effectId);
-    // Put on the song and taken off it again, and never anywhere else.
-    return from === null && op.to === null ? [] : [{ ...op, from }];
-  });
+  const left = leaveSongOut(effectOps(entry), isOnOneOf(unmade), strays);
   return left.length === 0
     ? []
     : [
@@ -3342,6 +3365,53 @@ const undoneEntries = new Set<number>();
  * refusal to take it out, asked for while there was still a split.
  */
 const givenUp = new Set<string>();
+
+interface UnwantedHalf {
+  readonly trackId: string;
+  /** Where it was asked to come in and to go out. */
+  readonly points: TrimPoints;
+  /** The first half, which it was put after. */
+  readonly firstId: string;
+}
+
+/**
+ * Second halves that are not on screen, and that the server may have in the set
+ * for all that is known: nobody has said whether they were added, or taken out.
+ * By the id each had here. They are looked for whenever the set is read again.
+ */
+const unwantedHalves = new Map<string, UnwantedHalf>();
+
+/**
+ * Those of them that are in a set as it was read. Not one with an effect on it:
+ * that would go with it, and may be the only one of its kind there is.
+ */
+function halvesLeftOver(
+  items: readonly WorkspaceSetItem[],
+  hasEffects: (itemId: string) => boolean,
+): readonly WorkspaceSetItem[] {
+  const shown = idsOf(useWorkspace.getState().set.items);
+  return [...unwantedHalves].flatMap(([id, { trackId, points, firstId }]) => {
+    const row = rowIdOf(id);
+    const half = items.find((item, index) => {
+      if (shown.includes(item.id)) return false;
+      if (!isTempId(row)) return item.id === row;
+      const isAfterFirst = items[index - 1]?.id === idNow(firstId);
+      return isAfterFirst && item.trackId === trackId && isStoredAs(trimOf(item), points);
+    });
+    // One without a row can still turn up: it may be added after all.
+    if (half !== undefined || !isTempId(row)) unwantedHalves.delete(id);
+    return half === undefined || hasEffects(half.id) ? [] : [half];
+  });
+}
+
+/** Whether these are the points that were asked for, which are rounded to be stored. */
+function isStoredAs(stored: TrimPoints, asked: TrimPoints): boolean {
+  const isSame = (a: number | null, b: number | null) =>
+    a === null || b === null ? a === b : Math.abs(a - b) < 0.01;
+  return (
+    isSame(stored.inSeconds, asked.inSeconds) && isSame(stored.outSeconds, asked.outSeconds)
+  );
+}
 
 /** Takes back an edit the server refused, and the step that offered to undo it. */
 function takeBackEdit(edit: Edit): void {
@@ -3415,7 +3485,12 @@ export interface EffectHistory {
    * Reads the set's effects. `take` shows them in place of the ones here, and
    * `isNew` is whether they are any different.
    */
-  readonly readAgain: () => Promise<{ readonly isNew: boolean; readonly take: () => void }>;
+  readonly readAgain: () => Promise<{
+    readonly isNew: boolean;
+    readonly take: () => void;
+    /** Whether the server has any on this song. */
+    readonly isOn: (itemId: string) => boolean;
+  }>;
   /** Shows what some ops lead to, at once. */
   readonly show: (ops: readonly EffectOp[]) => void;
   /** Tells the server where `show` has put clips back, as far as it is not so there. */
@@ -3432,6 +3507,18 @@ export interface EffectHistory {
    * that a group goes back whole. Edits made after `since` stand.
    */
   readonly takeBack: (ops: readonly EffectOp[], since: number) => void;
+  /**
+   * Leaves a song that there never was out of the edits that the server has yet
+   * to answer, as it has been left out of the undo stack by now. One of them can
+   * still be refused, and must not put an effect back on that song.
+   */
+  readonly leaveOut: (isOnIt: (effect: SetEffect | null) => boolean) => void;
+  /**
+   * For a song that is about to be taken off the server, and what is on it with
+   * it. Waits for every save of an effect that is open, and resolves to whether
+   * none of the effects on screen now is on that song there, or may be.
+   */
+  readonly areOff: (itemId: string) => Promise<boolean>;
   /**
    * Null when every effect of the set is known here. Otherwise they are read,
    * again if that has failed before, and this resolves to whether they are
@@ -4196,6 +4283,8 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
       () => null,
       (error: unknown) => error ?? new Error("The server refused the change."),
     );
+  const noteUnwanted = (half: WorkspaceSetItem, points = trimOf(half)) =>
+    unwantedHalves.set(half.id, { trackId: half.trackId, points, firstId: trim.itemId });
   // The song was itself refused, which has been said, and its halves with it.
   const isMoot = () => isTempId(rowIdOf(trim.itemId));
 
@@ -4204,12 +4293,15 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
   trimsHeard.delete(trim.itemId);
   try {
     const wanted = trimOf(itemById(trim.itemId)!);
+    /** What the second half is asked for with. It can be trimmed while it waits. */
+    let points: TrimPoints | undefined;
+    const sendAddition = async () => {
+      if (isMoot()) return;
+      points = trimOf(asItIsNow(add!.item));
+      await send(add);
+    };
     const [refusal, trimmed] = await Promise.all([
-      tried(
-        add === undefined
-          ? send(effects)
-          : inTurn(before, async () => (isMoot() ? null : send(add))),
-      ),
+      tried(add === undefined ? send(effects) : inTurn(before, sendAddition)),
       saveTrim(setId!, trim.itemId, trim.from),
     ]);
     if (!isOpen()) return false;
@@ -4223,10 +4315,19 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
       if (add !== undefined) effectHistory?.show(asRecorded());
       error = await tried(add === undefined ? inTurn(before, () => send(removal)) : send(effects));
       if (!isOpen()) return false;
+      // By now the rest of an undo has been done. Cut short again, the song
+      // would stop at the cut if the second half has gone after all.
+      if (removal !== undefined && (mayBeDone(error) || isNotFound(error))) {
+        noteUnwanted(removal.item);
+        return true;
+      }
     }
     if (error === null) return true;
 
-    if (add !== undefined) givenUp.add(rowIdOf(add.item.id));
+    if (add !== undefined) {
+      givenUp.add(rowIdOf(add.item.id));
+      if (mayBeDone(refusal)) noteUnwanted(add.item, points);
+    }
     // A trim that was refused has been taken back already, to what the server
     // has. An older trim can have been refused along with it.
     const items = step.change.items.filter((row) => isTrimmed || row.from === null || row.to === null);
@@ -4275,18 +4376,33 @@ async function putTrimRight(setId: string, itemId: string): Promise<void> {
   );
 }
 
-/** Takes the second half of a split that was refused off the server, if it got there. */
+/**
+ * Takes the second half of a split that was refused off the server, if it got
+ * there. What is on it goes with it, so that has to wait until every effect
+ * that was moved to it is known to be back on the song it came from.
+ */
 async function takeOutAgain(
   setId: string,
   before: readonly WorkspaceSetItem[],
   item: WorkspaceSetItem,
 ): Promise<void> {
-  if (isTempId(rowIdOf(item.id))) return;
+  const id = rowIdOf(item.id);
+  if (isTempId(id)) return;
+  if ((await effectHistory?.areOff(id)) ?? true) await takeOffQuietly(setId, before, item);
+  else inDoubt.add("set");
+}
+
+/** Takes a song that is not on screen off the server as well. */
+async function takeOffQuietly(
+  setId: string,
+  before: readonly WorkspaceSetItem[],
+  item: WorkspaceSetItem,
+): Promise<void> {
   try {
     await inTurn(before, () => sendRemoval(setId, item));
   } catch (error) {
     // Still there, and not on screen. What the server has is read again.
-    if (!(error instanceof ApiError && error.status === 404)) inDoubt.add("set");
+    if (!isNotFound(error)) inDoubt.add("set");
   }
 }
 
@@ -5098,6 +5214,7 @@ async function sendTrims(setId: string, shownId: string, save: TrimSave): Promis
       const { wanted } = save;
       if (sameTrim(wanted, save.confirmed) && !save.isUnheard) return null;
       const sent = [...save.entries];
+      const { isUnheard } = save;
       save.isUnheard = false;
       try {
         const answer = trimOf(adaptSetItem(await trimSetItemRequest(setId, itemId, wanted)));
@@ -5113,13 +5230,13 @@ async function sendTrims(setId: string, shownId: string, save: TrimSave): Promis
         save.wanted = answer;
         applyTrim(itemId, answer);
       } catch (error) {
-        if (error instanceof NoAnswerError) trimsHeard.set(itemId, wanted);
+        if (mayBeDone(error)) trimsHeard.set(itemId, wanted);
         // Its song has been taken out of the set, and the row went with it.
         const isGone = error instanceof ApiError && error.status === 404;
         if (isGone && itemById(itemId) === undefined) return null;
         // Moved again since: that gets a try of its own.
         if (!sameTrim(save.wanted, wanted)) {
-          save.isUnheard = error instanceof NoAnswerError;
+          save.isUnheard = isUnheard || mayBeDone(error);
           continue;
         }
         takeBackTrim(itemId, wanted, save.confirmed);

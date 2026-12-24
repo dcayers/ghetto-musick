@@ -177,7 +177,7 @@ describe("switchSet", () => {
 
     // The server refuses the reorder. The rollback restores the OLD set's
     // order on the old set — it must not be written into Warehouse.
-    reorder.reject(new ApiError("Failed to reorder the set", 500));
+    reorder.reject(new ApiError("Failed to reorder the set", 409));
     expect(await switching).toBe(true);
 
     const state = useWorkspace.getState();
