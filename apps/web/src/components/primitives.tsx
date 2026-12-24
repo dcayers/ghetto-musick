@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { useWaveform, type WaveformAsk } from "../lib/waveform-hook.js";
-import { barsPath, resamplePeaks, type Peaks } from "../lib/waveform-peaks.js";
+import { barsPath, resamplePeaks, type Bars, type Peaks } from "../lib/waveform-peaks.js";
 import {
   TECHNIQUE_COLOR,
   waveformPeaks,
@@ -280,11 +280,27 @@ export function PeakBars({
   height: number;
   color: string;
 }) {
-  const [peak, rms] = useMemo(() => {
-    const levels = resamplePeaks(peaks, bars, spanSeconds);
-    return [barsPath(levels.peak, height), barsPath(levels.rms, height)];
-  }, [peaks, bars, spanSeconds, height]);
+  const levels = useMemo(
+    () => resamplePeaks(peaks, bars, spanSeconds),
+    [peaks, bars, spanSeconds],
+  );
+  return <BarStrokes levels={levels} height={height} color={color} />;
+}
 
+/** Those bars, however they were come by. */
+export function BarStrokes({
+  levels,
+  height,
+  color,
+}: {
+  levels: Bars;
+  height: number;
+  color: string;
+}) {
+  const [peak, rms] = useMemo(
+    () => [barsPath(levels.peak, height), barsPath(levels.rms, height)],
+    [levels, height],
+  );
   return (
     <g fill="none" stroke={color} strokeWidth={1.2} strokeLinecap="round">
       <path d={peak} opacity={0.5} />
