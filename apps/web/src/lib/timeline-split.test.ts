@@ -272,3 +272,27 @@ it("moves nothing after a song of unknown length, wherever that lets itself be c
     }
   }
 });
+
+it("moves nothing after a song of a known length either, with one in the set that is a guess", () => {
+  const [one, two, three] = TRACKS;
+  const lengths = new Map([[one!.id, 300], [three!.id, 200]]);
+  const tracks = [one!, two!, three!].map((track) => ({
+    ...track,
+    durationSeconds: lengths.get(track.id) ?? null,
+  }));
+  const item = (id: string, trackId: string, trim = {}) => ({
+    ...{ id, trackId, notes: null, inSeconds: null, outSeconds: null },
+    ...trim,
+  });
+  const rest = [item("guess", two!.id), item("last", three!.id)];
+  const clock = (...first: readonly ReturnType<typeof item>[]) =>
+    setClock({ ...ACTIVE_SET, items: [...first, ...rest] }, tracks, []);
+  const whole = clock(item("it", one!.id));
+  const halves = clock(
+    item("it", one!.id, { outSeconds: 150 }),
+    item("more", one!.id, { inSeconds: 150 }),
+  );
+  // Its length is one song's, however many clips play it.
+  expect([whole.assumedSeconds, halves.assumedSeconds]).toEqual([250, 250]);
+  expect(halves.totalSeconds).toBe(whole.totalSeconds);
+});
