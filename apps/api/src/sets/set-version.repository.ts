@@ -3,20 +3,22 @@ import type {
   PrismaClient,
   Set as SetRecord,
   SetItem,
+  SetItemEffect,
   SetVersion,
+  SetVersionEffect,
   SetVersionItem,
   SetVersionTransition,
   Track,
   Transition,
 } from "@flowgraph/db";
-import { newId } from "@flowgraph/contracts";
+import { newId, type SetVersionEffectDto } from "@flowgraph/contracts";
 
 /**
  * Published-snapshot persistence — plan §10.4, §26.
  *
  * Create and read, and nothing else. There is no update and no delete here on
  * purpose: a snapshot is the plan that was played. The migration backs this up
- * with a trigger that refuses UPDATE and direct DELETE on all three snapshot
+ * with a trigger that refuses UPDATE and direct DELETE on all four snapshot
  * tables, so the absence of a method is not the only thing standing between a
  * future caller and a rewritten history.
  *
@@ -27,7 +29,13 @@ import { newId } from "@flowgraph/contracts";
 export interface SnapshotSource {
   readonly set: SetRecord;
   /** In rank order. */
-  readonly items: ReadonlyArray<SetItem & { track: Track & { localFile: { missing: boolean } | null } }>;
+  readonly items: ReadonlyArray<
+    SetItem & {
+      track: Track & { localFile: { missing: boolean } | null };
+      /** In no particular order; the builder settles one. */
+      effects: SetItemEffect[];
+    }
+  >;
   /**
    * Live transitions whose endpoints are both in the set, oldest first.
    * The builder picks, per adjacent pair, the first that matches.
@@ -65,6 +73,8 @@ export interface SnapshotContent {
     readonly score: number | null;
     readonly scoreAlgorithm: number | null;
   }>;
+  /** In running order, then by start. */
+  readonly effects: readonly SetVersionEffectDto[];
 }
 
 export type SetVersionWithCount = SetVersion & { _count: { items: number } };
@@ -72,6 +82,7 @@ export type SetVersionWithCount = SetVersion & { _count: { items: number } };
 export type SetVersionWithContent = SetVersionWithCount & {
   items: SetVersionItem[];
   transitions: SetVersionTransition[];
+  effects: SetVersionEffect[];
 };
 
 export type PublishResult =
@@ -80,11 +91,23 @@ export type PublishResult =
   | { readonly kind: "unchanged"; readonly number: number }
   | { readonly kind: "created"; readonly version: SetVersionWithContent };
 
-const CONTENT_INCLUDE = {
+const ORDER_INCLUDE = {
   _count: { select: { items: true } },
   items: { orderBy: { position: "asc" } },
   transitions: { orderBy: { fromPosition: "asc" } },
 } as const satisfies Prisma.SetVersionInclude;
+
+/** The id last, so two clips that start together are read in one order. */
+const EFFECT_ORDER = [
+  { itemPosition: "asc" },
+  { startSeconds: "asc" },
+  { id: "asc" },
+] satisfies Prisma.SetVersionEffectOrderByWithRelationInput[];
+
+const CONTENT_INCLUDE = {
+  ...ORDER_INCLUDE,
+  effects: { orderBy: EFFECT_ORDER },
+} satisfies Prisma.SetVersionInclude;
 
 export class SetVersionRepository {
   constructor(private readonly prisma: PrismaClient) {}
@@ -93,9 +116,9 @@ export class SetVersionRepository {
    * Publishes the set as its next version.
    *
    * One transaction, holding the set's row lock from the first read to the
-   * insert. That lock is what makes the snapshot consistent: every item edit
-   * bumps `sets.version` and so needs the same row, which means no edit can
-   * land between reading the items and recording the revision they belong
+   * insert. That lock is what makes the snapshot consistent: every item and
+   * effect edit bumps `sets.version` and so needs the same row, which means no
+   * edit can land between reading them and recording the revision they belong
    * to. It also serialises two publishes of one set, so version numbers
    * cannot collide.
    *
@@ -135,7 +158,10 @@ export class SetVersionRepository {
 
       const items = await tx.setItem.findMany({
         where: { setId },
-        include: { track: { include: { localFile: { select: { missing: true } } } } },
+        include: {
+          track: { include: { localFile: { select: { missing: true } } } },
+          effects: true,
+        },
         orderBy: { rank: "asc" },
       });
 
@@ -167,7 +193,7 @@ export class SetVersionRepository {
         return { kind: "unchanged", number: latest?.number ?? 0 } as const;
       }
 
-      const version = await tx.setVersion.create({
+      const created = await tx.setVersion.create({
         data: {
           id: newId(),
           workspaceId,
@@ -180,6 +206,7 @@ export class SetVersionRepository {
           validationAlgorithm: content.validationAlgorithm,
           validationIssues: content.validationIssues,
           contentHash: content.contentHash,
+          effectCount: content.effects.length,
           items: {
             createMany: { data: content.items.map((item) => ({ id: newId(), ...item })) },
           },
@@ -188,11 +215,21 @@ export class SetVersionRepository {
               data: content.transitions.map((transition) => ({ id: newId(), ...transition })),
             },
           },
+          effects: {
+            createMany: { data: content.effects.map((effect) => ({ id: newId(), ...effect })) },
+          },
         },
-        include: CONTENT_INCLUDE,
+        include: ORDER_INCLUDE,
+      });
+      // Not in the include. Prisma asks for each relation at once, a
+      // transaction has one connection, and `pg` warns about a third query
+      // waiting on it.
+      const effects = await tx.setVersionEffect.findMany({
+        where: { setVersionId: created.id },
+        orderBy: EFFECT_ORDER,
       });
 
-      return { kind: "created", version } as const;
+      return { kind: "created", version: { ...created, effects } } as const;
     });
   }
 

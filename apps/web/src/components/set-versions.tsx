@@ -14,10 +14,12 @@ import {
   setVersionsQueryKey,
   type SetValidationIssue,
   type SetVersionDetail,
+  type SetVersionEffect,
   type SetVersionSummary,
   type SetVersionTransition,
 } from "../lib/set-version-api.js";
 import { assumedLengthNote, clockText } from "../lib/set-clock.js";
+import { effectCountText, effectText } from "../lib/set-effect-text.js";
 import { layoutTimeline } from "../lib/timeline-layout.js";
 import { barsText, formatDuration, isUnsetBars, techniqueSpec } from "../lib/workspace-data.js";
 import { useWorkspace } from "../state/workspace.js";
@@ -61,6 +63,13 @@ function issueCount(summary: { errorCount: number; warningCount: number }): stri
   return parts.length === 0 ? "no issues" : parts.join(", ");
 }
 
+/** "3 tracks, 2 effects". Effects are named only when there are some. */
+function contentCount(summary: { itemCount: number; effectCount: number | null }): string {
+  const tracks = `${summary.itemCount} track${summary.itemCount === 1 ? "" : "s"}`;
+  const effects = effectCountText(summary.effectCount);
+  return effects === null ? tracks : `${tracks}, ${effects}`;
+}
+
 const publishKey = (setId: string | null) => ["publish-set", setId] as const;
 
 /**
@@ -100,8 +109,7 @@ function usePublishSet() {
       void queryClient.invalidateQueries({ queryKey: versionsKey(setId) });
       announce(
         `Published version ${detail.version.number} of ${detail.version.name} — ` +
-          `${detail.version.itemCount} track${detail.version.itemCount === 1 ? "" : "s"}, ` +
-          `${issueCount(detail.version)}.`,
+          `${contentCount(detail.version)}, ${issueCount(detail.version)}.`,
       );
     },
     onError: (error) => {
@@ -308,7 +316,7 @@ function SetVersionsDialog({
                         aria-label={
                           `Version ${version.number}, published ` +
                           `${publishedAt.format(new Date(version.publishedAt))}, ` +
-                          `${version.itemCount} tracks, ${issueCount(version)}`
+                          `${contentCount(version)}, ${issueCount(version)}`
                         }
                         className={cx(
                           "rounded-control flex w-full flex-col items-start gap-0.5 border px-2 py-1.5 text-left outline-none transition-colors",
@@ -355,10 +363,11 @@ function VersionDetail({
   detail: SetVersionDetail;
   onExport: (number: number) => void;
 }) {
-  const { version, items, transitions, validation } = detail;
+  const { version, items, transitions, effects, validation } = detail;
   const byFrom = new Map<number, SetVersionTransition>(
     transitions.map((transition) => [transition.fromPosition, transition]),
   );
+  const effectCount = effectCountText(version.effectCount);
   // The same clock the live set is read against, run over the snapshot's own
   // lengths, tempos and mixes. A plain sum of the lengths left every planned
   // mix out, so a version ran longer here than the set it was published from.
@@ -393,6 +402,7 @@ function VersionDetail({
         <p className="text-ink-muted text-body tabular-nums">
           Published {publishedAt.format(new Date(version.publishedAt))} · {version.itemCount} track
           {version.itemCount === 1 ? "" : "s"} ·{" "}
+          {effectCount !== null && `${effectCount} · `}
           <span title={assumedLengthNote(clock)}>{clockText(clock.totalSeconds, clock)}</span>
           {version.targetBpm !== null && ` · target ${Math.round(version.targetBpm)} BPM`}
           {version.targetKey !== null && ` · target key ${version.targetKey}`}
@@ -411,24 +421,33 @@ function VersionDetail({
           const isLast = item.position === items.length - 1;
           return (
             <li key={item.position} className="flex flex-col">
-              <div className="border-border-quiet bg-surface-raised flex items-center gap-2 rounded-md border px-2 py-1.5">
-                <span
-                  aria-hidden="true"
-                  className="text-ink-muted w-5 shrink-0 text-right font-mono text-meta tabular-nums"
-                >
-                  {item.position + 1}
-                </span>
-                <SourceDot source={item.source} />
-                <div className="min-w-0 flex-1">
-                  <span className="sr-only">Position {item.position + 1}: </span>
-                  <Truncate className="text-ink text-label font-medium">{item.title}</Truncate>
-                  <Truncate className="text-ink-muted text-meta">{item.artist}</Truncate>
+              <div className="border-border-quiet bg-surface-raised rounded-md border px-2 py-1.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="text-ink-muted w-5 shrink-0 text-right font-mono text-meta tabular-nums"
+                  >
+                    {item.position + 1}
+                  </span>
+                  <SourceDot source={item.source} />
+                  <div className="min-w-0 flex-1">
+                    <span className="sr-only">Position {item.position + 1}: </span>
+                    <Truncate className="text-ink text-label font-medium">{item.title}</Truncate>
+                    <Truncate className="text-ink-muted text-meta">{item.artist}</Truncate>
+                  </div>
+                  <Bpm value={item.bpm} />
+                  <CamelotKey value={item.keySignature} />
+                  <span className="text-ink-subtle w-10 text-right font-mono text-meta tabular-nums">
+                    {formatDuration(item.durationSeconds)}
+                  </span>
                 </div>
-                <Bpm value={item.bpm} />
-                <CamelotKey value={item.keySignature} />
-                <span className="text-ink-subtle w-10 text-right font-mono text-meta tabular-nums">
-                  {formatDuration(item.durationSeconds)}
-                </span>
+                <TrackEffects
+                  title={item.title}
+                  bpm={item.bpm}
+                  effects={
+                    effects?.filter((effect) => effect.itemPosition === item.position) ?? []
+                  }
+                />
               </div>
 
               {!isLast && <TransitionLine transition={transition ?? null} />}
@@ -437,6 +456,43 @@ function VersionDetail({
         })}
       </ol>
     </article>
+  );
+}
+
+/**
+ * The effects on one published track, a line each.
+ *
+ * Inside the track's own box. Between the boxes is where the transition to the
+ * next track is written, and an effect belongs to one track alone.
+ */
+function TrackEffects({
+  title,
+  bpm,
+  effects,
+}: {
+  title: string;
+  bpm: number | null;
+  effects: readonly SetVersionEffect[];
+}) {
+  if (effects.length === 0) return null;
+
+  return (
+    <ul
+      aria-label={`Effects on ${title}`}
+      className="border-border-quiet mt-1.5 flex flex-col gap-0.5 border-t pt-1.5 pl-7 text-meta"
+    >
+      {effects.map((effect, index) => {
+        const { what, when, bars, settings } = effectText(effect, bpm);
+        return (
+          // A version never changes, so a clip's place in the list is its name.
+          <li key={index} className="text-ink-muted tabular-nums">
+            <span className="text-ink">{what}</span>
+            {` · ${when}${bars === null ? "" : ` · ${bars}`}`}
+            <span className="text-ink-subtle">{` · ${settings}`}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

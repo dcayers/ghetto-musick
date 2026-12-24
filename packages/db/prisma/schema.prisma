@@ -655,8 +655,8 @@ model SetItemEffect {
 // snapshot". PRODUCT.md states the rule this exists for: a later track edit
 // must never silently alter the historical plan used at a gig.
 //
-// Immutable in the database, not just by convention. The migration installs a
-// trigger on all three snapshot tables that rejects every UPDATE and every
+// Immutable in the database, not just by convention. The migrations install a
+// trigger on all four snapshot tables that rejects every UPDATE and every
 // DELETE issued directly against them; the only way a snapshot row goes away
 // is the cascade from deleting its set or workspace. The repository offers no
 // update or delete either, but a trigger is what holds when someone reaches
@@ -692,12 +692,19 @@ model SetVersion {
   /// unchanged set hash equal, which is how a no-op publish is refused.
   contentHash String
 
+  /// How many effects were recorded, or null on a version published before
+  /// snapshots held them (ADR-0015). Null is "not recorded" and 0 is "none":
+  /// such a version has no effect rows either way, and only this column can
+  /// say that its set may have had some.
+  effectCount Int?
+
   publishedAt DateTime @default(now())
 
   workspace   Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   set         Set                    @relation(fields: [setId], references: [id], onDelete: Cascade)
   items       SetVersionItem[]
   transitions SetVersionTransition[]
+  effects     SetVersionEffect[]
 
   @@unique([setId, number])
   @@index([workspaceId, setId, number(sort: Desc)])
@@ -752,6 +759,29 @@ model SetVersionTransition {
 
   @@unique([setVersionId, fromPosition])
   @@map("set_version_transitions")
+}
+
+// One effect clip as published — ADR-0015. Tied to its track by `itemPosition`,
+// the position of a SetVersionItem in the same version, and not by the live
+// item's id: that item can be removed the day after the gig.
+//
+// No unique constraint. Clips may overlap, and two of one kind may start
+// together.
+model SetVersionEffect {
+  id           String @id @db.Uuid
+  setVersionId String @db.Uuid
+  itemPosition Int
+
+  // As on SetItemEffect, which these are copied from.
+  kind            String
+  startSeconds    Decimal @db.Decimal(8, 3)
+  durationSeconds Decimal @db.Decimal(8, 3)
+  params          Json
+
+  setVersion SetVersion @relation(fields: [setVersionId], references: [id], onDelete: Cascade)
+
+  @@index([setVersionId, itemPosition])
+  @@map("set_version_effects")
 }
 
 // --- Track library ----------------------------------------------------------

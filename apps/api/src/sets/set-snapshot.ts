@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { validateSet, type SetValidation } from "@flowgraph/domain";
+import { setVersionEffectSchema, type SetVersionEffectDto } from "@flowgraph/contracts";
 import type { Transition } from "@flowgraph/db";
 
 import type { SnapshotContent, SnapshotSource } from "./set-version.repository.js";
@@ -36,6 +37,46 @@ export function resolveAdjacentTransitions(
     const to = trackIds[index + 1];
     return first.get(`${from}→${to}`) ?? null;
   });
+}
+
+/**
+ * The set's effects, each on its item's position in the running order.
+ *
+ * Read off the items and not matched to them, so a track played twice keeps
+ * each occurrence's effects on that occurrence.
+ *
+ * Validated here as well as on the way out. A live row that does not match the
+ * contract can be repaired; copied into a snapshot it could not, and the
+ * version holding it would never be readable again.
+ */
+function snapshotEffects(items: SnapshotSource["items"]): SetVersionEffectDto[] {
+  return items
+    .flatMap((item, itemPosition) =>
+      item.effects.map((effect) =>
+        setVersionEffectSchema.parse({
+          itemPosition,
+          kind: effect.kind,
+          startSeconds: Number(effect.startSeconds),
+          durationSeconds: Number(effect.durationSeconds),
+          params: effect.params,
+        }),
+      ),
+    )
+    .sort(compareEffects);
+}
+
+/**
+ * Running order, then start, then everything else about the clip.
+ *
+ * The order goes into the hash, so nothing here may depend on which of two
+ * clips that start together was made first. Two that still tie are the same
+ * clip twice, and either order of those encodes alike.
+ */
+function compareEffects(a: SetVersionEffectDto, b: SetVersionEffectDto): number {
+  if (a.itemPosition !== b.itemPosition) return a.itemPosition - b.itemPosition;
+  if (a.startSeconds !== b.startSeconds) return a.startSeconds - b.startSeconds;
+  const [left, right] = [canonicalJson(a), canonicalJson(b)];
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export function buildSnapshot(source: SnapshotSource): SnapshotContent {
@@ -86,6 +127,8 @@ export function buildSnapshot(source: SnapshotSource): SnapshotContent {
     })),
   );
 
+  const effects = snapshotEffects(items);
+
   const body = {
     name: set.name,
     targetBpm: set.targetBpm === null ? null : Number(set.targetBpm),
@@ -96,14 +139,21 @@ export function buildSnapshot(source: SnapshotSource): SnapshotContent {
     transitions: snapshotTransitions,
   };
 
-  return { ...body, contentHash: contentHash(body) };
+  return {
+    ...body,
+    effects,
+    // Left out of the hash when there are none, not hashed as an empty list.
+    // Versions published before effects were recorded have a hash with no
+    // effects in it, and a set that has none must still match its own.
+    contentHash: contentHash(effects.length === 0 ? body : { ...body, effects }),
+  };
 }
 
 /**
  * SHA-256 over a canonical JSON encoding of the snapshot content.
  *
  * Covers what a DJ would call the plan — name, targets, order, metadata,
- * chosen transitions — and the validation result with its algorithm version,
+ * chosen transitions, effects — and the validation result with its algorithm version,
  * so a rule change makes an otherwise identical set publishable again with the
  * new grading. It excludes ids, the version number, the revision, and the
  * time, which differ between two publishes of the same plan by construction.

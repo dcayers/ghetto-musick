@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-24
+- **Amended:** 2026-12-24. Published versions keep the set's effects (§6), which this record first deferred.
 - **Plan reference:** §7.2, §8.5, §10.4
 
 ## Context
@@ -61,7 +62,23 @@ A set, item or effect the caller cannot reach is a 404, as on the other set rout
 
 ### 5. An effect change is a change to the set
 
-Creating, updating or deleting an effect bumps `Set.version`, as every item change does. That number means "the set is not what you last saw", and an effect is part of the set. It also puts effect writes behind the same row lock publishing holds, which a snapshot that includes effects will need.
+Creating, updating or deleting an effect bumps `Set.version`, as every item change does. That number means "the set is not what you last saw", and an effect is part of the set. It also puts effect writes behind the same row lock publishing holds, which is what lets a snapshot include them (§6).
+
+### 6. A published version keeps its effects
+
+Publishing copies the set's effects into `set_version_effects`, a fourth snapshot table beside the header, the items and the transitions. It is written in the same transaction, under the same row lock, and is immutable by the same trigger. A version is one picture of the set at one revision.
+
+**An effect is tied to a position, not to an id.** `itemPosition` is the place in the version's own running order. The live effect and its item can both be gone the day after the gig, and a track played twice keeps each occurrence's effects on that occurrence.
+
+**Effects count towards "nothing has changed".** They are part of the content hash: position, start, length, kind and parameters. Ids and timestamps are not, so a clip removed and put back exactly as it was is no change. Clips are put in a fixed order before hashing, so two that start together do not depend on which was made first.
+
+**A set with no effects hashes as it did before.** The hash leaves effects out when there are none, instead of including an empty list. Otherwise every set published before this could have been published again with nothing changed.
+
+**A version from before this says "not recorded", not "none".** `SetVersion.effectCount` is null for those, and the API returns `effectCount: null` and `effects: null`. Their sets may have had effects that nothing kept. The web app shows nothing about effects for them, and nothing for a version that has none.
+
+**Parameters are checked before they are frozen.** They are checked on the way out as everywhere else, but a live row that fails can be repaired and a snapshot row cannot. A set holding one does not publish.
+
+A Serato crate lists tracks and cannot hold effects, so exporting a version leaves them out. The export dialog says so when the version has any. What is written to disk is unchanged.
 
 ## Consequences
 
@@ -69,7 +86,7 @@ Creating, updating or deleting an effect bumps `Set.version`, as every item chan
 - Removing an item removes its effects without asking. If the editor offers undo, it has to put them back itself.
 - **For a Spotify track an effect is a plan and not a sound.** It can be placed, drawn and edited, and the DJ can perform it on their own equipment. FlowGraph can never apply it, because it never has the audio. The API accepts these effects without comment; saying so on screen is the web app's job. A track with a local file is not limited this way.
 - An echo's `beats` needs a tempo. A track with no BPM has none, and the player has to choose what to do.
-- **A set that changed only in its effects cannot be published again.** Snapshots do not hold effects yet, so the content is unchanged and Publish answers "Nothing has changed since version N was published", although the set's revision has moved on. That is accurate about the snapshot and will read as wrong to a DJ who has just added an effect.
+- **The ranges in the contract can widen but not narrow.** A published version is read back through the same parameter schemas as a live effect and cannot be edited to fit new ones. Narrowing a range, or dropping a kind, needs the old schema kept for reading versions.
 
 ## Alternatives considered
 
@@ -83,7 +100,6 @@ Creating, updating or deleting an effect bumps `Set.version`, as every item chan
 
 ## Deferred
 
-- Effects in published versions (`SetVersion`). A snapshot today records order, track details and transitions only. Adding effects means a fourth immutable table and effects in the content hash, which also removes the publishing consequence above.
-- Making effects audible for tracks with a local file.
+- Making effects audible for tracks with a local file. Done since, in [ADR-0016](0016-audible-effects.md).
 - Curves other than a straight line, and movement for `eq`, `echo` and `reverb`.
 - Copying a set's effects, or an item's, as one action.

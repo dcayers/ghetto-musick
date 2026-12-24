@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Set as SetRecord } from "@flowgraph/db";
+import type { Set as SetRecord, SetItemEffect } from "@flowgraph/db";
 
 import {
   PublishRevisionConflictError,
@@ -37,9 +37,24 @@ const EMPTY_SET: SetRecord = {
   updatedAt: NOW,
 };
 
+/** The effects on the one item the set has, when a test gives it any. */
+type LiveEffect = Pick<SetItemEffect, "kind" | "params"> & {
+  startSeconds: number;
+  durationSeconds: number;
+};
+
+const FADE: LiveEffect = {
+  kind: "gain",
+  startSeconds: 60,
+  durationSeconds: 15,
+  params: { from: 1, to: 0 },
+};
+
 /** Stores what `build` produced, the way the real repository would. */
 function fakeRepository(setExists = true) {
   const versions: SetVersionWithContent[] = [];
+  /** Null leaves the set empty, which most of these need nothing more than. */
+  const live: { effects: LiveEffect[] | null } = { effects: null };
 
   function store(content: SnapshotContent): SetVersionWithContent {
     const number = versions.length + 1;
@@ -59,6 +74,8 @@ function fakeRepository(setExists = true) {
       _count: { items: content.items.length },
       items: [],
       transitions: [],
+      effectCount: content.effects.length,
+      effects: content.effects,
     } as unknown as SetVersionWithContent;
     versions.unshift(version);
     return version;
@@ -70,7 +87,8 @@ function fakeRepository(setExists = true) {
       if (expectedRevision !== undefined && expectedRevision !== EMPTY_SET.version) {
         return { kind: "revision-conflict", expected: expectedRevision, actual: EMPTY_SET.version };
       }
-      const source: SnapshotSource = { set: EMPTY_SET, items: [], transitions: [] };
+      const items = live.effects === null ? [] : [{ track: {}, effects: live.effects }];
+      const source = { set: EMPTY_SET, items, transitions: [] } as unknown as SnapshotSource;
       const latest = versions[0] ?? null;
       const content = build(source, latest);
       if (content === null) return { kind: "unchanged", number: latest?.number ?? 0 };
@@ -84,7 +102,7 @@ function fakeRepository(setExists = true) {
     },
   };
 
-  return { repository: repository as SetVersionRepository, versions };
+  return { repository: repository as SetVersionRepository, versions, live };
 }
 
 describe("SetVersionService", () => {
@@ -155,6 +173,48 @@ describe("SetVersionService", () => {
 
     const [summary] = await service.listVersions("ws-1", "set-1");
     expect(summary).toMatchObject({ errorCount: 1, warningCount: 2 });
+  });
+
+  it("publishes again when only an effect has changed, and not when none has", async () => {
+    const { repository, live } = fakeRepository();
+    const service = new SetVersionService(repository);
+    live.effects = [];
+    await service.publish("ws-1", "set-1");
+
+    live.effects = [FADE];
+    const second = await service.publish("ws-1", "set-1");
+    expect(second.version).toMatchObject({ number: 2, effectCount: 1 });
+    expect(second.effects).toEqual([{ itemPosition: 0, ...FADE }]);
+
+    live.effects = [{ ...FADE }];
+    await expect(service.publish("ws-1", "set-1")).rejects.toBeInstanceOf(
+      SetUnchangedSincePublishError,
+    );
+  });
+
+  it("tells a version with no effects from one that never recorded them", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+    const published = await service.publish("ws-1", "set-1");
+    expect(published).toMatchObject({ version: { effectCount: 0 }, effects: [] });
+
+    Object.assign(versions[0]!, { effectCount: null });
+    expect(await service.getVersion("ws-1", "set-1", 1)).toMatchObject({
+      version: { effectCount: null },
+      effects: null,
+    });
+  });
+
+  it("fails loudly on a stored effect that does not match the contract", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+    await service.publish("ws-1", "set-1");
+    Object.assign(versions[0]!, {
+      effectCount: 1,
+      effects: [{ itemPosition: 0, ...FADE, kind: "filter" }],
+    });
+
+    await expect(service.getVersion("ws-1", "set-1", 1)).rejects.toThrow();
   });
 
   it("fails loudly on a stored issue list that does not match the contract", async () => {

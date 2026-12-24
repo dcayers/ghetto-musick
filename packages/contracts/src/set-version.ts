@@ -1,14 +1,21 @@
 import { z } from "zod";
 import { uuidSchema } from "./ids.js";
+import {
+  echoEffectParamsSchema,
+  eqEffectParamsSchema,
+  filterEffectParamsSchema,
+  gainEffectParamsSchema,
+  reverbEffectParamsSchema,
+} from "./set-effect.js";
 import { trackSourceSchema } from "./track.js";
 
 /**
  * Published set snapshots — plan §8.5, §10.4, §10.5, §26.
  *
  * Publishing freezes a set: its running order, the metadata each track had,
- * the transition chosen between each adjacent pair, and the deterministic
- * validation of the whole, stamped with the algorithm version that produced
- * it. A version never changes afterwards — not through this API, and not in
+ * the transition chosen between each adjacent pair, the effects laid over each
+ * track, and the deterministic validation of the whole, stamped with the
+ * algorithm version that produced it. A version never changes afterwards — not through this API, and not in
  * the database, which refuses the write.
  *
  * Versions are addressed by their per-set `number` (1, 2, 3 …), which is what
@@ -98,6 +105,28 @@ export const setVersionTransitionSchema = z.object({
   scoreAlgorithm: z.number().int().nullable(),
 });
 
+const versionEffectFields = z.object({
+  /** The item it sits on: that item's `position` in this version. */
+  itemPosition: z.number().int().min(0),
+  /** Seconds from the start of the track's audio, not of the set. */
+  startSeconds: z.number(),
+  durationSeconds: z.number(),
+});
+
+/**
+ * One effect clip as published — ADR-0015.
+ *
+ * Tied to a position and not to the live effect or its item: both can be gone
+ * the day after the gig, and a version must not point at what they became.
+ */
+export const setVersionEffectSchema = z.discriminatedUnion("kind", [
+  versionEffectFields.extend({ kind: z.literal("filter"), params: filterEffectParamsSchema }),
+  versionEffectFields.extend({ kind: z.literal("echo"), params: echoEffectParamsSchema }),
+  versionEffectFields.extend({ kind: z.literal("reverb"), params: reverbEffectParamsSchema }),
+  versionEffectFields.extend({ kind: z.literal("eq"), params: eqEffectParamsSchema }),
+  versionEffectFields.extend({ kind: z.literal("gain"), params: gainEffectParamsSchema }),
+]);
+
 export const setVersionSummarySchema = z.object({
   id: uuidSchema,
   setId: uuidSchema,
@@ -108,6 +137,11 @@ export const setVersionSummarySchema = z.object({
   targetBpm: z.number().nullable(),
   targetKey: z.string().nullable(),
   itemCount: z.number().int().min(0),
+  /**
+   * Null when the version was published before effects were recorded. That is
+   * not zero: its set may have had some, and nothing kept them.
+   */
+  effectCount: z.number().int().min(0).nullable(),
   errorCount: z.number().int().min(0),
   warningCount: z.number().int().min(0),
   /** SHA-256 of the snapshot content; equal hashes mean identical snapshots. */
@@ -124,6 +158,11 @@ export const setVersionDetailSchema = z.object({
   version: setVersionSummarySchema,
   items: z.array(setVersionItemSchema),
   transitions: z.array(setVersionTransitionSchema),
+  /**
+   * In running order, and by start within a track. Null when the version was
+   * published before effects were recorded, as `effectCount` is.
+   */
+  effects: z.array(setVersionEffectSchema).nullable(),
   validation: setValidationSchema,
 });
 
@@ -132,5 +171,6 @@ export type SetValidationIssueDto = z.infer<typeof setValidationIssueSchema>;
 export type SetValidationDto = z.infer<typeof setValidationSchema>;
 export type SetVersionItemDto = z.infer<typeof setVersionItemSchema>;
 export type SetVersionTransitionDto = z.infer<typeof setVersionTransitionSchema>;
+export type SetVersionEffectDto = z.infer<typeof setVersionEffectSchema>;
 export type SetVersionSummary = z.infer<typeof setVersionSummarySchema>;
 export type SetVersionDetail = z.infer<typeof setVersionDetailSchema>;

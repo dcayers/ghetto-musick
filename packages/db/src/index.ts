@@ -18,6 +18,7 @@ export type {
   SetVersion,
   SetVersionItem,
   SetVersionTransition,
+  SetVersionEffect,
   // Type-only: input and include shapes for repositories that need to name
   // them (JSON columns, shared `include` constants).
   Prisma,
