@@ -5,6 +5,7 @@ import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
 function entry(index: number, start: number, end: number, silentBecause: string | null = null): PlaybackEntry {
   return {
     index,
+    setItemId: `item-${index}`,
     trackId: `t${index}`,
     title: `Track ${index}`,
     artist: "",
@@ -15,6 +16,9 @@ function entry(index: number, start: number, end: number, silentBecause: string 
     medium: silentBecause === null ? "file" : null,
     fadeInSeconds: 0,
     fadeOutSeconds: 0,
+    beatSeconds: 0.5,
+    effects: [],
+    mixOut: null,
     silentBecause,
   };
 }

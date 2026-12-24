@@ -7,6 +7,7 @@ import {
   gainAt,
   hasAudio,
   nextAudible,
+  needsProcessing,
   nextThrough,
   playBlocker,
   playBlockerFix,
@@ -14,11 +15,15 @@ import {
   settle,
   silentReason,
   skippedMessage,
+  soundAt,
   soundingAt,
+  soundingNow,
   stepTarget,
   type PlaybackPlan,
   type SpotifyAccess,
 } from "./plan.js";
+import { NO_EFFECTS, filterHz, type PlaybackEffect } from "./effects.js";
+import { SWEEP_AMOUNT } from "./transition-styles.js";
 import { setClock } from "../set-clock.js";
 import {
   TRACKS,
@@ -701,5 +706,274 @@ describe("playBlockerFix", () => {
   it("has nothing to offer a set that no step here would make play", () => {
     expect(playBlockerFix(allSpotify("unconfigured"))).toBeNull();
     expect(playBlockerFix(buildPlan(setOf(), [], []))).toBeNull();
+  });
+});
+
+describe("effects in the plan", () => {
+  const tracks = [track("a"), track("b", { bpm: 150 }), track("a2")];
+
+  function effect(over: Partial<PlaybackEffect> & { id: string; setItemId: string }): PlaybackEffect {
+    return {
+      kind: "gain",
+      startSeconds: 20,
+      durationSeconds: 10,
+      params: { from: 1, to: 0 },
+      ...over,
+    } as PlaybackEffect;
+  }
+
+  it("has none until it is given some", () => {
+    const [a] = buildPlan(setOf("a", "b"), tracks, []).entries;
+    expect(a!.effects).toEqual([]);
+    expect(soundAt(a!, 50)).toEqual({ offsetSeconds: 50, level: 1, rate: 1, effects: NO_EFFECTS });
+  });
+
+  it("lays an effect over one occurrence of a song and not the other", () => {
+    const plan = buildPlan(setOf("a", "b", "a"), tracks, [], new Map(), "unconfigured", [
+      effect({ id: "second-time", setItemId: "item-2" }),
+      effect({ id: "elsewhere", setItemId: "another-set" }),
+    ]);
+    expect(plan.entries.map((entry) => entry.effects.map(({ id }) => id))).toEqual([
+      [],
+      [],
+      ["second-time"],
+    ]);
+  });
+
+  it("finds the right item when one before it is not held", () => {
+    const plan = buildPlan(setOf("ghost", "a"), tracks, [], new Map(), "unconfigured", [
+      effect({ id: "x", setItemId: "item-1" }),
+    ]);
+    expect(plan.entries).toHaveLength(1);
+    expect(plan.entries[0]).toMatchObject({ setItemId: "item-1", effects: [{ id: "x" }] });
+  });
+
+  it("places an effect in the song's own time, wherever the song is in the set", () => {
+    const plan = buildPlan(setOf("a", "b"), tracks, [mix("a", "b", 5)], new Map(), "unconfigured", [
+      effect({ id: "x", setItemId: "item-1" }),
+    ]);
+    const b = plan.entries[1]!;
+    // "b" comes in at 90, so its 25th second is the set's 115th.
+    expect(b.startSeconds).toBe(90);
+    expect(soundAt(b, 115).effects.gain).toBeCloseTo(0.5, 10);
+    expect(soundingNow(plan, 109.9, true).effectIds).toEqual([]);
+    expect(soundingNow(plan, 110, true)).toEqual({
+      effectIds: ["x"],
+      transitionId: null,
+      names: ["Level"],
+    });
+    expect(soundingNow(plan, 120, true).effectIds).toEqual([]);
+  });
+
+  it("times an echo at the tempo of the song it is on", () => {
+    const [, b] = buildPlan(setOf("a", "b"), tracks, [], new Map(), "unconfigured", [
+      effect({
+        id: "x",
+        setItemId: "item-1",
+        kind: "echo",
+        params: { beats: 1, feedback: 0.5, mix: 0.5 },
+      }),
+    ]).entries;
+    expect(soundAt(b!, 125).effects.echoes[0]!.delaySeconds).toBeCloseTo(0.4, 10);
+  });
+
+  it("puts nothing on a song Spotify plays, or one that makes no sound", () => {
+    const streamed = {
+      ...track("s", { source: "streaming" as const }),
+      streamingProvider: "spotify",
+    };
+    const plan = buildPlan(
+      setOf("s", "m"),
+      [streamed, track("m", { source: "missing" })],
+      [],
+      new Map(),
+      "ready",
+      [effect({ id: "x", setItemId: "item-0" }), effect({ id: "y", setItemId: "item-1" })],
+    );
+    expect(plan.entries.map((entry) => entry.medium)).toEqual(["spotify", null]);
+    expect(plan.entries.map((entry) => entry.effects)).toEqual([[], []]);
+    expect(soundingNow(plan, 25, true).effectIds).toEqual([]);
+  });
+
+  it("names nothing a browser without Web Audio cannot play", () => {
+    const plan = buildPlan(setOf("a"), tracks, [], new Map(), "unconfigured", [
+      effect({ id: "level", setItemId: "item-0" }),
+      effect({
+        id: "reverb",
+        setItemId: "item-0",
+        kind: "reverb",
+        params: { mix: 0.5, decaySeconds: 2 },
+      }),
+    ]);
+    expect(needsProcessing(plan)).toBe(true);
+    expect(soundingNow(plan, 25, true).names).toEqual(["Level", "Reverb"]);
+    expect(soundingNow(plan, 25, false)).toEqual({
+      effectIds: ["level"],
+      transitionId: null,
+      names: ["Level"],
+    });
+  });
+});
+
+describe("techniques in the plan", () => {
+  /** Two local songs with a ten-second mix from 90 to 100, middle at 95. */
+  function mixed(technique: string, over: { b?: Parameters<typeof track>[1] } = {}): PlaybackPlan {
+    return buildPlan(
+      setOf("a", "b"),
+      [track("a"), track("b", over.b)],
+      [{ ...mix("a", "b", 5), technique }],
+    );
+  }
+
+  it("leaves the set clock alone, whatever the technique", () => {
+    const clock = (technique: string) => {
+      const { entries, totalSeconds } = mixed(technique);
+      return [totalSeconds, ...entries.map((entry) => [entry.startSeconds, entry.endSeconds])];
+    };
+    for (const technique of ["cut", "filter-sweep", "echo-out", "reverb-tail", "backspin", "custom"]) {
+      expect(clock(technique), technique).toEqual(clock("blend"));
+    }
+  });
+
+  it.each(["blend", "long-blend", "loop-build", "genre-flip", "acapella-over", "custom", "new"])(
+    "crossfades a %s",
+    (technique) => {
+      const [a, b] = mixed(technique).entries;
+      expect(a).toMatchObject({ mixOut: null, fadeOutSeconds: 10, soundUntilSeconds: 100 });
+      expect(b).toMatchObject({ fadeInSeconds: 10, soundFromSeconds: 90 });
+      expect(soundAt(a!, 95).level).toBeCloseTo(Math.SQRT1_2, 10);
+      expect(soundAt(a!, 95).effects).toBe(NO_EFFECTS);
+    },
+  );
+
+  it.each(["cut", "backspin"])("stops one song and starts the other at the middle of a %s", (technique) => {
+    const plan = mixed(technique);
+    const [a, b] = plan.entries;
+    expect([a!.soundUntilSeconds, b!.soundFromSeconds]).toEqual([95, 95]);
+    expect([a!.fadeOutSeconds, b!.fadeInSeconds]).toEqual([0, 0]);
+    expect(soundingAt(plan, 94.9).map(({ entry, gain }) => [entry.trackId, gain])).toEqual([["a", 1]]);
+    expect(
+      soundingAt(plan, 95).map(({ entry, gain, offsetSeconds }) => [entry.trackId, gain, offsetSeconds]),
+    ).toEqual([["b", 1, 5]]);
+  });
+
+  it.each(["echo-out", "reverb-tail"])("rings the outgoing song on under the next one: %s", (technique) => {
+    const plan = mixed(technique);
+    expect(soundingAt(plan, 94.9).map(({ entry }) => entry.trackId)).toEqual(["a"]);
+    // Both decks are held to the end of the mix: one full, one only ringing.
+    expect(soundingAt(plan, 95).map(({ entry, gain }) => [entry.trackId, gain])).toEqual([
+      ["a", 1],
+      ["b", 1],
+    ]);
+    const [a] = plan.entries;
+    expect(soundAt(a!, 94).effects.gain).toBe(1);
+    expect(soundAt(a!, 95).effects.gain).toBe(0);
+    // Not past the end of the song.
+    expect(soundingAt(plan, 100).map(({ entry }) => entry.trackId)).toEqual(["b"]);
+  });
+
+  it("closes a filter over a sweep's crossfade", () => {
+    const [a, b] = mixed("filter-sweep").entries;
+    expect(soundAt(a!, 95).level).toBeCloseTo(Math.SQRT1_2, 10);
+    expect(soundAt(a!, 95).effects.highpassHz).toBeCloseTo(filterHz("highpass", SWEEP_AMOUNT / 2), 6);
+    // Nothing before the mix, and nothing on the song coming in.
+    expect(soundAt(a!, 89).effects).toBe(NO_EFFECTS);
+    expect(soundAt(b!, 95).effects).toBe(NO_EFFECTS);
+  });
+
+  it("slows a backspin down and accounts for the time it loses", () => {
+    const [a] = mixed("backspin").entries;
+    expect(soundAt(a!, 93.9)).toMatchObject({ rate: 1, offsetSeconds: expect.closeTo(93.9, 10) });
+    const late = soundAt(a!, 94.99);
+    expect(late.rate).toBeLessThan(0.15);
+    expect(late.offsetSeconds).toBeCloseTo(94.55, 2);
+  });
+
+  it("adds a technique to the effects already on the song", () => {
+    const plan = buildPlan(
+      setOf("a", "b"),
+      [track("a"), track("b")],
+      [{ ...mix("a", "b", 5), technique: "echo-out" }],
+      new Map(),
+      "unconfigured",
+      [
+        {
+          id: "level",
+          setItemId: "item-0",
+          kind: "gain",
+          startSeconds: 80,
+          durationSeconds: 20,
+          params: { from: 0.5, to: 0.5 },
+        },
+        {
+          id: "echo",
+          setItemId: "item-0",
+          kind: "echo",
+          startSeconds: 80,
+          durationSeconds: 20,
+          params: { beats: 0.5, feedback: 0.3, mix: 0.4 },
+        },
+      ],
+    );
+    const { effects } = soundAt(plan.entries[0]!, 92);
+    expect(effects.gain).toBe(0.5);
+    expect(effects.echoes.map(({ id }) => id)).toEqual(["echo", "mix:echo"]);
+    expect(soundingNow(plan, 92, true)).toEqual({
+      effectIds: ["level", "echo"],
+      transitionId: "a>b",
+      names: ["Level", "Echo", "Echo out"],
+    });
+  });
+
+  it("names a technique only while it can be heard", () => {
+    const plan = mixed("echo-out");
+    expect(soundingNow(plan, 89, true).names).toEqual([]);
+    expect(soundingNow(plan, 90, true).names).toEqual(["Echo out"]);
+    expect(soundingNow(plan, 99, true).names).toEqual(["Echo out"]);
+    expect(soundingNow(plan, 101, true).names).toEqual([]);
+    expect(soundingNow(plan, 95, false)).toEqual({ effectIds: [], transitionId: null, names: [] });
+    // Slowing a song down takes no Web Audio.
+    expect(soundingNow(mixed("backspin"), 94.5, false).names).toEqual(["Backspin"]);
+    expect(needsProcessing(mixed("backspin"))).toBe(false);
+    expect(needsProcessing(plan)).toBe(true);
+  });
+
+  it("needs a mix with a length to play a technique in", () => {
+    const plan = buildPlan(
+      setOf("a", "b"),
+      [track("a"), track("b")],
+      [{ ...mix("a", "b", 5), bars: null, technique: "echo-out" }],
+    );
+    expect(plan.entries[0]!.mixOut).toBeNull();
+    expect(plan.entries[1]!.startSeconds).toBe(100);
+  });
+
+  it("fades beside a silent song as before, whatever the technique", () => {
+    const [a] = mixed("echo-out", { b: { source: "missing" } }).entries;
+    expect(a).toMatchObject({ mixOut: null, fadeOutSeconds: 10, soundUntilSeconds: 100 });
+  });
+
+  it("does not blame Spotify for a cut the DJ planned", () => {
+    expect(cutNotice(mixed("cut"))).toBeNull();
+    expect(cutNotice(mixed("backspin"))).toBeNull();
+  });
+
+  it("cuts a mix with a Spotify song whatever its technique, and shapes neither side", () => {
+    const streamed = {
+      ...track("s", { source: "streaming" as const }),
+      streamingProvider: "spotify",
+    };
+    const plan = buildPlan(
+      setOf("a", "s"),
+      [track("a"), streamed],
+      [{ ...mix("a", "s", 5), technique: "echo-out" }],
+      new Map(),
+      "ready",
+    );
+    const [a, s] = plan.entries;
+    expect([a!.soundUntilSeconds, s!.soundFromSeconds]).toEqual([95, 95]);
+    expect([a!.mixOut, s!.mixOut]).toEqual([null, null]);
+    expect(soundAt(a!, 94).effects).toBe(NO_EFFECTS);
+    expect(cutNotice(plan)).toContain("Spotify");
   });
 });

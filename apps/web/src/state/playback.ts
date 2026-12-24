@@ -10,15 +10,27 @@
  * Two things carry out the plan, side by side: `PlaybackEngine` for tracks
  * played from a file here, and `SpotifyRemote` for tracks the listener's own
  * Spotify app plays (ADR-0014). The transport drives both as one engine.
+ *
+ * Effects reach Play through `setSetEffects`, and what is sounding is
+ * published as `soundingNow` (ADR-0016).
  */
 
 import { create } from "zustand";
-import { PlaybackEngine, createAudioDeck, type DeckFailure } from "../lib/playback/engine.js";
+import { AudioOutput, RELEASE_MS } from "../lib/playback/audio-graph.js";
+import type { PlaybackEffect } from "../lib/playback/effects.js";
+import { PlaybackEngine, type DeckFailure } from "../lib/playback/engine.js";
 import {
   TransportController,
   type TransportSnapshot,
 } from "../lib/playback/controller.js";
-import { buildPlan, type SpotifyAccess } from "../lib/playback/plan.js";
+import {
+  NOTHING_SOUNDING,
+  buildPlan,
+  needsProcessing,
+  soundingNow,
+  type SoundingNow,
+  type SpotifyAccess,
+} from "../lib/playback/plan.js";
 import {
   SpotifyRemote,
   type SpotifyInterruption,
@@ -48,6 +60,12 @@ export interface PlaybackState extends TransportSnapshot {
    * Spotify's audio is on.
    */
   spotify: SpotifyNowPlaying | null;
+  /**
+   * The effect clips under the playhead and the technique being played, as
+   * ids to light up and names to show. The same object until one of them
+   * changes, so a selector on it does not re-render at every tick.
+   */
+  soundingNow: SoundingNow;
   toggle: () => void;
   play: () => void;
   pause: () => void;
@@ -106,8 +124,23 @@ async function failureReason(trackId: string, failure: DeckFailure): Promise<str
   }
 }
 
-const files = new PlaybackEngine({
-  createDeck: createAudioDeck,
+/**
+ * Whether the audio comes from the page's own origin, as it does behind the
+ * dev proxy. A browser gives Web Audio silence for a file from anywhere else,
+ * so a page pointed at an API elsewhere has to play files without it.
+ */
+function audioIsSameOrigin(): boolean {
+  return new URL(trackAudioUrl(""), location.href).origin === location.origin;
+}
+
+const output = new AudioOutput({
+  createContext: () =>
+    typeof AudioContext !== "undefined" && audioIsSameOrigin() ? new AudioContext() : null,
+  onLost: () => files.replaceDecks(),
+});
+
+const files: PlaybackEngine = new PlaybackEngine({
+  createDeck: output.createDeck,
   urlFor: trackAudioUrl,
   onFailure: (trackId, failure) => {
     if (failure === "blocked") {
@@ -191,12 +224,18 @@ const spotify = new SpotifyRemote({
 const controller: TransportController = new TransportController({
   engine: {
     sync: (plan, positionSeconds, playing, nowSeconds, jumped) => {
+      // First: a deck is made on the context, and the context can only be
+      // made while the press of Play is still being handled. A set that only
+      // Spotify plays makes no sound here, and has no use for one.
+      if (playing && plan.entries.some((entry) => entry.medium === "file")) output.run();
+      else output.rest();
       files.sync(plan, positionSeconds, playing, nowSeconds, jumped);
       spotify.sync(plan, positionSeconds, playing, nowSeconds);
     },
     reset: () => {
       files.reset();
       spotify.reset();
+      output.rest(RELEASE_MS * 2);
     },
   },
   now: () => performance.now(),
@@ -206,8 +245,43 @@ const controller: TransportController = new TransportController({
   },
   announce: (message) => useWorkspace.getState().announce(message),
   announceFailure: (message) => useWorkspace.getState().announceFailure(message),
-  onChange: (snapshot) => usePlayback.setState(snapshot),
+  onChange: (snapshot) => {
+    usePlayback.setState((state) => ({
+      ...snapshot,
+      soundingNow: unlessSame(state.soundingNow, whatSounds(snapshot)),
+    }));
+    if (snapshot.status === "playing") sayWhatCannotBeHeard(snapshot);
+  },
 });
+
+function whatSounds({ status, plan, positionSeconds }: TransportSnapshot): SoundingNow {
+  return status === "stopped"
+    ? NOTHING_SOUNDING
+    : soundingNow(plan, positionSeconds, output.processes);
+}
+
+function unlessSame(before: SoundingNow, after: SoundingNow): SoundingNow {
+  const same = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((value, index) => value === b[index]);
+  return before.transitionId === after.transitionId &&
+    same(before.effectIds, after.effectIds) &&
+    same(before.names, after.names)
+    ? before
+    : after;
+}
+
+/** Said once, and only over a set that has something to miss. */
+let saidEffectsUnheard = false;
+
+function sayWhatCannotBeHeard({ plan }: TransportSnapshot): void {
+  if (saidEffectsUnheard || output.processes || !needsProcessing(plan)) return;
+  saidEffectsUnheard = true;
+  useWorkspace
+    .getState()
+    .announce(
+      "This browser cannot play filters, echoes, reverbs or EQ, so the set plays without them.",
+    );
+}
 
 /**
  * Whether Play may use Spotify. Not known here: the connection's status is a
@@ -221,14 +295,34 @@ export function setSpotifyAccess(access: SpotifyAccess): void {
   refreshPlan();
 }
 
+/** The effect clips of the open set. Not in the workspace store: they are reported here. */
+let setEffects: readonly PlaybackEffect[] = [];
+
+/**
+ * Gives Play the effects laid over the open set, all of them each time.
+ *
+ * Can be called while playing, at every step of a drag: the change is heard
+ * straight away and the place is kept. An effect whose `setItemId` is not in
+ * the set, or whose song Spotify plays, is ignored.
+ */
+export function setSetEffects(effects: readonly PlaybackEffect[]): void {
+  if (effects === setEffects) return;
+  setEffects = effects;
+  refreshPlan();
+}
+
 function refreshPlan(): void {
   const { set, tracks, transitions } = useWorkspace.getState();
-  controller.setPlan(buildPlan(set, tracks, transitions, unplayable, spotifyAccess), set.name);
+  controller.setPlan(
+    buildPlan(set, tracks, transitions, unplayable, spotifyAccess, setEffects),
+    set.name,
+  );
 }
 
 export const usePlayback = create<PlaybackState>(() => ({
   ...controller.snapshot(),
   spotify: null,
+  soundingNow: NOTHING_SOUNDING,
   toggle: () => {
     if (controller.snapshot().status === "stopped") usePlayback.getState().play();
     else controller.toggle();

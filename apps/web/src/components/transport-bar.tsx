@@ -40,6 +40,8 @@ function ActiveTransport() {
   const seek = usePlayback((state) => state.seek);
   const step = usePlayback((state) => state.step);
   const spotify = usePlayback((state) => state.spotify);
+  // Only ever about songs played from a file: nothing is done to Spotify's.
+  const doing = usePlayback((state) => state.soundingNow.names).join(" · ");
 
   /*
    * While the thumb is held the bar shows where it is being dragged to, and
@@ -165,7 +167,7 @@ function ActiveTransport() {
             <span
               className={cx(
                 "flex min-w-0 items-baseline gap-1.5",
-                skipNote !== null && "max-w-[55%]",
+                (skipNote !== null || doing !== "") && "max-w-[55%]",
               )}
             >
               {outgoing !== null ? (
@@ -183,6 +185,14 @@ function ActiveTransport() {
                   <Truncate className="text-ink-muted">{current.artist}</Truncate>
                 </>
               )}
+            </span>
+          )}
+          {/* What is being done to the sound, for as long as it is: the names
+              of the effects under the playhead and of the technique. */}
+          {doing !== "" && (
+            <span className="border-border-quiet rounded-control text-ink flex max-w-[40%] min-w-0 shrink-0 border px-1.5 text-label">
+              <span className="sr-only">Effects sounding: </span>
+              <Truncate>{doing}</Truncate>
             </span>
           )}
           {/* A neutral notice, as streaming-only is everywhere else: nothing is

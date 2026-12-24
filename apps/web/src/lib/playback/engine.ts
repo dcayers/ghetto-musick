@@ -15,9 +15,21 @@
  *
  * Only tracks played from a file are this module's. One that Spotify plays is
  * `spotify-remote.ts`'s, and is passed over here as if it were not in the set.
+ *
+ * Effects are carried out the same way: `soundAt` says where every control
+ * stands, and a deck that has controls is told. One that has none (a browser
+ * without Web Audio) plays the song without them.
  */
 
-import { nextThrough, soundingAt, type PlaybackEntry, type PlaybackPlan } from "./plan.js";
+import type { EffectSettings } from "./effects.js";
+import {
+  nextThrough,
+  soundAt,
+  soundingAt,
+  type PlaybackEntry,
+  type PlaybackPlan,
+  type TrackSound,
+} from "./plan.js";
 
 /** One audio file at a time. `createAudioDeck` is the real one. */
 export interface Deck {
@@ -28,7 +40,16 @@ export interface Deck {
   play(): void;
   pause(): void;
   seek(seconds: number): void;
-  setVolume(volume: number): void;
+  /**
+   * The fader. `atOnce` when the deck has just been moved to a new place:
+   * otherwise a deck may ease into the new level, so that a step every tick
+   * is heard as a slope.
+   */
+  setVolume(volume: number, atOnce?: boolean): void;
+  /** Playback speed. Left out by a deck that cannot change it. */
+  setRate?(rate: number): void;
+  /** Sets the effects. Left out by a deck that has none. */
+  setEffects?(settings: EffectSettings, atOnce: boolean): void;
   /** Seconds into the file. */
   readonly position: number;
   readonly paused: boolean;
@@ -152,9 +173,9 @@ export class PlaybackEngine {
       .filter(({ entry }) => entry.medium === "file")
       .slice(-slots.length);
 
-    const wanted = new Map<string, { entry: PlaybackEntry; offset: number; gain: number; cue: boolean }>();
-    for (const { entry, offsetSeconds, gain } of sounding) {
-      wanted.set(keyOf(entry), { entry, offset: offsetSeconds, gain, cue: false });
+    const wanted = new Map<string, { entry: PlaybackEntry; sound: TrackSound; cue: boolean }>();
+    for (const { entry } of sounding) {
+      wanted.set(keyOf(entry), { entry, sound: soundAt(entry, positionSeconds), cue: false });
     }
     if (playing && wanted.size < slots.length) {
       const upcoming = nextThrough(plan, positionSeconds, "file");
@@ -164,8 +185,8 @@ export class PlaybackEngine {
         !wanted.has(keyOf(upcoming))
       ) {
         // Cued where it will come in, which after a cut is not its first second.
-        const offset = upcoming.soundFromSeconds - upcoming.startSeconds;
-        wanted.set(keyOf(upcoming), { entry: upcoming, offset, gain: 0, cue: true });
+        const sound = { ...soundAt(upcoming, upcoming.soundFromSeconds), level: 0 };
+        wanted.set(keyOf(upcoming), { entry: upcoming, sound, cue: true });
       }
     }
 
@@ -182,24 +203,30 @@ export class PlaybackEngine {
         slot.key = key;
         slot.trackId = want.entry.trackId;
         slot.deck.load(this.options.urlFor(want.entry.trackId));
-        slot.deck.seek(want.offset);
+        slot.deck.seek(want.sound.offsetSeconds);
       }
       const { deck } = slot;
-      deck.setVolume(want.gain);
+      const offset = want.sound.offsetSeconds;
+      setSound(deck, want.sound, fresh);
+      const move = () => {
+        deck.seek(offset);
+        // A new place in the song is new settings, not a glide from the old.
+        setSound(deck, want.sound, true);
+      };
 
       if (want.cue || !playing) {
         if (!deck.paused) deck.pause();
         // A paused deck follows the transport, so a seek while paused is
         // where Play resumes from.
-        if (!fresh && !want.cue && Math.abs(deck.position - want.offset) > DRIFT_TOLERANCE_SECONDS) {
-          deck.seek(want.offset);
+        if (!fresh && !want.cue && Math.abs(deck.position - offset) > DRIFT_TOLERANCE_SECONDS) {
+          move();
         }
         slot.waitingSince = null;
         continue;
       }
 
-      const adrift = Math.abs(deck.position - want.offset) > DRIFT_TOLERANCE_SECONDS;
-      if (deck.ended && want.offset >= deck.position - DRIFT_TOLERANCE_SECONDS) {
+      const adrift = Math.abs(deck.position - offset) > DRIFT_TOLERANCE_SECONDS;
+      if (deck.ended && offset >= deck.position - DRIFT_TOLERANCE_SECONDS) {
         // The file ran out before the library's length for it did. There is
         // nothing more to play, and `play()` on an ended element would start
         // it again from the top.
@@ -208,7 +235,7 @@ export class PlaybackEngine {
       }
 
       if (deck.paused) {
-        if (!fresh && adrift) deck.seek(want.offset);
+        if (!fresh && adrift) move();
         slot.correctedAt = nowSeconds;
         deck.play();
       } else if (
@@ -216,7 +243,7 @@ export class PlaybackEngine {
         (jumped ||
           (deck.ready && nowSeconds - slot.correctedAt >= CORRECTION_INTERVAL_SECONDS))
       ) {
-        deck.seek(want.offset);
+        move();
         slot.correctedAt = nowSeconds;
       }
 
@@ -235,14 +262,42 @@ export class PlaybackEngine {
     if (this.slots === null) return;
     for (const slot of this.slots) this.release(slot);
   }
+
+  /**
+   * As `reset`, and has new decks made at the next `sync`: for when the kind
+   * of deck that can be made has changed.
+   */
+  replaceDecks(): void {
+    this.reset();
+    this.slots = null;
+  }
+}
+
+function setSound(deck: Deck, { level, rate, effects }: TrackSound, atOnce: boolean): void {
+  if (deck.setEffects) {
+    deck.setVolume(level, atOnce);
+    deck.setEffects(effects, atOnce);
+  } else {
+    // The song's own level is the one control a plain deck has, and it cannot
+    // go above the file's. It is also what ends a song at an echo out.
+    deck.setVolume(level * Math.min(1, effects.gain), atOnce);
+  }
+  deck.setRate?.(rate);
 }
 
 /** `HTMLMediaElement.HAVE_FUTURE_DATA`: enough is buffered to keep playing. */
 const HAVE_FUTURE_DATA = 3;
 
-/** A deck over an `<audio>` element. */
+/** A deck over an `<audio>` element of its own. */
 export function createAudioDeck(onFailure: (failure: "source" | "blocked") => void): Deck {
-  const audio = new Audio();
+  return deckOver(new Audio(), onFailure);
+}
+
+/** A deck over this `<audio>` element. Has no effects: see `audio-graph.ts`. */
+export function deckOver(
+  audio: HTMLAudioElement,
+  onFailure: (failure: "source" | "blocked") => void,
+): Deck & Required<Pick<Deck, "setRate">> {
   audio.preload = "auto";
   let url: string | null = null;
 
@@ -287,6 +342,13 @@ export function createAudioDeck(onFailure: (failure: "source" | "blocked") => vo
     },
     setVolume(volume) {
       audio.volume = Math.min(1, Math.max(0, volume));
+    },
+    setRate(rate) {
+      if (audio.playbackRate === rate) return;
+      // Slowing a record lowers its pitch. A browser corrects for that unless
+      // it is told not to.
+      audio.preservesPitch = false;
+      audio.playbackRate = rate;
     },
     get position() {
       return audio.currentTime;

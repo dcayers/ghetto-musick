@@ -19,6 +19,7 @@ Decisions that shape the FlowGraph codebase. Each ADR is immutable once accepted
 | [0013](0013-spotify-connect-and-import.md) | Spotify connect and playlist import — own PKCE client, catalog metadata only | Accepted |
 | [0014](0014-spotify-playback.md) | Spotify playback — the listener's own Spotify app plays, and mixes become cuts | Accepted |
 | [0015](0015-set-effects.md) | Set effects — clips on set items, in the track's own time | Accepted |
+| [0016](0016-audible-effects.md) | Audible effects — file decks play through Web Audio, and each technique has a sound | Accepted |
 
 ## Format
 
