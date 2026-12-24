@@ -372,7 +372,8 @@ test.describe("the Timeline's cursor", () => {
 
     // The cursor is not over this one, so it goes where the song comes in.
     added = landed("POST", EFFECTS);
-    await order().getByRole("button", { name: `Add an effect to ${HIGH.title}` }).click();
+    await song(HIGH.title).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Add an effect" }).click();
     await page.getByRole("menuitem", { name: "Filter" }).click();
     await added;
     await expect(effect(`Filter: High-pass closing, on ${HIGH.title} at 0:00`)).toBeVisible();

@@ -330,13 +330,17 @@ export function shortcutGroups(
         },
         {
           inputs: [chord("Delete"), chord("Backspace")],
-          action: "Remove the selected effect (with undo)",
+          action: "Remove the selected effect, or the selected track from the set (with undo)",
+        },
+        {
+          inputs: [chord(names.shift, "F10"), gesture("Right-click")],
+          action: "Everything that can be done to a track or an effect",
         },
         {
           inputs: [chord("+"), chord("−"), chord(names.mod), gesture("scroll")],
           action: "Zoom in or out",
         },
-        { inputs: [chord("0")], action: "Fit the whole set" },
+        { inputs: [chord("0")], action: "Zoom all the way out, to the whole set where it fits" },
       ],
     },
     {

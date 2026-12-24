@@ -93,7 +93,7 @@ test.describe("coming back to the tab", () => {
 
   const trimFirstSong = async (choice: string) => {
     const saved = landed("PATCH", SET_ITEM);
-    await order().getByRole("button", { name: `Trim ${LOW.title}`, exact: true }).click();
+    await order().getByRole("button", { name: `Actions for ${LOW.title}` }).click();
     await page.getByRole("menuitem", { name: choice }).click();
     await saved;
   };

@@ -297,7 +297,7 @@ test.describe("trimming a clip", () => {
   });
 
   test("the clip's menu does the same, and Reset trim plays it whole", async () => {
-    const menu = order().getByRole("button", { name: `Trim ${LOW.title}`, exact: true }).first();
+    const menu = order().getByRole("button", { name: `Actions for ${LOW.title}` }).first();
     let saved = trimmed();
     await menu.click();
     await page.getByRole("menuitem", { name: "Go out a beat later" }).click();
@@ -324,25 +324,32 @@ test.describe("trimming a clip", () => {
   });
 
   test("a clip too thin for its grips has them beside it while it is selected", async () => {
+    // Four seconds of it, which all the way out is twenty pixels.
+    await clip(2).click();
+    const goesOut = inspector().getByRole("textbox", { name: "Goes out at" });
+    let saved = trimmed();
+    await goesOut.fill("0:04");
+    await goesOut.press("Enter");
+    await saved;
     await page.getByRole("button", { name: "Fit the whole set (0)" }).click();
-    // A pixel and a half a second: this one is thirty wide. Pressed low down,
-    // clear of the buttons in the middle of a clip this thin.
-    const press = (position: number) => clip(position).click({ position: { x: 8, y: 84 } });
-    await press(1);
+
+    await clip(1).click();
     await expect(edge(2, "out")).toHaveCount(0);
-    await press(2);
+    await clip(2).click();
+    await expect(clip(2)).toHaveAttribute("aria-current", "true");
     await expect(edge(2, "out")).toBeVisible();
     const body = await boxOf(itemAt(2).locator("[data-clip-body]"));
     expect((await boxOf(edge(2, "in"))).x).toBeLessThan(body.x);
     expect((await boxOf(edge(2, "out"))).x).toBeGreaterThanOrEqual(body.x + body.width - 1);
+    // Nothing on it but itself. Its menu is in the toolbar.
+    await expect(itemAt(2).locator("[data-clip-body]").getByRole("button")).toHaveCount(1);
 
     // Every one of them is what the pointer meets in its place.
     for (const target of [
       edge(2, "in"),
       edge(2, "out"),
-      order().getByRole("button", { name: `Add an effect to ${HIGH.title}` }),
-      order().getByRole("button", { name: `Trim ${HIGH.title}`, exact: true }),
-      order().getByRole("button", { name: `Remove ${HIGH.title} from the set` }),
+      clip(2),
+      page.getByRole("button", { name: `Actions for ${HIGH.title}` }),
     ]) {
       const isOnTop = await target.evaluate((element) => {
         const { x, y, width, height } = element.getBoundingClientRect();
@@ -355,10 +362,16 @@ test.describe("trimming a clip", () => {
     const { x, y } = await gripOf(2, "out");
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x - 15, y, { steps: 5 });
-    await expect(readout()).toHaveText("out 0:10 · plays 0:10");
+    // Five pixels to the second.
+    await page.mouse.move(x + 15, y, { steps: 5 });
+    await expect(readout()).toHaveText("out 0:07 · plays 0:07");
     await page.keyboard.press("Escape");
     await page.mouse.up();
+    await expect(total()).toHaveText("3 tracks · 0:38");
+
+    saved = trimmed();
+    await undo();
+    await saved;
     await expect(total()).toHaveText("3 tracks · 0:54");
     await zoomIn();
   });
@@ -447,7 +460,12 @@ test.describe("trimming a clip", () => {
   });
 
   test("a trimmed song removed and put back is still trimmed, in every view", async () => {
-    await order().getByRole("button", { name: `Remove ${LOW.title} from the set` }).first().click();
+    await clip(1).click();
+    await page.keyboard.press("Delete");
+    // The focus goes on to the next song, which is not selected by it.
+    await expect(clip(1)).toHaveAccessibleName(new RegExp(HIGH.title));
+    await expect(clip(1)).toBeFocused();
+    await expect(clip(1)).not.toHaveAttribute("aria-current");
     await expect(total()).toHaveText("2 tracks · 0:40");
     await undo();
     await expect(clip(1)).toHaveAccessibleName(/plays 0:14, from 0:02 to 0:16/);

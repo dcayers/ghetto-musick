@@ -368,7 +368,8 @@ export function TimelineView() {
           <>
             <span id={reorderHintId} className="sr-only">
               Left or Right arrow moves where this track comes in by a beat. With Shift, it moves
-              where it goes out. Alt+Left or Alt+Right moves the track in the set.
+              where it goes out. Alt+Left or Alt+Right moves the track in the set. Delete takes the
+              selected track out of it. Shift+F10 opens a menu with all of these and the effects.
             </span>
             <span id={lengthHintId} className="sr-only">
               Left or Right arrow makes the mix one bar shorter or longer. With Shift, it goes to
@@ -376,7 +377,8 @@ export function TimelineView() {
             </span>
             <span id={effectHintId} className="sr-only">
               Left or Right arrow moves this effect along its song. With Shift, it gets shorter or
-              longer. Delete removes it. The menu after it copies it, and moves it to another song.
+              longer. Delete removes it. Shift+F10 opens a menu that copies it, and moves it to
+              another song.
             </span>
             <TimelineEditor
               // The set comes back as it was left, not at a zoom that was

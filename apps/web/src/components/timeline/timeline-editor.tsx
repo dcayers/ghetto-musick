@@ -16,8 +16,10 @@ import { SnapGuide, TimelinePlayhead } from "../playback-marks.js";
 import { cx } from "../primitives.js";
 import { TRACK_MIME, type Slot } from "../set-lane.js";
 import { letGoOfKeyboard } from "../transport-keys.js";
+import type { ClipActions } from "./clip-menu.js";
 import { EffectClip } from "./effect-clip.js";
 import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
+import { MenuAtPoint, SelectedMenu, type MenuTarget } from "./selected-menu.js";
 import { snapSource } from "./snap-source.js";
 import { FollowToggle, TechniquePalette, ZoomControls } from "./technique-palette.js";
 import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
@@ -28,6 +30,7 @@ import {
   mixLabelWidths,
   type MixEdge,
 } from "./transition-block.js";
+import { useClipRemoval } from "./use-clip-removal.js";
 import { CURSOR_KEYS, useCursor } from "./use-cursor.js";
 import {
   useEffectEditing,
@@ -38,8 +41,9 @@ import {
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
 import { fixedEdge, trimRipple, useTrim, type TrimDraft } from "./use-trim.js";
 import { placeEffects } from "../../lib/set-effects-layout.js";
-import { spanReadout, stepText } from "../../lib/set-effects.js";
+import { EFFECT_LABEL, spanReadout } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
+import { roomBeside } from "../../lib/timeline-clip-face.js";
 import { rippled } from "../../lib/timeline-cursor.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
 import {
@@ -86,6 +90,7 @@ import {
   drawnScale,
   fitScale,
   scrollToHold,
+  typicalLength,
   wheelFactor,
   zoomBy,
 } from "../../lib/timeline-zoom.js";
@@ -251,7 +256,14 @@ export function TimelineEditor({
     [layout, slots],
   );
   const viewport = scrollerWidth - GUTTER_WIDTH;
-  const fit = fitScale(layout.totalSeconds, viewport - LANE_PAD * 2, closestMixes(spans));
+  const { pxPerSecond: fit, isWhole: isWholeSetShown } = fitScale(
+    layout.totalSeconds,
+    viewport - LANE_PAD * 2,
+    {
+      closestMixSeconds: closestMixes(spans),
+      typicalSongSeconds: typicalLength(layout.slots.map((slot) => slot.durationSeconds)),
+    },
+  );
   const pxPerSecond = draft?.pxPerSecond ?? trimDraft?.pxPerSecond ?? drawnScale(zoom, fit);
   const scale = useMemo(() => timeScale(pxPerSecond), [pxPerSecond]);
   const width = Math.max(laneWidth(layout, pxPerSecond), trimDraft?.width ?? 0);
@@ -275,6 +287,12 @@ export function TimelineEditor({
     [effects, clips, scale],
   );
   const stack = useMemo(() => stackLanes(editorLanes(rows)), [rows]);
+  // What is free beside each, for the grips that do not fit on a narrow one.
+  const boxes = clips.map((clip) => clipBox(clip, scale));
+  const clipRoom = roomBeside(boxes.map((box, at) => ({ ...box, lane: clips[at]!.deck })));
+  const effectRoom = roomBeside(
+    placed.map(({ box, clip, row }) => ({ ...box, lane: `${clip.deck}${row}` })),
+  );
   const mixLane = transitionLane(stack);
   const blocks = spans.map((span) => spanBox(span.startSeconds, span.endSeconds, scale));
   const controls = mixControls(
@@ -870,6 +888,94 @@ export function TimelineEditor({
       isEdgeHeld || fx.held !== null || fx.isChipDragged || dragFrom !== null || target !== null,
   });
 
+  /* --------------------------------------------------------------- menus -- */
+
+  const removeClip = useClipRemoval({
+    slots,
+    isLit: (slot) => isItemSelected(slot.itemId, slot.track.id),
+    onRemove: (slot) => order?.remove(slot),
+    lanesRef,
+    scrollerRef,
+    isEnabled: order !== null,
+  });
+
+  /** Everything that can be done to a song's clip, wherever its menu is opened from. */
+  function clipActions(position: number): ClipActions | null {
+    const [slot, clip, song] = [slots[position], clips[position], effectSongs[position]];
+    if (order === null || !slot || !clip || !song) return null;
+    const move = (delta: -1 | 1) => () =>
+      order.move(slot.index, slot.index + delta, slot.track.title);
+    return {
+      ...trimming.actionsFor(clip),
+      addEffect: (kind) => fx.addAtCursor(kind, song),
+      moveEarlier: slot.index === 0 ? null : move(-1),
+      moveLater: slot.index >= total - 1 ? null : move(1),
+      remove: (isFocusKept) => removeClip(slot, isFocusKept),
+    };
+  }
+
+  function clipMenu(itemId: string | undefined): MenuTarget | null {
+    const position = slots.findIndex((slot) => slot.itemId === itemId);
+    const actions = clipActions(position);
+    return actions === null
+      ? null
+      : { kind: "clip", label: `Actions for ${slots[position]!.track.title}`, actions };
+  }
+
+  function effectMenu(effectId: string | null): MenuTarget | null {
+    const entry = placed.find(({ effect }) => effect.id === effectId);
+    if (order === null || entry === undefined) return null;
+    const { effect, clip } = entry;
+    const title = slots[clip.position]!.track.title;
+    return {
+      kind: "effect",
+      label: `Actions for the ${EFFECT_LABEL[effect.kind]} on ${title}`,
+      actions: fx.actionsFor(effect),
+    };
+  }
+
+  /** What the toolbar's menu is for: the selected effect, or the one lit clip. */
+  function selectedMenu(): MenuTarget | null {
+    if (selectedEffectId !== null) return effectMenu(selectedEffectId);
+    const lit = slots.filter((slot) => isItemSelected(slot.itemId, slot.track.id));
+    // Two copies of a song that was picked in the library are both lit, and
+    // which of them was meant is not known.
+    return lit.length === 1 ? clipMenu(lit[0]!.itemId) : null;
+  }
+
+  /** The menu open over the lanes: what it is for, and the point it opened at. */
+  const [openMenu, setOpenMenu] = useState<{
+    readonly kind: MenuTarget["kind"];
+    readonly id: string;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+
+  /**
+   * Opens a menu where the pointer is, or from the keyboard at the clip: at as
+   * much of it as is on screen, which may not be where it starts.
+   */
+  function openMenuAt(
+    kind: MenuTarget["kind"],
+    id: string,
+    at: { readonly x: number; readonly y: number } | null,
+  ): void {
+    const lanes = lanesRef.current;
+    const view = scrollerRef.current?.getBoundingClientRect();
+    if (lanes === null || view === undefined || isEdgeHeld) return;
+    if (kind === "clip") selectSetItem(id);
+    else fx.select(id);
+    const from = lanes.getBoundingClientRect();
+    const box = lanes
+      .querySelector(kind === "clip" ? `[data-item="${CSS.escape(id)}"] [data-clip-body]` : `[data-effect="${CSS.escape(id)}"]`)
+      ?.getBoundingClientRect();
+    const point = at ?? {
+      x: Math.max(box?.left ?? 0, view.left + GUTTER_WIDTH) + 4,
+      y: (box?.top ?? 0) + (box?.height ?? 0) / 2,
+    };
+    setOpenMenu({ kind, id, x: point.x - from.left, y: point.y - from.top });
+  }
+
   /* ---------------------------------------------------------------- draw -- */
 
   const domain = domainFor(
@@ -891,7 +997,7 @@ export function TimelineEditor({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div data-timeline-editor="" className="flex min-h-0 flex-1 flex-col">
       <div
         onClickCapture={letGoOfKeyboard}
         className="border-border-quiet flex shrink-0 items-start gap-2 border-b px-3 py-1.5"
@@ -910,9 +1016,15 @@ export function TimelineEditor({
             />
           )}
         </div>
-        {order !== null && <FollowToggle onPress={following.toggleFollow} />}
+        {order !== null && (
+          <>
+            <SelectedMenu target={selectedMenu()} />
+            <FollowToggle onPress={following.toggleFollow} />
+          </>
+        )}
         <ZoomControls
           isFitted={pxPerSecond <= fit}
+          isWhole={isWholeSetShown}
           canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
           onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
           onFit={fitSet}
@@ -1085,6 +1197,7 @@ export function TimelineEditor({
                     const block = blocks[position];
                     const control = controls[position];
                     const link = links[position] ?? null;
+                    const actions = clipActions(position);
                     const isDropTarget =
                       (target?.kind === "mix" && target.at === position) || fx.chipMix === position;
                     return (
@@ -1093,7 +1206,8 @@ export function TimelineEditor({
                           slot={slot}
                           clip={clip}
                           layout={layout}
-                          box={clipBox(clip, scale)}
+                          box={boxes[position]!}
+                          room={clipRoom[position]!}
                           pxPerSecond={pxPerSecond}
                           lane={deckLane(stack, clip.deck)}
                           total={total}
@@ -1102,15 +1216,12 @@ export function TimelineEditor({
                           clearLeft={GUTTER_WIDTH + 8}
                           shift={shift}
                           editing={
-                            order === null
+                            actions === null
                               ? null
                               : {
                                   isDragging: dragFrom === slot.index,
-                                  onMove: (delta) =>
-                                    order.move(slot.index, slot.index + delta, slot.track.title),
-                                  onRemove: () => order.remove(slot),
-                                  onAddEffect: (kind) =>
-                                    fx.addAtCursor(kind, effectSongs[position]!),
+                                  actions,
+                                  onOpenMenu: (at) => openMenuAt("clip", slot.itemId, at),
                                   trim: {
                                     isTrimmed: clip.inSeconds > 0 || !isWhole(clip),
                                     held: trimmed === clip ? trimDraft!.edge : null,
@@ -1121,8 +1232,6 @@ export function TimelineEditor({
                                             trimDraft!.snap?.text,
                                           )
                                         : null,
-                                    step: stepText(clip.bpm),
-                                    actions: trimming.actionsFor(clip),
                                     onGrab: (event, edge) => trimming.start(event, clip, edge),
                                     handlers: trimming.handlers,
                                     onKeyDown: (event) => trimming.onClipKeyDown(event, clip),
@@ -1155,8 +1264,9 @@ export function TimelineEditor({
                           }
                         />
                         {placed
-                          .filter((entry) => entry.clip.itemId === slot.itemId)
-                          .map((entry) => {
+                          .map((entry, at) => ({ entry, room: effectRoom[at]! }))
+                          .filter(({ entry }) => entry.clip.itemId === slot.itemId)
+                          .map(({ entry, room }) => {
                             const { effect } = entry;
                             const { bpm, title } = slot.track;
                             const isHeld = fx.held?.id === effect.id;
@@ -1165,6 +1275,7 @@ export function TimelineEditor({
                               <EffectClip
                                 key={effect.id}
                                 placed={entry}
+                                room={room}
                                 lane={effectsLane(stack, clip.deck)}
                                 songTitle={title}
                                 bpm={bpm}
@@ -1181,11 +1292,11 @@ export function TimelineEditor({
                                       )
                                     : null
                                 }
-                                step={stepText(bpm)}
                                 stickyLeft={GUTTER_WIDTH + 8 - shift}
                                 describedBy={describedBy.effect}
                                 onGrab={fx.grab}
                                 actions={fx.actionsFor(effect)}
+                                onOpenMenu={(at) => openMenuAt("effect", effect.id, at)}
                                 onSelect={() => fx.select(effect.id)}
                                 onKeyDown={(event) => fx.onClipKeyDown(event, effect)}
                               />
@@ -1264,6 +1375,18 @@ export function TimelineEditor({
                 {snap !== null && snappedOn !== undefined && (
                   <SnapGuide x={scale.toX(onSetClock(snappedOn, snap.seconds))} text={snap.text} />
                 )}
+
+                <MenuAtPoint
+                  target={
+                    openMenu === null
+                      ? null
+                      : openMenu.kind === "clip"
+                        ? clipMenu(openMenu.id)
+                        : effectMenu(openMenu.id)
+                  }
+                  at={openMenu}
+                  onClose={() => setOpenMenu(null)}
+                />
 
                 {insertion !== null && (
                   <div

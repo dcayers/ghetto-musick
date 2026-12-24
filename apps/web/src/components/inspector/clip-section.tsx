@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useRef, useState, type FocusEvent, type PointerEvent } from "react";
 import { Button, Input, TextField } from "react-aria-components";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, X } from "lucide-react";
 
 import { Field, Section } from "../ui.js";
 import { usePlayedSlot } from "../use-played-slot.js";
@@ -45,6 +45,7 @@ function ClipSectionBody({
   slot: TimelineSlot;
 }) {
   const trimSetItem = useWorkspace((state) => state.trimSetItem);
+  const removeSetItem = useWorkspace((state) => state.removeSetItem);
   const announce = useWorkspace((state) => state.announce);
   const position = useWorkspace(
     (state) => state.set.items.findIndex((candidate) => candidate.id === item.id) + 1,
@@ -128,6 +129,18 @@ function ClipSectionBody({
           </span>
         </Field>
       </dl>
+      {/* On the timeline this is a key and an item of the clip's menu, because
+          most clips are too narrow for a button that is not in the way. */}
+      <Button
+        onPress={() => {
+          removeSetItem(item.id);
+          announce(`${track.title} removed from position ${position} of the set.`);
+        }}
+        className="border-border text-ink-muted hover:border-danger hover:text-danger rounded-control mt-2 flex items-center gap-1 border px-2 py-1 text-label transition-colors"
+      >
+        <X size={11} aria-hidden="true" />
+        Remove from the set
+      </Button>
     </Section>
   );
 }
@@ -151,6 +164,27 @@ function TimeField({
   /** What is being typed, or null while the field shows the clip. */
   const [typed, setTyped] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+
+  /*
+   * Coming to the field selects the time in it, so that typing one replaces it
+   * rather than being added to it. The browser does this for Tab. A click it
+   * does not: letting go of the button puts the caret where the pointer is and
+   * the selection is gone, so for a click it is made again after that. Only
+   * for the click that came to the field, and only while nothing was dragged
+   * over: a second one puts the caret in the text, to correct a digit.
+   */
+  const isArriving = useRef(false);
+  const selection = {
+    onPointerDown: (event: PointerEvent<HTMLInputElement>) => {
+      isArriving.current = document.activeElement !== event.currentTarget;
+    },
+    onFocus: (event: FocusEvent<HTMLInputElement>) => event.currentTarget.select(),
+    onClick: ({ currentTarget }: { readonly currentTarget: HTMLInputElement }) => {
+      const { selectionStart, selectionEnd } = currentTarget;
+      if (isArriving.current && selectionStart === selectionEnd) currentTarget.select();
+      isArriving.current = false;
+    },
+  };
 
   function finish(): void {
     if (typed === null) return;
@@ -189,6 +223,7 @@ function TimeField({
           }}
         >
           <Input
+            {...selection}
             {...(placeholder === undefined ? {} : { placeholder })}
             inputMode="decimal"
             className="border-border bg-surface-raised text-ink placeholder:text-ink-subtle focus:border-accent data-[invalid]:border-danger w-20 rounded border px-1.5 py-0.5 text-right font-mono text-label tabular-nums outline-none"
