@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { loopedPlan } from "./loop.js";
 import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
 import {
   STOP_PATIENCE_SECONDS,
@@ -563,19 +564,54 @@ describe("SpotifyRemote: when Spotify's copy ends before the plan's length", () 
     expect(h.ended).toEqual([100]);
   });
 
-  it("stops what Spotify chose to play next when a file is due", async () => {
+  it.each([
+    ["back at the start of it", 0],
+    ["at its end", 100],
+  ])("takes a song for over that says it is %s", async (_where, progressSeconds) => {
+    const h = harness();
+    await h.started(TWO);
+    h.at(TWO, 97);
+    h.state.seen = playing({ isPlaying: false, progressSeconds });
+    await h.answer("look");
+    h.runDeferred();
+    expect(h.interruptions).toEqual([]);
+    expect(h.ended).toEqual([100]);
+  });
+
+  it.each([
+    ["where the clock is", 96.8],
+    ["a second from its end", 99],
+    ["nowhere", null],
+  ])("takes a song for paused that says it is %s", async (_where, progressSeconds) => {
+    const h = harness();
+    await h.started(TWO);
+    h.at(TWO, 97);
+    h.state.seen = playing({ isPlaying: false, progressSeconds });
+    await h.answer("look");
+    h.runDeferred();
+    h.at(TWO, 101, false);
+    expect(h.interruptions).toEqual(["paused"]);
+    expect(h.ended).toEqual([]);
+    expect(h.commands()).toEqual(["play t0 0"]);
+  });
+
+  it.each([
+    ["at its start, as when Spotify went on by itself", 0.2],
+    ["that began before ours was over", 3],
+    ["from the middle", 60],
+    ["that does not say where it is", null],
+  ])("leaves another song on, one %s", async (_which, progressSeconds) => {
     const h = harness();
     await h.started(THEN_FILE);
     h.at(THEN_FILE, 96);
-    h.state.seen = playing({ progressSeconds: 3 }, { spotifyId: "autoplay-pick" });
+    h.state.seen = playing({ progressSeconds }, { spotifyId: "own-choice" });
     await h.answer("look");
     h.runDeferred();
+    h.at(THEN_FILE, 100, false);
 
-    expect(h.interruptions).toEqual([]);
-    expect(h.ended).toEqual([100]);
-    // The transport moves to the file. That sound was started from here.
-    h.at(THEN_FILE, 100);
-    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+    expect(h.interruptions).toEqual(["replaced"]);
+    expect(h.ended).toEqual([]);
+    expect(h.commands()).toEqual(["play t0 0"]);
   });
 
   it("stops early and moves on at Spotify's length when it is the shorter", async () => {
@@ -1005,5 +1041,181 @@ describe("SpotifyRemote: a song that was split", () => {
     h.runDeferred();
     expect(h.ended).toEqual([100]);
     expect(h.commands()).toEqual(["play t0 0"]);
+  });
+});
+
+describe("SpotifyRemote: round and round", () => {
+  const LOOP = loopedPlan(ONE, { startSeconds: 40, endSeconds: 60 });
+
+  /** Playing the loop from its start at 0 s of the clock, and looked at once: an answer took 0.4 s. */
+  async function inLoop(plan = LOOP) {
+    const h = harness();
+    const sync = (now: number, position: number, isPlaying = true) =>
+      h.remote.sync(plan, position, isPlaying, now);
+    sync(0, 40);
+    await h.answer("play");
+    sync(2, 42);
+    sync(2.4, 42.4);
+    h.state.seen = playing({ progressSeconds: 42 });
+    await h.answer("look");
+    const looks = () => h.calls.filter((call) => call === "look").length;
+    return { ...h, sync, looks };
+  }
+
+  it("asks as long before the jump as an answer takes, and sends it on the answer", async () => {
+    const h = await inLoop();
+    h.sync(19.5, 59.5);
+    expect(h.looks()).toBe(1);
+    h.sync(19.7, 59.7);
+    expect(h.looks()).toBe(2);
+    // The clock has come to the loop's end, and the answer has not come yet.
+    h.sync(20, 40);
+    expect(h.remote.blocking).toBe(true);
+    expect(h.commands()).toEqual(["play t0 40000"]);
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 40000", "play t0 40000"]);
+    expect(h.remote.blocking).toBe(false);
+  });
+
+  it("jumps from a song's end when it is over by the time of the answer", async () => {
+    const h = harness();
+    const plan = loopedPlan(ONE, { startSeconds: 80, endSeconds: 100 });
+    h.remote.sync(plan, 80, true, 0);
+    await h.answer("play");
+    h.remote.sync(plan, 82, true, 2);
+    h.remote.sync(plan, 82.4, true, 2.4);
+    h.state.seen = playing({ progressSeconds: 82 });
+    await h.answer("look");
+    h.remote.sync(plan, 99.7, true, 19.7);
+    h.remote.sync(plan, 80, true, 20);
+    h.remote.sync(plan, 80, true, 20.4);
+    h.state.seen = playing({ isPlaying: false, progressSeconds: 0 });
+    await h.answer("look");
+    h.runDeferred();
+    expect(h.interruptions).toEqual([]);
+    // The clock has gone round already, and is not moved again.
+    expect(h.ended).toEqual([]);
+    expect(h.commands()).toEqual(["play t0 80000", "play t0 80000"]);
+  });
+
+  it("asks again when the answer came before the jump, however little", async () => {
+    const h = await inLoop();
+    h.sync(19.7, 59.7);
+    h.sync(19.95, 59.95);
+    await h.answer("look");
+    expect(h.commands()).toHaveLength(1);
+    // Paused in Spotify in between.
+    h.state.seen = playing({ isPlaying: false, progressSeconds: 59 });
+    h.sync(20.05, 40.05);
+    expect(h.looks()).toBe(3);
+    await h.answer("look");
+    expect(h.interruptions).toEqual(["paused"]);
+    expect(h.commands()).toEqual(["play t0 40000"]);
+  });
+
+  it("asks again when the answer is from too long ago", async () => {
+    const h = await inLoop();
+    h.sync(19.7, 59.7);
+    h.sync(20, 40);
+    h.sync(21.5, 40);
+    await h.answer("look");
+    expect(h.commands()).toHaveLength(1);
+    h.sync(21.55, 40);
+    expect(h.looks()).toBe(3);
+    h.sync(21.9, 40);
+    await h.answer("look");
+    expect(h.commands()).toHaveLength(2);
+  });
+
+  it.each([
+    ["paused", { isPlaying: false, progressSeconds: 55 }, {}],
+    ["replaced", { progressSeconds: 5 }, { spotifyId: "own-choice" }],
+    ["closed", { deviceName: null, isPlaying: false, item: null }, null],
+  ] as const)("sends nothing when the answer is %s", async (why, over, item) => {
+    const h = await inLoop();
+    h.sync(19.7, 59.7);
+    h.sync(20, 40);
+    h.state.seen = item === null ? { ...playing(), ...over } : playing(over, item);
+    await h.answer("look");
+    h.runDeferred();
+    expect(h.interruptions).toEqual([why]);
+    h.sync(20.1, 40, false);
+    h.sync(60, 40, false);
+    expect(h.commands()).toEqual(["play t0 40000"]);
+    expect(h.remote.blocking).toBe(false);
+  });
+
+  it("sends a place the DJ goes to at once, also while a jump waits", async () => {
+    const h = await inLoop();
+    h.sync(10, 55);
+    expect(h.commands()).toEqual(["play t0 40000", "play t0 55000"]);
+    await h.answer("play");
+    h.sync(14.9, 59.9);
+    h.sync(15.05, 40);
+    expect(h.commands()).toHaveLength(2);
+    h.sync(15.1, 50);
+    expect(h.commands()).toEqual(["play t0 40000", "play t0 55000", "play t0 50000"]);
+  });
+
+  it("asks once more when it could not be asked, and then holds the transport", async () => {
+    const h = await inLoop();
+    h.sync(19.7, 59.7);
+    h.sync(20, 40);
+    await h.answer("look", new Error("Failed to fetch"));
+    expect(h.failures).toEqual([]);
+    h.sync(20.05, 40);
+    await h.answer("look", new Error("Failed to fetch"));
+    h.runDeferred();
+    expect(h.failures).toEqual([
+      "The loop is paused, because Spotify could not be asked whether it is still playing the set. Press Play to go on.",
+    ]);
+    expect(h.commands()).toEqual(["play t0 40000"]);
+    // Held. It is asked before it is paused, for it may be their own music by now.
+    h.sync(20.5, 40, false);
+    h.state.seen = playing({ progressSeconds: 60.5 });
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 40000", "pause"]);
+  });
+
+  it("does not wait for ever for an answer", async () => {
+    const h = await inLoop();
+    h.sync(19.7, 59.7);
+    h.sync(20, 40);
+    h.sync(20 + STOP_PATIENCE_SECONDS, 40);
+    h.runDeferred();
+    expect(h.failures).toHaveLength(1);
+    expect(h.remote.blocking).toBe(false);
+    expect(h.commands()).toEqual(["play t0 40000"]);
+    // An answer that comes after all is not gone by.
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 40000"]);
+  });
+
+  it("does not play over what they put on while a file in the loop was playing", async () => {
+    const plan = loopedPlan(planOf(entry(0, 0, 100), entry(1, 100, 200, { medium: "file" })), {
+      startSeconds: 80,
+      endSeconds: 130,
+    });
+    const h = harness();
+    h.remote.sync(plan, 105, true, 0);
+    h.remote.sync(plan, 129.9, true, 24.9);
+    expect(h.calls).toEqual([]);
+    h.remote.sync(plan, 80, true, 25);
+    expect(h.calls).toEqual(["look"]);
+    h.state.seen = playing({ progressSeconds: 5 }, { spotifyId: "own-choice" });
+    await h.answer("look");
+    expect(h.interruptions).toEqual(["replaced"]);
+    h.remote.sync(plan, 80, false, 25.1);
+    expect(h.commands()).toEqual([]);
+  });
+
+  it("does not put Spotify back in its place when the jump is about to", async () => {
+    const h = await inLoop();
+    // Moved in the Spotify app.
+    h.sync(12, 52);
+    h.state.seen = playing({ progressSeconds: 20 });
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 40000"]);
+    expect(h.interruptions).toEqual([]);
   });
 });
