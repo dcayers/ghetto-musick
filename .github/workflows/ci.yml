@@ -17,7 +17,10 @@ jobs:
   verify:
     name: lint · typecheck · test · migrate · build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A full run on main takes about 24 minutes, 20 of them the end-to-end
+    # tests, and the same run is a fifth slower on some days than on others.
+    # What runs into the limit is reported as cancelled and not as failed.
+    timeout-minutes: 40
 
     services:
       postgres:
