@@ -309,7 +309,8 @@ While a song of ours is on, Spotify is looked at every five seconds (§5), and a
 | The look failed, or was not answered in time | The song is sent for. A set that was playing from files does not stop because Spotify could not be asked. |
 
 - **Play is the DJ's word.** It starts the song at once, over whatever is on. No press is ever asked about: not Play, not Next, not a place on the ruler.
-- **The message stays up while the set is held**, because nobody pressed anything and it must not be missed. It goes when the set plays again, and so does every other message that the transport is held with.
+- **The message stays up while the set is held**, because nobody pressed anything and it must not be missed. It goes when that is over in any way, and not only when the set plays again: after a Stop, after Next, when the song is taken out or another put in its place, and when another set is opened. What it says to press for would be something else then. The same goes for every other message that the transport is held with, with two exceptions. "Spotify did not pause." and "Spotify may still be playing." are about music that is still on, so they stay until the set plays. The messages about devices go by their own rules (the amendments after this one).
+- **"There" is the device the music is on.** A Play names the device that is known, and the listener's music can be on another. So the device list is read once when the set is held for it, and one press is enough.
 - **A song that the listener has put on again is theirs**, also when the set played it before the file. When it is the very song that is due, by Spotify's id for it, or by its title and artist while that is not known, the message is "Night Drive is already on in Spotify, and the set did not start it. Press Play to go on with the set there."
 - **The song is not late for it.** The look goes out two seconds ahead, or half a second more than the slowest of the last five answers took when that is longer, and eight seconds at the most. The answer is there by then, or it is not waited for.
 - **Only a fresh answer holds the set.** Something else was on when Spotify was asked ahead of the song, and by the time of the song it can be over. So Spotify is asked once more when the clock is there, and the clock waits for it as it does without a warning. When this second look fails or takes too long, the first word stands and the set is held.
@@ -620,7 +621,7 @@ A start that nobody pressed is held in both cases, with one exception. When the 
 - The app's own try on the device that came back is not a press. What is on screen at that moment, such as a phone that is the active one, does not become the set's device.
 - "Spotify is ready on Ada's MacBook … Press Try again to play the set." means that device. **Try again** goes there, also when the phone is the active one by then, unless the DJ has chosen another since.
 - An offer keeps its device for as long as it is listed. The question does not change under the DJ's finger when the list has another order.
-- A device with music on it "is in use" and not "is open".
+- The device that Spotify calls the active one "is active in Spotify" and not "is open".
 - A choice made while Spotify is being asked does not end the wait. The song goes on waiting for that device.
 
 ### Three looks before the song that waited
@@ -658,7 +659,7 @@ Spotify leaves some models out of its device list, and may be playing on one. On
 
 - When the server knows the device behind the `ref`, the song goes there, and no list is read first. Spotify refuses when the device really has gone. Then the list is read, and the DJ is told what there is. A list is only read first for a device that the server has not heard of, or that took no commands when it last did.
 - No list makes the server forget a device. One that Spotify has not spoken of for a day is forgotten.
-- In the browser a list does not close a device that the player has named in the last ten seconds, which is two of its looks. A song that plays is on something. When the player itself says that there is no device, or Spotify refuses one because it has gone, that counts at once.
+- The browser goes by the same rule (the next amendment).
 
 A device that has closed costs one refused Play more than before. In return no list, missing, late or wrong, stops a set.
 
@@ -669,7 +670,7 @@ A list that had missed a device once, while a file played, closed it for the bro
 - A set names the device it was going to, whether or not the browser thinks that it is open.
 - When this one has gone, and the DJ did not move the song there in Spotify, the set goes on where a set goes without a device: to the only computer that is open, while no other device is the active one. The DJ hears of it: "Playing on Office iMac." `mayGoElsewhere` in the Play allows it. The browser leaves it out for a device that the DJ chose, which is used or refused, and for every press.
 - It has gone when Spotify refuses the song there and does not list the device either. A device that Spotify was not asked about may still be there: after a restart of the server that is one it has not heard of. One that is refused and listed at once is not gone for certain. In both cases the set is held, and the DJ is asked.
-- Before the set goes elsewhere the server reads the player. When something is on, or Spotify does not say, the set is held as well: "The device Spotify was going to play on is no longer there …", with "Office iMac is in use. Play there?" below it. The first version of this rule did not look, and started the set over music that the DJ had put on at that computer.
+- Before the set goes elsewhere the server reads the player. When something is on, or Spotify does not say, the set is held as well: "The device Spotify was going to play on is no longer there …", with "Office iMac is active in Spotify. Play there?" below it. The first version of this rule did not look, and started the set over music that the DJ had put on at that computer.
 - A press on a paused set with no device on screen does not make the set forget where it was going. Starting one that was stopped does, as before.
 - When the wait begins without anything having been tried on the device that the set was going to, that device gets its try as soon as it is seen.
 
@@ -680,7 +681,7 @@ A list that had missed a device once, while a file played, closed it for the bro
 The device that the player names used to count over the choice whenever it was another than before. A look is made every five seconds, so what it sees first can have happened before the choice.
 
 - The time of a choice is kept. A move counts over it only when the choice is older than the look before the one that sees the move. Otherwise the choice was made in between, and it stays: the song goes on where it is, and the next one goes to the chosen device.
-- When the player names the device that was the active one before, within five seconds after FlowGraph has sent a song to another, it is late. That is not followed and not announced. The looks are two and seven seconds after a start, so a real move back in that time is seen by the second. Any other device it names is a move, and the next press goes there. "Before" is the active one in the list, when that list is newer than the last word on the last song, and otherwise the device of the last start. A start that is sent within those five seconds of another has that one's as well.
+- When the player names the device that was the active one before, within five seconds after FlowGraph has sent a song to another, it is late. That is not followed and not announced. The looks are two and seven seconds after a start, so a real move back in that time is seen by the second. Any other device it names is a move, and the next press goes there. "Before" is two devices: the one that Spotify last named as the active one, in a list or in any look at the player, and the one that a song was sent to less than five seconds before.
 - Moving the song in Spotify is the DJ's word on where the set plays, also when they have chosen nothing in FlowGraph. When that device has gone, the set is held and the DJ is asked. It does not go back to the computer they moved it away from.
 
 What this cannot tell apart: a move made between the last look and a choice, and one made between the choice and the next look. The choice wins both.
@@ -699,17 +700,46 @@ When Spotify had fallen behind, the song was put back in its place on the device
 
 ### A device without an id
 
-Spotify may name a device and give no id for it. A Play cannot name it, so the only way there is a Play that names none. A set that was started on such a device was held at its next song, because the player had said something about it. Now it goes on the same way for as long as Spotify is active on it. As soon as Spotify names another active device, or says that none is, the rules for a set decide. So they do a quarter of an hour after the set was last heard there: a Play that names no device goes wherever Spotify is active, and by then that can be somebody's phone with their own music on it.
+Spotify may name a device and give no id for it. A Play cannot name it, so the only way there is a Play that names none. A set that was started on such a device was held at its next song, because the player had said something about it. Now it goes on the same way for as long as Spotify is active on it. As soon as Spotify names another active device, or says that none is, the rules for a set decide. So they do a quarter of an hour after the set was last heard there: a Play that names no device goes wherever Spotify is active, and by then that can be somebody's phone with their own music on it. After any time it is still that device when Spotify, asked right before the song, names it again and says that nothing is on.
 
 ### Smaller corrections
 
-- After a start that the app made by itself has failed, the next one on the same device comes no sooner than ten seconds later, and each one after that waits twice as long. A device that came and went in the list was tried every five seconds, and the DJ heard of each. A press begins to count anew, and a device that the DJ chooses meanwhile is tried at once. While it is too soon for one that they did not choose, the DJ is asked about the next best.
-- A list that leaves out the device that the player named less than ten seconds ago counts once those are over, unless either has said something newer: the player that names the device again has the last word, and that list never closes it. After a pause the transport kept naming a closed device before.
+- After a start that the app made by itself has failed, the next one on the same device comes no sooner than ten seconds later. That is six a minute at the most in each tab, as in a loop. A device that came and went in the list was tried every five seconds, and the DJ heard of each. A device that the DJ chooses meanwhile is tried at once. While it is too soon for one that they did not choose, the DJ is asked about the next best.
 - When the player says that it is active nowhere, the message says that and no more: "Spotify is no longer active on any device." The device list is read at once, and the transport shows what is open.
 - What the server remembers of a workspace's devices belongs to one connection. When Spotify is disconnected or connected again, it is forgotten: it may be another account.
 
 ### Still not known
 
 - Nothing here was tried on a real account. The five and ten seconds and the quarter of an hour are guesses.
-- While a set plays a file, the transport names the device by the last list. When that list has left out the set's own device, it names another than the one the next song goes to, and a press goes to the one it names. The DJ hears "Playing on Ada's phone." when the song starts. To show the set's own device instead would name a closed one in the more common case, that it really has gone.
+
+## Amendment (2026-12-25): a device is closed when Spotify says so
+
+A fourth review found that the words on screen still went by the rule that the amendment before this one gave up. The rules below are decisions the owner may change.
+
+### One rule for a list without a device, in words as in deeds
+
+A chosen phone that one list left out was "no longer open", the DJ was told to open it again, and the next song played on it. FlowGraph did not believe that list, and passed it on all the same.
+
+| What is known | On screen | Where Play goes |
+|---|---|---|
+| Spotify has refused to play there, or has stopped being active there | "Spotify is not open on Ada's phone" | there when the DJ chose it, and otherwise to the device that the list points to |
+| A list does not have it | "Spotify: Ada's phone", and once: "Spotify does not list Ada's phone right now. The set still goes there. If Spotify is closed on it, open it again or choose another device." | there |
+| A list has it, and it takes no commands | "Spotify: Ada's phone cannot be used" | nowhere, and the DJ is told |
+
+- What was refused is closed until Spotify names it again, in a list or as the device it plays on.
+- **A device that nobody chose is given up when it leaves the list while the set is not playing.** The transport then names the one that Play goes to instead. A web player that is loaded again is a new device to Spotify, and the first Play after it would be refused. It has left when an earlier list had it, also when it went while the set was still playing. A device that Spotify never lists stays the one that Play goes to, after a pause as well.
+- While the set plays, the transport names the device that the set goes to, listed or not. So a loop that is set behind the playhead goes there too. It went to another computer when one list had missed the device.
+- The price is a press in the middle of a file (Next, or a place on the ruler) when that device really has closed. It is refused, and the DJ is asked about the one that is open. Without a press the set would go there by itself. A press is still not sent to another device than the one on screen.
+- In the choice of devices, one that is not listed is shown with "Spotify does not list it right now. Play still goes there."
+
+### What a message says is what will happen
+
+- **The app's own tries on one device are ten seconds apart, always.** They were spaced out by doubling, and "The song starts by itself when it is ready" could come true 80 seconds late, or never. When the three minutes are over, the message says so and names the press: "Stopped waiting for Spotify after 3 minutes. Press Try again to play the set."
+- **The question about another device goes by the newest look.** When the server holds a set because something is on, the device that the player named is the active one in the list that goes with the refusal. The words are "is active in Spotify", because that is what Spotify says. "In use" was a guess: it was also said of a phone with only our own paused song on it.
+- **A limit on requests names the press**: "Spotify is limiting requests right now. Wait a minute, then press Play again." The time is what Spotify said, rounded up. When it said none it is FlowGraph's guess: a minute, or five for a quota that is used up.
+- **A refusal that may be about the device does not blame the track alone.** When Spotify answers a Play with a 404 in words we do not know and the list cannot be read either, the message names both causes, and what to check.
+
+### Left as it is
+
+- **A set can be held when the player is late to say that a closed computer has stopped.** The computer closes in the last seconds of a song. Spotify refuses it and does not list it, and still says that it plays there. That counts as somebody's music, so the set does not go to another computer, and the DJ is asked. To take that answer for our own song would let the set go on. But if it is right, starting elsewhere stops music that FlowGraph did not start. One press too many is the smaller fault.
 - A song that is moved in the Spotify app to a device without an id is not followed. The transport keeps naming the old device, and the next song goes there. To follow it, a start would have to name no device, and so could go to any. Spotify's reference does not say whether a song can be moved to such a device at all.

@@ -198,10 +198,10 @@ test.describe("a Play that finds no Spotify device", () => {
     }, DEVICES);
 
   /** The window gets the focus, until it has done what it does then. */
-  const comeBackTo = (says: string) =>
+  const comeBackTo = (says: string, at = where()) =>
     expect(async () => {
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(where()).toContainText(says, { timeout: 400 });
+      await expect(at).toContainText(says, { timeout: 400 });
     }).toPass({ timeout: 15_000 });
 
   const openSet = (setId: string, on = page) =>
@@ -558,9 +558,9 @@ test.describe("a Play that finds no Spotify device", () => {
 
   test("a set does not go on on a phone, or on one of two computers", async () => {
     await comeToTheSong();
-    // In use, with nothing playing: what is playing there stops the set before this.
+    // The active one, with nothing playing: what is playing there stops the set before this.
     open = [active(PHONE)];
-    const offer = page.getByText("Ada's phone is in use. Play there?").last();
+    const offer = page.getByText("Ada's phone is active in Spotify. Play there?").last();
     await expect(offer).toBeVisible({ timeout: 15_000 });
 
     open = [OFFICE, MACBOOK, PHONE];
@@ -696,7 +696,7 @@ test.describe("a Play that finds no Spotify device", () => {
   test("Spotify is left alone when it says so, and not waited for when it is not connected", async () => {
     turnedAway = {
       status: 503,
-      message: "Spotify is limiting requests right now",
+      message: "Spotify is limiting requests right now.",
       details: { retryAfterSeconds: 20 },
     };
     const before = looks();
@@ -789,19 +789,27 @@ test.describe("a Play that finds no Spotify device", () => {
     await openChooser(false);
     await item("Ada's phone").click();
     await expect(where()).toContainText("Spotify: Ada's phone");
-    // It stays the choice when it is gone, and the DJ is told.
+    // A list without it does not say that it is closed, and the DJ hears just that.
     open = [MACBOOK];
-    await comeBackTo("Spotify is not open on Ada's phone");
-    await expect(
-      page
-        .getByText(
-          "Spotify is no longer open on Ada's phone. Open it there again, or choose another device.",
-        )
-        .last(),
-    ).toBeVisible();
+    await comeBackTo(
+      "Spotify does not list Ada's phone right now. The set still goes there.",
+      page.getByText(/^Spotify does not list/).last(),
+    );
+    await expect(where()).toContainText("Spotify: Ada's phone");
+    await openChooser(false);
+    await expect(item("Ada's phone")).toContainText("Play still goes there.");
+    await expect(item("Ada's phone")).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+
+    // It is closed once Spotify has refused to play on it, and stays the choice.
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(where()).toContainText("Spotify is not open on Ada's phone");
     await openChooser(false);
     await expect(item("Ada's phone")).toContainText("Spotify is not open on it.");
     await page.keyboard.press("Escape");
+    open = [MACBOOK, PHONE];
+    await expect(strip().getByRole("link", { name: /Ada's phone/ })).toBeVisible({ timeout: 15_000 });
+    await strip().getByRole("button", { name: "Stop playback" }).click();
   });
 
   test("ordinary messages take each other's place, and a failure stays beside them", async () => {

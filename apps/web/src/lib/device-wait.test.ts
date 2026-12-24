@@ -463,7 +463,7 @@ describe("waiting for a device", () => {
 
   it("leaves Spotify alone for as long as it said", async () => {
     const h = harness();
-    h.state.answer = new SpotifyLimitError("Spotify is limiting requests right now", 503, 100);
+    h.state.answer = new SpotifyLimitError("Spotify is limiting requests right now.", 503, 100);
     h.wait.start(NOTHING_OPEN);
     await h.pass(104);
     expect(h.looks).toEqual([5]);
