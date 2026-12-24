@@ -372,8 +372,12 @@ export class SpotifyPlaybackService {
 
   /**
    * The device this start was for has gone. A set whose device nobody chose goes
-   * on where it would without one, when that is clear. Anything else says so:
-   * with nothing listed at all, that is more than one device gone.
+   * on where it would without one, when that is clear and nothing is on there.
+   * Anything else says so: with nothing listed at all, that is more than one
+   * device gone.
+   *
+   * It has gone when Spotify refused it, as `gone`, and does not list it either.
+   * One that was not asked about may be there: no list proves that it is not.
    */
   private async startWithout(
     start: Start,
@@ -381,9 +385,9 @@ export class SpotifyPlaybackService {
     devices: readonly SpotifyDevice[] | null,
     wasNamed = true,
   ): Promise<SpotifyDevice> {
-    const others = (devices ?? []).filter((device) => device.id !== gone?.id);
-    const next = start.mayGoElsewhere ? pickUnasked(others) : null;
-    if (next === null) {
+    const isGone = gone !== null && devices?.every((device) => device.id !== gone.id) === true;
+    const next = start.mayGoElsewhere && isGone ? pickUnasked(devices!) : null;
+    if (next === null || !(await this.isQuiet(start))) {
       const code = devices?.length === 0 ? "no-device" : "device-gone";
       throw this.problem(start, code, devices, wasNamed);
     }
@@ -456,6 +460,19 @@ export class SpotifyPlaybackService {
     if (device !== null) this.known.heardOf(workspaceId, device);
     if (isPlaying) {
       throw this.problem(start, "in-use", device === null ? null : [device], wasNamed);
+    }
+  }
+
+  /** Whether Spotify says that nothing is on. When it does not say, that is no yes. */
+  private async isQuiet(start: Start): Promise<boolean> {
+    const { workspaceId, token } = start;
+    try {
+      this.limits.check(workspaceId);
+      return !(await this.api.getPlayback(token)).isPlaying;
+    } catch (error) {
+      if (error instanceof SpotifyUnauthorizedError) throw error;
+      this.limits.after(workspaceId, error);
+      return false;
     }
   }
 
