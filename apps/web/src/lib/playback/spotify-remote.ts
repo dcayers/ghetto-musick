@@ -43,6 +43,14 @@
  * answer is that the music is still ours (`mayGo`). The question is sent as long
  * ahead as an answer takes. When it is later than that, the clock waits for it,
  * for as long as Spotify answers at all. What the DJ presses here is sent at once.
+ *
+ * ## After a stretch without Spotify
+ *
+ * While a file plays nothing of ours is on Spotify, so it is not looked at, and
+ * the listener may have put on something of their own. So a set that comes to a
+ * song on Spotify by itself asks once what is on, ahead of the song
+ * (`Entrance`). Music that is not ours is left on, and the set is held. No
+ * answer holds up nothing: the set was playing, and goes on.
  */
 
 import { MOST_PLAYS_A_MINUTE, firstInLoop, mostInAMinute, playsAhead } from "./loop.js";
@@ -170,6 +178,18 @@ const SLOW_ANSWER_SECONDS = 1;
 /** How long after a question that failed it is asked again. A blip is over by then. */
 const ASK_AGAIN_SECONDS = 1;
 /**
+ * How long the question may take, at the least, that goes before a song which a
+ * set comes to by itself. It is asked that long ahead. Nothing is known of
+ * Spotify when a set starts with files, and the first answer is a slow one.
+ */
+export const ENTRANCE_SECONDS = 2;
+/** By how much it may take longer than the slowest of the last answers. */
+const ANSWER_SLACK_SECONDS = 0.5;
+/** Two places closer than this are the same one. */
+const SAME_PLACE_SECONDS = 0.005;
+/** For how long after a pause Spotify may still say that the song is playing. */
+const PAUSE_SHOWS_SECONDS = 5;
+/**
  * How long a file, or a loop, waits without a word from Spotify. Longer than a
  * rate limit that the server waits out, and a start that was already on its way.
  */
@@ -249,6 +269,8 @@ interface Held {
   readonly correctedAt: number;
   readonly wholeSeconds: number | null;
   untilSeconds: number;
+  /** Clock time it was heard to be paused. */
+  pausedAt: number;
   /** The latency has been measured from this start. */
   measured: boolean;
   /**
@@ -271,6 +293,19 @@ interface Due {
   hasFailed: boolean;
   /** Spotify has said that the music is ours, and took longer over it than it did before. */
   hasAnswered: boolean;
+}
+
+/** A song that a set comes to by itself, with nothing of ours on Spotify before it. */
+interface Entrance {
+  /** Where in the song it starts, once the clock is there. The clock waits then. */
+  offset: number | null;
+  /** Clock time from which there has been no answer: when it was asked, or else when it was due. */
+  since: number | null;
+  isAsked: boolean;
+  /** What came of it. A question that failed, or took too long, lets the set go on. */
+  word: "go" | "taken" | "told" | null;
+  /** What is on there that is not ours. Null when Spotify does not say. */
+  other: SpotifyObserved["item"];
 }
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -308,6 +343,9 @@ export class SpotifyRemote {
   /** Spotify has been asked ahead of that one. */
   private isAskedAhead = false;
   private due: Due | null = null;
+  private entrance: Entrance | null = null;
+  /** Clock time at which the set comes to that song, while it is ahead. */
+  private entranceAt = Number.POSITIVE_INFINITY;
   /** Clock times of the plays of the last minute, since the transport was last stopped. */
   private plays: readonly number[] = [];
   /** How long until each play of the next minute that the clock will come to by itself. */
@@ -349,10 +387,23 @@ export class SpotifyRemote {
 
   /**
    * True while what is due has to wait, and the clock with it: a file for
-   * Spotify to fall silent, or a loop for word that the music is still ours.
+   * Spotify to fall silent, a loop for word that the music is still ours, or a
+   * song for word of what is on.
    */
   get blocking(): boolean {
-    return this.isFileWaiting || (this.due !== null && this.due.offset !== null);
+    return (
+      this.isFileWaiting || (this.due !== null && this.due.offset !== null) || this.isEntering
+    );
+  }
+
+  /** The clock is at a song that may not be sent for before Spotify has been asked. */
+  private get isEntering(): boolean {
+    return this.entrance !== null && this.entrance.offset !== null;
+  }
+
+  /** A song of ours is on, or on its way. */
+  private get isOn(): boolean {
+    return this.held?.state === "starting" || this.held?.state === "playing";
   }
 
   /** A file is due and Spotify may still be making sound that this started. */
@@ -362,8 +413,18 @@ export class SpotifyRemote {
 
   /**
    * Brings Spotify into line with the clock. Same shape as `PlaybackEngine.sync`.
+   *
+   * `isBySet` is true when the clock was moved and nobody pressed for it: a file
+   * turned out to be shorter or could not be played, or the set was edited. The
+   * clock going on by itself is not a move, and is seen here.
    */
-  sync(plan: PlaybackPlan, positionSeconds: number, playing: boolean, nowSeconds: number): void {
+  sync(
+    plan: PlaybackPlan,
+    positionSeconds: number,
+    playing: boolean,
+    nowSeconds: number,
+    isBySet = false,
+  ): void {
     this.now = nowSeconds;
     if (!playing) this.refused = null;
     this.fileDue =
@@ -378,7 +439,14 @@ export class SpotifyRemote {
       this.round = { from, until, since: nowSeconds };
     }
     this.ahead = () => playsAhead(plan, positionSeconds);
-    const { isComeTo } = this;
+    // A song that has just run out was looked at then, and is no stretch without one.
+    const isMoved =
+      isBySet &&
+      want !== null &&
+      want.key !== this.want?.key &&
+      !this.isOn &&
+      nowSeconds - this.endedAt >= MOVE_ON_SECONDS;
+    const isComeTo = this.isComeTo || (this.isRepeating && isMoved);
     let isShort = false;
 
     if (want !== null) {
@@ -428,6 +496,7 @@ export class SpotifyRemote {
     this.isForFile =
       this.fileDue || (playing && want === null && nextHeard(plan, positionSeconds) === "file");
     this.dueAt = nowSeconds + this.untilNext(plan, positionSeconds, want, isShort);
+    this.expectEntrance(plan, positionSeconds, playing, isMoved);
     this.reconcile();
     this.waitForAnswer();
     this.waitForQuiet();
@@ -449,6 +518,8 @@ export class SpotifyRemote {
     this.isRepeating = false;
     this.due = null;
     this.dueAt = Number.POSITIVE_INFINITY;
+    this.entrance = null;
+    this.entranceAt = Number.POSITIVE_INFINITY;
     this.plays = [];
     this.round = null;
     this.publish(null);
@@ -510,9 +581,120 @@ export class SpotifyRemote {
    * (`clear`), so that there is no time in between for the listener to act in.
    */
   private mayGo(): boolean {
-    if (this.due !== null) return false;
+    if (this.due !== null || this.isEntering) return false;
     this.isAskedAhead = false;
     return true;
+  }
+
+  /**
+   * Looks out for a song that the set comes to by itself with nothing of ours
+   * on, and keeps the clock at it until Spotify has been asked. One that is
+   * pressed for is not asked about: that is the DJ's word that it may have
+   * Spotify. In a loop every command is asked about already (`due`).
+   */
+  private expectEntrance(
+    plan: PlaybackPlan,
+    positionSeconds: number,
+    playing: boolean,
+    isMoved: boolean,
+  ): void {
+    const { now, want, entranceAt } = this;
+    this.entranceAt = Number.POSITIVE_INFINITY;
+    if (!playing || this.isRepeating || this.isOn) {
+      this.entrance = null;
+      return;
+    }
+    if (want === null) {
+      const until = untilStart(plan, positionSeconds);
+      this.entranceAt = now + until;
+      // The clock was put back, and what was said is too old by the time it is there.
+      if (this.entranceAt > entranceAt + DUE_TOLERANCE_SECONDS) this.entrance = null;
+      if (this.entrance !== null) this.entrance.offset = null;
+      else if (until <= this.entrancePatience) this.entrance = newEntrance();
+      return;
+    }
+    const isReached = now >= entranceAt - DUE_TOLERANCE_SECONDS;
+    // The clock waits there, and only a press moves it.
+    const waitsAt = this.entrance?.offset ?? Number.NaN;
+    const isStillThere = Math.abs(waitsAt - want.offset) < SAME_PLACE_SECONDS;
+    if (!isReached && !isMoved && !isStillThere) {
+      this.entrance = null;
+      return;
+    }
+    this.entrance ??= newEntrance();
+    this.entrance.offset = want.offset;
+    this.entrance.since ??= now;
+    const waited = now - this.entrance.since;
+    if (waited >= this.entrancePatience - DUE_TOLERANCE_SECONDS) this.entrance.word ??= "go";
+    this.enter();
+  }
+
+  /** How long before such a song Spotify is asked, and how long an answer is waited for. */
+  private get entrancePatience(): number {
+    const slowest = Math.max(0, ...this.answerSeconds);
+    return clamp(slowest + ANSWER_SLACK_SECONDS, ENTRANCE_SECONDS, STOP_PATIENCE_SECONDS);
+  }
+
+  /** Goes by what came of the question, once the clock is at the song. */
+  private enter(): void {
+    const { entrance, want } = this;
+    if (entrance === null || !this.isEntering || want === null) return;
+    if (entrance.word === "go") {
+      this.entrance = null;
+      // An answer that is still out is about what was on before the song.
+      this.asking = null;
+    }
+    if (entrance.word !== "taken") return;
+    entrance.word = "told";
+    const message = takenBy(entrance.other, want);
+    this.defer(() => {
+      this.publish(null);
+      this.options.onFailure(message);
+    });
+  }
+
+  /** Whether something is on that this did not start. */
+  private isTheirs({ isPlaying, item }: SpotifyObserved): boolean {
+    const { held } = this;
+    if (!isPlaying) return false;
+    // A song of ours that was paused and is on again was put on by the listener.
+    const mayBeOn =
+      held !== null &&
+      (held.state !== "paused" || this.now - held.pausedAt < PAUSE_SHOWS_SECONDS);
+    return !(mayBeOn && item !== null && isAmong(held.ours, item));
+  }
+
+  /** Asks once what is on, ahead of a song that the set comes to by itself. */
+  private askAtEntrance(entrance: Entrance): void {
+    // A look from before that is still out says what was on then.
+    const asking = { since: this.now };
+    this.asking = asking;
+    entrance.isAsked = true;
+    entrance.since = this.now;
+    const answered = (word: "go" | "taken", other: SpotifyObserved["item"] = null) => {
+      if (this.asking === asking) this.asking = null;
+      if (this.entrance !== entrance || entrance.word !== null) return;
+      entrance.word = word;
+      entrance.other = other;
+      this.enter();
+      this.reconcile(false);
+    };
+    this.options.commands.observe().then(
+      (seen) => {
+        this.hasSpoken();
+        this.hasAnswered(asking.since);
+        if (this.isTheirs(seen)) answered("taken", seen.item);
+        else answered("go");
+      },
+      () => answered("go"),
+    );
+  }
+
+  /** Keeps how long an answer took. */
+  private hasAnswered(since: number): number {
+    const took = this.now - since;
+    this.answerSeconds = [...this.answerSeconds, took].slice(-5);
+    return took;
   }
 
   private sendPlay(want: Want): void {
@@ -529,6 +711,7 @@ export class SpotifyRemote {
       isStale: previous?.state === "unsure" || previous?.state === "unstopped",
       wholeSeconds: want.wholeSeconds,
       untilSeconds: want.untilSeconds,
+      pausedAt: Number.NEGATIVE_INFINITY,
       measured: false,
       isTold: false,
     };
@@ -603,6 +786,7 @@ export class SpotifyRemote {
     this.run(
       this.options.commands.pause().then(() => {
         held.state = "paused";
+        held.pausedAt = this.now;
       }),
       (message) => {
         // Given up on, not retried: with the network down a retry would loop.
@@ -777,8 +961,13 @@ export class SpotifyRemote {
   }
 
   private look(): void {
-    const { held } = this;
-    if (this.busy || this.asking !== null || !this.isLookDue()) return;
+    const { held, entrance } = this;
+    if (this.busy) return;
+    if (entrance !== null && !entrance.isAsked && entrance.word === null) {
+      this.askAtEntrance(entrance);
+      return;
+    }
+    if (this.asking !== null || !this.isLookDue()) return;
     const asking = { since: this.now };
     this.asking = asking;
     /** False for an answer that is not waited for any more. */
@@ -792,9 +981,8 @@ export class SpotifyRemote {
       (seen) => {
         if (!isAwaited()) return;
         this.hasSpoken();
-        const took = this.now - asking.since;
         const last = this.answerSeconds.at(-1) ?? 0;
-        this.answerSeconds = [...this.answerSeconds, took].slice(-5);
+        const took = this.hasAnswered(asking.since);
         const counts = this.due?.hasAnswered === true || took <= last + SLOW_ANSWER_SECONDS;
         if (held?.state === "playing") this.observed(held, seen, counts);
         else this.observedOther(seen, counts);
@@ -854,12 +1042,14 @@ export class SpotifyRemote {
    * that would not stop.
    */
   private observedOther(seen: SpotifyObserved, counts: boolean): void {
-    const ours = [...(this.held?.ours ?? []), ...this.copies.values()];
-    if (seen.isPlaying && (seen.item === null || !isAmong(ours, seen.item))) {
+    const { due, want } = this;
+    if (!this.isTheirs(seen)) this.clear(counts);
+    // Before the jump it is asked again (`clear`), and the file plays to its end.
+    else if (due !== null && due.offset !== null && want !== null) {
       this.due = null;
       this.publish(null);
-      this.options.onInterrupted("replaced");
-    } else this.clear(counts);
+      this.options.onFailure(takenBy(seen.item, want));
+    }
   }
 
   private observed(held: Held, seen: SpotifyObserved, counts: boolean): void {
@@ -909,6 +1099,7 @@ export class SpotifyRemote {
 
     if (!seen.isPlaying) {
       held.state = "paused";
+      held.pausedAt = this.now;
       if (hasRunOut(seen, expected, length)) {
         this.ranOut(held, counts);
       } else {
@@ -985,6 +1176,24 @@ function untilStart(plan: PlaybackPlan, positionSeconds: number): number {
   return from !== null && wantedAt(plan, from) !== null
     ? heardSeconds(plan, positionSeconds, plan.totalSeconds)
     : Number.POSITIVE_INFINITY;
+}
+
+const newEntrance = (): Entrance => ({
+  offset: null,
+  since: null,
+  isAsked: false,
+  word: null,
+  other: null,
+});
+
+/** What the DJ is told when the listener's own music is on where a song would start. */
+function takenBy(other: SpotifyObserved["item"], { title, artist }: Want): string {
+  const isTheSong =
+    other !== null && sameName(other.title, title) && sameName(other.artist, artist);
+  return isTheSong
+    ? `${title} is already on in Spotify, and the set did not start it. ` +
+        "Press Play to go on with the set there."
+    : `Spotify is playing something else. Press Play to play ${title} there.`;
 }
 
 /** What plays the next song to start, after the one that is on. */
