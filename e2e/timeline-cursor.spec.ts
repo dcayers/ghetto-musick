@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { zoomOf, zoomTo } from "./timeline-zoom.js";
 
 /**
  * The Timeline's cursor: where Play starts, what the keys move, and what a
@@ -30,7 +31,7 @@ const ACCOUNT = {
 
 const [LOW, HIGH] = AUDIO_TRACKS;
 
-/** As close as the timeline goes, where a beat of these songs is four pixels. */
+/** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
 const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
@@ -132,13 +133,7 @@ test.describe("the Timeline's cursor", () => {
     }).toPass();
   };
 
-  const zoomIn = async () => {
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
-  };
+  const zoomIn = () => zoomTo(page, PX_PER_SECOND);
   const openSet = async (from: string, to: string) => {
     await page.getByRole("button", { name: `${from} — switch set` }).click();
     await page.getByRole("menuitemradio", { name: new RegExp(`^${to}`) }).click();
@@ -326,7 +321,7 @@ test.describe("the Timeline's cursor", () => {
     // A button that has the focus by keyboard is pressed by it.
     await page.getByRole("button", { name: "Zoom out (−)" }).focus();
     await page.keyboard.press("Space");
-    await expect(page.getByRole("button", { name: "Zoom in (+)" })).toBeEnabled();
+    await expect.poll(() => zoomOf(page)).toBeCloseTo(PX_PER_SECOND / 1.5, 3);
     expect((await transport()).status).toBe("stopped");
     await zoomIn();
 
@@ -499,14 +494,15 @@ test.describe("the Timeline's cursor", () => {
     await openSet("Friday", "Saturday");
     await expect(cursor()).toHaveText("0:00");
     // The whole of it, until a zoom is chosen for it.
-    await expect(page.getByRole("button", { name: "Zoom in (+)" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Zoom out (−)" })).toBeDisabled();
     await zoomIn();
     await scroller().evaluate((element) => (element.scrollLeft = 500));
     await expect.poll(scrolledTo).toBe(500);
 
     await openSet("Saturday", "Friday");
     await expect(cursor()).toHaveText("0:07");
-    await expect(page.getByRole("button", { name: "Zoom in (+)" })).toBeDisabled();
+    expect(await zoomOf(page)).toBe(PX_PER_SECOND);
+    await expect(page.getByRole("button", { name: "Zoom out (−)" })).toBeEnabled();
 
     await openSet("Friday", "Saturday");
     await expect.poll(scrolledTo).toBe(500);
@@ -514,7 +510,7 @@ test.describe("the Timeline's cursor", () => {
     await expect(page.getByRole("grid", { name: "Set list, Saturday" })).toBeVisible();
     await view("Timeline").click();
     await expect.poll(scrolledTo).toBe(500);
-    await expect(page.getByRole("button", { name: "Zoom in (+)" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Zoom out (−)" })).toBeEnabled();
   });
 
   test("the view goes along with the playhead, until the DJ scrolls away", async () => {

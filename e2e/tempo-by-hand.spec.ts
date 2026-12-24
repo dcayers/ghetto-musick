@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import { swapInAudioLibrary } from "./fixture-library.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * A tempo, a key and a first beat that the DJ sets (ADR-0019).
@@ -27,7 +28,7 @@ const TIMED = "Already Counted";
 const FILE = "Bare File";
 const STREAMED = "Cloud Song";
 
-/** At the closest zoom. */
+/** What these steps zoom to. */
 const PX_PER_SECOND = 8;
 
 const PLAYBACK = "/src/state/playback.ts";
@@ -123,11 +124,7 @@ test.describe("a tempo set by hand", () => {
   const openTimeline = async () => {
     await page.getByRole("radio", { name: "Timeline" }).click();
     await expect(clip(1)).toBeVisible();
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
+    await zoomTo(page, PX_PER_SECOND);
   };
   /** Everything the set keeps of its songs and what is done to them. */
   const savedEdits = async () => {

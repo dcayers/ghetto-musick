@@ -9,6 +9,7 @@ import {
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
 import { GONE, HEARD, levelsAt, listenIn } from "./listening.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * Trimming the songs of a set to where they come in and go out — ADR-0018.
@@ -30,7 +31,7 @@ const ACCOUNT = {
 
 const [LOW, HIGH] = AUDIO_TRACKS;
 
-/** As close as the timeline goes, where a beat of these songs is four pixels. */
+/** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
 const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
@@ -109,13 +110,7 @@ test.describe("trimming a clip", () => {
     return (await response.json()) as T;
   }
 
-  const zoomIn = async () => {
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
-  };
+  const zoomIn = () => zoomTo(page, PX_PER_SECOND);
 
   /** From the server, and as close as it goes. */
   const openTimeline = async () => {

@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * Laying effects over a set's songs on the Timeline, as a DJ does it.
@@ -34,7 +35,7 @@ const [LOW, HIGH] = AUDIO_TRACKS;
 /** At 122 BPM, from a streaming library. */
 const STREAMED = "Innerbloom";
 
-/** As close as the timeline goes, where a beat of these songs is four pixels. */
+/** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
 const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
@@ -123,13 +124,7 @@ test.describe("effects on the Timeline", () => {
     await expect(song(title)).toBeVisible();
   };
 
-  const zoomIn = async () => {
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
-  };
+  const zoomIn = () => zoomTo(page, PX_PER_SECOND);
 
   test.beforeAll(async ({ browser }) => {
     const root = process.env.FLOWGRAPH_E2E_SERATO_ROOT;
