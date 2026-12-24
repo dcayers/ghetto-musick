@@ -11,6 +11,7 @@ import { clamp, toMs } from "./set-effects.js";
 import { cuesName, isPlayed, type SongCue } from "./song-cues.js";
 import { barBeatText, beatsOf, nearestLine, nextLine, type SongBeats } from "./song-grid.js";
 import { onSetClock, type TimelineClip } from "./timeline-lanes.js";
+import { formatDuration } from "./workspace-data.js";
 
 /** A clip the cursor can be over. */
 export type CursorClip = Pick<
@@ -29,7 +30,16 @@ const SAME = 0.0015;
 /** What the cursor moves by where there are no beats to count. */
 const PLAIN_STEP_SECONDS = 1;
 
-const endOf = (clip: CursorClip): number => clip.startSeconds + clip.durationSeconds;
+const endOf = (clip: Pick<CursorClip, "startSeconds" | "durationSeconds">): number =>
+  clip.startSeconds + clip.durationSeconds;
+
+/**
+ * Where the last song goes out, which is as far as the cursor goes. The length
+ * a set is given everywhere is this to the nearest second.
+ */
+export const endOfSet = (
+  clips: readonly Pick<CursorClip, "startSeconds" | "durationSeconds">[],
+): number => clips.reduce((end, clip) => Math.max(end, endOf(clip)), 0);
 
 /** Where in a clip's song a moment on the set's clock is. */
 const inSong = (clip: CursorClip, seconds: number): number =>
@@ -158,6 +168,16 @@ export function cueNear(
 /* --------------------------------------------------------------- words -- */
 
 /**
+ * The time of a cursor that is standing still, the same wherever it is given:
+ * to the tenth, because it was put there by hand. At the very end of the set it
+ * is the length the set is said to have, to the second.
+ */
+export const cursorClock = (seconds: number, endSeconds: number): string =>
+  endSeconds > 0 && seconds >= endSeconds - SAME
+    ? formatDuration(endSeconds)
+    : clockTenths(seconds);
+
+/**
  * "Cursor at 1:30.2, in Opus.", with the bar and beat of a song whose beat
  * grid is known and the cue when it is on one: "Cursor at 3:55.9, in Opus, at
  * cue 2, Drop, bar 32 beat 1."
@@ -169,7 +189,7 @@ export function cursorSentence(seconds: number, clips: readonly CursorClip[]): s
   const clip = stop?.clip ?? under;
   const bar = clip === null ? null : barBeatText(beatsOf(clip), inSong(clip, seconds));
   return `${[
-    `Cursor at ${clockTenths(seconds)}`,
+    `Cursor at ${cursorClock(seconds, endOfSet(clips))}`,
     ...(clip === null ? [] : [`in ${clip.title}`]),
     ...(stop === undefined ? [] : [`at ${cuesName(stop.cues)}`]),
     ...(bar === null ? [] : [bar]),

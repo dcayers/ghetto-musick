@@ -1,6 +1,6 @@
 import { isAudible } from "../lib/playback/plan.js";
 import { isApproximate } from "../lib/set-clock.js";
-import { clockTenths } from "../lib/set-effect-text.js";
+import { cursorClock, endOfSet } from "../lib/timeline-cursor.js";
 import type { TimeScale } from "../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../lib/timeline-layout.js";
 import { withSnap } from "../lib/timeline-snap.js";
@@ -105,7 +105,7 @@ function CursorLine({
   const isNearEnd = x > scale.toX(layout.totalSeconds) - TIME_WIDTH && x > TIME_WIDTH;
   // To the tenth where it stands still and was put there by hand. Tenths
   // that run are a blur, and say nothing.
-  const time = isQuiet ? clockTenths(seconds) : formatDuration(seconds);
+  const time = isQuiet ? cursorClock(seconds, endOfSet(layout.slots)) : formatDuration(seconds);
   return (
     <div
       aria-hidden="true"

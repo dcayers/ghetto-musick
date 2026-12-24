@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   clipUnder,
+  cursorClock,
   cursorSentence,
+  endOfSet,
   placeCursor,
   rippled,
   stepCursor,
@@ -98,6 +100,20 @@ describe("saying where it is", () => {
   it("names the song, where there is one", () => {
     expect(cursorSentence(90.5, CLIPS)).toBe("Cursor at 1:30.5, in Strobe.");
     expect(cursorSentence(TOTAL, CLIPS)).toBe("Cursor at 3:10.");
+  });
+
+  it("gives the time to the tenth, and at the very end as long as the set is said to be", () => {
+    // 5:52.8, which every total rounds to 5:53.
+    const clips = [clip("Opus", 0), clip("Strobe", 90, { durationSeconds: 262.84 })];
+    expect(endOfSet(clips)).toBeCloseTo(352.84, 6);
+    const at = (seconds: number) => cursorClock(seconds, endOfSet(clips));
+    expect(at(352.84)).toBe("5:53");
+    // To the millisecond, as the transport has it.
+    expect(at(352.839)).toBe("5:53");
+    expect(at(352.5)).toBe("5:52.5");
+    expect(at(12)).toBe("0:12");
+    expect(cursorSentence(352.84, clips)).toBe("Cursor at 5:53.");
+    expect(cursorClock(0, 0)).toBe("0:00");
   });
 });
 
