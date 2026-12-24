@@ -17,7 +17,7 @@ import type { SnapshotContent, SnapshotSource } from "./set-version.repository.j
  * ever calls `Number()` on it, which is the whole contract it relies on.
  */
 
-const decimal = (value: number) => ({ valueOf: () => value }) as unknown as Track["bpm"];
+const decimal = (value: number) => ({ valueOf: () => value }) as unknown as Track["importedBpm"];
 
 const NOW = new Date("2026-12-19T12:00:00.000Z");
 
@@ -38,8 +38,11 @@ function track(id: string, over: Partial<Track> = {}): Track & { localFile: { mi
     workspaceId: "ws-1",
     title: id.toUpperCase(),
     artist: "Artist",
-    bpm: decimal(124),
-    keySignature: "8A",
+    importedBpm: decimal(124),
+    bpmByHand: null,
+    importedKeySignature: "8A",
+    keySignatureByHand: null,
+    firstBeatSeconds: null,
     timeSignature: null,
     album: null,
     genre: "House",
@@ -194,6 +197,49 @@ describe("buildSnapshot", () => {
         scoreAlgorithm: 1,
       },
     ]);
+  });
+
+  it("records and checks the tempo and key set by hand, and not the imported ones", () => {
+    const imported = source(["a", "b"], [transition("ab", "a", "b")]);
+    const [a, b] = imported.items;
+    const byHand: SnapshotSource = {
+      ...imported,
+      items: [
+        a!,
+        {
+          ...b!,
+          track: {
+            ...b!.track,
+            bpmByHand: decimal(150),
+            keySignatureByHand: "2A",
+            firstBeatSeconds: decimal(0.42),
+          },
+        },
+      ],
+    };
+
+    const content = buildSnapshot(byHand);
+
+    expect(content.items[1]).toMatchObject({ bpm: 150, keySignature: "2A" });
+    expect(content.validationIssues).toEqual([
+      expect.objectContaining({ code: "tempo-jump", position: 0 }),
+      expect.objectContaining({ code: "key-clash", position: 0 }),
+    ]);
+    expect(content.contentHash).not.toBe(buildSnapshot(imported).contentHash);
+  });
+
+  it("hashes a value alike whether an import or the DJ said it", () => {
+    // Agreeing with what Serato says is not a change to the plan.
+    const imported = source(["a"]);
+    const agreed: SnapshotSource = {
+      ...imported,
+      items: imported.items.map((item) => ({
+        ...item,
+        track: { ...item.track, bpmByHand: decimal(124), keySignatureByHand: "8A" },
+      })),
+    };
+
+    expect(buildSnapshot(agreed)).toEqual(buildSnapshot(imported));
   });
 
   it("records a gap as a validation issue rather than a transition row", () => {

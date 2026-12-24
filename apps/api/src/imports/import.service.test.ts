@@ -23,8 +23,8 @@ interface FakeTrack {
   id: string;
   title: string;
   artist: string;
-  bpm: number | null;
-  keySignature: string | null;
+  importedBpm: number | null;
+  importedKeySignature: string | null;
   genre: string | null;
   durationSeconds: number | null;
   sourceProvider: string | null;
@@ -145,7 +145,7 @@ describe("applyManifests", () => {
     await service(repository).applyManifests("w1", [manifest({ bpm: 126, genre: "Techno" })]);
 
     const [track] = [...tracks.values()];
-    expect(track?.bpm).toBe(126);
+    expect(track?.importedBpm).toBe(126);
     expect(track?.genre).toBe("Techno");
   });
 
@@ -161,7 +161,7 @@ describe("applyManifests", () => {
       manifest({ filePath: "Users/dj/Music/d.mp3", title: "Lower case", key: "6a" }),
     ]);
 
-    const stored = new Map([...tracks.values()].map((track) => [track.title, track.keySignature]));
+    const stored = new Map([...tracks.values()].map((track) => [track.title, track.importedKeySignature]));
     expect(stored).toEqual(
       new Map([
         ["Musical", "9A"],
@@ -177,7 +177,7 @@ describe("applyManifests", () => {
 
     await service(repository).applyManifests("w1", [manifest({ key: "off-key" })]);
 
-    expect([...tracks.values()][0]?.keySignature).toBeNull();
+    expect([...tracks.values()][0]?.importedKeySignature).toBeNull();
   });
 
   it("keeps the stored key when a later import brings one it cannot read", async () => {
@@ -186,7 +186,7 @@ describe("applyManifests", () => {
     await service(repository).applyManifests("w1", [manifest({ key: "Em" })]);
     await service(repository).applyManifests("w1", [manifest({ key: "off-key" })]);
 
-    expect([...tracks.values()][0]?.keySignature).toBe("9A");
+    expect([...tracks.values()][0]?.importedKeySignature).toBe("9A");
   });
 
   it("treats a streaming entry as a track with no file", async () => {
@@ -270,7 +270,7 @@ describe("applyManifests", () => {
     /** Each stored row as "<row>: <provider id> @ <tempo>", oldest first. */
     const rows = (tracks: Map<string, FakeTrack>): string[] =>
       [...tracks.values()].map(
-        (track) => `${track.id}: ${track.sourceExternalId ?? "no id"} @ ${track.bpm}`,
+        (track) => `${track.id}: ${track.sourceExternalId ?? "no id"} @ ${track.importedBpm}`,
       );
 
     it("adds a recording in a later run instead of writing it over the one stored", async () => {

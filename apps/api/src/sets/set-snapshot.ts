@@ -5,7 +5,7 @@ import type { Transition } from "@flowgraph/db";
 
 import { trimOf } from "./set.service.js";
 import type { SnapshotContent, SnapshotSource } from "./set-version.repository.js";
-import { trackSource } from "../tracks/track-dto.js";
+import { keyOf, tempoOf, trackSource } from "../tracks/track-dto.js";
 
 /**
  * Builds the content of a published snapshot from the live set — plan §10.4.
@@ -112,8 +112,8 @@ export function buildSnapshot(source: SnapshotSource): SnapshotContent {
     artist: item.track.artist,
     album: item.track.album,
     genre: item.track.genre,
-    bpm: item.track.bpm === null ? null : Number(item.track.bpm),
-    keySignature: item.track.keySignature,
+    bpm: tempoOf(item.track),
+    keySignature: keyOf(item.track),
     durationSeconds: item.track.durationSeconds,
     source: trackSource(item.track),
   }));
