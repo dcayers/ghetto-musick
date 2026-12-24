@@ -660,14 +660,21 @@ export function bezierMidpoint(g: EdgeGeometry): FlowPoint {
 
 /* ----------------------------------------------------- the selected edge -- */
 
-/** The edit button's side in CSS px at scale 1: the 24px target floor. */
+/** One button's side in CSS px at scale 1: the 24px target floor. */
 export const EDGE_ACTION_SIZE = 24;
 
-/** Gap between the label and the button, in CSS px at scale 1. */
+/** Gap between the label and the buttons, and between two of them, in CSS px at scale 1. */
 export const EDGE_ACTION_GAP = 4;
 
+/** Hear this mix, and Edit in timeline. */
+const EDGE_ACTION_COUNT = 2;
+
+/** The buttons end to end, in CSS px at scale 1. */
+export const EDGE_ACTION_LENGTH =
+  EDGE_ACTION_COUNT * EDGE_ACTION_SIZE + (EDGE_ACTION_COUNT - 1) * EDGE_ACTION_GAP;
+
 /**
- * Where the selected edge's button sits against its label, best first.
+ * Where the selected edge's buttons sit against its label, best first.
  *
  * Beside the word before above or below it, because that is where a chip's
  * action is looked for; the corners are the last resort.
@@ -685,20 +692,26 @@ const EDGE_ACTION_SIDES = [
 
 export type EdgeActionSide = (typeof EDGE_ACTION_SIDES)[number];
 
+export interface EdgeActionPlacement {
+  readonly side: EdgeActionSide;
+  /** One above the other, where there was no room for them side by side. */
+  readonly isStacked: boolean;
+}
+
 /**
- * Which side of the selected edge's label has room for its button, or null
+ * Which side of the selected edge's label has room for its buttons, or null
  * when none has.
  *
  * Solved after the labels and never fed back into them. Making room by moving
  * labels would reshuffle the canvas under the cursor on every selection, which
- * is the thing `solveEdgeLabels` sorts by id to avoid; so the button takes
- * what room is left instead.
+ * is the thing `solveEdgeLabels` sorts by id to avoid; so the buttons take
+ * what room is left instead: a row on any side before a column on any, since
+ * a row is what a label beside it reads on into.
  *
  * Nodes are avoided as well as labels, and as strictly: a node paints over
  * the label layer, so a button behind one could be neither seen nor pressed.
- * On a canvas packed tightly enough that all eight sides are taken no button
- * is drawn, and the double-click, the key and the inspector still open the
- * same transition.
+ * On a canvas packed tightly enough that neither fits anywhere no button is
+ * drawn. The keys and the inspector still hear and open the same transition.
  */
 export function placeEdgeAction(input: {
   readonly transitionId: string;
@@ -706,7 +719,7 @@ export function placeEdgeAction(input: {
   readonly nodes: readonly NodeRect[];
   readonly placements: ReadonlyMap<string, EdgeLabelPlacement>;
   readonly zoom: number;
-}): EdgeActionSide | null {
+}): EdgeActionPlacement | null {
   const scale = counterScale(input.zoom);
 
   const labelRect = (edge: EdgeGeometry): Rect | null => {
@@ -725,10 +738,6 @@ export function placeEdgeAction(input: {
   if (label === null) return null;
 
   const centre = { x: label.x + label.w / 2, y: label.y + label.h / 2 };
-  const size = EDGE_ACTION_SIZE * scale;
-  const reachX = label.w / 2 + EDGE_ACTION_GAP * scale + size / 2;
-  const reachY = label.h / 2 + EDGE_ACTION_GAP * scale + size / 2;
-
   const obstacles: Rect[] = input.nodes.map((node) => ({
     x: node.x,
     y: node.y,
@@ -741,11 +750,17 @@ export function placeEdgeAction(input: {
     if (rect !== null) obstacles.push(rect);
   }
 
-  for (const side of EDGE_ACTION_SIDES) {
-    const x = side.includes("right") ? reachX : side.includes("left") ? -reachX : 0;
-    const y = side.includes("below") ? reachY : side.includes("above") ? -reachY : 0;
-    const box = boxAt({ x: centre.x + x, y: centre.y + y }, size, size);
-    if (!obstacles.some((rect) => overlaps(box, rect))) return side;
+  for (const isStacked of [false, true]) {
+    const w = (isStacked ? EDGE_ACTION_SIZE : EDGE_ACTION_LENGTH) * scale;
+    const h = (isStacked ? EDGE_ACTION_LENGTH : EDGE_ACTION_SIZE) * scale;
+    const reachX = label.w / 2 + EDGE_ACTION_GAP * scale + w / 2;
+    const reachY = label.h / 2 + EDGE_ACTION_GAP * scale + h / 2;
+    for (const side of EDGE_ACTION_SIDES) {
+      const x = side.includes("right") ? reachX : side.includes("left") ? -reachX : 0;
+      const y = side.includes("below") ? reachY : side.includes("above") ? -reachY : 0;
+      const box = boxAt({ x: centre.x + x, y: centre.y + y }, w, h);
+      if (!obstacles.some((rect) => overlaps(box, rect))) return { side, isStacked };
+    }
   }
   return null;
 }
@@ -779,10 +794,10 @@ export function useEdgeLabelPlacement(transitionId: string | null): EdgeLabelPla
 }
 
 /**
- * The side the selected edge's button takes, reaching it the same way.
+ * The side the selected edge's buttons take, reaching it the same way.
  *
  * A context of its own rather than a field on the placements: one edge reads
  * it, and every edge reads those.
  */
-export const EdgeActionContext: Context<EdgeActionSide | null> =
-  createContext<EdgeActionSide | null>(null);
+export const EdgeActionContext: Context<EdgeActionPlacement | null> =
+  createContext<EdgeActionPlacement | null>(null);

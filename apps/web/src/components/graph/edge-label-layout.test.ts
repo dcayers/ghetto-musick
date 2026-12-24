@@ -9,6 +9,7 @@ import {
   LABEL_ZOOM_FLOOR,
   bezierMidpoint,
   EDGE_ACTION_GAP,
+  EDGE_ACTION_LENGTH,
   EDGE_ACTION_SIZE,
   counterScale,
   edgeCurvature,
@@ -16,7 +17,7 @@ import {
   placeEdgeAction,
   solveEdgeLabels,
   transitionPath,
-  type EdgeActionSide,
+  type EdgeActionPlacement,
   type EdgeGeometry,
   type EdgeLabelPlacement,
   type NodeRect,
@@ -446,35 +447,43 @@ describe("labelWidth", () => {
 describe("placeEdgeAction", () => {
   const ZOOM = 1;
 
-  /** The button's box on a side of a label, in flow units. */
-  function actionBox(g: EdgeGeometry, placement: { dx: number; dy: number }, side: EdgeActionSide) {
+  /** The buttons' box on a side of a label, in flow units. */
+  function actionBox(
+    g: EdgeGeometry,
+    placement: { dx: number; dy: number },
+    { side, isStacked }: EdgeActionPlacement,
+  ) {
     const scale = counterScale(ZOOM);
     const label = box(g, placement, ZOOM);
-    const size = EDGE_ACTION_SIZE * scale;
+    const width = (isStacked ? EDGE_ACTION_SIZE : EDGE_ACTION_LENGTH) * scale;
+    const height = (isStacked ? EDGE_ACTION_LENGTH : EDGE_ACTION_SIZE) * scale;
     const gap = EDGE_ACTION_GAP * scale;
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;
     const x0 = side.includes("right")
       ? label.x1 + gap
       : side.includes("left")
-        ? label.x0 - gap - size
-        : cx - size / 2;
+        ? label.x0 - gap - width
+        : cx - width / 2;
     const y0 = side.includes("below")
       ? label.y1 + gap
       : side.includes("above")
-        ? label.y0 - gap - size
-        : cy - size / 2;
-    return { x0, y0, x1: x0 + size, y1: y0 + size };
+        ? label.y0 - gap - height
+        : cy - height / 2;
+    return { x0, y0, x1: x0 + width, y1: y0 + height };
   }
 
   function solve(edges: EdgeGeometry[], nodes: NodeRect[], transitionId: string) {
     const placements = solveEdgeLabels({ edges, nodes, zoom: ZOOM });
-    const side = placeEdgeAction({ transitionId, edges, nodes, placements, zoom: ZOOM });
-    return { placements, side };
+    const actions = placeEdgeAction({ transitionId, edges, nodes, placements, zoom: ZOOM });
+    return { placements, actions };
   }
 
-  it("sits to the right of a label with room around it", () => {
-    expect(solve([edge({ id: "a" })], [], "a").side).toBe("right");
+  it("sits in a row to the right of a label with room around it", () => {
+    expect(solve([edge({ id: "a" })], [], "a").actions).toEqual({
+      side: "right",
+      isStacked: false,
+    });
   });
 
   it("moves to another side when a node is in the way, and stays clear of it", () => {
@@ -483,23 +492,49 @@ describe("placeEdgeAction", () => {
     const placement = { kind: "own", dx: 0, dy: 0, leader: false } as const;
     const half = labelWidth(only.text, false, false) / 2;
     const node = { x: 300 + half + 10, y: -NODE_HEIGHT / 2 };
-    const side = placeEdgeAction({
+    const actions = placeEdgeAction({
       transitionId: "a",
       edges: [only],
       nodes: [node],
       placements: new Map([["a", placement]]),
       zoom: ZOOM,
     });
-    expect(side).toBe("left");
-    expect(intersects(actionBox(only, placement, side!), nodeBox(node))).toBe(false);
+    expect(actions).toEqual({ side: "left", isStacked: false });
+    expect(intersects(actionBox(only, placement, actions!), nodeBox(node))).toBe(false);
+  });
+
+  it("stacks the buttons where a row fits on no side and a column does", () => {
+    const only = edge({ id: "a" });
+    const placement = { kind: "own", dx: 0, dy: 0, leader: false } as const;
+    const half = labelWidth(only.text, false, false) / 2;
+    // A card on each side of the word with a column's width beside it, and a
+    // card above and below: a gap of the shape two cards in a row leave.
+    const beside = half + EDGE_ACTION_GAP + EDGE_ACTION_SIZE + 2;
+    const nodes = [
+      { x: 300 - beside - NODE_WIDTH, y: -NODE_HEIGHT / 2 },
+      { x: 300 + beside, y: -NODE_HEIGHT / 2 },
+      { x: 300 - NODE_WIDTH / 2, y: -NODE_HEIGHT / 2 - NODE_HEIGHT + 20 },
+      { x: 300 - NODE_WIDTH / 2, y: NODE_HEIGHT / 2 - 20 },
+    ];
+    const actions = placeEdgeAction({
+      transitionId: "a",
+      edges: [only],
+      nodes,
+      placements: new Map([["a", placement]]),
+      zoom: ZOOM,
+    });
+    expect(actions).toEqual({ side: "right", isStacked: true });
+    for (const node of nodes) {
+      expect(intersects(actionBox(only, placement, actions!), nodeBox(node))).toBe(false);
+    }
   });
 
   it("never covers another edge's label, wherever the labels crowd", () => {
     const { edges, nodes } = demoScene();
     for (const selected of edges) {
-      const { placements, side } = solve(edges, nodes, selected.id);
-      if (side === null) continue;
-      const button = actionBox(selected, own(placements.get(selected.id)!), side);
+      const { placements, actions } = solve(edges, nodes, selected.id);
+      if (actions === null) continue;
+      const button = actionBox(selected, own(placements.get(selected.id)!), actions);
       for (const other of edges) {
         if (other.id === selected.id) continue;
         expect(
@@ -515,7 +550,7 @@ describe("placeEdgeAction", () => {
     // A placement that gave up too easily would pass the test above by never
     // drawing a button at all.
     const { edges, nodes } = demoScene();
-    const found = edges.filter((entry) => solve(edges, nodes, entry.id).side !== null);
+    const found = edges.filter((entry) => solve(edges, nodes, entry.id).actions !== null);
     expect(found.length).toBeGreaterThanOrEqual(edges.length - 1);
   });
 
@@ -527,7 +562,7 @@ describe("placeEdgeAction", () => {
   });
 
   it("has nowhere to go for an edge that is not on the canvas", () => {
-    expect(solve([edge({ id: "a" })], [], "missing").side).toBeNull();
+    expect(solve([edge({ id: "a" })], [], "missing").actions).toBeNull();
   });
 
   it("gives up rather than covering something when every side is taken", () => {
