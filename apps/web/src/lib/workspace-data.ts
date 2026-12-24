@@ -523,7 +523,7 @@ export function resolveCue(track: WorkspaceTrack, cueId: string | null): CueBind
 }
 
 /**
- * Bar counts — one predicate, two formatters.
+ * Bar counts — one predicate, and one place that words them.
  *
  * Unset arrives three ways: `null` from the API, `undefined`, and `NaN` from
  * the demo snapshot's explicit unset marker. The guard was hand-copied in four
@@ -534,14 +534,19 @@ export function isUnsetBars(bars: number | null | undefined): boolean {
   return bars === null || bars === undefined || Number.isNaN(bars);
 }
 
+/** "16 bars", and "1 bar". */
+export function barCount(bars: number): string {
+  return `${bars} bar${bars === 1 ? "" : "s"}`;
+}
+
 /** Accessible-name shape: omit the clause rather than voice the absence. */
 export function barsClause(bars: number | null | undefined): string {
-  return isUnsetBars(bars) ? "" : `, ${bars} bars`;
+  return isUnsetBars(bars) ? "" : `, ${barCount(bars!)}`;
 }
 
 /** Visible shape: absence is an em dash, never a zero. */
 export function barsText(bars: number | null | undefined): string {
-  return isUnsetBars(bars) ? "— bars" : `${bars} bars`;
+  return isUnsetBars(bars) ? "— bars" : barCount(bars!);
 }
 
 /* ------------------------------------------------------------ the dataset -- */

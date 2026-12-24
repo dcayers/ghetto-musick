@@ -27,10 +27,10 @@ export class TimedAudioElement {
 
   preload = "";
   volume = 1;
-  playbackRate = 1;
   preservesPitch = true;
   seeking = false;
   private url = "";
+  private rate = 1;
   private at = 0;
   private isPlaying = false;
   private since = 0;
@@ -49,7 +49,7 @@ export class TimedAudioElement {
     if (!this.isLoaded) return;
     const now = performance.now();
     if (this.isPlaying) {
-      this.at += (Math.max(0, now - Math.max(this.since, this.loadedAt)) / 1000) * this.playbackRate;
+      this.at += (Math.max(0, now - Math.max(this.since, this.loadedAt)) / 1000) * this.rate;
     }
     this.since = now;
     if (this.at >= this.duration) {
@@ -58,6 +58,14 @@ export class TimedAudioElement {
     }
   }
 
+  get playbackRate(): number {
+    return this.rate;
+  }
+  set playbackRate(rate: number) {
+    // What has gone by went by at the old one.
+    this.pass();
+    this.rate = rate;
+  }
   get src(): string {
     return this.url;
   }

@@ -185,13 +185,13 @@ function WideLayout({ library, graph, timeline, inspector }: Surfaces) {
   const panels = useWorkspace((state) => state.panels);
   const hasSet = timeline !== null;
   const togglePanel = useWorkspace((state) => state.togglePanel);
-  // A command that needs the library brings a collapsed column back; the
-  // graph is always showing here.
+  // What needs the library or the inspector brings a collapsed column back;
+  // the graph is always showing here.
   useSurfaceRevealer(
     useCallback(
       (surface) => {
-        if (surface === "library" && !useWorkspace.getState().panels.library.visible) {
-          togglePanel("library");
+        if (surface !== "graph" && !useWorkspace.getState().panels[surface].visible) {
+          togglePanel(surface);
         }
       },
       [togglePanel],
@@ -283,10 +283,10 @@ function MediumLayout({ library, graph, timeline, inspector }: Surfaces) {
   const panels = useWorkspace((state) => state.panels);
   const hasSet = timeline !== null;
   const [drawer, setDrawer] = useState<"library" | "inspector" | null>(null);
-  // A command that needs the library opens its drawer; one that needs the
+  // What needs the library or the inspector opens its drawer; what needs the
   // graph closes whichever drawer is over it.
   useSurfaceRevealer(
-    useCallback((surface) => setDrawer(surface === "library" ? "library" : null), []),
+    useCallback((surface) => setDrawer(surface === "graph" ? null : surface), []),
   );
 
   return (

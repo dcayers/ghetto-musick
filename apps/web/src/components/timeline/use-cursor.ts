@@ -26,7 +26,12 @@ import {
 import type { TimeScale } from "../../lib/timeline-lanes.js";
 import { atCueText, snapReach } from "../../lib/timeline-snap.js";
 import { usePlayback } from "../../state/playback.js";
-import { resumeFollowing, useTimelineEditor } from "../../state/timeline-editor.js";
+import {
+  resumeFollowing,
+  snapNow,
+  snapStepLine,
+  useTimelineEditor,
+} from "../../state/timeline-editor.js";
 
 /** Marks what the cursor's keys work on: the ruler, and the ground behind the clips. */
 export const CURSOR_KEYS = { "data-cursor-keys": "" } as const;
@@ -62,6 +67,8 @@ function isForCursor(key: CursorKey, isShifted: boolean, target: EventTarget | n
   if (isShifted) return false;
   if (target === document.body) return true;
   if (!(target instanceof HTMLElement)) return false;
+  // The loop's handles move by the same keys.
+  if (target.dataset["loopHandle"] !== undefined) return false;
   if (key !== "Home" && key !== "End") return target.dataset["cursorKeys"] !== undefined;
   return (
     target.closest("[data-timeline-editor]") !== null &&
@@ -107,14 +114,15 @@ export function useCursor({
   /* ------------------------------------------------------------ pointer -- */
 
   const [isHeld, setIsHeld] = useState(false);
-  const pointer = useRef({ x: 0, isFree: false });
+  const pointer = useRef({ x: 0, alt: false });
 
   function follow(): void {
     const ruler = rulerRef.current;
     if (ruler === null) return;
-    const { x, isFree } = pointer.current;
+    const { x, alt } = pointer.current;
+    const snap = snapNow(alt);
     const seconds = (x - ruler.getBoundingClientRect().left) / scale.pxPerSecond;
-    const caught = isFree
+    const caught = snap === "free"
       ? null
       : cueNear(stops, seconds, (clip) =>
           snapReach(
@@ -123,7 +131,7 @@ export function useCursor({
             clip.inSeconds + seconds - clip.startSeconds,
           ),
         );
-    if (caught === null) scrubTo(placeCursor(seconds, clips, totalSeconds, isFree));
+    if (caught === null) scrubTo(placeCursor(seconds, clips, totalSeconds, snap));
     else scrubTo(caught.seconds, atCueText(caught.cues[0]!));
   }
 
@@ -149,7 +157,7 @@ export function useCursor({
   useEdgeScroll({ isHeld, pointer, scrollerRef, gutter, onScrolled: follow });
 
   const read = (event: ReactPointerEvent<HTMLElement>) => {
-    pointer.current = { x: event.clientX, isFree: event.altKey };
+    pointer.current = { x: event.clientX, alt: event.altKey };
   };
   const hold = useHold({
     hand,
@@ -195,7 +203,10 @@ export function useCursor({
     else if (key === PREVIOUS_CUE_KEY) jumpByKey(-1);
     else if (key === "Home") moveTo(0);
     else if (key === "End") moveTo(totalSeconds);
-    else moveTo(stepCursor(keyedFrom(), key === "ArrowRight" ? 1 : -1, clips, totalSeconds));
+    else {
+      const direction = key === "ArrowRight" ? 1 : -1;
+      moveTo(stepCursor(keyedFrom(), direction, clips, totalSeconds, snapStepLine()));
+    }
   }
 
   /** To the next hot cue in the set, or the one before, whichever song it is in. */

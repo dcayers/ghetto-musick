@@ -490,16 +490,17 @@ export class EffectChain {
 /** How long a deck takes to fall silent before its file is let go of. */
 export const RELEASE_MS = 60;
 
-/** A deck that plays its `<audio>` element through an effect chain. */
+/** A deck that plays its `<audio>` element through an effect chain, into `output`. */
 export function createGraphDeck(
   context: AudioContext,
   onFailure: (failure: "source" | "blocked") => void,
+  output: AudioNode = context.destination,
 ): Deck {
   const audio = new Audio();
   const chain = new EffectChain(
     context,
     context.createMediaElementSource(audio),
-    context.destination,
+    output,
   );
   // The element itself stays at full level: the chain's fader is the fader.
   const file = deckOver(audio, onFailure);
@@ -582,6 +583,8 @@ export interface AudioOutputOptions {
  */
 export class AudioOutput {
   private context: AudioContext | null = null;
+  /** What every deck plays through, so that all of them can be shut off at a moment. */
+  private decks: GainNode | null = null;
   private refused = false;
   private started = false;
   private resuming = false;
@@ -598,6 +601,17 @@ export class AudioOutput {
   /** What the context is doing, or null while there is none. */
   get state(): AudioContextState | null {
     return this.context?.state ?? null;
+  }
+
+  /** The context and the way out of its decks, for what is played beside them. Null without one. */
+  get stage(): { readonly context: AudioContext; readonly decks: GainNode } | null {
+    const { context } = this;
+    if (context === null || this.refused) return null;
+    if (this.decks === null) {
+      this.decks = context.createGain();
+      this.decks.connect(context.destination);
+    }
+    return { context, decks: this.decks };
   }
 
   /** Makes sure sound is getting through. Called at every step while playing. */
@@ -656,9 +670,10 @@ export class AudioOutput {
   }
 
   readonly createDeck: DeckFactory = (onFailure) => {
-    if (this.context !== null && !this.refused) {
+    const { stage } = this;
+    if (stage !== null) {
       try {
-        return createGraphDeck(this.context, onFailure);
+        return createGraphDeck(stage.context, onFailure, stage.decks);
       } catch {
         this.refuse();
       }
@@ -678,6 +693,7 @@ export class AudioOutput {
     if (this.context === null) return;
     this.context.close().catch(() => undefined);
     this.context = null;
+    this.decks = null;
     queueMicrotask(this.options.onLost);
   }
 }

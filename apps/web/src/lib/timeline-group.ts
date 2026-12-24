@@ -7,7 +7,14 @@
  * is one distance for all of them.
  */
 
-import { beatsOf, nearestLine, nextLine, stepsOf } from "./song-grid.js";
+import {
+  beatsOf,
+  lineIn,
+  nearestLine,
+  stepsOf,
+  type GridLine,
+  type Snap,
+} from "./song-grid.js";
 import type { SetEffect } from "./set-effects-api.js";
 import {
   SAME,
@@ -16,7 +23,7 @@ import {
   type PlacedEffect,
   type SnapsNear,
 } from "./set-effects-layout.js";
-import { clamp, moveSpan, toMs, type EffectSpan } from "./set-effects.js";
+import { clamp, moveSpan, nextStep, toMs, type EffectSpan } from "./set-effects.js";
 import {
   EFFECT_ROW_GAP,
   EFFECT_ROW_HEIGHT,
@@ -116,10 +123,25 @@ export function groupRoom(members: readonly Member[]): GroupRoom {
   return room;
 }
 
-/** One press of an arrow key, by the beat of the one it is pressed on. Zero when stopped. */
-export function nudgedBy(held: Member, direction: -1 | 1, members: readonly Member[]): number {
+/** The line of a song nearest a moment of it, or the moment itself. */
+function put(song: EffectSong, seconds: number, snap: Snap): number {
+  if (snap === "free") return seconds;
+  const beats = beatsOf(song);
+  return nearestLine(stepsOf(beats), seconds, lineIn(beats, snap));
+}
+
+/**
+ * One press of an arrow key, by the beat or the bar of the one it is pressed
+ * on. Zero when stopped.
+ */
+export function nudgedBy(
+  held: Member,
+  direction: -1 | 1,
+  members: readonly Member[],
+  line: GridLine = "beat",
+): number {
   const { startSeconds } = held.effect;
-  const next = nextLine(stepsOf(beatsOf(held.song)), startSeconds, direction);
+  const next = nextStep(startSeconds, direction, beatsOf(held.song), line);
   const { back, on } = groupRoom(members);
   const by = toMs(clamp(next - startSeconds, back, on));
   return Math.abs(by) < SAME ? 0 : by;
@@ -128,21 +150,21 @@ export function nudgedBy(held: Member, direction: -1 | 1, members: readonly Memb
 /**
  * How far a group has been dragged, with the pointer at a moment of the set.
  *
- * It is the one in hand that is put on something: a cue, the cursor, a beat.
+ * It is the one in hand that is put on something: a cue, the cursor, a beat or a bar line.
  * The rest go as far as it does, and none of them past what its song plays.
  */
 export function groupDraggedBy(
   { effect, song }: Member,
   heldSeconds: number,
   members: readonly Member[],
-  isFree: boolean,
+  snap: Snap,
   near: SnapsNear,
 ): { readonly seconds: number; readonly snap?: SnapPoint } {
   const { startSeconds, durationSeconds } = effect;
   const { back, on } = groupRoom(members);
   const at = songSeconds(song, heldSeconds);
   // Either end of the one in hand will do, as when it is dragged by itself.
-  const points = isFree
+  const points = snap === "free"
     ? []
     : [0, durationSeconds]
         .flatMap((along) => near(song, at + along).map((point) => ({ point, along })))
@@ -153,30 +175,31 @@ export function groupDraggedBy(
     if (by < back - SAME || by > on + SAME) continue;
     return { seconds: toMs(clamp(by, back, on)), snap: point };
   }
-  const start = isFree ? at : nearestLine(stepsOf(beatsOf(song)), at);
+  const start = put(song, at, snap);
   return { seconds: toMs(clamp(start - startSeconds, back, on)) };
 }
 
 /**
  * A group on another song, at the same place in it: the first of them on the
- * nearest beat there, and the others as far from it as they were. As near as
+ * nearest line there, and the others as far from it as they were. As near as
  * it goes where the song is too short for that.
  */
 export function movedToSong(
   members: readonly Member[],
   song: EffectSong,
+  snap: Snap = "beat",
 ): readonly EffectSpan[] {
   const [first] = members;
   if (first === undefined) return [];
   const starts = members.map(({ effect }) => effect.startSeconds);
   const earliest = Math.min(...starts);
   const latestEnd = Math.max(...members.map(({ effect }) => endOf(effect)));
-  const onBeat = nearestLine(stepsOf(beatsOf(song)), earliest) - earliest;
+  const onLine = put(song, earliest, snap) - earliest;
   const by = toMs(
-    clamp(onBeat, -earliest, Math.max(-earliest, song.durationSeconds - latestEnd)),
+    clamp(onLine, -earliest, Math.max(-earliest, song.durationSeconds - latestEnd)),
   );
   // Each is held to the song by itself as well: a group can be longer than it.
-  return members.map(({ effect }) => moveSpan(effect, effect.startSeconds + by, song, true));
+  return members.map(({ effect }) => moveSpan(effect, effect.startSeconds + by, song, "free"));
 }
 
 /* ------------------------------------------------------------- copying -- */

@@ -9,21 +9,24 @@
  * except `stackRows`, which is handed boxes.
  */
 
-import { spanWords, tenths } from "./set-effect-text.js";
+import { beatsText, spanWords } from "./set-effect-text.js";
 import type { EffectKind, EffectParams } from "./set-effects-api.js";
 import {
   barBeatText,
   barsAfter,
-  beatBy,
-  beatFrom,
   beatLengthAt,
   beatsIn,
   beatsOf,
   gridOf,
+  lineBy,
+  lineFrom,
+  lineIn,
   nearestLine,
   nextLine,
   stepsOf,
   type Beats,
+  type GridLine,
+  type Snap,
   type SongBeats,
   type SongGrid,
 } from "./song-grid.js";
@@ -104,15 +107,17 @@ export function snapStep(beats: Beats, atSeconds = 0): number {
   return beatLengthAt(stepsOf(beats), atSeconds);
 }
 
-/** The nearest beat, or the moment itself when it is being placed freely. */
-function snap(seconds: number, song: SongTime, isFree: boolean): number {
-  return isFree ? seconds : nearestLine(stepsOf(beatsOf(song)), seconds);
+/** The nearest beat or bar line, or the moment itself when it is being placed freely. */
+function put(seconds: number, song: SongTime, snap: Snap): number {
+  if (snap === "free") return seconds;
+  const beats = beatsOf(song);
+  return nearestLine(stepsOf(beats), seconds, lineIn(beats, snap));
 }
 
 /** The shortest a clip can be at a moment, in a song that may itself be shorter. */
-function shortest(song: SongTime, isFree: boolean, atSeconds: number): number {
+function shortest(song: SongTime, snap: Snap, atSeconds: number): number {
   return Math.min(
-    isFree ? FREE_MIN_SECONDS : snapStep(beatsOf(song), atSeconds),
+    snap === "free" ? FREE_MIN_SECONDS : snapStep(beatsOf(song), atSeconds),
     song.durationSeconds,
   );
 }
@@ -127,22 +132,26 @@ function shortest(song: SongTime, isFree: boolean, atSeconds: number): number {
 export function placeSpan(
   atSeconds: number,
   song: SongTime,
-  isFree = false,
+  snap: Snap = "beat",
   fromSeconds = 0,
 ): EffectSpan {
   const grid = beatsOf(song);
   const steps = stepsOf(grid);
   const { durationSeconds } = song;
-  const room = Math.max(0, durationSeconds - shortest(song, isFree, durationSeconds));
-  // The last beat with one after it, not a sliver at the very end. A song can
-  // be over before its first beat, and then its start is all there is.
-  const latest = isFree ? room : Math.max(0, beatBy(steps, room, ON_BEAT_SECONDS));
+  const room = Math.max(0, durationSeconds - shortest(song, snap, durationSeconds));
+  const line = snap === "free" ? null : lineIn(grid, snap);
+  // The last line with a beat after it, not a sliver at the very end. A song
+  // can be over before its first beat, and then its start is all there is.
+  const latest = line === null ? room : Math.max(0, lineBy(steps, room, line, ON_BEAT_SECONDS));
   // A song that comes in a moment after a beat comes in on it, and what is on
   // that beat starts with the song: never before it, and not a beat later.
-  const earliest = isFree
-    ? fromSeconds
-    : Math.max(fromSeconds, beatFrom(steps, fromSeconds, ON_BEAT_SECONDS));
-  const start = clamp(snap(atSeconds, song, isFree), Math.min(earliest, latest), latest);
+  const earliest =
+    line === null
+      ? fromSeconds
+      : Math.max(fromSeconds, lineFrom(steps, fromSeconds, line, ON_BEAT_SECONDS));
+  // What plays of it can be too short to have a bar line. It still has beats.
+  if (line === "bar" && latest < earliest) return placeSpan(atSeconds, song, "beat", fromSeconds);
+  const start = clamp(put(atSeconds, song, snap), Math.min(earliest, latest), latest);
   const end = grid === null ? start + DEFAULT_SECONDS : barsAfter(grid, start, DEFAULT_BARS);
   return spanBetween(start, end, song);
 }
@@ -157,12 +166,12 @@ export function moveSpan(
   span: EffectSpan,
   toSeconds: number,
   song: SongTime,
-  isFree = false,
+  snap: Snap = "beat",
 ): EffectSpan {
   const durationSeconds = Math.min(span.durationSeconds, floorMs(song.durationSeconds));
   const latest = floorMs(song.durationSeconds - durationSeconds);
   return {
-    startSeconds: toMs(clamp(snap(toSeconds, song, isFree), 0, latest)),
+    startSeconds: toMs(clamp(put(toSeconds, song, snap), 0, latest)),
     durationSeconds,
   };
 }
@@ -173,25 +182,33 @@ export type EffectEdge = "start" | "end";
  * The same clip with one edge somewhere else and the other where it was.
  *
  * A clip that hangs past the end of its song is held to the end first: that is
- * where its edge is drawn, so that is the edge being pulled.
+ * where its edge is drawn, so that is the edge being pulled. The least that is
+ * left of it is a beat. With bars, it is as far as the bar line past that.
  */
 export function stretchSpan(
   span: EffectSpan,
   edge: EffectEdge,
   toSeconds: number,
   song: SongTime,
-  isFree = false,
+  snap: Snap = "beat",
 ): EffectSpan {
   const drawn = drawnSpan(span, song.durationSeconds);
-  const least = shortest(song, isFree, drawn.startSeconds);
-  const at = snap(toSeconds, song, isFree);
-  return edge === "start"
-    ? spanBetween(clamp(at, 0, Math.max(0, drawn.endSeconds - least)), drawn.endSeconds, song)
-    : spanBetween(
-        drawn.startSeconds,
-        clamp(at, Math.min(drawn.startSeconds + least, song.durationSeconds), song.durationSeconds),
-        song,
-      );
+  const beats = beatsOf(song);
+  const isOnBars = snap === "bar" && lineIn(beats, snap) === "bar";
+  const least = shortest(song, snap, drawn.startSeconds);
+  const at = put(toSeconds, song, snap);
+  if (edge === "start") {
+    const last = drawn.endSeconds - least;
+    const latest = isOnBars ? lineBy(stepsOf(beats), last, "bar") : last;
+    return spanBetween(clamp(at, 0, Math.max(0, latest)), drawn.endSeconds, song);
+  }
+  const first = drawn.startSeconds + least;
+  const earliest = isOnBars ? lineFrom(stepsOf(beats), first, "bar") : first;
+  return spanBetween(
+    drawn.startSeconds,
+    clamp(at, Math.min(earliest, song.durationSeconds), song.durationSeconds),
+    song,
+  );
 }
 
 /** Both ends to the millisecond, and neither past the end of the song. */
@@ -201,22 +218,44 @@ function spanBetween(start: number, end: number, song: SongTime): EffectSpan {
   return { startSeconds, durationSeconds: Math.max(0.001, toMs(endSeconds - startSeconds)) };
 }
 
-/** The next beat that way. Between two beats, the nearer end of the gap comes first. */
-export function nextStep(seconds: number, direction: -1 | 1, beats: Beats): number {
-  return nextLine(stepsOf(beats), seconds, direction);
+/** The next beat or bar line that way. Between two, the nearer end of the gap comes first. */
+export function nextStep(
+  seconds: number,
+  direction: -1 | 1,
+  beats: Beats,
+  line: GridLine = "beat",
+): number {
+  return nextLine(stepsOf(beats), seconds, direction, lineIn(beats, line));
 }
 
-/** One beat along, or null when it is already against that end of the song. */
-export function nudgeSpan(span: EffectSpan, direction: -1 | 1, song: SongTime): EffectSpan | null {
-  const next = moveSpan(span, nextStep(span.startSeconds, direction, beatsOf(song)), song);
+/** One step along, or null when it is already against that end of the song. */
+export function nudgeSpan(
+  span: EffectSpan,
+  direction: -1 | 1,
+  song: SongTime,
+  line: GridLine = "beat",
+): EffectSpan | null {
+  const to = nextStep(span.startSeconds, direction, beatsOf(song), line);
+  const next = moveSpan(span, to, song, line);
   return next.startSeconds === span.startSeconds ? null : next;
 }
 
-/** One beat longer or shorter at the end, or null when there is no more to give. */
-export function growSpan(span: EffectSpan, direction: -1 | 1, song: SongTime): EffectSpan | null {
+/** One step longer or shorter at the end, or null when there is no more to give. */
+export function growSpan(
+  span: EffectSpan,
+  direction: -1 | 1,
+  song: SongTime,
+  line: GridLine = "beat",
+): EffectSpan | null {
   const { endSeconds } = drawnSpan(span, song.durationSeconds);
-  const next = stretchSpan(span, "end", nextStep(endSeconds, direction, beatsOf(song)), song);
-  return Math.abs(next.durationSeconds - span.durationSeconds) < 0.0015 ? null : next;
+  const to = nextStep(endSeconds, direction, beatsOf(song), line);
+  const next = stretchSpan(span, "end", to, song, line);
+  const moved = next.startSeconds + next.durationSeconds - endSeconds;
+  // Held to a bar line, the only one left can be the other way.
+  const isBackwards = moved * direction < -0.0015;
+  return isBackwards || Math.abs(next.durationSeconds - span.durationSeconds) < 0.0015
+    ? null
+    : next;
 }
 
 /**
@@ -226,7 +265,7 @@ export function growSpan(span: EffectSpan, direction: -1 | 1, song: SongTime): E
 export function spanAfter(span: EffectSpan, song: SongTime): EffectSpan | null {
   const start = span.startSeconds + span.durationSeconds;
   const room = song.durationSeconds - start;
-  if (room < shortest(song, false, start) - 0.0015) return null;
+  if (room < shortest(song, "beat", start) - 0.0015) return null;
   return spanBetween(start, start + span.durationSeconds, song);
 }
 
@@ -334,8 +373,9 @@ export function spanText(span: EffectSpan, beats: Beats): string {
 }
 
 /** What one press of an arrow key moves a clip by, in this song. */
-export function stepText(beats: Beats): string {
-  return hasTempo(beats) ? "a beat" : "half a second";
+export function stepText(beats: Beats, line: GridLine = "beat"): string {
+  if (!hasTempo(beats)) return "half a second";
+  return lineIn(beats, line) === "bar" ? "a bar" : "a beat";
 }
 
 /** Where a clip is while it is being dragged: "0:55.9 · bar 32 beat 1 · 8 bars long". */
@@ -367,21 +407,9 @@ export function spanBarsText(span: EffectSpan, beats: Beats): string | null {
   return grid === null ? null : beatsText(beatsIn(grid, span.startSeconds, span.durationSeconds));
 }
 
-const QUARTERS = ["", "¼", "½", "¾"] as const;
-
-/** Bars and beats of one: "8 bars", "30¼ bars", "2 beats". Tenths off the beat. */
+/** Bars and beats of one, at a tempo: "8 bars", "30¼ bars", "2 beats". */
 export function barsText(seconds: number, bpm: number): string {
   return beatsText(seconds / snapStep(bpm));
-}
-
-function beatsText(beats: number): string {
-  const whole = Math.round(beats);
-  const isOnBeat = Math.abs(beats - whole) < 0.02;
-  if (!isOnBeat) {
-    return beats < 4 ? `${tenths(beats)} beats` : `${tenths(beats / 4)} bars`;
-  }
-  if (whole > 0 && whole < 4) return `${whole} beat${whole === 1 ? "" : "s"}`;
-  return `${Math.floor(whole / 4)}${QUARTERS[whole % 4]} bar${whole === 4 ? "" : "s"}`;
 }
 
 /* --------------------------------------------------------------- heard -- */

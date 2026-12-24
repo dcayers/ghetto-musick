@@ -194,6 +194,27 @@ A second review found four faults in how the above was carried out. The first br
 - A start that is lost on the way can arrive after Spotify has said it is quiet. If a file was due it has begun by then.
 - Before Spotify has said how long its copy is, a start past the end of it is sent, and is moved on from at the first look, two seconds later. If Spotify has gone on to something by itself by then, that reads as the listener's choice, and the transport pauses.
 
+## Amendment (2026-12-24): a loop on the Timeline
+
+A DJ can mark a stretch of the set on the Timeline's ruler and have Play go round it. A Spotify song can be in that stretch. No command, scope or route was added.
+
+**A jump is one "play this track at this position".** It is what a press on the ruler sends, sent when the clock reaches the loop's end. What each pass sends depends on what the loop goes from and to:
+
+| At the loop's end | At its start | Sent for the jump |
+|---|---|---|
+| a Spotify song | a Spotify song, the same or another | One play, at the start's position. No pause: the play replaces what is on. |
+| a Spotify song | a file | One pause, early, as before any file (§4). The file waits until Spotify has stopped. |
+| a file | a Spotify song | One play. |
+| a file | a file | Nothing. |
+
+Inside the loop the set sends what it always sends there. Setting, moving, turning on or off and clearing a loop send nothing by themselves, except when the playhead has to go to the loop's start: that is one play, as for any other jump. Whose music it is, and what may be paused, goes by the same rules as everywhere in this record. When the listener takes over during a loop, the transport pauses and their music is left on.
+
+**At least ten seconds.** A loop with any of a Spotify song in it is refused when it is shorter, with the reason and what to do. Spotify takes up to a second to do what it is told, so in a short loop most of what is heard is the wait, and every pass is a command: ten seconds is at most six a minute. When an edit brings a Spotify song into a shorter loop, the loop is kept and not played round, and the transport says why.
+
+**It is approximate, and says so.** The clock goes back at the right moment and the music follows when Spotify gets there, so a loop set on bar lines does not stay in time with the bars. The transport says "Approximate: Spotify takes a moment to jump back." beside the loop. The clock goes round by the time that has passed, so the delay does not add up from pass to pass.
+
+A loop of files alone is on the audio clock and is exact (ADR-0016 §8). A loop with a Spotify song in it goes round on the page's clock throughout, the files in it included, because they have to wait for each other.
+
 ## Amendment (2026-12-24): devices, and a Play that has none
 
 The first Play on a real account failed four times with "Spotify is not open anywhere on this account", and nobody could tell why. Four different situations ended in that sentence, and nothing was written down about which it had been. The DJ believed they were connected, and they were: the connection and the open app are two things, and the sentence did not say so.
@@ -204,8 +225,8 @@ This is all of it. Nothing else goes to Spotify for playback.
 
 | | Request | When |
 |---|---|---|
-| Sent | play this track from this position, optionally on a named device | Play |
-| Sent | pause | Pause, Stop, the end of a set |
+| Sent | play this track from this position, optionally on a named device | Play, and every jump, change of song or pass of a loop that lands on a Spotify song |
+| Sent | pause | Pause, Stop, the end of a set, a file that is due |
 | Read | the player's state | §5 |
 | Read | the device list | `GET /player/devices`; after a Play that was refused; before a Play on a chosen device; after a Play with none chosen, to name where it went |
 

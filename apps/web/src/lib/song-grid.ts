@@ -169,6 +169,17 @@ export function barsAfter(grid: SongGrid, seconds: number, bars: number): number
 
 export type GridLine = "beat" | "bar";
 
+/** What something is put on: the nearest line, or nothing, exactly where it is held. */
+export type Snap = GridLine | "free";
+
+/**
+ * The line that can be used in a song. Which beat is the first of a bar is only
+ * known from its file, so a song without a grid is held to its beats whatever
+ * was asked for: a bar line that is off by a beat is worse than none.
+ */
+export const lineIn = (beats: Beats, line: GridLine): GridLine =>
+  gridOf(beats)?.isRead === true ? line : "beat";
+
 const beatsPer = (line: GridLine): number => (line === "bar" ? DEFAULT_BEATS_PER_BAR : 1);
 
 /** The beat or the bar line nearest a moment. It can be before the audio starts. */
@@ -195,26 +206,45 @@ export function nextLine(
   return timeOfBeat(grid, to * per);
 }
 
-/** The beat a moment is on, or as near to as `withinSeconds`. Null between two. */
-function beatOn(grid: SongGrid, seconds: number, withinSeconds: number): number | null {
-  const nearest = nearestLine(grid, seconds);
+/** The line a moment is on, or as near to as `withinSeconds`. Null between two. */
+function lineOn(
+  grid: SongGrid,
+  seconds: number,
+  line: GridLine,
+  withinSeconds: number,
+): number | null {
+  const nearest = nearestLine(grid, seconds, line);
   return Math.abs(nearest - seconds) < withinSeconds ? nearest : null;
 }
 
 /**
- * The last beat at or before a moment. One that is after it by less than
- * `withinSeconds` is at it, which is a rounding unless more is asked for.
+ * The last beat or bar line at or before a moment. One that is after it by less
+ * than `withinSeconds` is at it, which is a rounding unless more is asked for.
  */
-export function beatBy(grid: SongGrid, seconds: number, withinSeconds = SAME): number {
+export function lineBy(
+  grid: SongGrid,
+  seconds: number,
+  line: GridLine = "beat",
+  withinSeconds = SAME,
+): number {
+  const per = beatsPer(line);
   return (
-    beatOn(grid, seconds, withinSeconds) ?? timeOfBeat(grid, Math.floor(beatAt(grid, seconds)))
+    lineOn(grid, seconds, line, withinSeconds) ??
+    timeOfBeat(grid, Math.floor(beatAt(grid, seconds) / per) * per)
   );
 }
 
-/** The first beat at or after a moment, by the same rule. */
-export function beatFrom(grid: SongGrid, seconds: number, withinSeconds = SAME): number {
+/** The first one at or after a moment, by the same rule. */
+export function lineFrom(
+  grid: SongGrid,
+  seconds: number,
+  line: GridLine = "beat",
+  withinSeconds = SAME,
+): number {
+  const per = beatsPer(line);
   return (
-    beatOn(grid, seconds, withinSeconds) ?? timeOfBeat(grid, Math.ceil(beatAt(grid, seconds)))
+    lineOn(grid, seconds, line, withinSeconds) ??
+    timeOfBeat(grid, Math.ceil(beatAt(grid, seconds) / per) * per)
   );
 }
 
