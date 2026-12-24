@@ -292,7 +292,7 @@ export function shortcutGroups(
         },
         {
           inputs: [chord(LOOP_START_KEY.toUpperCase()), chord(LOOP_END_KEY.toUpperCase())],
-          action: "Start or end the loop at the cursor",
+          action: "Start or end the loop at the cursor, as the loop button above the timeline does",
         },
         {
           inputs: [chord(LOOP_KEY.toUpperCase())],

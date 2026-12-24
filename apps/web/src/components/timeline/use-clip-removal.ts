@@ -5,6 +5,7 @@ import { editWaitsFor, type Hand } from "./hand.js";
 import { isTypingTarget } from "../canvas-tools.js";
 import type { Slot } from "../set-lane.js";
 import { useSay } from "./use-say.js";
+import { revealSurface } from "../../state/commands.js";
 import { askToRemoveMix } from "../../state/removal-question.js";
 import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
 
@@ -104,6 +105,8 @@ export function useClipRemoval({
 
   /** Gives the focus back to a mix, or to where another can be added once it has gone. */
   function focusMix(position: string): void {
+    // In a narrow window the inspector is over it, or there instead of it.
+    revealSurface("graph");
     // What was answered is drawn first.
     requestAnimationFrame(() =>
       lanesRef.current

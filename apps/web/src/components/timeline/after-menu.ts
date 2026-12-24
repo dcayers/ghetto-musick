@@ -15,3 +15,22 @@ export function afterMenu(run: () => void): void {
     else if ((frames += 1) < MENU_FRAMES) requestAnimationFrame(attempt);
   })();
 }
+
+/**
+ * Gives the keyboard back once the menu this button opens has closed, for one
+ * that was used with a pointer: Space should play, and not open it again.
+ *
+ * The button gets the focus back a frame or so after the menu has gone, and
+ * lets go of it at once.
+ */
+export function letGoAfterMenu(button: HTMLElement | null | undefined): void {
+  if (button === null || button === undefined) return;
+  const letGo = () => button.blur();
+  button.addEventListener("focus", letGo);
+  afterMenu(() => {
+    letGo();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => button.removeEventListener("focus", letGo)),
+    );
+  });
+}

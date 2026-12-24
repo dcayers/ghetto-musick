@@ -100,7 +100,11 @@ describe("what is said of a loop", () => {
   });
 
   it("asks for the end that is still to come", () => {
-    expect(loopMarkText("start", 80)).toBe("Loop start at 1:20. Press O where it ends.");
-    expect(loopMarkText("end", 80)).toBe("Loop end at 1:20. Press I where it starts.");
+    expect(loopMarkText("start", 80)).toBe(
+      "Loop start at 1:20. Press O where it ends, or choose Loop to here.",
+    );
+    expect(loopMarkText("end", 80)).toBe(
+      "Loop end at 1:20. Press I where it starts, or choose Loop from here.",
+    );
   });
 });
