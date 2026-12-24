@@ -946,6 +946,24 @@ describe("a song that has gone and come back", () => {
     }
   });
 
+  it("does not come back with a reload when the server would not say that it was placed", async () => {
+    openGraph(["a", "b"]);
+    state().addTrackToGraph("c", 40, 40);
+    await flush();
+    loseAnswer("addNode");
+    state().removeNode(nodeOf("c")!.id);
+    await wait(WRITE_LIMIT_MS - 100);
+    // Still to be saved when that is given up on, and refused for its version.
+    inAnotherWindow("b", 10, 1_000);
+    drag("a", 50, 50);
+    await pause();
+    await request("saveLayout").answer();
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 0,0", "b 10,1000"]);
+    expectAgreement();
+  });
+
   it("does not have another window's layout taken for the one that moved it", async () => {
     openGraph(["a", "b", "c"]);
     drag("a", 50, 50);

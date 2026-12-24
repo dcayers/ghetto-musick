@@ -918,10 +918,12 @@ const removeSetItemRequest = setWrite(removeSetItem);
 const reorderSetItemRequest = setWrite(reorderSetItem);
 const trimSetItemRequest = setWrite(trimSetItem);
 
-/** True while an edit to the graph is queued or on its way. */
+/** True while an edit to the graph is queued or on its way, or nobody knows what became of it. */
 function isGraphBusy(): boolean {
   return (
+    graphJobs > 0 ||
     graphWritesOpen > 0 ||
+    inDoubt.has("graph") ||
     pendingPositions.size > 0 ||
     mixSaves.size > 0 ||
     stepInFlight !== null
@@ -1285,28 +1287,12 @@ async function readGraphAgain(): Promise<() => void> {
   const answer = adaptGraph(await inTime(() => getGraph(graphId)));
   return () => {
     const { nodes, transitions } = useWorkspace.getState();
-    // What was asked for and taken back here, before it turned out that nobody
-    // would say what became of it.
-    const isUnwanted = (about: string, isShown: boolean) => unwanted.has(about) && !isShown;
-    const songs = answer.nodes.filter(({ trackId }) =>
-      isUnwanted(trackId, nodes.some((node) => node.trackId === trackId)),
-    );
-    const mixes = answer.transitions.filter((mix) =>
-      isUnwanted(edgeName(edgeOf(mix)), transitions.some((tx) => sameEdge(edgeOf(tx), edgeOf(mix)))),
-    );
-    unwanted.clear();
-
+    const { wanted, deleteOthers } = withoutUnwanted(answer);
     // Neither list has an order that means anything, so it is no difference.
     const read = {
-      ...answer,
-      nodes: inOrderOf(
-        nodes,
-        answer.nodes.filter((node) => !songs.includes(node)),
-      ),
-      transitions: inOrderOf(
-        transitions,
-        answer.transitions.filter((mix) => !mixes.includes(mix)),
-      ),
+      ...wanted,
+      nodes: inOrderOf(nodes, wanted.nodes),
+      transitions: inOrderOf(transitions, wanted.transitions),
     };
     const isSame =
       takeRows(nodes, read.nodes) === nodes &&
@@ -1319,9 +1305,41 @@ async function readGraphAgain(): Promise<() => void> {
         startedAt,
       );
     }
-    // Not before it is shown, which would take them for newer than what was read.
-    if (songs.length > 0) removeUnwantedNodes(graphId, songs);
-    for (const mix of mixes) seeThrough(() => inPairTurn(mix, () => deleteUnwantedMix(mix)));
+    deleteOthers();
+  };
+}
+
+/**
+ * A graph that was read, without what had been taken back here before it
+ * turned out that nobody would say what became of it: see `unwanted`. That is
+ * to be deleted once the graph is shown. Not before, or it would be taken for
+ * something done since the graph was read.
+ */
+function withoutUnwanted(read: AdaptedGraph): {
+  readonly wanted: AdaptedGraph;
+  readonly deleteOthers: () => void;
+} {
+  const shown = useWorkspace.getState();
+  const songs = read.nodes.filter(
+    ({ trackId }) =>
+      unwanted.has(trackId) && !shown.nodes.some((node) => node.trackId === trackId),
+  );
+  const mixes = read.transitions.filter(
+    (mix) =>
+      unwanted.has(edgeName(edgeOf(mix))) &&
+      !shown.transitions.some((tx) => sameEdge(edgeOf(tx), edgeOf(mix))),
+  );
+  unwanted.clear();
+  return {
+    wanted: {
+      ...read,
+      nodes: read.nodes.filter((node) => !songs.includes(node)),
+      transitions: read.transitions.filter((mix) => !mixes.includes(mix)),
+    },
+    deleteOthers: () => {
+      if (songs.length > 0) removeUnwantedNodes(read.graphId, songs);
+      for (const mix of mixes) seeThrough(() => inPairTurn(mix, () => deleteUnwantedMix(mix)));
+    },
   };
 }
 
@@ -1816,7 +1834,9 @@ function withUnsentChanges(row: WorkspaceTransition): WorkspaceTransition {
  * then and is read once more when nothing is open.
  */
 function showReadGraph(detail: AdaptedGraph, message: string, startedAt: number): void {
-  showGraph(detail, message, startedAt);
+  const { wanted, deleteOthers } = withoutUnwanted(detail);
+  showGraph(wanted, message, startedAt);
+  deleteOthers();
   const isOld = Math.max(graphEditedAt, graphDoubtedAt) > startedAt;
   if (graphWritesOpen > 0 || isOld) inDoubt.add("graph");
 }
