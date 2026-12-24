@@ -31,6 +31,8 @@ export type MixEdge = "start" | "end";
 
 /** The menu's button inside a label. */
 const MENU_WIDTH = 24;
+/** Kept between a label and the right edge of the window. */
+const LABEL_MARGIN = 8;
 /** Average advance of the label's 11px and 10px text, a little generously. */
 const LABEL_CHAR = 6.2;
 const META_CHAR = 5.7;
@@ -220,6 +222,7 @@ export function TransitionBlock({
   draggingEdge,
   snappedTo,
   clearLeft,
+  shift,
   describedBy,
   drag,
   onSelect,
@@ -246,6 +249,8 @@ export function TransitionBlock({
   snappedTo: string | null;
   /** Pixels at the left of the window that the lanes' names cover. */
   clearLeft: number;
+  /** How far the lanes are moved over while an edge is held. */
+  shift: number;
   describedBy: string;
   drag: MixDragHandlers;
   onSelect: () => void;
@@ -263,6 +268,8 @@ export function TransitionBlock({
     (draggingEdge === null
       ? null
       : { startX: body.x - MIX_HANDLE_WIDTH, endX: body.x + body.width });
+  // On the block's own edges, half of each grip is over the block.
+  const isGripOver = handles !== null && handles.startX + MIX_HANDLE_WIDTH > body.x;
   // Longer than the two tracks have room for: drawn, and played, shorter.
   const isCapped = !isUnsetBars(transition.bars) && transition.bars! > span.longestBars;
   const name =
@@ -328,14 +335,24 @@ export function TransitionBlock({
         />
       </span>
 
-      <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+      {/* In the middle, or as near to it as is on screen: zoomed in, a mix is
+          wider than the window, and its technique is what it is read by. */}
+      <span
+        className="pointer-events-none absolute inset-0 flex items-center justify-center"
+        style={isGripOver ? { paddingInline: MIX_HANDLE_WIDTH / 2 } : undefined}
+      >
         <span
+          data-mix-label=""
           className={cx(
-            "rounded-control flex items-center justify-center border",
+            "rounded-control sticky flex shrink-0 items-center justify-center border",
             isSelected ? "border-accent bg-surface-selected" : "border-border bg-surface",
             size === "full" ? "h-7 gap-1.5 pl-2" : "flex-col gap-px pt-1",
           )}
-          style={size === "compact" ? { width: COMPACT_LABEL_WIDTH } : undefined}
+          style={{
+            left: clearLeft - shift,
+            right: LABEL_MARGIN + shift,
+            ...(size === "compact" ? { width: COMPACT_LABEL_WIDTH } : {}),
+          }}
         >
           <span
             aria-hidden="true"

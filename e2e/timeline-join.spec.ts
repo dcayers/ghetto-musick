@@ -10,6 +10,7 @@ import {
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
 import { listenIn } from "./listening.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * Making one song of two parts of it again, and what is seen, saved and heard
@@ -187,13 +188,7 @@ test.describe("joining a split song on the Timeline", () => {
     await expect(page.getByRole("menu").first()).toBeVisible();
   };
 
-  const zoomIn = async () => {
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
-  };
+  const zoomIn = () => zoomTo(page, PX_PER_SECOND);
   const open = async (parts: readonly Part[], effects: readonly Placed[] = []) => {
     setId = (await call<{ id: string }>("post", "/v1/sets", { name: "Friday" })).id;
     const ids: string[] = [];

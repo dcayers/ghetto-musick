@@ -192,6 +192,29 @@ export const OFF_BEAT_TRACK = {
   },
 } as const satisfies LibraryEntry;
 
+/**
+ * A song by a drummer and not a machine: Serato has a marker at every bar of
+ * it, each a few milliseconds from where a steady tempo would have it.
+ */
+export const HAND_PLAYED_BARS = Array.from(
+  { length: 30 },
+  (_, bar) => 0.3117 + bar * 1.93548 + 0.009 * Math.sin(bar * 2.4),
+);
+export const HAND_PLAYED_TRACK = {
+  title: "Played by Hand",
+  artist: "Tone",
+  bpm: "124.00",
+  key: "8A",
+  seconds: 60,
+  serato: {
+    beatGrid: HAND_PLAYED_BARS.map((positionSeconds, bar) =>
+      bar === HAND_PLAYED_BARS.length - 1
+        ? { positionSeconds, bpm: 124 }
+        : { positionSeconds, beatsUntilNext: 4 },
+    ),
+  },
+} as const satisfies LibraryEntry;
+
 /** A song with no length and no file to read one from, so that it stays a guess. */
 export const UNKNOWN_LENGTH_TRACK = {
   title: "No Telling",

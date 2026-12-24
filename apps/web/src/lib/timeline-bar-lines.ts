@@ -1,8 +1,11 @@
 /**
- * A song's bar lines behind its waveform, as one CSS background.
+ * The lines of a song's grid behind its waveform, as one CSS background: one
+ * for every beat, a stronger one for every bar and a wide one for every sixteen
+ * bars. By how wide and how strong they are, and not by colour, so that they
+ * can be told apart in greyscale.
  *
- * A background and not elements: a set at the closest zoom has thousands of
- * bars, and this is one property on something that is drawn anyway.
+ * A background and not elements: a set as close as it zooms has tens of
+ * thousands of beats, and this is one property on one element.
  *
  * Where a line for every bar would be too many, there is one for every second,
  * every fourth and so on. They are counted from bar 1, so the lines that stay
@@ -13,72 +16,105 @@
 
 import { DEFAULT_BEATS_PER_BAR } from "@flowgraph/domain";
 
-import type { SongGrid } from "./song-grid.js";
-import { LEAST_BAR_PX } from "./timeline-clip-face.js";
+import { hasBars, type SongGrid } from "./song-grid.js";
+import { LEAST_BAR_PX, LEAST_BEAT_PX } from "./timeline-clip-face.js";
+import type { Part } from "./timeline-in-view.js";
 
 /**
- * The most stretches of different tempo drawn on one clip. A grid with a marker
- * at every bar is one layer for each of them, and there it is left out.
+ * The most stretches of different tempo drawn at once, and how much of a clip
+ * is ever drawn at once. A grid with a marker at every bar is a few layers for
+ * each of them, and there it is left out until they are far enough apart.
  */
 const MOST_SECTIONS = 64;
+const DRAWN_PX = 4096;
 
 /** The bars from one wide line to the next: a phrase, or two of eight. */
 const BARS_PER_WIDE_LINE = 16;
 
 const LINE = "var(--color-bar-line)";
-const LINE_PX = 1;
-const WIDE_LINE_PX = 2;
-const px = (value: number): string => `${Number(value.toFixed(3))}px`;
+/** Of the same ink, and half as much of it. */
+const FAINT_LINE = `color-mix(in srgb, ${LINE} 50%, transparent)`;
+/** Fine enough that what is rounded off does not add up over hundreds of lines. */
+const px = (value: number): string => `${Number(value.toFixed(5))}px`;
 
 /** A stretch of one tempo, as much of it as is on the clip. */
 interface Stretch {
   /** Where it is on the clip. */
   readonly fromPx: number;
   readonly toPx: number;
-  readonly barPx: number;
-  /** Where bar 1 is, or would be at this tempo. */
-  readonly firstBarPx: number;
+  readonly beatPx: number;
+  /** Where the first beat of bar 1 is, or would be at this tempo. */
+  readonly firstPx: number;
 }
 
 type Clip = { readonly inSeconds: number; readonly durationSeconds: number };
 
-/** The stretches on a clip. None for a song that does not know where a bar starts. */
+/** The stretches on a clip. None where they would be too many to draw. */
 function stretchesOn(
-  grid: SongGrid | null,
+  { sections }: SongGrid,
   { inSeconds, durationSeconds }: Clip,
   pxPerSecond: number,
 ): Stretch[] {
-  if (grid === null || !grid.isRead) return [];
   const toPx = (seconds: number) => (seconds - inSeconds) * pxPerSecond;
   const outSeconds = inSeconds + durationSeconds;
-  const stretches = grid.sections.flatMap(({ startSeconds, beatSeconds, firstBeat }, index) => {
+  const stretches = sections.flatMap(({ startSeconds, beatSeconds, firstBeat }, index) => {
     const from = index === 0 ? inSeconds : Math.max(inSeconds, startSeconds);
-    const to = Math.min(outSeconds, grid.sections[index + 1]?.startSeconds ?? outSeconds);
+    const to = Math.min(outSeconds, sections[index + 1]?.startSeconds ?? outSeconds);
     if (!(toPx(from) < toPx(to))) return [];
     return [
       {
         fromPx: toPx(from),
         toPx: toPx(to),
-        barPx: beatSeconds * DEFAULT_BEATS_PER_BAR * pxPerSecond,
-        firstBarPx: toPx(startSeconds - firstBeat * beatSeconds),
+        beatPx: beatSeconds * pxPerSecond,
+        firstPx: toPx(startSeconds - firstBeat * beatSeconds),
       },
     ];
   });
-  return stretches.length > MOST_SECTIONS ? [] : stretches;
+  // Asked of the whole clip and not of what is in the window, so that the
+  // lines do not come and go as it is scrolled.
+  const isCrowded = stretches.some(({ fromPx }, index) => {
+    const last = stretches[index + MOST_SECTIONS];
+    return last !== undefined && last.fromPx - fromPx < DRAWN_PX;
+  });
+  return isCrowded ? [] : stretches;
+}
+
+/** Which lines there are: the same all along a clip, whatever its song's tempo does. */
+interface Lines {
+  /** Bars from one line to the next, or null where nobody knows where one starts. */
+  readonly barsApart: number | null;
+  readonly hasBeats: boolean;
+}
+
+function linesFor(grid: SongGrid, stretches: readonly Stretch[]): Lines {
+  // A beat or two between two markers that are a hair out can be any tempo at
+  // all. It has a line at most, and does not decide for the rest of the song.
+  const long = stretches.filter(
+    ({ fromPx, toPx, beatPx }) => toPx - fromPx > beatPx * DEFAULT_BEATS_PER_BAR * 0.99,
+  );
+  const beatPx = Math.min(...(long.length > 0 ? long : stretches).map((stretch) => stretch.beatPx));
+  const hasBeats = beatPx >= LEAST_BEAT_PX;
+  if (!hasBars(grid)) return { barsApart: null, hasBeats };
+  let barsApart = 1;
+  while (barsApart * beatPx * DEFAULT_BEATS_PER_BAR < LEAST_BAR_PX) barsApart *= 2;
+  return { barsApart, hasBeats };
 }
 
 /**
- * The bars from one line to the next: as few as keep them far enough apart, and
- * the same all along the clip, whatever its song's tempo does.
+ * What there is to draw on a clip, or null for nothing. A grid that was counted
+ * from a beat the DJ set is not drawn as one that was read from a file: whoever
+ * draws it has to ask for that, and to show it.
  */
-function barsApart(stretches: readonly Stretch[]): number {
-  // A beat or two between two markers that are a hair out can be any tempo at
-  // all. It has a line at most, and does not decide for the rest of the song.
-  const long = stretches.filter(({ fromPx, toPx, barPx }) => toPx - fromPx > barPx * 0.99);
-  const narrowest = Math.min(...(long.length > 0 ? long : stretches).map(({ barPx }) => barPx));
-  let bars = 1;
-  while (bars * narrowest < LEAST_BAR_PX) bars *= 2;
-  return bars;
+function drawn(
+  grid: SongGrid | null,
+  clip: Clip,
+  pxPerSecond: number,
+): (Lines & { readonly stretches: readonly Stretch[] }) | null {
+  if (grid === null || (grid.isByHand && !grid.isRead)) return null;
+  const stretches = stretchesOn(grid, clip, pxPerSecond);
+  if (stretches.length === 0) return null;
+  const lines = linesFor(grid, stretches);
+  return lines.barsApart === null && !lines.hasBeats ? null : { ...lines, stretches };
 }
 
 /** What the lines on a clip are, for a DJ who sees them there. Null when it has none. */
@@ -87,51 +123,63 @@ export function barLinesText(
   clip: Clip,
   pxPerSecond: number,
 ): string | null {
-  const stretches = stretchesOn(grid, clip, pxPerSecond);
-  if (stretches.length === 0) return null;
-  const apart = barsApart(stretches);
+  const lines = drawn(grid, clip, pxPerSecond);
+  if (lines === null) return null;
+  const { barsApart: apart, hasBeats } = lines;
+  if (apart === null) return "A faint line every beat";
   if (apart >= BARS_PER_WIDE_LINE) return `A line every ${apart} bars`;
   const each = apart === 1 ? "every bar" : `every ${apart} bars`;
-  return `A line ${each}, a wider one every ${BARS_PER_WIDE_LINE}`;
+  const bars = `line ${each}, a wider one every ${BARS_PER_WIDE_LINE}`;
+  return hasBeats ? `A faint line every beat, a ${bars}` : `A ${bars}`;
 }
 
 /**
  * The background, or null where there is nothing to draw: a song whose beats
- * are only counted from its tempo, which does not know where a bar starts.
+ * are only counted from its tempo does not know where a bar starts, and has
+ * lines for its beats alone, once there is room for those.
  *
- * `offset` is how far the box it is for starts from the clip's own edge.
+ * `part` is the box it is for, as far along the clip as it is drawn, and
+ * `offset` how far the one that is measured from starts from the clip's edge.
  */
 export function barLines(
   grid: SongGrid | null,
   clip: Clip,
   pxPerSecond: number,
   offset = 0,
+  part: Part = { from: 0, to: clip.durationSeconds * pxPerSecond - offset },
 ): string | null {
-  const stretches = stretchesOn(grid, clip, pxPerSecond);
-  if (stretches.length === 0) return null;
-  const apart = barsApart(stretches);
-  const layers = stretches.flatMap(({ fromPx, toPx, barPx, firstBarPx }) => {
+  const lines = drawn(grid, clip, pxPerSecond);
+  if (lines === null) return null;
+  const { barsApart, hasBeats, stretches } = lines;
+
+  const layers = stretches.flatMap(({ fromPx, toPx, beatPx, firstPx }) => {
     // Whole pixels for the layer, and what is over in where its lines start.
-    const left = Math.round(fromPx - offset);
-    const width = Math.round(toPx - offset) - left;
-    const step = barPx * apart;
-    // The first line on it, counted from the one at bar 1.
-    const first = Math.ceil((left + offset - firstBarPx) / step - 1e-6);
-    const phase = Math.max(0, firstBarPx + first * step - offset - left);
-    if (phase >= width) return [];
-    // From one wide line to the next, or no further than there is room for.
-    const count = Math.min(
-      Math.max(1, BARS_PER_WIDE_LINE / apart),
-      Math.ceil((width - phase) / step),
-    );
-    const stops = Array.from({ length: count }, (_, index) => {
-      const at = phase + index * step;
-      const isWide = ((first + index) * apart) % BARS_PER_WIDE_LINE === 0;
-      const end = px(at + (isWide ? WIDE_LINE_PX : LINE_PX));
-      return `${LINE} ${px(at)} ${end}, transparent ${end} ${px(at + step)}`;
-    });
+    // Where one tempo gives way to the next it is the whole pixel before that:
+    // there is a beat just there, whose line would be cut off by the one after.
+    const left = Math.max(Math.round(part.from), Math.floor(fromPx - offset));
+    const right = toPx - offset < part.to ? Math.floor(toPx - offset) : Math.round(part.to);
+    const width = right - left;
+    if (width <= 0) return [];
+    /** One line for every so many beats, counted from the first of bar 1. */
+    const every = (beats: number, linePx: number, color: string): string[] => {
+      const step = beatPx * beats;
+      const first = Math.ceil((left + offset - firstPx) / step - 1e-6);
+      const phase = Math.max(0, firstPx + first * step - offset - left);
+      if (phase >= width) return [];
+      const end = px(phase + linePx);
+      return [
+        // One line to a gradient. With every bar of a phrase in the same one it
+        // is a table of dozens of stops, which a graphics card looks up in too
+        // few steps to put a hairline where it is.
+        `repeating-linear-gradient(90deg, ${color} ${px(phase)} ${end}, transparent ${end} ${px(phase + step)}) ${px(left - part.from)} 0 / ${px(width)} 100% no-repeat`,
+      ];
+    };
+    const beatsApart = barsApart === null ? null : barsApart * DEFAULT_BEATS_PER_BAR;
+    const wideApart = Math.max(BARS_PER_WIDE_LINE, barsApart ?? 0) * DEFAULT_BEATS_PER_BAR;
     return [
-      `repeating-linear-gradient(90deg, ${stops.join(", ")}) ${px(left)} 0 / ${px(width)} 100% no-repeat`,
+      ...(beatsApart !== null && beatsApart < wideApart ? every(beatsApart, 1, LINE) : []),
+      ...(beatsApart !== null ? every(wideApart, 2, LINE) : []),
+      ...(hasBeats ? every(1, 1, FAINT_LINE) : []),
     ];
   });
   return layers.length === 0 ? null : layers.join(", ");

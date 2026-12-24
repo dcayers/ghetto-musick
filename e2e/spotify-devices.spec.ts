@@ -1,15 +1,26 @@
 import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
 
+import {
+  SpotifyForbiddenError,
+  SpotifyNoDeviceError,
+  SpotifyUpstreamError,
+  type SpotifyApi,
+} from "../apps/api/src/integrations/spotify/spotify-api.js";
+import type { SpotifyConnectionService } from "../apps/api/src/integrations/spotify/spotify-connection.service.js";
+import { deviceRef } from "../apps/api/src/integrations/spotify/spotify-devices.js";
+import { spotifyHttpFailure } from "../apps/api/src/integrations/spotify/spotify-http-errors.js";
+import { SpotifyPlaybackService } from "../apps/api/src/integrations/spotify/spotify-playback.service.js";
 import { SPOTIFY_AND_FILES, swapInAudioLibrary } from "./fixture-library.js";
 
 /**
  * A Play that finds no Spotify device, and what a DJ can do about it — ADR-0014.
  *
- * **No request here reaches Spotify.** FlowGraph's own player routes are
- * answered by the test, which decides what is open and what is on there, with
- * the shapes the contract defines. The sentences are the server's; what is held
- * here is that the DJ gets them once, with a way on, and that nothing starts
- * which they did not ask for.
+ * **No request here reaches Spotify.** The stand-in is Spotify itself: the test
+ * decides what is open and what is on there. FlowGraph's player routes are
+ * answered by the server's own `SpotifyPlaybackService` on top of it, so where a
+ * Play goes and what the DJ is told is the server's rule and not a copy of it.
+ * What is held here is that the DJ gets it once, with a way on, and that nothing
+ * starts which they did not ask for.
  */
 
 const [STREAMED, ON_DISK] = SPOTIFY_AND_FILES;
@@ -27,8 +38,12 @@ const NOT_OPEN = "Spotify lists no open app for the connected account.";
 const GONE = "The device Spotify was going to play on is no longer there.";
 const NOT_CHOSEN = "It is not clear on which device Spotify should play, so nothing was started.";
 
-const device = (ref: string, name: string, type: string) => ({
-  ref: ref.padEnd(22, "0"),
+const ACCOUNT_OF = "e2e-workspace";
+const device = (id: string, name: string, type: string) => ({
+  id,
+  ref: deviceRef(ACCOUNT_OF, id),
+  /** Spotify leaves some models out of its list. */
+  isListed: true,
   name,
   type,
   isActive: false,
@@ -38,7 +53,15 @@ const MACBOOK = device("macbook", "Ada's MacBook", "Computer");
 const OFFICE = device("office", "Office iMac", "Computer");
 const PHONE = device("phone", "Ada's phone", "Smartphone");
 const SPEAKER = device("speaker", "Kitchen speaker", "Speaker");
+const TV = { ...device("tv", "Living room TV", "TV"), isListed: false };
 const active = (it: typeof MACBOOK) => ({ ...it, isActive: true });
+const asSpotifySays = ({ id, name, type, isActive, isControllable }: typeof MACBOOK) => ({
+  id,
+  name,
+  type,
+  isActive,
+  isRestricted: !isControllable,
+});
 
 const json = (route: Route, status: number, body: unknown) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -70,7 +93,79 @@ test.describe("a Play that finds no Spotify device", () => {
     positionMs: number;
     startedBy: "press" | "set" | "wait";
     deviceRef?: string;
+    mayGoElsewhere?: boolean;
   }[] = [];
+
+  /** What Spotify is, as far as the server can tell. */
+  const spotify: Pick<SpotifyApi, "listDevices" | "startPlayback" | "getPlayback" | "pausePlayback"> = {
+    listDevices: async () => {
+      if (isListBroken) throw new SpotifyUpstreamError("Spotify answered 502");
+      return open.filter((each) => each.isListed).map(asSpotifySays);
+    },
+    startPlayback: async (_token, { deviceId, positionMs }) => {
+      const target = open.find((each) => (deviceId === null ? each.isActive : each.id === deviceId));
+      if (target === undefined) {
+        throw new SpotifyNoDeviceError({
+          status: 404,
+          reason: deviceId === null ? "NO_ACTIVE_DEVICE" : null,
+          wording: deviceId === null ? null : "device not found",
+        });
+      }
+      if (!target.isControllable) {
+        throw new SpotifyForbiddenError({ status: 403, reason: "UNKNOWN", wording: null });
+      }
+      if (on !== null) replaced.push(on.song);
+      on = { song: "ours", since: Date.now() - positionMs };
+      open = open.map((each) => ({ ...each, isActive: each.id === target.id }));
+    },
+    getPlayback: async () => {
+      const playing = open.find((each) => each.isActive);
+      if (playing === undefined) return { device: null, isPlaying: false, progressMs: null, item: null };
+      // A moment late, as Spotify is.
+      const isHeard = on !== null && Date.now() - on.since > 1_000;
+      const theirs = { id: "e2eTheListeners", title: "Their own", artist: "Somebody" };
+      const ours = { id: "e2eOnlyStreamed", title: STREAMED.title, artist: STREAMED.artist };
+      return {
+        device: asSpotifySays(playing),
+        isPlaying: isHeard,
+        progressMs: on === null ? null : Date.now() - on.since,
+        item:
+          on === null
+            ? null
+            : {
+                ...(on.song === "ours" ? ours : theirs),
+                url: "https://open.spotify.com/track/e2eOnlyStreamed",
+                album: null,
+                durationMs: STREAMED.seconds * 1000,
+                artworkUrl: null,
+              },
+      };
+    },
+    pausePlayback: async () => {
+      on = null;
+    },
+  };
+  const connection = {
+    status: async () => ({
+      connected: true,
+      needsReconnect: false,
+      scopes: ["user-modify-playback-state", "user-read-playback-state"],
+      connectedAt: "2026-12-24T12:00:00.000Z",
+    }),
+    withAccessToken: async <T>(_workspaceId: string, call: (token: string) => Promise<T>) =>
+      call("no token"),
+  };
+  const server = new SpotifyPlaybackService(
+    connection as unknown as SpotifyConnectionService,
+    spotify as SpotifyApi,
+    {
+      findStreamingIdentity: async () => ({
+        sourceProvider: "spotify",
+        sourceExternalId: "e2eOnlyStreamed",
+      }),
+    },
+    () => undefined,
+  );
 
   const strip = () => page.getByRole("region", { name: "Playback" });
   /** One for each card in the corner. */
@@ -103,10 +198,10 @@ test.describe("a Play that finds no Spotify device", () => {
     }, DEVICES);
 
   /** The window gets the focus, until it has done what it does then. */
-  const comeBackTo = (says: string) =>
+  const comeBackTo = (says: string, at = where()) =>
     expect(async () => {
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(where()).toContainText(says, { timeout: 400 });
+      await expect(at).toContainText(says, { timeout: 400 });
     }).toPass({ timeout: 15_000 });
 
   const openSet = (setId: string, on = page) =>
@@ -145,105 +240,48 @@ test.describe("a Play that finds no Spotify device", () => {
         expiresAt: "2027-06-22T12:00:00.000Z",
       }),
     );
-    const song = {
-      spotifyId: "e2eOnlyStreamed",
-      url: "https://open.spotify.com/track/e2eOnlyStreamed",
+    const answer = async (route: Route, ask: () => Promise<unknown>) => {
+      const refuse = (status: number, body: object) =>
+        json(route, status, {
+          statusCode: status,
+          error: "Refused",
+          timestamp: "2026-12-24T12:00:00.000Z",
+          path: new URL(route.request().url()).pathname,
+          requestId: "e2e",
+          ...body,
+        });
+      try {
+        const body = await ask();
+        return body === undefined ? route.fulfill({ status: 204 }) : json(route, 200, body);
+      } catch (error) {
+        const failure = spotifyHttpFailure(error);
+        if (failure === null) throw error;
+        return refuse(failure.status, failure);
+      }
     };
-    const refuse = (route: Route, status: number, body: object) =>
-      json(route, status, {
-        statusCode: status,
-        error: "Refused",
-        timestamp: "2026-12-24T12:00:00.000Z",
-        path: new URL(route.request().url()).pathname,
-        requestId: "e2e",
-        ...body,
-      });
-    await context.route(/\/v1\/integrations\/spotify\/player\/devices(\?.*)?$/, (route) => {
-      if (turnedAway !== null) return refuse(route, turnedAway.status, turnedAway);
-      if (isListBroken) return refuse(route, 502, { message: "Spotify could not be reached." });
-      const target =
-        open.find((each) => each.isActive) ?? open.find((each) => each.type === "Computer");
-      return json(route, 200, { devices: open, defaultRef: target?.ref ?? null });
-    });
+    const read = (route: Route, ask: () => Promise<unknown>) =>
+      turnedAway === null
+        ? answer(route, ask)
+        : json(route, turnedAway.status, { statusCode: turnedAway.status, ...turnedAway });
+
+    await context.route(/\/v1\/integrations\/spotify\/player\/devices(\?.*)?$/, (route) =>
+      read(route, () => server.devices(ACCOUNT_OF, route.request().url().includes("fresh=true"))),
+    );
     await context.route(/\/v1\/integrations\/spotify\/player\/play$/, (route) => {
       const body = route.request().postDataJSON() as (typeof plays)[number];
       plays.push(body);
-      const inUse = open.find((each) => each.isActive);
-      const computers = open.filter((each) => each.type === "Computer");
-      let target = open.find((each) => each.ref === body.deviceRef);
-      if (body.deviceRef === undefined && open.length > 0) {
-        // As the server: a press goes to more devices than a set that goes on.
-        const [computer] = computers;
-        if (body.startedBy === "press") target = inUse ?? (isListBroken ? undefined : computer);
-        else if (!isListBroken && computers.length === 1 && (inUse ?? computer) === computer) {
-          target = computer;
-        }
-        if (target === undefined) {
-          return refuse(route, 409, {
-            message: `${NOT_CHOSEN} Choose a device for it.`,
-            code: "device-not-chosen",
-            details: { devices: isListBroken ? null : open },
-          });
-        }
+      if (body.startedBy === "wait" && isLateMusicOn) {
+        on = { song: "theirs", since: Date.now() - 2_000 };
+        open = [...open.map((each) => ({ ...each, isActive: false })), active(PHONE)];
       }
-      if (body.startedBy === "wait" && target !== undefined && isLateMusicOn) {
-        on = { song: "theirs", since: Date.now() };
-        open = [target, active(PHONE)];
-        return refuse(route, 409, {
-          message: "Spotify is playing something already, and the song was not started over it.",
-          code: "in-use",
-          details: { devices: open.filter((each) => each.isActive) },
-        });
-      }
-      if (target === undefined) {
-        const isGone = open.length > 0;
-        return refuse(route, 409, {
-          message: isGone
-            ? `${GONE} Open Spotify on it again, or use another device, then press Play again.`
-            : `${NOT_OPEN} Open Spotify on this computer or on a phone, then press Play again.`,
-          code: isGone ? "device-gone" : "no-device",
-          details: { devices: open },
-        });
-      }
-      if (on !== null) replaced.push(on.song);
-      on = { song: "ours", since: Date.now() - body.positionMs };
-      open = open.map((each) => ({ ...each, isActive: each.ref === target.ref }));
-      const { ref, name, type } = target;
-      const isUnseen = body.deviceRef === undefined && isListBroken;
-      return json(route, 200, {
-        ...song,
-        device: isUnseen
-          ? { ref: null, name: "Spotify", type: null, isActive: true }
-          : { ref, name, type, isActive: true },
-      });
+      return answer(route, () => server.play(ACCOUNT_OF, body));
     });
-    await context.route(/\/v1\/integrations\/spotify\/player\/pause$/, (route) => {
-      on = null;
-      return route.fulfill({ status: 204 });
-    });
-    await context.route(/\/v1\/integrations\/spotify\/player$/, (route) => {
-      if (turnedAway !== null) return refuse(route, turnedAway.status, turnedAway);
-      const playing = open.find((each) => each.isActive);
-      // A moment late, as Spotify is.
-      const isHeard = on !== null && Date.now() - on.since > 1_000;
-      return json(route, 200, {
-        device: playing ?? null,
-        isPlaying: playing !== undefined && isHeard,
-        progressMs: on === null ? null : Date.now() - on.since,
-        item:
-          on === null
-            ? null
-            : {
-                ...song,
-                ...(on.song === "ours"
-                  ? { title: STREAMED.title, artist: STREAMED.artist }
-                  : { spotifyId: "e2eTheListeners", title: "Their own", artist: "Somebody" }),
-                album: null,
-                durationMs: STREAMED.seconds * 1000,
-                artworkUrl: null,
-              },
-      });
-    });
+    await context.route(/\/v1\/integrations\/spotify\/player\/pause$/, (route) =>
+      answer(route, () => server.pause(ACCOUNT_OF)),
+    );
+    await context.route(/\/v1\/integrations\/spotify\/player$/, (route) =>
+      read(route, () => server.state(ACCOUNT_OF)),
+    );
   });
 
   test.afterAll(async () => {
@@ -501,15 +539,30 @@ test.describe("a Play that finds no Spotify device", () => {
     await strip().getByRole("button", { name: "Stop playback" }).click();
   });
 
-  test("a set does not go on over music on a phone, or on one of two computers", async () => {
+  test("a set does not go on over the listener's own music, until Play is pressed", async () => {
     await comeToTheSong();
     open = [active(PHONE)];
     on = { song: "theirs", since: Date.now() - 60_000 };
     replaced.length = 0;
-    const offer = page.getByText("Ada's phone is in use. Play there?").last();
+    const says = `Spotify is playing something else. Press Play to play ${STREAMED.title} there.`;
+    await expect(page.getByText(says).last()).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(3_000);
+    expect(plays).toEqual([]);
+    expect(replaced).toEqual([]);
+
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(strip().getByRole("link", { name: /Ada's phone/ })).toBeVisible();
+    expect(plays).toMatchObject([{ startedBy: "press" }]);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+  });
+
+  test("a set does not go on on a phone, or on one of two computers", async () => {
+    await comeToTheSong();
+    // The active one, with nothing playing: what is playing there stops the set before this.
+    open = [active(PHONE)];
+    const offer = page.getByText("Ada's phone is active in Spotify. Play there?").last();
     await expect(offer).toBeVisible({ timeout: 15_000 });
 
-    on = null;
     open = [OFFICE, MACBOOK, PHONE];
     asked.length = 0;
     await openChooser();
@@ -519,7 +572,6 @@ test.describe("a Play that finds no Spotify device", () => {
     await expect(page.getByText("Ada's phone is open. Play there?").last()).toBeVisible();
     await page.waitForTimeout(6_000);
     expect(plays).toHaveLength(1);
-    expect(replaced).toEqual([]);
 
     // And any of them can be picked where Spotify is chosen to play.
     await openChooser(false);
@@ -557,6 +609,46 @@ test.describe("a Play that finds no Spotify device", () => {
     expect(plays).toEqual([{ trackId: expect.any(String), positionMs: 0, startedBy: "press" }]);
     await strip().getByRole("button", { name: "Stop playback" }).click();
     isListBroken = false;
+  });
+
+  test("a device that Spotify plays on and never lists is played on, before a pause and after", async () => {
+    await forgetChoice();
+    open = [active(TV)];
+    on = null;
+    await openChooser();
+    await expect(where()).toContainText("Spotify is not open");
+    plays.length = 0;
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(spoken("Playing on Living room TV.")).toHaveCount(1, { timeout: 10_000 });
+    await strip().getByRole("button", { name: "Pause", exact: true }).click();
+    await openChooser();
+    await expect(where()).toContainText("Spotify: Living room TV");
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(strip().getByRole("link", { name: /Living room TV/ })).toBeVisible();
+    expect(plays.map((play) => play.deviceRef)).toEqual([undefined, TV.ref]);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+  });
+
+  test("no start by itself is promised on a device that takes no commands", async () => {
+    await forgetChoice();
+    open = [MACBOOK, PHONE];
+    on = null;
+    await openChooser(false);
+    await page.getByRole("menuitemradio", { name: "Ada's MacBook" }).click();
+    await expect(page.getByText("Spotify will play on Ada's MacBook.").last()).toBeVisible();
+
+    open = [{ ...MACBOOK, isControllable: false }, PHONE];
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    const why = /does not let other apps control the device it was going to play on/;
+    await expect(page.getByText(why).last()).toBeVisible();
+    const waits = "Waiting for Spotify. The song starts on the device you choose.";
+    await expect(page.getByText(waits).last()).toBeVisible();
+    await expect(page.getByText(/starts by itself/)).toHaveCount(0);
+
+    // Once it takes them, the song does start by itself.
+    open = [MACBOOK, PHONE];
+    await expect(strip().getByRole("link", { name: /Ada's MacBook/ })).toBeVisible();
+    await strip().getByRole("button", { name: "Stop playback" }).click();
   });
 
   test("a song that is moved in the Spotify app stays where it was moved to", async () => {
@@ -604,7 +696,7 @@ test.describe("a Play that finds no Spotify device", () => {
   test("Spotify is left alone when it says so, and not waited for when it is not connected", async () => {
     turnedAway = {
       status: 503,
-      message: "Spotify is limiting requests right now",
+      message: "Spotify is limiting requests right now.",
       details: { retryAfterSeconds: 20 },
     };
     const before = looks();
@@ -697,19 +789,27 @@ test.describe("a Play that finds no Spotify device", () => {
     await openChooser(false);
     await item("Ada's phone").click();
     await expect(where()).toContainText("Spotify: Ada's phone");
-    // It stays the choice when it is gone, and the DJ is told.
+    // A list without it does not say that it is closed, and the DJ hears just that.
     open = [MACBOOK];
-    await comeBackTo("Spotify is not open on Ada's phone");
-    await expect(
-      page
-        .getByText(
-          "Spotify is no longer open on Ada's phone. Open it there again, or choose another device.",
-        )
-        .last(),
-    ).toBeVisible();
+    await comeBackTo(
+      "Spotify does not list Ada's phone right now. The set still goes there.",
+      page.getByText(/^Spotify does not list/).last(),
+    );
+    await expect(where()).toContainText("Spotify: Ada's phone");
+    await openChooser(false);
+    await expect(item("Ada's phone")).toContainText("Play still goes there.");
+    await expect(item("Ada's phone")).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+
+    // It is closed once Spotify has refused to play on it, and stays the choice.
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(where()).toContainText("Spotify is not open on Ada's phone");
     await openChooser(false);
     await expect(item("Ada's phone")).toContainText("Spotify is not open on it.");
     await page.keyboard.press("Escape");
+    open = [MACBOOK, PHONE];
+    await expect(strip().getByRole("link", { name: /Ada's phone/ })).toBeVisible({ timeout: 15_000 });
+    await strip().getByRole("button", { name: "Stop playback" }).click();
   });
 
   test("ordinary messages take each other's place, and a failure stays beside them", async () => {

@@ -58,9 +58,12 @@ export interface SpotifyTrouble {
   readonly offer: FoundDevice | null;
 }
 
-/** The question that goes with an offer. */
+/**
+ * The question that goes with an offer. Spotify says which device is the active
+ * one, and not whether anything is on there. So "in use" would be a guess.
+ */
 export function offerText({ name, isActive }: FoundDevice): string {
-  return `${name} is ${isActive ? "in use" : "open"}. Play there?`;
+  return `${name} is ${isActive ? "active in Spotify" : "open"}. Play there?`;
 }
 
 const isSameOffer = (a: FoundDevice | null | undefined, b: FoundDevice | null | undefined) =>
@@ -134,6 +137,12 @@ export interface NamedDevice {
  * Spotify can be a moment late to say that something is on.
  */
 export const SECOND_LOOK_MS = 1_500;
+/**
+ * How long after a start that the app made by itself, and that failed, there may
+ * be another on the same device. One that comes and goes in Spotify's list would
+ * be tried at every return, and the DJ hears of every one that fails.
+ */
+export const OWN_START_EVERY_MS = 10_000;
 /** How long Spotify gets to say what is on. Its own time is up before that. */
 export const ANSWER_PATIENCE_MS = 20_000;
 
@@ -144,7 +153,9 @@ interface Resting extends Partial<Pick<SpotifyTrouble, "update" | "note">> {
 }
 
 const RAN_OUT: Resting = {
-  note: `Stopped waiting for Spotify after ${LOOK_FOR_DEVICE_MS / 60_000} minutes.`,
+  note:
+    `Stopped waiting for Spotify after ${LOOK_FOR_DEVICE_MS / 60_000} minutes. ` +
+    "Press Try again to play the set.",
 };
 
 type Playing = Pick<SpotifyPlayerState, "device" | "isPlaying">;
@@ -177,6 +188,17 @@ export class SpotifyRecovery {
   private heldAt: HeldAt | null = null;
   /** The device that has just appeared, for the one start that is made because of it. */
   private found: FoundDevice | null = null;
+  /** When that start was made. */
+  private foundAt = 0;
+  /** While the transport is held and set going again for one press. */
+  private isReplacing = false;
+  /** The last start that failed on a device that may be there. */
+  private refused: {
+    readonly ref: string;
+    readonly at: number;
+    /** The choice there was. A newer one is the DJ asking for it, and that waits for nothing. */
+    readonly chosenRef: string | null;
+  } | null = null;
   /** The question whether that start may be made, while it is on its way. */
   private asking: { turn: Turn | null } | null = null;
   /** Where the set was going when Play failed, without the DJ having chosen it. */
@@ -202,6 +224,10 @@ export class SpotifyRecovery {
         const device = this.wanted;
         return device === null ? null : { ref: device.ref, isChosen: deps.chosen() !== null };
       },
+      isTooSoon: (ref) =>
+        this.refused?.ref === ref &&
+        this.refused.chosenRef === (deps.chosen()?.ref ?? null) &&
+        deps.now() - this.refused.at < OWN_START_EVERY_MS,
       onFound: (device) => void this.startOn(device),
       onOffer: (offer) => this.offer(offer),
       onRanOut: () => this.rest(RAN_OUT),
@@ -232,6 +258,7 @@ export class SpotifyRecovery {
   ): void {
     // The app's own start used up some of the time. It does not buy more.
     const until = this.found === null ? null : this.until;
+    this.refused = this.refusedBy(noDevice);
     // Another try of the same song does not make its device an unknown one.
     const before =
       this.trouble !== null && this.isSameSong(this.deps.transport()) ? this.known : null;
@@ -248,6 +275,20 @@ export class SpotifyRecovery {
     this.until = this.wait.until;
   }
 
+  /** What is not to be tried again at once, after this. */
+  private refusedBy(noDevice?: NoDevice): SpotifyRecovery["refused"] {
+    const { found, refused } = this;
+    const chosenRef = this.deps.chosen()?.ref ?? null;
+    if (found !== null) return { ref: found.ref, at: this.foundAt, chosenRef };
+    // Spotify says that it has gone and lists it, so the next list has it as well.
+    const { problem, triedRef, devices } = noDevice ?? {};
+    const isListed = devices?.some((device) => device.ref === triedRef) === true;
+    if (problem === "device-gone" && triedRef != null && isListed) {
+      return { ref: triedRef, at: this.deps.now(), chosenRef };
+    }
+    return refused && { ...refused, chosenRef };
+  }
+
   /**
    * The server looked again right before the song that waited, and something is
    * on by now, on the device `on` when that is known. `hold` puts the transport
@@ -257,6 +298,21 @@ export class SpotifyRecovery {
     const { found } = this;
     if (found !== null) this.rest(playingElse(found, on));
     hold();
+  }
+
+  /**
+   * The app's own start was not made, and the DJ has pressed Play since. The
+   * press takes its place, and what the message says goes on being so.
+   */
+  isPressedInstead(play: () => void): void {
+    this.found = null;
+    this.isReplacing = true;
+    try {
+      play();
+    } finally {
+      this.isReplacing = false;
+    }
+    this.transportChanged();
   }
 
   /** Spotify is playing what it was asked to. */
@@ -278,7 +334,7 @@ export class SpotifyRecovery {
 
   /** Called whenever the transport has changed. */
   transportChanged(): void {
-    if (this.trouble === null) return;
+    if (this.trouble === null || this.isReplacing) return;
     const at = this.deps.transport();
     if (at.status === "playing") {
       if (!this.isSameSong(at)) this.leave();
@@ -354,6 +410,7 @@ export class SpotifyRecovery {
     }
     this.asking = null;
     this.found = device;
+    this.foundAt = this.deps.now();
     this.tryAgain();
     // Nothing was sent, so there is nothing to keep another tab from.
     if (this.deps.transport().status !== "playing") turn?.end();
@@ -408,14 +465,14 @@ export class SpotifyRecovery {
 
   private offer(offer: FoundDevice | null): void {
     if (this.trouble?.phase !== "waiting") return;
-    const note = this.waitingNote();
+    const note = this.waitingNote(offer);
     if (isSameOffer(offer, this.trouble.offer) && note === this.trouble.note) return;
     this.set({ ...this.trouble, note, offer });
   }
 
-  private waitingNote(): string {
+  private waitingNote(offer: SpotifyTrouble["offer"] = null): string {
     const { wanted } = this;
-    if (!mayStartByItself(wanted?.ref ?? null, this.devices ?? [])) {
+    if (!mayStartByItself(wanted?.ref ?? null, this.devices ?? [], offer?.ref ?? null)) {
       return "Waiting for Spotify. The song starts on the device you choose.";
     }
     if (wanted !== null) {

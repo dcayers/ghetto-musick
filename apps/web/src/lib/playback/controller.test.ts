@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { clipPlan, type Audition } from "./audition.js";
 import { TransportController, type TransportSnapshot } from "./controller.js";
-import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
+import type { MovedBy, PlaybackEntry, PlaybackPlan } from "./plan.js";
 
 function entry(index: number, start: number, end: number, silentBecause: string | null = null): PlaybackEntry {
   return {
@@ -42,21 +42,28 @@ function harness(plan: PlaybackPlan = TWO) {
   const failures: string[] = [];
   const syncs: Array<{ position: number; playing: boolean; jumped: boolean }> = [];
   const plans: PlaybackPlan[] = [];
+  /** Of each sync, whether the set moved by itself. */
+  const movedBy: MovedBy[] = [];
   let resets = 0;
-  const engine = { waiting: false };
+  const engine = { waiting: false, isTooSoon: false };
   const snapshots: TransportSnapshot[] = [];
 
   const controller = new TransportController({
     engine: {
-      sync: (heard, position, playing, _now, jumped = false) => {
+      sync: (heard, position, playing, _now, jumped = false, by = "clock") => {
         plans.push(heard);
+        movedBy.push(by);
         syncs.push({ position, playing, jumped });
       },
       reset: () => {
         resets += 1;
+        engine.isTooSoon = false;
       },
       get waiting() {
         return engine.waiting;
+      },
+      get isTooSoon() {
+        return engine.isTooSoon;
       },
     },
     now: () => nowMs,
@@ -74,12 +81,16 @@ function harness(plan: PlaybackPlan = TWO) {
 
   return {
     controller,
-    /** Set `waiting` for an engine that cannot start what is due. */
+    /**
+     * Set `waiting` for an engine that cannot start what is due, and `isTooSoon`
+     * for one that could not for too long.
+     */
     engine,
     said,
     failures,
     syncs,
     plans,
+    movedBy,
     snapshots,
     resets: () => resets,
     ticking: () => ticking,
@@ -809,6 +820,24 @@ describe("hearing one mix", () => {
     expect(said).toEqual(["Hearing the mix into Track 1. Plays as a cut."]);
   });
 
+  it("is over when Spotify may not play again for long, and says why", () => {
+    const streamed = { medium: "spotify" } as const;
+    const plan = planOf(
+      { ...entry(0, 0, 100), ...streamed },
+      { ...entry(1, 90, 190), ...streamed },
+    );
+    const { controller, engine, state, pass, failures } = harness(plan);
+    controller.setLooping(true);
+    controller.hear(auditionOf(plan));
+    pass(10);
+    engine.isTooSoon = true;
+    pass(0.05);
+    expect(state()).toMatchObject({ status: "stopped", positionSeconds: 0, audition: null });
+    expect(failures).toEqual([
+      expect.stringMatching(/^The mix does not repeat\. A song in it is over sooner/),
+    ]);
+  });
+
   it("stops at the end, back where it was: stopped", () => {
     const { controller, state, pass, said, ticking, resets } = harness(SET);
     controller.hear(MIX);
@@ -1235,5 +1264,48 @@ describe("hearing one mix", () => {
       controller.play();
       expect(state()).toMatchObject({ status: "playing", audition: { positionSeconds: 92 } });
     });
+  });
+});
+
+describe("TransportController: who moved it", () => {
+  /** The first song would not play any more. */
+  const FAILED = planOf(entry(0, 0, 100, STREAMING), entry(1, 100, 200));
+
+  it.each([
+    ["a song that failed", (c: TransportController) => c.setPlan(FAILED, "Friday")],
+    ["a length that was found out", (c: TransportController) => c.correctPlan(FAILED, "Friday")],
+    ["a song that ran out", (c: TransportController) => c.songEnded(100)],
+  ])("says that nobody pressed for %s", (_name, move) => {
+    const { controller, movedBy, state, pass } = harness();
+    controller.play();
+    pass(40);
+    move(controller);
+    expect(state().positionSeconds).toBe(100);
+    expect(movedBy.at(-1)).toBe("set");
+    pass(0.05);
+    expect(movedBy.at(-1)).toBe("clock");
+  });
+
+  it("says that nobody pressed Play when a loop is put behind the playhead", () => {
+    const { controller, movedBy, state, pass } = harness();
+    controller.play();
+    pass(40);
+    controller.setLoop({ startSeconds: 10, endSeconds: 30 });
+    expect(state().positionSeconds).toBe(10);
+    expect(movedBy.at(-1)).toBe("set");
+  });
+
+  it.each([
+    ["Next", (c: TransportController) => c.step(1)],
+    ["a press on the ruler", (c: TransportController) => c.seek(100)],
+    ["Play from there", (c: TransportController) => c.playFrom(100)],
+  ])("says that somebody pressed for %s", (_name, press) => {
+    const { controller, movedBy, state, pass } = harness();
+    controller.play();
+    pass(40);
+    press(controller);
+    expect(state().positionSeconds).toBe(100);
+    expect(movedBy.at(-1)).toBe("press");
+    expect(movedBy).not.toContain("set");
   });
 });

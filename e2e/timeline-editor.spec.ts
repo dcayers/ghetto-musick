@@ -6,6 +6,7 @@ import {
   type Page,
   type Request,
 } from "@playwright/test";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * Working on a set's mixes on the Timeline, as a DJ does it.
@@ -221,11 +222,14 @@ test.describe("the Timeline as an editor", () => {
     const closer = page.getByRole("button", { name: /^Zoom in/ });
     while (await closer.isEnabled()) await page.keyboard.press("+");
     await expect(mix("Blend", STROBE, OPUS)).toBeInViewport();
+    // The next steps measure at a scale where a mix and its songs fit on screen.
+    await zoomTo(page, 8);
+    await mix("Blend", STROBE, OPUS).scrollIntoViewIfNeeded();
   });
 
   test("dragging an edge changes the length in one saved, undoable step", async () => {
-    // From the last step: as close as it goes, 8 pixels to the second, so a
-    // bar at 128 BPM is 15 pixels.
+    // From the last step: 8 pixels to the second, so a bar at 128 BPM is 15
+    // pixels.
     const blend = mix("Blend", STROBE, OPUS);
     const edge = (side: "start" | "end") => order().locator(`[data-mix="0"] [data-mix-edge="${side}"]`);
     const patches: unknown[] = [];

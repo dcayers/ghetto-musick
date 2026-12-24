@@ -9,10 +9,12 @@ import {
   type SpotifyOpenDevice,
 } from "../lib/spotify-api.js";
 import {
+  chooseOfferedDevice,
   chooseSpotifyDevice,
   forgetSpotifyDevices,
   goWithShownDevice,
-  heardOfNoDevice,
+  heardItHasGone,
+  heardOfActive,
   heardOnDevice,
   learnSpotifyDevices,
   onSpotifyDevices,
@@ -73,10 +75,11 @@ describe("where Spotify will play", () => {
   it("is settled by a press of Play, for the songs that come later", () => {
     learnSpotifyDevices(listOf("mac", MAC, PHONE));
     goWithShownDevice();
-    expect(state().playedOn).toEqual({ ref: "mac", name: "The mac", isOpen: true });
+    expect(state().playedOn).toEqual({ ref: "mac", name: "The mac" });
 
     // Pressed again with nothing to be seen, it is not that one any more.
     learnSpotifyDevices(listOf(null));
+    heardItHasGone("mac");
     goWithShownDevice();
     expect(state().playedOn).toBeNull();
   });
@@ -162,16 +165,26 @@ describe("a chosen device", () => {
     expect(said()).toEqual([]);
   });
 
-  it("stays chosen when it is gone, and nothing plays elsewhere because of it", () => {
+  it("is still where the set goes when a list leaves it out, and that is said once", () => {
     learnSpotifyDevices(listOf("mac", MAC));
-    expect(playsOn(state())).toBeNull();
-    expect(whereSpotifyPlays(state())).toBe("Spotify is not open on The phone");
+    expect(playsOn(state())?.ref).toBe("phone");
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
     expect(said()).toEqual([
-      "Spotify is no longer open on The phone. Open it there again, or choose another device.",
+      "Spotify does not list The phone right now. The set still goes there. " +
+        "If Spotify is closed on it, open it again or choose another device.",
     ]);
-    // Once is enough.
     learnSpotifyDevices(listOf("mac", MAC));
     expect(said()).toHaveLength(1);
+  });
+
+  it("stays chosen when Spotify has refused it, and nothing plays elsewhere because of it", () => {
+    heardItHasGone("phone");
+    learnSpotifyDevices(listOf("mac", MAC));
+    expect(playsOn(state())).toBeNull();
+    expect(refToPlayOn(state())).toBe("phone");
+    expect(whereSpotifyPlays(state())).toBe("Spotify is not open on The phone");
+    // Whoever heard of the refusal has said so.
+    expect(said()).toEqual([]);
 
     learnSpotifyDevices(listOf("mac", MAC, PHONE));
     expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
@@ -205,30 +218,47 @@ describe("the device that the player names", () => {
   const mac = { ref: "mac", name: "The mac" };
   const phone = { ref: "phone", name: "The phone" };
 
-  it("is not closed by a list of the same moment that leaves it out", async () => {
-    heardOnDevice(mac);
-    await pass(9);
+  it("is not taken to be closed because a list leaves it out", async () => {
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    heardOnDevice(phone);
+    await pass(60);
+    learnSpotifyDevices(listOf("mac", MAC));
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+    expect(refToPlayOn(state())).toBe("phone");
     learnSpotifyDevices(listOf(null));
-    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
-    // Said once more, and so it goes on.
-    heardOnDevice(mac);
-    await pass(9);
-    learnSpotifyDevices(listOf(null));
-    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
-
-    await pass(1);
-    learnSpotifyDevices(listOf(null));
-    expect(whereSpotifyPlays(state())).toBe("Spotify is not open");
-    // The set was going there all the same.
-    goWithShownDevice(false);
-    expect(state().playedOn).toEqual({ ...mac, isOpen: false });
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
   });
 
-  it("is closed at once when Spotify says that it is", () => {
-    heardOnDevice(mac);
-    heardOfNoDevice();
+  it("is closed once Spotify has refused it, until it is heard of again", () => {
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    heardOnDevice(phone);
+    heardItHasGone("phone");
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
     learnSpotifyDevices(listOf(null));
     expect(whereSpotifyPlays(state())).toBe("Spotify is not open");
+    // A set that goes on was going there all the same.
+    goWithShownDevice(false);
+    expect(state().playedOn).toEqual(phone);
+
+    heardOnDevice(phone);
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+    heardItHasGone("phone");
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+  });
+
+  it("is open when the DJ says yes to it, whatever was said before", () => {
+    heardItHasGone("phone");
+    chooseOfferedDevice(phone);
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+  });
+
+  it("is the active one by a list as well as by a look, and one without says nothing", () => {
+    learnSpotifyDevices(listOf("mac", { ...MAC, isActive: true }, PHONE));
+    expect(state().activeRef).toBe("mac");
+    heardOfActive("phone");
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    expect(state().activeRef).toBe("phone");
   });
 
   it("counts over the choice when the DJ moved the song after making it, and not before", async () => {
@@ -318,7 +348,7 @@ describe("reading the devices", () => {
 
   it("is not done for a window while Spotify is to be left alone", async () => {
     world.answer = () =>
-      Promise.reject(new SpotifyLimitError("Spotify is limiting requests right now", 503, 60));
+      Promise.reject(new SpotifyLimitError("Spotify is limiting requests right now.", 503, 60));
     await expect(readSpotifyDevices()).rejects.toThrow();
     for (let focus = 0; focus < 59; focus += 1) {
       await pass(1);

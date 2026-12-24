@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * Several effects at once on the Timeline: selected with keys and with a box,
@@ -174,13 +175,7 @@ test.describe("several effects on the Timeline", () => {
     await expect(selected()).toHaveCount(targets.length);
   };
 
-  const zoomIn = async () => {
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
-  };
+  const zoomIn = () => zoomTo(page, PX_PER_SECOND);
   const makeSet = async (
     name: string,
     titles: readonly string[],

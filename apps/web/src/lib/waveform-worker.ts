@@ -6,7 +6,7 @@
  * the song's audio back at once rather than whenever memory is next tidied.
  */
 
-import { reducePeaks } from "./waveform-peaks.js";
+import { reduceShape } from "./waveform-peaks.js";
 
 export interface ReduceRequest {
   readonly channels: readonly Float32Array[];
@@ -14,5 +14,5 @@ export interface ReduceRequest {
 }
 
 self.onmessage = ({ data }: MessageEvent<ReduceRequest>) => {
-  self.postMessage(reducePeaks(data.channels, data.seconds));
+  self.postMessage(reduceShape(data.channels, data.seconds));
 };

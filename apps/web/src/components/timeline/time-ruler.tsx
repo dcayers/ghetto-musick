@@ -1,7 +1,8 @@
-import type { ReactNode, RefObject } from "react";
+import { memo, type ReactNode, type RefObject } from "react";
 
 import { cx } from "../primitives.js";
 import { bothHandlers } from "./both-handlers.js";
+import { usePartInView } from "./in-view.js";
 import { CURSOR_KEYS, type useCursor } from "./use-cursor.js";
 import type { useLoop } from "./use-loop.js";
 import { clockText } from "../../lib/set-clock.js";
@@ -45,30 +46,8 @@ export function TimeRuler({
   /** What lies on it and has handles of its own. A slider can hold no other. */
   children?: ReactNode;
 }) {
-  const ticks = rulerTicks(layout.totalSeconds, scale.pxPerSecond);
   const size = { height: RULER_HEIGHT, width: laneWidth(layout, scale.pxPerSecond) };
-  const marks = ticks.map((seconds, index) => {
-    const isFirst = index === 0;
-    const isLast = index === ticks.length - 1 && index > 0;
-    return (
-      <span
-        key={seconds}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0 bottom-0"
-        style={{ left: scale.toX(seconds) }}
-      >
-        <span className="bg-border-quiet absolute bottom-0 h-1.5 w-px" />
-        <span
-          className={cx(
-            "text-ink-muted absolute top-0.5 font-mono text-meta whitespace-nowrap tabular-nums",
-            isFirst ? "left-0" : isLast ? "right-0" : "-translate-x-1/2",
-          )}
-        >
-          {clockText(seconds, layout)}
-        </span>
-      </span>
-    );
-  });
+  const ticks = <Ticks layout={layout} scale={scale} width={size.width} />;
 
   if (cursor === null) {
     return (
@@ -79,19 +58,87 @@ export function TimeRuler({
         className="border-border-quiet relative border-b"
         style={size}
       >
-        {marks}
+        {ticks}
       </div>
     );
   }
   return (
     <div className="relative">
       <CursorSlider rulerRef={rulerRef} clips={clips} cursor={cursor} loop={loop} size={size}>
-        {marks}
+        {ticks}
       </CursorSlider>
       {children}
     </div>
   );
 }
+
+/** A little over half of the widest time, which is written about its tick. */
+const HALF_TIME_PX = 32;
+
+/**
+ * The times and the ticks between them, as many as there is room for, and none
+ * that are far out of the window: as close as it zooms, a ruler of four hours
+ * has forty thousand.
+ */
+const Ticks = memo(function Ticks({
+  layout,
+  scale,
+  width,
+}: {
+  layout: TimelineLayout;
+  scale: TimeScale;
+  width: number;
+}) {
+  const { pxPerSecond } = scale;
+  const part = usePartInView(0, width);
+  const { labels, between } = rulerTicks(
+    layout.totalSeconds,
+    pxPerSecond,
+    part === null
+      ? { from: 0, to: 0 }
+      : {
+          from: (part.from - HALF_TIME_PX) / pxPerSecond,
+          // Past the end by less than a pixel, which the width is rounded to.
+          to: (part.to + HALF_TIME_PX) / pxPerSecond,
+        },
+  );
+  return (
+    <>
+      {between.map((seconds) => (
+        <span
+          key={seconds}
+          aria-hidden="true"
+          data-tick={seconds}
+          className="bg-border-quiet pointer-events-none absolute bottom-0 h-1 w-px"
+          style={{ left: scale.toX(seconds) }}
+        />
+      ))}
+      {labels.map((seconds) => (
+        <span
+          key={`time ${seconds}`}
+          aria-hidden="true"
+          data-tick={seconds}
+          className="pointer-events-none absolute top-0 bottom-0"
+          style={{ left: scale.toX(seconds) }}
+        >
+          <span className="bg-border-quiet absolute bottom-0 h-1.5 w-px" />
+          <span
+            className={cx(
+              "text-ink-muted absolute top-0.5 font-mono text-meta whitespace-nowrap tabular-nums",
+              seconds === 0
+                ? "left-0"
+                : seconds === layout.totalSeconds
+                  ? "right-0"
+                  : "-translate-x-1/2",
+            )}
+          >
+            {clockText(seconds, layout)}
+          </span>
+        </span>
+      ))}
+    </>
+  );
+});
 
 /** To the tenth, which is as much of a time as is ever shown. */
 const toTenths = (seconds: number): number => Math.round(seconds * 10) / 10;
