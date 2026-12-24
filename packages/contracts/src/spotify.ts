@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { uuidSchema } from "./ids.js";
 import { importRunSchema } from "./import.js";
 
 /**
@@ -125,6 +126,98 @@ export const spotifyImportResultSchema = z.object({
   unavailable: z.number().int(),
 });
 
+/* ---------------------------------------------------------------- playback -- */
+
+/**
+ * Spotify playback — ADR-0014.
+ *
+ * FlowGraph does not play Spotify's audio. It asks the listener's own Spotify
+ * app to: the commands below go from the web app to this API, and from this
+ * API to Spotify, which passes them to whichever device the account has open.
+ * The access token never reaches the browser.
+ *
+ * The scopes that takes, on top of the read-only ones the import uses. A
+ * connection made before playback existed does not have them, and the web app
+ * asks for a reconnect instead of letting a command fail.
+ */
+export const SPOTIFY_PLAYBACK_SCOPES = [
+  "user-modify-playback-state",
+  "user-read-playback-state",
+] as const;
+
+/** True when a connection's granted scopes cover the playback commands. */
+export function grantsSpotifyPlayback(scopes: readonly string[]): boolean {
+  return SPOTIFY_PLAYBACK_SCOPES.every((scope) => scopes.includes(scope));
+}
+
+/**
+ * A device the account's Spotify is open on.
+ *
+ * The name is the listener's own ("Dee's MacBook Pro") and is shown so they
+ * know where the sound will come from. Spotify's device id stays on the
+ * server: nothing in the browser needs it.
+ */
+export const spotifyPlayerDeviceSchema = z.object({
+  name: z.string(),
+  /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
+  type: z.string().nullable(),
+  isActive: z.boolean(),
+});
+
+/**
+ * What Spotify has loaded, described by Spotify.
+ *
+ * Read live and never stored. Spotify's policy asks that its artwork, track
+ * details and a link back be on screen whenever its audio plays, and these
+ * are the fields that takes.
+ */
+export const spotifyPlayerItemSchema = z.object({
+  spotifyId: z.string(),
+  title: z.string(),
+  artist: z.string(),
+  album: z.string().nullable(),
+  durationMs: z.number().int().nullable(),
+  /** Cover art on Spotify's image CDN, or null when it sent none we accept. */
+  artworkUrl: z.string().nullable(),
+  /** The track on Spotify. Built from the id, never taken from a response. */
+  url: z.string(),
+});
+
+/**
+ * Spotify's playback, as of this request.
+ *
+ * `device` is null when the account has no Spotify open anywhere, which is
+ * also when `item` is null and `isPlaying` false. A paused player still has
+ * a device and an item.
+ */
+export const spotifyPlayerStateSchema = z.object({
+  device: spotifyPlayerDeviceSchema.nullable(),
+  isPlaying: z.boolean(),
+  progressMs: z.number().int().nullable(),
+  item: spotifyPlayerItemSchema.nullable(),
+});
+
+/**
+ * Play one of the workspace's tracks through Spotify.
+ *
+ * Named by FlowGraph's track id, not Spotify's: the server looks up the
+ * Spotify id, so a request cannot be made to play something outside the
+ * workspace's library.
+ */
+export const startSpotifyPlaybackSchema = z.object({
+  trackId: uuidSchema,
+  /** Where in the track to start. A track is at most a few hours long. */
+  positionMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).default(0),
+});
+
+/** What was started, and where it is sounding. */
+export const spotifyPlaybackStartedSchema = z.object({
+  spotifyId: z.string(),
+  /** The track on Spotify. */
+  url: z.string(),
+  device: spotifyPlayerDeviceSchema,
+});
+
 export type SpotifyConnectionDto = z.infer<typeof spotifyConnectionSchema>;
 export type SpotifyAuthorizationDto = z.infer<typeof spotifyAuthorizationSchema>;
 export type SpotifyCallbackQuery = z.infer<typeof spotifyCallbackQuerySchema>;
@@ -133,3 +226,8 @@ export type SpotifyPlaylistDto = z.infer<typeof spotifyPlaylistSchema>;
 export type SpotifyPlaylistPageDto = z.infer<typeof spotifyPlaylistPageSchema>;
 export type StartSpotifyPlaylistImportInput = z.infer<typeof startSpotifyPlaylistImportSchema>;
 export type SpotifyImportResultDto = z.infer<typeof spotifyImportResultSchema>;
+export type SpotifyPlayerDeviceDto = z.infer<typeof spotifyPlayerDeviceSchema>;
+export type SpotifyPlayerItemDto = z.infer<typeof spotifyPlayerItemSchema>;
+export type SpotifyPlayerStateDto = z.infer<typeof spotifyPlayerStateSchema>;
+export type StartSpotifyPlaybackInput = z.infer<typeof startSpotifyPlaybackSchema>;
+export type SpotifyPlaybackStartedDto = z.infer<typeof spotifyPlaybackStartedSchema>;

@@ -1,0 +1,139 @@
+# ADR-0014: Spotify playback — the listener's own Spotify app plays, and mixes become cuts
+
+- **Status:** Accepted
+- **Date:** 2026-12-24
+- **Plan reference:** §13.1, §13.3
+- **Amends:** ADR-0013 (the connection now asks for two playback scopes), plan §13.1 (Spotify is used for audio, within the limits below)
+
+## Context
+
+Play (PR 10) plays a set from local files through two `<audio>` decks, and skips any track that has no file. The DJ's library is almost entirely Spotify (ADR-0010, ADR-0013), so in practice Play skipped nearly every track. Hearing a set in order needs the Spotify tracks to sound.
+
+Spotify's documentation, Developer Terms and Developer Policy (in force from 2027-01-07) were read on 2026-12-24. What they say decided the design:
+
+1. **Spotify audio may not be mixed.** Policy III.7 forbids letting any device or system segue, mix, re-mix or overlap Spotify content with any other audio, other Spotify content included. A crossfade is exactly that. So is two things sounding at once for a moment by accident.
+2. **Spotify audio must be shown as Spotify's.** Policy II.5 and II.4.2: playback is accompanied by the track's cover art, its metadata, Spotify attribution, and a link back to the track on Spotify.
+3. **There are two ways for an app to make Spotify sound.** The Web API's player endpoints tell an existing Spotify app what to play. The Web Playback SDK turns the page itself into a Spotify device. Both need Spotify Premium. The February 2026 changelog lists the player endpoints among those still available.
+4. **The SDK needs the access token in the page** (`getOAuthToken`), and protected-media support in the browser. ADR-0013 keeps tokens on the server, encrypted, and never returns them. The Claude desktop app's built-in browser, where this app is developed and checked, has no Widevine (`requestMediaKeySystemAccess` → `NotSupportedError`). Nothing Spotify publishes says whether the SDK works for a Personal-tier app.
+
+## Decision
+
+### 1. FlowGraph tells the listener's Spotify app what to play
+
+No audio from Spotify passes through FlowGraph, and no Spotify token reaches the browser. Three routes under `/v1/integrations/spotify/player` (`SpotifyPlayerController`, `SpotifyPlaybackService`):
+
+| Route | Does |
+|---|---|
+| `GET /` | What Spotify is playing now: device, playing or not, position, the track with cover art and link. Read live, never stored. |
+| `PUT /play` `{trackId, positionMs}` | Plays one of the workspace's tracks from a position. Answers with the Spotify id, the link, and the device it went to. |
+| `PUT /pause` | Pauses. Succeeds when there was nothing to pause. |
+
+`trackId` is FlowGraph's own id, looked up inside the caller's workspace. The browser never names a Spotify id, so the only things these routes can play are tracks in that workspace's library that came from Spotify: a Spotify import, or a Serato streaming entry recorded under a Spotify id. An id that is not shaped like a Spotify id is refused before it is put in a URI.
+
+A play command goes to the account's active device. Spotify stops calling a device active some time after it last played, so when there is none the open devices are listed and the command is aimed at one: a computer first, since the person pressing Play is at one.
+
+### 2. Two more scopes, and existing connections must be made again
+
+`user-modify-playback-state` and `user-read-playback-state` are added to what a connection asks for. Neither can change the listener's library, playlists or follows. Plan §13.1 said to add modification scopes only for an export-to-Spotify feature; playing a set is the feature that needed one instead.
+
+A connection made before this keeps the scopes it was granted. The service checks, and answers 409 with a sentence saying to connect again. The import dialog shows "This connection can import but not play" with an **Allow playback** button, which runs the same authorization as connecting.
+
+### 3. A planned mix with a Spotify track on either side is a cut
+
+This is finding 1 applied. Where the plan has two tracks overlapping and either is a Spotify track, the outgoing track stops at the middle of the planned overlap and the incoming one starts there, that far into itself. Neither fades.
+
+- The set clock does not change (`start(i+1) = start(i) + duration(i) − overlap(i)`). A set's length, and every position in it, is the same whether its tracks play from files or from Spotify.
+- Two files beside each other still crossfade as before.
+- A track with both a local file and a Spotify id plays from the file. The file can be mixed.
+- Play says so once at the start of any set this applies to: "Mixes with a Spotify track play as a cut: Spotify does not allow its audio to be blended."
+
+The plan carries this as data: each entry has a `medium` (`file`, `spotify`, or none) and the span over which it is heard (`soundFromSeconds`, `soundUntilSeconds`). `engine.ts` plays the file entries; `spotify-remote.ts` plays the Spotify ones.
+
+### 4. Silence is preferred to overlap
+
+A command to Spotify takes effect a moment after it is sent, and that moment is not known in advance. So the two directions of error are not treated alike:
+
+- **Into Spotify**, the command is sent when the track is due. It starts late by the delay, leaving a short gap.
+- **Out of Spotify into a file, or at the end of the set**, the pause is sent early, by the delay plus 0.4 s. Spotify falls silent slightly before the file begins.
+- **Spotify to Spotify** is one command: the new track replaces the old.
+
+The delay is assumed to be 0.6 s until the first look at Spotify's position measures it, and is capped at 2 s.
+
+### 5. The transport watches Spotify, and yields to the listener
+
+While a Spotify track is on, the app asks Spotify what it is doing: 2 s after a start, then every 5 s. That is how it learns the things the Web API will not push:
+
+- **Paused in the Spotify app** → the transport pauses, and says "Paused in Spotify."
+- **Something else was put on** → the transport pauses and leaves that music alone. FlowGraph never pauses music it did not start.
+- **Spotify closed** → the transport holds with a sentence saying to open it.
+- **The track ended sooner than the library's length for it** → the transport moves on to the next track.
+- **Position more than 3 s from the set clock** → the track is put back, at most once every 10 s.
+
+A failed command holds the transport where it is and shows the server's sentence. It is not retried until the DJ presses Play again; retrying on a 50 ms tick would send Spotify hundreds of commands.
+
+### 6. Failures say what to do
+
+Every way playback can be refused is a 409 with fixed text written by FlowGraph, none of it passed through from Spotify:
+
+- no permission to control playback → connect again;
+- Spotify not open on any device → open it, then press Play;
+- account not on Premium;
+- the track is not a Spotify track;
+- Spotify no longer has the track, or not in this country.
+
+A rate limit on a player command is waited out once, and only when the wait is 2 s or less. A Play that happens five seconds late is worse than one that says it could not.
+
+The same holds before anything is sent. A set that only the Spotify connection is stopping (not connected, connection ended, connected without playback) keeps Play pressable, and pressing it says which and where to fix it: "Open Import from Spotify, in the library, to connect it." A set with no audio at all still has Play disabled, as before. The difference is that the first is one step from playing, and a greyed-out button cannot show a sighted DJ which step.
+
+### 7. What is on screen while Spotify plays
+
+Finding 2 applied. The transport strip shows the track's cover art, its title and artist, and "Spotify · {device}" as a link to the track on Spotify, at every width. In a narrow window, where a file's title is simply left out, a Spotify track's details wrap onto a row of their own under the controls. The cover art address is accepted only when it is HTTPS on Spotify's image hosts (`scdn.co`, `spotifycdn.com`), so a response cannot point the listener's browser anywhere else. The link is built from the track's id, not taken from a response.
+
+## Consequences
+
+- A set of Spotify tracks can be heard in order from Play, with the planned timings, on whatever device the listener has Spotify open on. Their phone's speaker counts.
+- Mixes are not heard. For a set that is mostly Spotify, Play is a way to check order, pacing and where each track comes in. It is not a preview of the mix. That needs local files.
+- The listener needs Spotify Premium and a Spotify app open somewhere. FlowGraph cannot open it for them.
+- Sound and transport are a second or so apart at each start, and the app corrects only large drift. Nothing here is beat-accurate, and with cuts it does not need to be.
+- Closing the tab while Spotify plays sends one last pause (`keepalive`). If that does not arrive, Spotify plays on to the end of the track.
+- The player routes add Spotify requests in proportion to listening time: one start per track, one look every 5 s.
+- A track Spotify refuses (removed, or not available in the listener's country) holds the transport with that sentence. Next moves past it. It is not skipped automatically: the refusals carry no code the web app can tell apart, and skipping on "Spotify is not open" would run through the whole set in silence.
+
+### Not verified against the live API
+
+There was no Premium account to test with, and no request in development or in any test reaches Spotify. These are read from documentation and from the error bodies these endpoints have long returned:
+
+- the 404 `NO_ACTIVE_DEVICE` and 403 `PREMIUM_REQUIRED` reasons, and that a pause while nothing plays answers 403;
+- that an open, idle app appears in the device list and accepts a command aimed at it;
+- that commands answer with an empty body;
+- what Spotify does at the natural end of a single track started this way (stops, or carries on with autoplay). Both are handled; neither was observed;
+- the real size of the command delay.
+
+The first evening of real use should be treated as the test of these.
+
+### Readings of the policy that Spotify has not confirmed
+
+- That a cut at a planned time, with nothing overlapping, is not a "segue" in the sense of III.7. The word is not defined. If Spotify means any automated transition from its content to other audio, a set that alternates files and Spotify tracks breaks the rule and only all-Spotify or all-file sets would be allowed.
+- That playing files and Spotify tracks in one set does not make FlowGraph a service "integrated with" another service's streams (III.5).
+- That personal use by the app's owner is within III.10.
+
+## Re-decide if
+
+- Spotify says or shows that an automated cut is a segue. Then: a pause for the DJ to press Play between a Spotify track and a file.
+- The player endpoints are withdrawn for Personal-tier apps, as other endpoints were in 2024 and 2026.
+- Hearing mixes becomes the point. That cannot be done with Spotify audio under any design; it needs files.
+
+## Alternatives considered
+
+**The Web Playback SDK, playing in the page.** No separate app to open, and a position event instead of polling. Rejected for now on finding 4: it needs the token in the browser, which ADR-0013 rules out; it cannot be developed or checked in the environment this app is built in; and its availability to a Personal-tier app is undocumented. It would not change the cut rule, and it would reuse the server routes added here, so it can be added later without undoing this.
+
+**Spotify Soloist**, the headless player with a local WebSocket API. Needs an install and an API key, and its builds expire after 90 days. Too much standing work for one user.
+
+**Fade Spotify's volume through the Web API** to soften the cuts. A fade out followed by a fade in is still a segue, the volume endpoint does nothing on many devices, and it would leave the listener's Spotify quiet if the app closed mid-fade.
+
+**Compensate for the delay when starting**, by asking for a position slightly ahead. It would hide the gap at the cost of skipping the first half second of every track. Starts are left honest.
+
+## Deferred
+
+- Choosing the device in FlowGraph. It plays where Spotify is active; changing that is done in Spotify.
+- Tidal, Beatport and the other services Serato records streaming entries for. `medium` has room for them; nothing else does yet.

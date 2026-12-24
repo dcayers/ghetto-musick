@@ -62,6 +62,8 @@ export function toTrackDto(track: TrackWithFile): TrackDto {
     durationSeconds: track.durationSeconds,
     energy: track.energy,
     source: trackSource(track),
+    // Only with an id: a provider name alone identifies nothing there.
+    streamingProvider: track.sourceExternalId !== null ? track.sourceProvider : null,
     tags: track.tags,
     version: track.version,
     createdAt: track.createdAt.toISOString(),

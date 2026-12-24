@@ -45,6 +45,7 @@ function saved(energy: number | null): TrackDto {
     durationSeconds: null,
     energy,
     source: "local",
+    streamingProvider: null,
     tags: [],
     version: 2,
     createdAt: "2026-12-22T00:00:00.000Z",

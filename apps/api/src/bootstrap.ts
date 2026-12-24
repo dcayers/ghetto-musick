@@ -28,6 +28,7 @@ import {
   EXPORT_SERVICE,
   SPOTIFY_CONNECTION_SERVICE,
   SPOTIFY_IMPORT_SERVICE,
+  SPOTIFY_PLAYBACK_SERVICE,
 } from "./tokens.js";
 import { TrackRepository } from "./tracks/track.repository.js";
 import { TrackService } from "./tracks/track.service.js";
@@ -52,6 +53,7 @@ import { InMemoryPendingAuthorizations } from "./integrations/spotify/pending-au
 import { SpotifyConnectionService } from "./integrations/spotify/spotify-connection.service.js";
 import { SpotifyImportRepository } from "./integrations/spotify/spotify-import.repository.js";
 import { SpotifyImportService } from "./integrations/spotify/spotify-import.service.js";
+import { SpotifyPlaybackService } from "./integrations/spotify/spotify-playback.service.js";
 import { HealthService } from "./health/health.service.js";
 import { API_CONTROLLERS, OPENAPI_CONFIG } from "./openapi.js";
 import { restoreNullability } from "./openapi-nullability.js";
@@ -138,6 +140,12 @@ function registerProviders(prisma: PrismaClient, auth: Auth, env: Env): void {
   container.registerValue(
     SPOTIFY_IMPORT_SERVICE,
     new SpotifyImportService(spotifyConnection, spotifyApi, new SpotifyImportRepository(prisma)),
+  );
+  // Playback (ADR-0014) asks the library one thing: which Spotify track a
+  // FlowGraph track is. The track repository answers it.
+  container.registerValue(
+    SPOTIFY_PLAYBACK_SERVICE,
+    new SpotifyPlaybackService(spotifyConnection, spotifyApi, trackRepository),
   );
   container.registerValue(WORKSPACE_CONTEXT, new WorkspaceContextService(auth, prisma));
 }

@@ -105,6 +105,16 @@ export const trackSchema = z.object({
   /** The DJ's own rating, 1–5, or null while the track is unrated. */
   energy: trackEnergySchema.nullable(),
   source: trackSourceSchema.nullable(),
+  /**
+   * The streaming service that has this track, when the library knows its id
+   * there: "spotify" for a Spotify import, or whatever Serato recorded for a
+   * streaming entry. Null for a track known only as a file or typed in by
+   * hand.
+   *
+   * Separate from `source`, which says where the audio is. A track can have a
+   * local file and a streaming identity at once.
+   */
+  streamingProvider: z.string().nullable(),
   tags: z.array(z.string()),
   version: z.number().int(),
   createdAt: z.iso.datetime(),

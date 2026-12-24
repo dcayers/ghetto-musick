@@ -1,6 +1,7 @@
 import type { paths } from "@flowgraph/api-client";
 
 import { api, ApiError } from "./api.js";
+import type { SpotifyAccess } from "./playback/plan.js";
 
 /**
  * Spotify endpoints, through the generated client — ADR-0013.
@@ -22,6 +23,12 @@ export type SpotifyPlaylist = SpotifyPlaylistPage["items"][number];
 
 export type SpotifyImportResult =
   paths["/v1/imports/spotify-playlist"]["post"]["responses"][201]["content"]["application/json"];
+
+export type SpotifyPlayerState =
+  paths["/v1/integrations/spotify/player"]["get"]["responses"][200]["content"]["application/json"];
+
+export type SpotifyPlaybackStarted =
+  paths["/v1/integrations/spotify/player/play"]["put"]["responses"][200]["content"]["application/json"];
 
 /** Shared by the status query and everything that invalidates it. */
 export const spotifyConnectionQueryKey = ["spotify", "connection"] as const;
@@ -84,6 +91,79 @@ export async function importSpotifySavedTracks(): Promise<SpotifyImportResult> {
   const { data, error, response } = await api.POST("/v1/imports/spotify-saved-tracks", {});
   if (error || !data) fail(response.status, "The Spotify import failed", error);
   return data;
+}
+
+/* ---------------------------------------------------------- playback ----- */
+
+/**
+ * The permissions playback needs on top of the import's (ADR-0014).
+ *
+ * Restated from the contract because the web app depends on the generated
+ * client, not on the contracts package, and a scope name is not in a schema.
+ * The server checks them again before every command.
+ */
+const PLAYBACK_SCOPES = ["user-modify-playback-state", "user-read-playback-state"];
+
+/** True when a connection was given permission to control playback. */
+export function grantsSpotifyPlayback(connection: Pick<SpotifyConnection, "scopes">): boolean {
+  return PLAYBACK_SCOPES.every((scope) => connection.scopes.includes(scope));
+}
+
+/**
+ * Whether Play can use Spotify, from the connection's status.
+ *
+ * `undefined` is "not read yet". A status that could not be read at all is
+ * treated as no Spotify: the set's Spotify tracks are then plain streaming
+ * entries, which is what they were before any of this existed.
+ */
+export function spotifyAccessOf(
+  connection: SpotifyConnection | undefined,
+  failed: boolean,
+): SpotifyAccess {
+  if (connection === undefined) return failed ? "unconfigured" : "checking";
+  if (!connection.configured) return "unconfigured";
+  if (!connection.connected) return "disconnected";
+  if (connection.needsReconnect) return "reconnect";
+  return grantsSpotifyPlayback(connection) ? "ready" : "permission";
+}
+
+/** What Spotify is doing now. Asks Spotify, so not something to poll hard. */
+export async function getSpotifyPlayer(): Promise<SpotifyPlayerState> {
+  const { data, error, response } = await api.GET("/v1/integrations/spotify/player", {});
+  if (error || !data) fail(response.status, "Could not ask Spotify what it is playing", error);
+  return data;
+}
+
+/** Has the listener's Spotify play one of the library's tracks from a position. */
+export async function playOnSpotify(
+  trackId: string,
+  positionMs: number,
+): Promise<SpotifyPlaybackStarted> {
+  const { data, error, response } = await api.PUT("/v1/integrations/spotify/player/play", {
+    body: { trackId, positionMs },
+  });
+  if (error || !data) fail(response.status, "Spotify could not start the track", error);
+  return data;
+}
+
+export async function pauseSpotify(): Promise<void> {
+  const { error, response } = await api.PUT("/v1/integrations/spotify/player/pause", {});
+  if (error) fail(response.status, "Spotify could not be paused", error);
+}
+
+/**
+ * A playback failure as a sentence for the DJ.
+ *
+ * The server's own message is already one (`spotify-http-errors.ts` writes
+ * them to be acted on). What it cannot say is that it was never reached, or
+ * that the session ended, and a bare "Failed to fetch" helps nobody.
+ */
+export function spotifyFailureMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return "You are signed out of FlowGraph. Sign in and press Play.";
+    return error.message;
+  }
+  return "FlowGraph's server could not be reached, so Spotify was not told.";
 }
 
 /**

@@ -64,6 +64,23 @@ export class TrackRepository {
   }
 
   /**
+   * Which streaming service has this track, and under what id.
+   *
+   * Null when the track is not in this workspace. Narrow for the same reason
+   * `findAudioFile` is: the caller is about to ask an outside service to play
+   * something, and the two columns are all it may act on.
+   */
+  async findStreamingIdentity(
+    workspaceId: string,
+    trackId: string,
+  ): Promise<{ sourceProvider: string | null; sourceExternalId: string | null } | null> {
+    return this.prisma.track.findFirst({
+      where: { id: trackId, workspaceId, deletedAt: null },
+      select: { sourceProvider: true, sourceExternalId: true },
+    });
+  }
+
+  /**
    * What the import found inside a track's audio file: Serato's beat grid and
    * hot cues.
    *

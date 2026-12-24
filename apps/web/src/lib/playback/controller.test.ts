@@ -10,6 +10,9 @@ function entry(index: number, start: number, end: number, silentBecause: string 
     artist: "",
     startSeconds: start,
     endSeconds: end,
+    soundFromSeconds: start,
+    soundUntilSeconds: end,
+    medium: silentBecause === null ? "file" : null,
     fadeInSeconds: 0,
     fadeOutSeconds: 0,
     silentBecause,
@@ -395,5 +398,106 @@ describe("TransportController", () => {
       "playing",
       "paused",
     ]);
+  });
+});
+
+describe("TransportController and Spotify", () => {
+  /** A file then a Spotify track, with the planned mix played as a cut at 95. */
+  const CUT = planOf(
+    { ...entry(0, 0, 100), soundUntilSeconds: 95 },
+    { ...entry(1, 90, 190), medium: "spotify", soundFromSeconds: 95 },
+  );
+
+  it("says with the start that a planned mix will be a cut", () => {
+    const { controller, said } = harness(CUT);
+    controller.play();
+    expect(said).toEqual([
+      "Playing Friday. Mixes with a Spotify track play as a cut: Spotify does not allow its audio to be blended.",
+    ]);
+  });
+
+  it("does not say it again on resuming", () => {
+    const { controller, said, pass } = harness(CUT);
+    controller.play();
+    pass(10);
+    controller.pause();
+    controller.play();
+    expect(said.slice(1)).toEqual(["Paused at 0:10.", "Playing from 0:10."]);
+  });
+
+  it("holds where it is when Spotify could not carry on, and says why", () => {
+    const { controller, failures, said, state, ticking, syncs, pass } = harness();
+    controller.play();
+    pass(30);
+    const before = said.length;
+    controller.hold("Spotify is not open anywhere on this account.");
+
+    expect(state().status).toBe("paused");
+    expect(state().positionSeconds).toBe(30);
+    expect(ticking()).toBe(false);
+    expect(failures).toEqual(["Spotify is not open anywhere on this account."]);
+    // Not "Paused at": the DJ did not pause it.
+    expect(said.slice(before)).toEqual([]);
+    expect(syncs[syncs.length - 1]).toMatchObject({ position: 30, playing: false });
+  });
+
+  it("reports a failure even when already paused", () => {
+    const { controller, failures, state, pass } = harness();
+    controller.play();
+    pass(5);
+    controller.pause();
+    controller.hold("Spotify did not pause. Spotify could not be reached.");
+
+    expect(state().status).toBe("paused");
+    expect(failures).toEqual(["Spotify did not pause. Spotify could not be reached."]);
+  });
+
+  it("resumes from the held place on the next Play", () => {
+    const { controller, said, state, pass } = harness();
+    controller.play();
+    pass(30);
+    controller.hold("Spotify is not open anywhere on this account.");
+    controller.play();
+
+    expect(state().status).toBe("playing");
+    expect(said[said.length - 1]).toBe("Playing from 0:30.");
+  });
+
+  it("pauses without calling it a failure when the listener took over in Spotify", () => {
+    const { controller, failures, said, state, pass } = harness();
+    controller.play();
+    pass(12);
+    controller.interrupted("Paused in Spotify.");
+
+    expect(state().status).toBe("paused");
+    expect(state().positionSeconds).toBe(12);
+    expect(said[said.length - 1]).toBe("Paused in Spotify.");
+    expect(failures).toEqual([]);
+  });
+
+  it("ignores a late interruption once it is no longer playing", () => {
+    const { controller, said, pass } = harness();
+    controller.play();
+    pass(12);
+    controller.pause();
+    const before = said.length;
+    controller.interrupted("Paused in Spotify.");
+    expect(said.slice(before)).toEqual([]);
+  });
+
+  it("says what to do when only the Spotify connection stops the set", () => {
+    const silent = (index: number, start: number) => ({
+      ...entry(index, start, start + 100),
+      medium: null,
+      silentBecause: "Spotify is not connected",
+    });
+    const { controller, failures, state, syncs } = harness(planOf(silent(0, 0), silent(1, 100)));
+    controller.play();
+
+    expect(failures).toEqual([
+      "Cannot play Friday: Spotify is not connected. Open Import from Spotify, in the library, to connect it.",
+    ]);
+    expect(state().status).toBe("stopped");
+    expect(syncs.filter((sync) => sync.playing)).toEqual([]);
   });
 });

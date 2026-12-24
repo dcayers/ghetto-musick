@@ -15,7 +15,9 @@
 import { formatDuration } from "../workspace-data.js";
 import {
   EMPTY_PLAN,
+  cutNotice,
   playBlocker,
+  playBlockerFix,
   settle,
   skippedMessage,
   stepTarget,
@@ -154,11 +156,19 @@ export class TransportController {
     if (this.status === "playing") return;
     const blocker = playBlocker(this.plan);
     if (blocker !== null) {
-      this.deps.announceFailure(`Cannot play ${this.setName}: ${blocker}.`);
+      // With what to do about it, where there is something: for a set of
+      // Spotify tracks this press is how a sighted DJ finds out.
+      const fix = playBlockerFix(this.plan);
+      this.deps.announceFailure(
+        `Cannot play ${this.setName}: ${blocker}.${fix === null ? "" : ` ${fix}`}`,
+      );
       return;
     }
     const resuming = this.status === "paused";
-    const lead = resuming ? "" : `Playing ${this.setName}.`;
+    // Said with the start, while it can still be a surprise avoided.
+    const lead = resuming
+      ? ""
+      : [`Playing ${this.setName}.`, cutNotice(this.plan)].filter(Boolean).join(" ");
     this.status = "playing";
     if (!this.settleAt(resuming ? this.position : 0, lead)) return;
     if (resuming) this.deps.announce(`Playing from ${formatDuration(this.position)}.`);
@@ -202,6 +212,37 @@ export class TransportController {
     this.syncEngine();
     this.deps.announceFailure("The browser blocked the audio from starting. Press Play again.");
     this.publish();
+  }
+
+  /** Paused where it is, without the word `pause` says. */
+  private suspend(): void {
+    if (this.status !== "playing") return;
+    this.advance();
+    this.setTicking(false);
+    this.status = "paused";
+    this.syncEngine();
+    this.publish();
+  }
+
+  /**
+   * Something outside the transport could not carry on — Spotify refused a
+   * command, or is no longer open. Held where it is, so that Play resumes
+   * from here once the DJ has put it right. Said even when already paused:
+   * a pause that did not reach Spotify is news either way.
+   */
+  hold(message: string): void {
+    this.suspend();
+    this.deps.announceFailure(message);
+  }
+
+  /**
+   * The listener took over from outside: paused in the Spotify app, or put
+   * something else on there. Not a failure, so not said as one.
+   */
+  interrupted(message: string): void {
+    if (this.status !== "playing") return;
+    this.suspend();
+    this.deps.announce(message);
   }
 
   seek(positionSeconds: number): void {

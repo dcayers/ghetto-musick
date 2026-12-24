@@ -59,6 +59,9 @@ function entry(index: number, start: number, end: number, over: Partial<Playback
     artist: "",
     startSeconds: start,
     endSeconds: end,
+    soundFromSeconds: start,
+    soundUntilSeconds: end,
+    medium: over.silentBecause == null ? "file" : null,
     fadeInSeconds: 0,
     fadeOutSeconds: 0,
     silentBecause: null,
@@ -353,5 +356,53 @@ describe("PlaybackEngine", () => {
     engine.sync(gappy, 50, true, 0);
 
     expect(decks.some((deck) => deck.url === "/audio/t0")).toBe(false);
+  });
+});
+
+describe("PlaybackEngine beside Spotify", () => {
+  /** A file, then a Spotify track, then a file; cuts at 95 and 185. */
+  const WITH_SPOTIFY = planOf(
+    entry(0, 0, 100, { soundUntilSeconds: 95 }),
+    entry(1, 90, 190, { medium: "spotify", soundFromSeconds: 95, soundUntilSeconds: 185 }),
+    entry(2, 180, 280, { soundFromSeconds: 185 }),
+  );
+
+  it("loads nothing for a track that Spotify plays", () => {
+    const { engine, decks, holding } = harness();
+    engine.sync(WITH_SPOTIFY, 120, true, 0);
+
+    expect(holding("t1")).toBeUndefined();
+    expect(decks.every((deck) => deck.url === null)).toBe(true);
+  });
+
+  it("lets go of the file at the cut, with no fade before it", () => {
+    const { engine, holding } = harness();
+    engine.sync(WITH_SPOTIFY, 94.9, true, 0);
+    expect(holding("t0")!.volume).toBe(1);
+
+    engine.sync(WITH_SPOTIFY, 95, true, 0.1);
+    expect(holding("t0")).toBeUndefined();
+  });
+
+  it("cues the file that follows a Spotify track where it will come in", () => {
+    const { engine, holding } = harness();
+    // Eight seconds before the cut at 185. The file came in at 180 on the
+    // set clock, so it is cued five seconds into itself, silent and held.
+    engine.sync(WITH_SPOTIFY, 178, true, 0);
+
+    const deck = holding("t2")!;
+    expect(deck.calls).toEqual(["load /audio/t2", "seek 5"]);
+    expect(deck.volume).toBe(0);
+    expect(deck.paused).toBe(true);
+  });
+
+  it("starts that file at the cut", () => {
+    const { engine, holding } = harness();
+    engine.sync(WITH_SPOTIFY, 178, true, 0);
+    engine.sync(WITH_SPOTIFY, 185, true, 7);
+
+    const deck = holding("t2")!;
+    expect(deck.calls).toContain("play");
+    expect(deck.volume).toBe(1);
   });
 });

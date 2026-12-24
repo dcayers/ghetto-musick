@@ -1,10 +1,16 @@
 import { useState } from "react";
 import { Slider, SliderThumb, SliderTrack } from "react-aria-components";
-import { Pause, Play, SkipBack, SkipForward, Square } from "lucide-react";
+import { ExternalLink, Pause, Play, SkipBack, SkipForward, Square } from "lucide-react";
 import { IconButton } from "./ui.js";
-import { Truncate } from "./primitives.js";
-import { entryAt, soundingAt, stepTarget } from "../lib/playback/plan.js";
+import { cx, Truncate } from "./primitives.js";
+import {
+  comingSkips,
+  comingSkipsMessage,
+  soundingAt,
+  stepTarget,
+} from "../lib/playback/plan.js";
 import { formatDuration } from "../lib/workspace-data.js";
+import type { SpotifyNowPlaying } from "../lib/playback/spotify-remote.js";
 import { usePlayback } from "../state/playback.js";
 
 /**
@@ -33,6 +39,7 @@ function ActiveTransport() {
   const stop = usePlayback((state) => state.stop);
   const seek = usePlayback((state) => state.seek);
   const step = usePlayback((state) => state.step);
+  const spotify = usePlayback((state) => state.spotify);
 
   /*
    * While the thumb is held the bar shows where it is being dragged to, and
@@ -44,16 +51,32 @@ function ActiveTransport() {
   const shown = scrub ?? position;
 
   const playing = status === "playing";
-  const current = entryAt(plan, position);
+  /*
+   * Named from what can be heard, not from the clock. The clock's "current"
+   * track is the latest one to have come in, and during a planned mix into a
+   * track with no audio that is a track nobody can hear: the strip said the
+   * next song was on while the last one was still the only thing playing.
+   */
   const sounding = soundingAt(plan, position);
+  const current = sounding[sounding.length - 1]?.entry ?? null;
   // Two tracks sounding is a mix: name both, outgoing first.
   const outgoing = sounding.length > 1 ? sounding[0]!.entry : null;
   const hasNext = stepTarget(plan, position, 1) !== null;
+  // Said for as long as it is true, from the first second: by the time the
+  // skip happens it is too late to explain why the music stopped.
+  const skipNote = comingSkipsMessage(comingSkips(plan, position));
+  // The track Spotify is playing, and what Spotify has said about it so far.
+  const onSpotify = current !== null && current.medium === "spotify";
+  const credit =
+    onSpotify && spotify !== null && spotify.trackId === current.trackId ? spotify : null;
 
   return (
     <section
       aria-label="Playback"
-      className="border-border-quiet bg-surface flex h-10 shrink-0 items-center gap-3 border-b px-3"
+      // One row where there is room. In a narrow window a Spotify track's
+      // details wrap onto a second row of their own (see below), so the strip
+      // has a least height, not a fixed one.
+      className="border-border-quiet bg-surface flex min-h-10 shrink-0 flex-wrap items-center gap-x-3 border-b px-3"
     >
       <div className="flex shrink-0 items-center gap-0.5">
         <IconButton icon={SkipBack} label="Previous track" onPress={() => step(-1)} />
@@ -109,28 +132,102 @@ function ActiveTransport() {
         {formatDuration(plan.totalSeconds)}
       </span>
 
-      {/* What is on. Not a live region: the store already announces starts,
-          skips and the end, and a title read out at every handover would
-          talk over whatever the DJ is doing. */}
-      <p className="text-ink hidden min-w-0 flex-1 items-baseline gap-1.5 text-body md:flex">
-        {current === null ? null : outgoing !== null && outgoing.index !== current.index ? (
-          <>
-            <Truncate className="text-ink-muted">{outgoing.title}</Truncate>
-            <span className="text-ink-subtle shrink-0" aria-hidden="true">
-              →
-            </span>
-            <span className="sr-only">mixing into</span>
-            <Truncate>{current.title}</Truncate>
-          </>
-        ) : (
-          <>
-            <Truncate>{current.title}</Truncate>
-            <Truncate className="text-ink-muted">{current.artist}</Truncate>
-          </>
+      {/* What is on. A narrow window has no room for it beside the controls.
+          For a file it is left out there, as it always was. For a Spotify
+          track it cannot be: Spotify's policy asks for the cover art, the
+          title and artist, and the credit with its link for as long as its
+          audio is on. So there it takes a row of its own under the controls,
+          which also keeps Stop on the screen. */}
+      <div
+        className={cx(
+          "min-w-0 items-center gap-3 md:flex md:flex-1",
+          onSpotify ? "order-last flex w-full pb-2 md:order-none md:w-auto md:pb-0" : "hidden",
         )}
-      </p>
+      >
+        {onSpotify && credit?.artworkUrl != null && (
+          // Decorative to a screen reader, which is read the title.
+          <img
+            src={credit.artworkUrl}
+            alt=""
+            width={24}
+            height={24}
+            className="size-6 shrink-0 rounded-sm"
+          />
+        )}
+
+        {/* Not a live region: the store already announces starts, skips and
+            the end, and a title read out at every handover would talk over
+            whatever the DJ is doing. */}
+        <p className="text-ink flex min-w-0 flex-1 items-baseline gap-3 text-body">
+          {current !== null && (
+            // Capped beside a note so a long title cannot push the note off the
+            // strip: of the two, the note is the one the DJ has not seen before.
+            <span
+              className={cx(
+                "flex min-w-0 items-baseline gap-1.5",
+                skipNote !== null && "max-w-[55%]",
+              )}
+            >
+              {outgoing !== null ? (
+                <>
+                  <Truncate className="text-ink-muted">{outgoing.title}</Truncate>
+                  <span className="text-ink-subtle shrink-0" aria-hidden="true">
+                    →
+                  </span>
+                  <span className="sr-only">mixing into</span>
+                  <Truncate>{current.title}</Truncate>
+                </>
+              ) : (
+                <>
+                  <Truncate>{current.title}</Truncate>
+                  <Truncate className="text-ink-muted">{current.artist}</Truncate>
+                </>
+              )}
+            </span>
+          )}
+          {/* A neutral notice, as streaming-only is everywhere else: nothing is
+              wrong with the track, it simply has no file here to play. */}
+          {skipNote !== null && (
+            <Truncate className="text-ink-muted min-w-0 flex-1">{skipNote}</Truncate>
+          )}
+        </p>
+
+        {onSpotify && <SpotifyCredit title={current.title} now={credit} />}
+      </div>
 
       <IconButton icon={Square} label="Stop playback" onPress={stop} />
     </section>
+  );
+}
+
+/**
+ * Says the sound is Spotify's, and links back to it.
+ *
+ * Shown at every width, with the title beside it: Spotify's policy asks for
+ * the attribution and the link whenever its audio is on, not only when there
+ * is room. It is also the answer to "why is the browser silent" —
+ * the sound is coming from the Spotify app, on the device named here.
+ */
+function SpotifyCredit({ title, now }: { title: string; now: SpotifyNowPlaying | null }) {
+  // The server answers "Spotify" when Spotify would not name the device, and
+  // a device can be called that too. Either way once is enough.
+  const device = now?.deviceName?.trim() ?? "";
+  const label =
+    device !== "" && device.toLowerCase() !== "spotify" ? `Spotify · ${device}` : "Spotify";
+  if (now === null) {
+    // Asked for and not yet answered: the name without a link to follow.
+    return <span className="text-ink-muted shrink-0 text-meta">Spotify</span>;
+  }
+  return (
+    <a
+      href={now.url}
+      target="_blank"
+      rel="noreferrer noopener"
+      aria-label={`${title} is playing on ${label}. Open it in Spotify`}
+      className="text-ink-muted hover:text-ink flex max-w-36 shrink-0 items-center gap-1 text-meta md:max-w-48"
+    >
+      <Truncate>{label}</Truncate>
+      <ExternalLink size={11} aria-hidden="true" className="shrink-0" />
+    </a>
   );
 }

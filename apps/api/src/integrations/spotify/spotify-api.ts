@@ -71,6 +71,60 @@ export type SpotifyEntry =
   | { readonly kind: "episode" }
   | { readonly kind: "unavailable" };
 
+/* -------------------------------------------------------------- playback -- */
+
+/**
+ * Somewhere the account has Spotify open — ADR-0014.
+ *
+ * `id` is how a command is aimed at a device that is not the active one. It
+ * stays on the server: the web app is told the name and nothing else.
+ */
+export interface SpotifyDevice {
+  /** Null when Spotify sent none, or one we would not put in a request. */
+  readonly id: string | null;
+  readonly name: string;
+  /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
+  readonly type: string | null;
+  readonly isActive: boolean;
+  /** Spotify accepts no Web API commands for this device. */
+  readonly isRestricted: boolean;
+}
+
+/** The track Spotify has loaded, described by Spotify. Never stored. */
+export interface SpotifyPlayingItem {
+  readonly id: string;
+  readonly title: string;
+  /** Every credited artist, joined with ", ". Empty when Spotify named none. */
+  readonly artist: string;
+  readonly album: string | null;
+  readonly durationMs: number | null;
+  /** On Spotify's image CDN, or null: an image from anywhere else is refused. */
+  readonly artworkUrl: string | null;
+  /** Built from the id. */
+  readonly url: string;
+}
+
+/**
+ * Spotify's playback as of one request.
+ *
+ * `device` is null when the account has no Spotify open anywhere. `item` is
+ * null then, and also while what is loaded is not a Spotify track (a podcast
+ * episode, an advert, a local file).
+ */
+export interface SpotifyPlayback {
+  readonly device: SpotifyDevice | null;
+  readonly isPlaying: boolean;
+  readonly progressMs: number | null;
+  readonly item: SpotifyPlayingItem | null;
+}
+
+export interface StartPlaybackInput {
+  readonly spotifyTrackId: string;
+  readonly positionMs: number;
+  /** Null to use whichever device the account has active. */
+  readonly deviceId: string | null;
+}
+
 export interface PageRequest {
   readonly offset: number;
   readonly limit: number;
@@ -97,6 +151,26 @@ export interface SpotifyApi {
   ): Promise<SpotifyPage<SpotifyEntry>>;
 
   listSavedEntries(accessToken: string, page: PageRequest): Promise<SpotifyPage<SpotifyEntry>>;
+
+  /** What the account's Spotify is doing right now. */
+  getPlayback(accessToken: string): Promise<SpotifyPlayback>;
+
+  /** Every device the account has Spotify open on, active or not. */
+  listDevices(accessToken: string): Promise<readonly SpotifyDevice[]>;
+
+  /**
+   * Plays one track, from a position, replacing whatever was playing.
+   *
+   * Throws `SpotifyNoDeviceError` when there is nowhere to play it, and
+   * `SpotifyNotFoundError` when Spotify has no such track.
+   */
+  startPlayback(accessToken: string, input: StartPlaybackInput): Promise<void>;
+
+  /**
+   * Pauses. Spotify refuses (`SpotifyForbiddenError`) when nothing is
+   * playing; the caller decides whether that matters.
+   */
+  pausePlayback(accessToken: string, deviceId?: string | null): Promise<void>;
 }
 
 /** Largest page Spotify serves for a playlist's items. */
@@ -148,10 +222,33 @@ export class SpotifyForbiddenError extends SpotifyError {
   }
 }
 
-/** 404: no such playlist, or one this account may not read (editorial ones). */
+/**
+ * 404: no such playlist, or one this account may not read (editorial ones).
+ *
+ * Also what a player command throws when Spotify has no such track. The
+ * message below is the playlist one, so `SpotifyPlaybackService` catches this
+ * and says its own thing instead of letting it reach a player route.
+ */
 export class SpotifyNotFoundError extends SpotifyError {
   constructor() {
     super("Spotify has no such playlist, or it is not readable from this account");
+  }
+}
+
+/**
+ * A player command had nowhere to go: the account has no Spotify open, or the
+ * device it was aimed at has gone.
+ */
+export class SpotifyNoDeviceError extends SpotifyError {
+  constructor() {
+    super("Spotify has no device to play on");
+  }
+}
+
+/** Spotify lets other apps control playback only on a Premium account. */
+export class SpotifyPremiumRequiredError extends SpotifyError {
+  constructor() {
+    super("Spotify requires a Premium account for playback control");
   }
 }
 
