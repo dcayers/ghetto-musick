@@ -248,6 +248,21 @@ describe("the cursor over songs with grids and cues", () => {
     expect(nextCue(cueStops([clip("Opus", 0, { cues: [] })]), 0, 1)).toBeNull();
   });
 
+  it("goes back past the cue the playhead has only just reached", () => {
+    // Taken to the one at 64.4, and half a second on since.
+    expect(nextCue(stops, 64.9, -1, true)?.seconds).toBe(32.41);
+    expect(nextCue(stops, 65.3, -1, true)?.seconds).toBe(32.41);
+    // Longer ago than that it is the one to go back to, as Previous does.
+    expect(nextCue(stops, 65.5, -1, true)?.seconds).toBe(64.4);
+    // Standing still, it is where the DJ put it, however near that is.
+    expect(nextCue(stops, 64.9, -1)?.seconds).toBe(64.4);
+    // The first there is has none before it, and is still one to go back to.
+    expect(nextCue(stops, 0.9, -1, true)?.seconds).toBe(0.397);
+    expect(nextCue(stops, 0.397, -1, true)).toBeNull();
+    // On from there nothing changes.
+    expect(nextCue(stops, 64.3, 1, true)?.seconds).toBe(64.4);
+  });
+
   it("makes one stop of several cues in one place", () => {
     const together = [cue(3, 20.4), cue(4, 20.4), cue(5, 20.4)];
     const [only, ...others] = cueStops([clip("Opus", 0, { cues: together })]);

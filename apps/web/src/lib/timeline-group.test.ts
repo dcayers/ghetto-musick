@@ -193,6 +193,31 @@ describe("copying", () => {
     ]);
   });
 
+  it("loses nothing to a time that was rounded to the millisecond", () => {
+    const beat = 60 / 128;
+    const ms = (seconds: number) => Math.round(seconds * 1000) / 1000;
+    for (let at = 8; at < 40; at += 1) {
+      // In on one beat and out on another, sixteen later: each rounded its own way.
+      const inSeconds = ms(at * beat);
+      const outSeconds = ms((at + 16) * beat);
+      const trimmed = song({
+        itemId: "Trimmed",
+        bpm: 128,
+        inSeconds,
+        playedSeconds: outSeconds - inSeconds,
+      });
+      // The first eight beats of it, once copied over the whole and once after themselves.
+      const first = effect("first", "Trimmed", inSeconds, ms((at + 8) * beat) - inSeconds);
+      const members = membersOf([first], [trimmed]);
+      const onto = pasted(copiesOf(members), trimmed, inSeconds);
+      expect(onto).toMatchObject({ shortened: 0, leftOut: 0 });
+      expect(onto.laid[0]!.span.startSeconds).toBe(inSeconds);
+      const after = duplicated(members);
+      expect(after).toMatchObject({ shortened: 0, leftOut: 0 });
+      expect(after.laid[0]!.span.startSeconds).toBeCloseTo((at + 8) * beat, 2);
+    }
+  });
+
   it("says how many went in, how many were cut short and how many did not", () => {
     expect(laidSentence("pasted", pasted(copies, STROBE, 10), " on Strobe at 0:10")).toBe(
       "3 effects pasted on Strobe at 0:10.",

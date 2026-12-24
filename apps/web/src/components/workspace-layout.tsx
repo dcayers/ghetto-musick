@@ -15,6 +15,7 @@ import { IconButton } from "./ui.js";
 import { BoothView } from "./booth-view.js";
 import { CommandPalette } from "./command-palette.js";
 import { SpotifyImportHost } from "./library/spotify-import.js";
+import { ShortcutReferenceHost } from "./shortcut-reference.js";
 import { useTransportKeys } from "./transport-keys.js";
 import {
   MESSAGE_TTL_MS,
@@ -158,6 +159,7 @@ export function WorkspaceLayout({
       {/* App-wide like the status region: a modal over the whole workspace,
           mounted once, outside the desk the booth makes inert. */}
       <CommandPalette />
+      <ShortcutReferenceHost />
 
       {/* Here for the same reason, and one more: the library panel that holds
           its button comes and goes with the layout, and the dialog must not. */}

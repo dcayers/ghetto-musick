@@ -8,6 +8,7 @@ import {
 
 import type { CueActions, TrimActions } from "./clip-menu.js";
 import { snapSource } from "./snap-source.js";
+import type { Hand } from "./hand.js";
 import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import { playedPart } from "../../lib/set-effects-layout.js";
@@ -27,8 +28,11 @@ import {
   UNTRIMMED,
   isTrimmed,
   movedPoints,
+  notToCueSentence,
   nudgeTrim,
   playsText,
+  pointsOf,
+  samePoints,
   snapTrim,
   trimLimit,
   trimSentence,
@@ -125,10 +129,8 @@ export function trimRipple(
 }
 
 /** The points an item has now, which are not always what plays. */
-function storedPoints(itemId: string): TrimPoints {
-  const item = useWorkspace.getState().set.items.find((candidate) => candidate.id === itemId);
-  return { inSeconds: item?.inSeconds ?? null, outSeconds: item?.outSeconds ?? null };
-}
+const storedPoints = (itemId: string): TrimPoints =>
+  pointsOf(useWorkspace.getState().set.items, itemId);
 
 /** What a trim stopped being heard, as a sentence to add. Empty when nothing did. */
 function silencedNote(
@@ -159,6 +161,7 @@ function silencedNote(
  * the clip show the trim as it is being made, and one edit is made at the end.
  */
 export function useTrim({
+  hand,
   clips,
   draft,
   onDraft,
@@ -170,6 +173,7 @@ export function useTrim({
   onSettled,
   onTrimmed,
 }: {
+  hand: Hand;
   clips: readonly TrimClip[];
   draft: TrimDraft | null;
   onDraft: (draft: TrimDraft | null) => void;
@@ -200,7 +204,7 @@ export function useTrim({
   const pointer = useRef({ x: 0, alt: false });
 
   function start(event: ReactPointerEvent<HTMLElement>, clip: TrimClip, edge: TrimEdge): void {
-    if (draftRef.current !== null || !hold.take(event)) return;
+    if (!hold.take(event)) return;
     // Or the browser starts selecting text under the pointer.
     event.preventDefault();
     pointer.current = { x: event.clientX, alt: event.altKey };
@@ -301,8 +305,16 @@ export function useTrim({
   }
 
   const isHeld = draft !== null;
+  // Undone, or changed somewhere else, while the edge is held. What would be
+  // kept has the other end as it was before, and would take that back again.
+  const isOvertaken = useWorkspace(
+    ({ set }) => draft !== null && !samePoints(pointsOf(set.items, draft.itemId), draft.stored),
+  );
   const hold = useHold({
+    hand,
+    what: "edge",
     isHeld,
+    isGone: isOvertaken,
     onMove: (event) => {
       pointer.current = { x: event.clientX, alt: event.altKey };
       follow();
@@ -371,7 +383,12 @@ export function useTrim({
     const song = songOf(clip);
     const end = (edge: TrimEdge, cue: SongCue) => {
       const placed = trimToCue(stretchOf(clip), edge, cue.seconds, song);
-      return "reason" in placed ? placed : { run: () => toCue(clip, edge, placed.stretch) };
+      return "reason" in placed
+        ? {
+            reason: placed.reason,
+            run: () => say(notToCueSentence(clip.title, cueName(cue), placed.reason)),
+          }
+        : { reason: null, run: () => toCue(clip, edge, placed.stretch) };
     };
     return clip.cues.map((cue) => ({
       id: cue.id,

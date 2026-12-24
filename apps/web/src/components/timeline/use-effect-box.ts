@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 import { useEdgeScroll } from "./use-edge-scroll.js";
+import type { Hand } from "./hand.js";
 import { takesHold, useHold } from "./use-hold.js";
 import type { PlacedEffect } from "../../lib/set-effects-layout.js";
 import { boxBetween, effectsTouching, type LanesBox } from "../../lib/timeline-group.js";
@@ -39,6 +40,7 @@ export const isAdding = (event: {
  * Not for a finger, which pans the timeline there.
  */
 export function useEffectBox({
+  hand,
   placed,
   stack,
   scale,
@@ -48,6 +50,7 @@ export function useEffectBox({
   isEnabled,
   onSelect,
 }: {
+  hand: Hand;
   placed: readonly PlacedEffect[];
   stack: LaneStack;
   scale: TimeScale;
@@ -55,7 +58,7 @@ export function useEffectBox({
   scrollerRef: RefObject<HTMLElement | null>;
   /** Pixels at the left of the window that the lanes' names cover. */
   gutter: number;
-  /** False for a lone pair, and while something else is in hand. */
+  /** False for a lone pair. */
   isEnabled: boolean;
   /** What the box leaves selected, the first in the set first. */
   onSelect: (effectIds: readonly string[]) => void;
@@ -98,6 +101,8 @@ export function useEffectBox({
   }
 
   const hold = useHold({
+    hand,
+    what: "box",
     isHeld: isPressed,
     onMove: (event) => {
       pointer.current = { x: event.clientX, y: event.clientY };

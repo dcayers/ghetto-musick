@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { useEdgeScroll } from "./use-edge-scroll.js";
+import { cursorWaitsFor, type Hand } from "./hand.js";
 import { useHold } from "./use-hold.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import { isTypingTarget } from "../canvas-tools.js";
@@ -30,6 +31,45 @@ import { resumeFollowing, useTimelineEditor } from "../../state/timeline-editor.
 /** Marks what the cursor's keys work on: the ruler, and the ground behind the clips. */
 export const CURSOR_KEYS = { "data-cursor-keys": "" } as const;
 
+const KEYS = [
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  PREVIOUS_CUE_KEY,
+  NEXT_CUE_KEY,
+] as const;
+type CursorKey = (typeof KEYS)[number];
+const isCursorKey = (key: string): key is CursorKey => (KEYS as readonly string[]).includes(key);
+
+/**
+ * Whether a key is the cursor's, with the focus where it is.
+ *
+ * The cues' two are wherever it is, as the zoom keys are, but not from under a
+ * menu. By what they type and not where they are: the stop is Shift's on some
+ * layouts. Home and End are from anywhere in the editor, where nothing else
+ * has them but the rows of chips, which go to their own ends. The arrow keys
+ * are what a clip, a mix or an effect with the focus is moved by, so for those
+ * it has to be on the ruler or the ground.
+ *
+ * The page itself has the focus when nothing on it was given it, as after a
+ * press of one of the buttons above.
+ */
+function isForCursor(key: CursorKey, isShifted: boolean, target: EventTarget | null): boolean {
+  if (key === PREVIOUS_CUE_KEY || key === NEXT_CUE_KEY) {
+    return !isTypingTarget(target) && !isTypingTarget(document.activeElement);
+  }
+  if (isShifted) return false;
+  if (target === document.body) return true;
+  if (!(target instanceof HTMLElement)) return false;
+  if (key !== "Home" && key !== "End") return target.dataset["cursorKeys"] !== undefined;
+  return (
+    target.closest("[data-timeline-editor]") !== null &&
+    target.closest('[role="toolbar"]') === null &&
+    !isTypingTarget(target)
+  );
+}
+
 /** How long the keys rest before a set that is playing is moved. */
 const SEEK_REST_MS = 200;
 
@@ -41,6 +81,7 @@ const SEEK_REST_MS = 200;
  * it is held (`scrubSeconds`), and the transport is told as it is let go.
  */
 export function useCursor({
+  hand,
   clips,
   totalSeconds,
   scale,
@@ -49,6 +90,7 @@ export function useCursor({
   gutter,
   isEnabled,
 }: {
+  hand: Hand;
   clips: readonly CursorClip[];
   totalSeconds: number;
   scale: TimeScale;
@@ -110,6 +152,8 @@ export function useCursor({
     pointer.current = { x: event.clientX, isFree: event.altKey };
   };
   const hold = useHold({
+    hand,
+    what: "cursor",
     isHeld,
     onMove: (event) => {
       read(event);
@@ -144,26 +188,24 @@ export function useCursor({
     return scrubSeconds ?? (audition === null ? positionSeconds : cursorSeconds);
   }
 
-  function moveByKey(key: string): boolean {
-    const from = keyedFrom();
-    const to =
-      key === "ArrowLeft"
-        ? stepCursor(from, -1, clips, totalSeconds)
-        : key === "ArrowRight"
-          ? stepCursor(from, 1, clips, totalSeconds)
-          : key === "Home"
-            ? 0
-            : key === "End"
-              ? totalSeconds
-              : null;
-    if (to === null) return false;
-    moveTo(to);
-    return true;
+  function press(key: CursorKey): void {
+    const waitsFor = cursorWaitsFor(hand.holding());
+    if (waitsFor !== null) say(waitsFor, KEY_REST_MS);
+    else if (key === NEXT_CUE_KEY) jumpByKey(1);
+    else if (key === PREVIOUS_CUE_KEY) jumpByKey(-1);
+    else if (key === "Home") moveTo(0);
+    else if (key === "End") moveTo(totalSeconds);
+    else moveTo(stepCursor(keyedFrom(), key === "ArrowRight" ? 1 : -1, clips, totalSeconds));
   }
 
   /** To the next hot cue in the set, or the one before, whichever song it is in. */
   function jumpByKey(direction: -1 | 1): void {
-    const stop = nextCue(stops, keyedFrom(), direction);
+    const { status, audition } = usePlayback.getState();
+    const isRunning =
+      status === "playing" &&
+      audition === null &&
+      useTimelineEditor.getState().scrubSeconds === null;
+    const stop = nextCue(stops, keyedFrom(), direction, isRunning);
     if (stop !== null) {
       moveTo(stop.seconds);
       return;
@@ -208,34 +250,20 @@ export function useCursor({
     [],
   );
 
-  const keys = useRef({ moveByKey, jumpByKey });
-  keys.current = { moveByKey, jumpByKey };
+  const latestPress = useRef(press);
+  latestPress.current = press;
   useEffect(() => {
     if (!isEnabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const { target } = event;
-      // Wherever focus is, as the zoom keys are, but not from under a menu. By
-      // what it types and not where it is: the stop is Shift's on some layouts.
-      const jump = event.key === NEXT_CUE_KEY ? 1 : event.key === PREVIOUS_CUE_KEY ? -1 : null;
-      if (jump !== null) {
-        if (isTypingTarget(target) || isTypingTarget(document.activeElement)) return;
-        if (scrollerRef.current?.closest("[inert]") !== null) return;
-        event.preventDefault();
-        keys.current.jumpByKey(jump);
-        return;
-      }
-      if (event.shiftKey) return;
-      // The page itself has the keys when nothing on it was given them, as
-      // after a press of one of the buttons above.
-      const isOurs =
-        target === document.body ||
-        (target instanceof HTMLElement && target.dataset["cursorKeys"] !== undefined);
+      const { key, target } = event;
+      if (!isCursorKey(key) || !isForCursor(key, event.shiftKey, target)) return;
       // Behind another tab, or under the booth.
-      if (!isOurs || scrollerRef.current?.closest("[inert]") !== null) return;
+      if (scrollerRef.current?.closest("[inert]") !== null) return;
       // The browser would scroll the timeline instead.
-      if (keys.current.moveByKey(event.key)) event.preventDefault();
+      event.preventDefault();
+      latestPress.current(key);
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });

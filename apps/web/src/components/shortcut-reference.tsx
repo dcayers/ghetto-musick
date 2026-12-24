@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Dialog,
@@ -9,12 +9,16 @@ import {
 import { X } from "lucide-react";
 import {
   SHORTCUT_REFERENCE_KEY,
+  commandShortcut,
   currentPlatform,
   modifierNames,
   shortcutGroups,
   type ShortcutInput,
 } from "../lib/shortcuts.js";
-import { TOOLS, isTypingTarget } from "./canvas-tools.js";
+import { useRegisterCommands } from "../state/commands.js";
+import { isTextEntryTarget } from "../state/history-shortcuts.js";
+import { useWorkspace } from "../state/workspace.js";
+import { TOOLS } from "./canvas-tools.js";
 
 /**
  * Every key and gesture the workspace answers to, behind `?`.
@@ -149,35 +153,90 @@ export function ShortcutInputs({
   });
 }
 
+type Showing = Pick<ReturnType<typeof useWorkspace.getState>, "view" | "boothOpen">;
+
 /**
- * Opens the reference on `?`.
+ * Whether the shell answers `?`, and not the graph canvas.
+ *
+ * The canvas has a reference of its own, behind the keyboard button beside it,
+ * and is there for as long as its view is. Under the booth it is out of reach.
+ */
+export const isReferenceShells = ({ view, boothOpen }: Showing): boolean =>
+  boothOpen || view !== "graph";
+
+/**
+ * The reference for every view that has no button for it: the Timeline, the
+ * List and the booth. One of these is mounted, by the shell.
+ */
+export function ShortcutReferenceHost() {
+  const [isOpen, setIsOpen] = useState(false);
+  const open = useCallback(() => setIsOpen(true), []);
+  useShortcutReferenceKey(open, isReferenceShells);
+
+  // The canvas registers the same command for as long as it is mounted.
+  const hasCanvas = useWorkspace(({ view }) => view === "graph");
+  const commands = useMemo(
+    () =>
+      hasCanvas
+        ? []
+        : [
+            {
+              id: "shortcut-reference",
+              title: "Show keys and gestures",
+              group: "help" as const,
+              keywords: ["shortcuts", "keyboard", "help", "reference"],
+              shortcut: commandShortcut(
+                "shortcut-reference",
+                modifierNames(currentPlatform()),
+              ),
+              run: open,
+            },
+          ],
+    [hasCanvas, open],
+  );
+  useRegisterCommands("shortcut-reference", commands);
+
+  return <ShortcutReference isOpen={isOpen} onOpenChange={setIsOpen} />;
+}
+
+const isReferenceCanvas = (showing: Showing): boolean => !isReferenceShells(showing);
+
+/**
+ * Opens the reference on `?`, wherever the focus is.
  *
  * Shift is allowed — it is how `?` is typed on most layouts — but the other
  * modifiers are not, and nothing fires while the DJ is typing into a field or
- * a list's typeahead, by the same test the tool rail uses. Not while the booth
- * is up either: the booth closes on Escape at the window, and a dialog over it
- * would have one Escape close both.
+ * has a menu or a dialog open. A row of a list is not a field: it is where the
+ * focus mostly is in the List view.
+ *
+ * Two of these can be mounted, the canvas's and the shell's, and `isOurs` is
+ * which of them answers.
  */
-export function useShortcutReferenceKey(open: () => void) {
-  const openRef = useRef(open);
+export function useShortcutReferenceKey(
+  open: () => void,
+  isOurs: (showing: Showing) => boolean = isReferenceCanvas,
+) {
+  const latest = useRef({ open, isOurs });
   useEffect(() => {
-    openRef.current = open;
-  }, [open]);
+    latest.current = { open, isOurs };
+  }, [open, isOurs]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== SHORTCUT_REFERENCE_KEY) return;
+      if (event.key !== SHORTCUT_REFERENCE_KEY || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (
-        isTypingTarget(event.target) ||
-        isTypingTarget(document.activeElement)
+        isTextEntryTarget(event.target) ||
+        isTextEntryTarget(document.activeElement)
       )
         return;
-      if (document.documentElement.dataset["density"] === "booth") return;
+      if (!latest.current.isOurs(useWorkspace.getState())) return;
       event.preventDefault();
-      openRef.current();
+      latest.current.open();
     }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    // Capture, because React Aria stops every key on a control that listens
+    // for one, and the clips on the timeline do.
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, []);
 }

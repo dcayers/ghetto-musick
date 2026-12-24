@@ -175,6 +175,23 @@ export const CUED_TRACKS = [
   { title: "Only Streamed", artist: "Cloud", bpm: "120.00", key: "10A", seconds: 60, streaming: true },
 ] as const satisfies readonly LibraryEntry[];
 
+/**
+ * A song at a tempo that is not a round one, with a cue a hundredth of a second
+ * after a beat, which is where a DJ who sets one by ear puts it. The beat is
+ * the 75th, at 33.559.
+ */
+export const OFF_BEAT_TRACK = {
+  title: "Nearly There",
+  artist: "Tone",
+  bpm: "133.99",
+  key: "8A",
+  seconds: 60,
+  serato: {
+    beatGrid: [{ positionSeconds: 0.422, bpm: 133.99 }],
+    markers2: [cueEntry({ index: 0, positionMs: 33_569, color: "#cc0000" })],
+  },
+} as const satisfies LibraryEntry;
+
 /** Silence as MPEG audio: whole frames of 1,152 samples, with nothing in them. */
 function silentMp3Frames(seconds: number): Buffer {
   // MPEG 1 Layer III, 32 kbit/s, 44.1 kHz, one channel, which is 104 bytes.
