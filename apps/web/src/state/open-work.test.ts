@@ -615,12 +615,14 @@ describe("Saved", () => {
       expect(state().saveState).toBe("saving");
       expect(hasOpenWork()).toBe(true);
       // The part goes when all that was on it has gone from it.
-      if (next.name === "removeSetItem") expect(names).toHaveLength(3);
+      if (next.name === "removeSetItem") expect(names).toHaveLength(5);
       names.push(next.name);
       await next.answer();
     }
-    expect(names).toHaveLength(4);
+    expect(names).toHaveLength(6);
     expect(names.slice(0, 3).sort()).toEqual(["noteSetItem", "trimSetItem", "updateSetEffect"]);
+    // And when it has been looked at once more, for what another window did.
+    expect(names.slice(3, 5).sort()).toEqual(["getSet", "listSetEffects"]);
     expect(state().saveState).toBe("saved");
     expect(hasOpenWork()).toBe(false);
     expect(songs[0]).toMatchObject({ outSeconds: null, notes: `${first!.id}\n${second!.id}` });

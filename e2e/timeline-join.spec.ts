@@ -538,6 +538,35 @@ test.describe("joining a split song on the Timeline", () => {
     await expectSaved(SPLIT, ON_PARTS);
   });
 
+  test("what another window has put on the second part is shown, and J joins it then", async () => {
+    await open(SPLIT, ON_PARTS);
+    const second = (await itemsOnServer())[1]!.id;
+    await call("post", `/v1/sets/${setId}/effects`, {
+      setItemId: second,
+      kind: "echo",
+      startSeconds: 17,
+      durationSeconds: 2,
+      params: PARAMS.echo,
+    });
+    await expect(order().locator("[data-effect]")).toHaveCount(ON_PARTS.length);
+    await placeCursor(5);
+    await press("j");
+    await expect(
+      said(
+        `Could not join ${LOW.title}, so it is still in two parts. Another window has put an effect on the second part of ${LOW.title}, and that would have been lost. Press J again to join.`,
+      ),
+    ).toBeVisible();
+    await expectSaved(SPLIT, [...ON_PARTS, ["echo", 2, 17, 2]]);
+    await expect(order().locator("[data-effect]")).toHaveCount(ON_PARTS.length + 1);
+    if (process.env.SHOTS !== undefined) {
+      await page.screenshot({ path: `${process.env.SHOTS}/join-changed-elsewhere.png` });
+    }
+
+    await press("j");
+    await expect(said(JOINED)).toBeVisible();
+    await expectSaved(WHOLE, [...ON_WHOLE, ["echo", 1, 17, 2]]);
+  });
+
   /* ----------------------------------------------------------- playback -- */
 
   test("Play goes through a join without a gap, and the deck is told nothing", async () => {
