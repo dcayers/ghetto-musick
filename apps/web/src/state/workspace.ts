@@ -40,6 +40,7 @@ import { mixPlacements } from "../lib/placement-layout.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
 import {
   GraphConflictError,
+  TransitionConflictError,
   addNode,
   addNodes,
   MAX_NODES_PER_BATCH,
@@ -223,13 +224,7 @@ export interface EditableSlices {
   readonly set: WorkspaceSet;
 }
 
-/**
- * A transition's stable identity.
- *
- * The API's own unique constraint, already relied on by `createTransition`
- * below. Ids do not survive a delete and re-create, so an op names the edge
- * and resolves the live id when it runs.
- */
+/** What the API keeps one transition for: a pair of songs, and how they are mixed. */
 export interface TransitionIdentity {
   readonly sourceTrackId: string;
   readonly targetTrackId: string;
@@ -278,29 +273,17 @@ export type EditOp =
   /** The inverse of `placeNodes`, as one request. */
   | { readonly op: "removeNodes"; readonly trackIds: readonly string[] }
   | { readonly op: "moveNode"; readonly trackId: string; readonly x: number; readonly y: number }
-  | {
-      readonly op: "createTransition";
-      readonly edge: TransitionIdentity;
-      readonly bars: number | null;
-      readonly notes: string;
-      readonly tags: readonly string[];
-    }
-  | { readonly op: "deleteTransition"; readonly edge: TransitionIdentity }
-  | {
-      readonly op: "patchTransition";
-      readonly edge: TransitionIdentity;
-      readonly patch: {
-        technique?: TransitionTechnique;
-        bars?: number | null;
-        notes?: string | null;
-      };
-    }
   /**
-   * A song of the set is named by its item's id, because a set may hold one
-   * track twice. The id is the one it had when the edit was made: `idNow` has
-   * the one it goes by since. Where it goes, and the note and the trim it is
-   * put back with, are read off the workspace once the step is on screen.
+   * A mix is named by its id, because changing its technique changes which mix
+   * of the pair it is, and another may have that technique by the time an undo
+   * looks for it. A song of the set is too, because a set may hold one track
+   * twice. The id is the one it had when the edit was made: `idNow` has the one
+   * it goes by since. What it is put back with, and where a song goes, are read
+   * off the workspace once the step is on screen.
    */
+  | { readonly op: "createTransition"; readonly transitionId: string }
+  | { readonly op: "deleteTransition"; readonly transitionId: string }
+  | { readonly op: "patchTransition"; readonly transitionId: string }
   | { readonly op: "addSetItem"; readonly itemId: string }
   | { readonly op: "removeSetItem"; readonly itemId: string }
   | { readonly op: "reorderSetItem"; readonly itemId: string }
@@ -405,8 +388,8 @@ export const HISTORY_LIMIT = 50;
 /**
  * Repeated refinements of ONE transition inside this window become one entry.
  *
- * Deliberately equal to `TRANSITION_PATCH_DEBOUNCE_MS`, so one history step
- * maps to exactly one server PATCH.
+ * Deliberately equal to `MIX_SAVE_DELAY_MS`, so one history step maps to
+ * exactly one server PATCH.
  */
 export const HISTORY_COALESCE_MS = 500;
 
@@ -862,13 +845,32 @@ const setWrite =
   (...args: Args): Promise<Answer> =>
     answered(() => send(...args), "set");
 
-const addNodeRequest = graphWrite(addNode);
-const addNodesRequest = graphWrite(addNodes);
+const sendNode = graphWrite(addNode);
+const sendNodes = graphWrite(addNodes);
 const removeNodeRequest = graphWrite(removeNode);
 const removeNodesRequest = graphWrite(removeNodes);
 // Not in doubt when it is not answered: the positions are kept and sent again,
 // and the version it goes by says whether the server had taken them.
 const saveLayoutRequest = graphWrite(saveLayout, null);
+
+/** How often the server has been asked for each song on the canvas. */
+const timesPlaced = new Map<string, number>();
+
+function countPlacements(placements: readonly { readonly trackId: string }[]): void {
+  for (const { trackId } of placements) {
+    timesPlaced.set(trackId, (timesPlaced.get(trackId) ?? 0) + 1);
+  }
+}
+
+const addNodeRequest: typeof sendNode = (graphId, input) => {
+  countPlacements([input]);
+  return sendNode(graphId, input);
+};
+const addNodesRequest: typeof sendNodes = (graphId, inputs) => {
+  countPlacements(inputs);
+  return sendNodes(graphId, inputs);
+};
+
 const createTransitionRequest = graphWrite(createTransition);
 const updateTransitionRequest = graphWrite(updateTransition);
 const deleteTransitionRequest = graphWrite(deleteTransition);
@@ -883,7 +885,7 @@ function isGraphBusy(): boolean {
   return (
     graphWritesOpen > 0 ||
     pendingPositions.size > 0 ||
-    pendingTransitionEdits.size > 0 ||
+    mixSaves.size > 0 ||
     stepInFlight !== null
   );
 }
@@ -1077,8 +1079,7 @@ function seeThrough(job: () => Promise<void>): void {
 const hasOpenEdits = (): boolean =>
   graphJobs > 0 ||
   graphWritesOpen > 0 ||
-  pendingTransitionEdits.size > 0 ||
-  transitionPatchesInFlight.size > 0 ||
+  mixSaves.size > 0 ||
   lastOrderWrite !== null ||
   trimSaves.size > 0 ||
   setWritesInFlight.size > 0 ||
@@ -1205,13 +1206,28 @@ async function readSetAgain(): Promise<() => void> {
 const sameItem = (a: WorkspaceSetItem, b: WorkspaceSetItem): boolean =>
   a.id === b.id && a.trackId === b.trackId && a.notes === b.notes && sameTrim(a, b);
 
+/** These rows in the order they have on screen, and any others after them. */
+function inOrderOf<Row extends { readonly id: string }>(
+  shown: readonly Row[],
+  rows: readonly Row[],
+): readonly Row[] {
+  const known = shown.flatMap(({ id }) => rows.find((row) => row.id === id) ?? []);
+  return [...known, ...rows.filter((row) => !known.includes(row))];
+}
+
 /** The same for the graph. */
 async function readGraphAgain(): Promise<() => void> {
   const { graphId } = useWorkspace.getState();
   if (graphId === null) return () => {};
-  const read = adaptGraph(await inTime(() => getGraph(graphId)));
+  const answer = adaptGraph(await inTime(() => getGraph(graphId)));
   return () => {
     const { nodes, transitions } = useWorkspace.getState();
+    // Neither list has an order that means anything, so it is no difference.
+    const read = {
+      ...answer,
+      nodes: inOrderOf(nodes, answer.nodes),
+      transitions: inOrderOf(transitions, answer.transitions),
+    };
     const isSame =
       takeRows(nodes, read.nodes) === nodes &&
       takeRows(transitions, read.transitions, asStored) === transitions;
@@ -1248,8 +1264,9 @@ function forgetOpenWork(): void {
   if (layoutTimer !== null) clearTimeout(layoutTimer);
   layoutTimer = null;
   layoutInFlight = false;
-  for (const id of [...pendingTransitionEdits.keys()]) discardTransitionPatch(id);
-  transitionPatchesInFlight.clear();
+  for (const id of [...mixSaves.keys()]) forgetMixSave(id);
+  pairTurns.clear();
+  mixesLeaving.clear();
   cancelledTempIds.clear();
   beingMade.clear();
 
@@ -1316,6 +1333,9 @@ const tempItemId = (trackId: string) => localId(`${TEMP_PREFIX}item-`, trackId);
  */
 const TEMP_TRANSITION_PREFIX = "pending-tx-";
 let tempTransitionSeq = 0;
+
+/** For a deleted mix whose row the server has given to another one. */
+const GONE_PREFIX = "gone-";
 
 function tempTransitionId(): string {
   tempTransitionSeq += 1;
@@ -1479,6 +1499,18 @@ async function reloadGraph(graphId: string, message: string): Promise<void> {
   }
 }
 
+/** A mix as it has been read, with what has been changed here and not been sent yet. */
+function withUnsentChanges(row: WorkspaceTransition): WorkspaceTransition {
+  const save = mixSaves.get(row.id);
+  const here = mixById(row.id);
+  if (save === undefined || here === undefined) return row;
+  const mine = pickFields(here, fieldsChanged(save.confirmed, here));
+  save.confirmed = valuesOf(row);
+  // The steps they were are gone from the undo stack, with all the others.
+  save.entries.clear();
+  return { ...row, ...mine };
+}
+
 /** Puts a graph that has been read in place of the one on screen, and says so. */
 function showGraph(detail: AdaptedGraph, message: string): void {
   pendingPositions.clear();
@@ -1489,11 +1521,15 @@ function showGraph(detail: AdaptedGraph, message: string): void {
   queuedSteps.length = 0;
   graphReadAt = tick();
   inDoubt.delete("graph");
+  const transitions = detail.transitions.map(withUnsentChanges);
+  for (const id of [...mixSaves.keys()]) {
+    if (!transitions.some((tx) => tx.id === id)) forgetMixSave(id);
+  }
   useWorkspace.setState((current) => ({
     graphId: detail.graphId,
     graphVersion: detail.graphVersion,
     nodes: detail.nodes,
-    transitions: detail.transitions,
+    transitions,
     tracks: mergeTracks(current.tracks, detail.nodeTracks),
     // The reloaded graph is the truth. Every step on either stack — and
     // any standing offer — describes the workspace this one replaced, so
@@ -1512,146 +1548,530 @@ function showGraph(detail: AdaptedGraph, message: string): void {
 }
 
 /**
- * Pending transition refinements, coalesced per transition — plan §8.3.
+ * Changes to a mix on their way to the server — plan §8.3.
  *
- * Debounced for the same reason the layout batch is: `bars` is a number
- * input, so typing "32" is two changes and holding a stepper is many, and a
- * PATCH per keystroke would be both wasteful and racy. Several edits to one
- * transition merge into a single request carrying the latest value of each
- * field, which also means changing technique and then bars costs one round
- * trip rather than two.
+ * Saved the way a trim is. What is on screen is compared with what the server
+ * last confirmed, and the difference is sent, one request at a time for each
+ * mix, until there is none. So a mix that is changed again while a request is
+ * open is not put back by its answer, an undo in the meantime is one more
+ * difference to send, and nothing that was changed is forgotten because
+ * something else about the same mix was undone.
  *
- * `rollback` holds the values as they were before the *first* queued edit,
- * not the previous one. If a merged patch is rejected the whole burst has to
- * come back, and undoing only the last keystroke would leave the row showing
- * something the user never typed and the server never stored.
+ * It waits for a pause first: `bars` is a number input, so typing "32" is two
+ * changes and holding a stepper is many. A step back does not wait.
+ *
+ * What the server refuses goes back to what it last confirmed, field by field,
+ * and so does what the undo stack says of it: see `forgetMixChange`.
  */
-const TRANSITION_PATCH_DEBOUNCE_MS = 500;
+const MIX_SAVE_DELAY_MS = 500;
 
-interface TransitionPatch {
-  technique?: TransitionTechnique;
-  bars?: number | null;
-  notes?: string | null;
+/** What the server stores of a mix and lets a DJ change. */
+type MixField = "technique" | "bars" | "notes";
+type MixValues = Pick<WorkspaceTransition, MixField>;
+const MIX_FIELDS: readonly MixField[] = ["technique", "bars", "notes"];
+
+const valuesOf = ({ technique, bars, notes }: MixValues): MixValues => ({ technique, bars, notes });
+
+/** The fields two versions of a mix disagree on. */
+const fieldsChanged = (from: MixValues, to: MixValues): readonly MixField[] =>
+  MIX_FIELDS.filter((field) => from[field] !== to[field]);
+
+/** Just these fields of it. */
+const pickFields = (from: MixValues, fields: readonly MixField[]): Partial<MixValues> =>
+  Object.fromEntries(fields.map((field) => [field, from[field]]));
+
+interface MixSave {
+  /**
+   * What the server last confirmed. For a mix that it is still making, what it
+   * was asked to make.
+   */
+  confirmed: MixValues;
+  /** The undo entries the server has not agreed to yet, and which fields of them. */
+  readonly entries: Map<number, Set<MixField>>;
+  /** Set during the pause before the changes are sent. */
+  timer: ReturnType<typeof setTimeout> | null;
+  running: Promise<void> | null;
+  isRunning: boolean;
+  /** Whether it waits for another mix to give up the technique it is to have. */
+  isWaiting: boolean;
+  /** The technique in the request that is open, which the server may have by now. */
+  asked: string | null;
+  /** What it was when it was taken out, for one that is on its way out. */
+  last: MixValues | null;
+  /** What the step in flight changes about it, and why the server refused that. */
+  step: {
+    readonly fields: Set<MixField>;
+    readonly from: MixValues;
+    readonly to: MixValues;
+    refusal: unknown;
+  } | null;
+}
+
+/** By mix. One is in here from its first change until the server has the last. */
+const mixSaves = new Map<string, MixSave>();
+
+const mixById = (id: string): WorkspaceTransition | undefined =>
+  useWorkspace.getState().transitions.find((tx) => tx.id === id);
+
+function showMixValues(id: string, values: Partial<WorkspaceTransition>): void {
+  useWorkspace.setState((state) => ({
+    transitions: state.transitions.map((tx) => (tx.id === id ? { ...tx, ...values } : tx)),
+  }));
+}
+
+/** The save of a mix, started if there is none. `confirmed` is what the server has then. */
+function mixSaveOf(id: string, confirmed: MixValues): MixSave {
+  const open = mixSaves.get(id);
+  if (open !== undefined) return open;
+  const save: MixSave = {
+    confirmed: valuesOf(confirmed),
+    entries: new Map(),
+    timer: null,
+    running: null,
+    isRunning: false,
+    isWaiting: false,
+    asked: null,
+    last: null,
+    step: null,
+  };
+  mixSaves.set(id, save);
+  return save;
+}
+
+/** Sees to it that a change that is on screen is saved. `before` is the mix without it. */
+function queueMixSave(id: string, before: WorkspaceTransition, entryId: number | null): void {
+  const here = mixById(id);
+  const fields = here === undefined ? [] : fieldsChanged(before, here);
+  if (fields.length === 0) return;
+
+  const save = mixSaveOf(id, before);
+  for (const field of fields) {
+    if (entryId !== null) {
+      save.entries.set(entryId, (save.entries.get(entryId) ?? new Set()).add(field));
+    }
+    // From here on it is this edit's, and how it goes is not the step's to say.
+    save.step?.fields.delete(field);
+  }
+  // It has no row to change yet. `adoptMix` sends it once it has.
+  if (isTempId(id)) return;
+  if (save.timer !== null) clearTimeout(save.timer);
+  save.timer = setTimeout(() => void saveMixNow(id), MIX_SAVE_DELAY_MS);
+}
+
+/** Sends what there is to send without waiting any longer. Never rejects. */
+function saveMixNow(id: string): Promise<void> {
+  const save = mixSaves.get(id);
+  if (save === undefined) return Promise.resolve();
+  if (save.timer !== null) clearTimeout(save.timer);
+  save.timer = null;
+  if (save.running !== null) return save.running;
+  // It may be over at once, and then `isRunning` says so and nothing else does.
+  save.isRunning = true;
+  const running = sendMixChanges(id, save);
+  save.running = save.isRunning ? running : null;
+  return running;
+}
+
+async function sendMixChanges(id: string, save: MixSave): Promise<void> {
+  for (;;) {
+    const here = mixById(id);
+    const changed = here === undefined ? [] : fieldsChanged(save.confirmed, here);
+    // What a step changes goes in one request of its own: it is taken, or it is
+    // not, and then all of the step can be tried again.
+    const ofStep = changed.filter((field) => save.step?.fields.has(field));
+    const fields = ofStep.length > 0 ? ofStep : changed;
+    // Still being typed. A step does not wait for that.
+    const isUnfinished = save.timer !== null && save.step === null;
+    if (here === undefined || fields.length === 0 || isUnfinished) {
+      // In the same breath as the last look, so a change made after it starts a
+      // save of its own. One of a mix that has been taken out stays: the server
+      // may refuse that, and then there is still something to send.
+      save.running = null;
+      save.isRunning = false;
+      const isDone = here !== undefined && save.timer === null;
+      if (isDone && mixSaves.get(id) === save) mixSaves.delete(id);
+      settleSaveState();
+      return;
+    }
+    const holder = fields.includes("technique") ? holderOf(edgeOf(here)) : undefined;
+    if (holder !== undefined) {
+      save.isWaiting = true;
+      await saveMixNow(holder);
+      save.isWaiting = false;
+      continue;
+    }
+    const error = await sendMixFields(id, save, fields);
+    if (error === null || error === NOT_YET) continue;
+    // One of them may be all that is wrong with it, a technique that is taken
+    // for instance, and that is no reason to lose the others.
+    const isWorthSplitting =
+      ofStep.length === 0 &&
+      fields.length > 1 &&
+      error instanceof ApiError &&
+      error.status !== 404;
+    if (!isWorthSplitting) {
+      refuseMixFields(id, save, fields, valuesOf(here), error);
+      continue;
+    }
+    for (const field of fields) {
+      const now = mixById(id);
+      if (now === undefined || now[field] === save.confirmed[field]) continue;
+      const reason = await sendMixFields(id, save, [field]);
+      if (reason === null || reason === NOT_YET) continue;
+      refuseMixFields(id, save, [field], valuesOf(now), reason);
+    }
+  }
 }
 
 /**
- * Applies a wire patch to a workspace row.
- *
- * Field by field rather than a spread: under `exactOptionalPropertyTypes` a
- * spread of optional keys writes `undefined` over values that are not
- * optional here. It also has to translate — `notes` is nullable on the wire
- * and always a string in the workspace, where null means "no note", not "the
- * note is missing".
+ * The mix that still has this technique on the server, and is about to have
+ * another. Its change has to get there first: there is one mix per pair and
+ * technique, so the server would refuse a second, or answer for a new one with
+ * the row of this. Undefined when there is none, and when that mix waits for
+ * one itself: two that swap would wait for each other for good.
  */
-function applyTransitionPatch(
-  tx: WorkspaceTransition,
-  patch: TransitionPatch,
-): WorkspaceTransition {
-  return {
-    ...tx,
-    ...(patch.technique !== undefined ? { technique: patch.technique } : {}),
-    ...(patch.bars !== undefined ? { bars: patch.bars } : {}),
-    ...(patch.notes !== undefined ? { notes: patch.notes ?? "" } : {}),
-  };
+function holderOf(edge: TransitionIdentity): string | undefined {
+  return useWorkspace.getState().transitions.find((tx) => {
+    const save = mixSaves.get(tx.id);
+    // One that has no row yet holds nothing. See `makeOnceFree` for when it has.
+    if (save === undefined || save.isWaiting || isTempId(tx.id)) return false;
+    if (sameEdge(edgeOf(tx), edge)) return false;
+    return [save.confirmed.technique, save.asked].some(
+      (technique) => technique !== null && sameEdge(edgeOf({ ...tx, technique }), edge),
+    );
+  })?.id;
 }
 
-interface PendingTransitionEdit {
-  patch: TransitionPatch;
-  rollback: Partial<WorkspaceTransition>;
-  timer: ReturnType<typeof setTimeout> | null;
+/**
+ * Makes a mix once no other is in the way of it, in its turn. `make` resolves
+ * to false when the server has answered with the row of another mix on screen.
+ * It does that when one that was itself still being made has been given
+ * another technique since, and then there is one more to wait for.
+ */
+async function makeOnceFree(
+  edge: TransitionIdentity,
+  make: () => Promise<boolean>,
+): Promise<void> {
+  for (;;) {
+    for (let id = holderOf(edge); id !== undefined; id = holderOf(edge)) await saveMixNow(id);
+    if (await inPairTurn(edge, make)) return;
+    // The next turn is after the removal. On screen that one may have had
+    // another technique, which was never sent.
+    const isLeaving = [...mixesLeaving.values()].some(
+      (mix) =>
+        mix.sourceTrackId === edge.sourceTrackId && mix.targetTrackId === edge.targetTrackId,
+    );
+    // It was to have another technique, and was refused it.
+    if (holderOf(edge) === undefined && !isLeaving) throw new TransitionConflictError();
+  }
 }
 
-const pendingTransitionEdits = new Map<string, PendingTransitionEdit>();
-const transitionPatchesInFlight = new Set<string>();
+/**
+ * Whether the server has answered for a new mix with the row of another one:
+ * one that is on screen, or one it is about to be told to delete.
+ */
+const isAnothers = (tempId: string, { id }: WorkspaceTransition): boolean =>
+  id !== tempId && (mixById(id) !== undefined || mixesLeaving.has(id));
 
-/** The fields this endpoint can persist. Anything else is presentation-only. */
-const PATCHABLE: readonly (keyof TransitionPatch)[] = ["technique", "bars", "notes"];
+/** Mixes that have been taken out, until the server has answered for that. */
+const mixesLeaving = new Map<string, WorkspaceTransition>();
 
-function queueTransitionPatch(
-  transitionId: string,
-  patch: Partial<WorkspaceTransition>,
-  before: WorkspaceTransition,
-): void {
-  const existing = pendingTransitionEdits.get(transitionId);
-  const entry: PendingTransitionEdit = existing ?? { patch: {}, rollback: {}, timer: null };
-
-  for (const field of PATCHABLE) {
-    if (!(field in patch)) continue;
-    // First edit of this field in the burst owns the rollback value.
-    if (!(field in entry.rollback)) {
-      Object.assign(entry.rollback, { [field]: before[field] });
+function sendMixRemoval(mix: WorkspaceTransition): Promise<void> {
+  mixesLeaving.set(mix.id, mix);
+  return inPairTurn(mix, async () => {
+    try {
+      await deleteTransitionRequest(mix.id);
+    } finally {
+      mixesLeaving.delete(mix.id);
     }
-    Object.assign(entry.patch, { [field]: patch[field] });
-  }
-
-  if (Object.keys(entry.patch).length === 0) return;
-  pendingTransitionEdits.set(transitionId, entry);
-
-  // A transition whose create is still open has no server id to patch. The
-  // create's success handler flushes the queue once it knows the real id.
-  if (transitionId.startsWith(TEMP_TRANSITION_PREFIX)) return;
-
-  if (entry.timer !== null) clearTimeout(entry.timer);
-  entry.timer = setTimeout(() => {
-    entry.timer = null;
-    void flushTransitionPatch(transitionId);
-  }, TRANSITION_PATCH_DEBOUNCE_MS);
+  });
 }
 
-async function flushTransitionPatch(transitionId: string): Promise<void> {
-  const entry = pendingTransitionEdits.get(transitionId);
-  if (!entry) return;
+/** Asks the server for a mix. */
+async function makeMix(edge: TransitionIdentity, notes?: string): Promise<WorkspaceTransition> {
+  return adaptTransition(
+    await createTransitionRequest({
+      fromTrackId: edge.sourceTrackId,
+      toTrackId: edge.targetTrackId,
+      technique: edge.technique,
+      ...(notes === undefined ? {} : { notes }),
+    }),
+  );
+}
 
-  // Serialized per transition: two overlapping PATCHes on one row can be
-  // applied out of order, and the loser would silently win.
-  if (transitionPatchesInFlight.has(transitionId)) {
-    entry.timer = setTimeout(() => {
-      entry.timer = null;
-      void flushTransitionPatch(transitionId);
-    }, TRANSITION_PATCH_DEBOUNCE_MS);
-    return;
-  }
+/** What `sendMixFields` answers when another mix has to be saved before this one. */
+const NOT_YET = Symbol("not yet");
 
-  pendingTransitionEdits.delete(transitionId);
-  transitionPatchesInFlight.add(transitionId);
-  useWorkspace.setState({ saveState: "saving" });
-
+/**
+ * Sends some of what a mix is now. Resolves to why that was refused, or null.
+ *
+ * Whose technique it takes is looked at when its turn comes, too: the turn
+ * before may have been the one that made a mix, and that mix can have been
+ * given another technique while it was being made.
+ */
+async function sendMixFields(
+  id: string,
+  save: MixSave,
+  fields: readonly MixField[],
+): Promise<unknown> {
+  const mix = mixById(id)!;
+  const sent = valuesOf(mix);
+  const entries = [...save.entries.keys()];
+  const patch = pickFields(sent, fields) as Parameters<typeof updateTransition>[1];
+  save.asked = patch.technique ?? null;
+  const isHeld = () =>
+    patch.technique !== undefined && holderOf({ ...edgeOf(mix), technique: patch.technique });
   try {
-    const updated = adaptTransition(await updateTransitionRequest(transitionId, entry.patch));
-    useWorkspace.setState((state) => ({
-      transitions: state.transitions.map((tx) =>
-        tx.id === transitionId
-          ? {
-              ...tx,
-              // Named field by field rather than spreading the whole adapted
-              // row. `adaptTransition` fills the columns the API does not have
-              // — cue bindings, FX — with nulls and empties, so a wholesale
-              // spread would not "keep" them, it would erase them.
-              technique: updated.technique,
-              bars: updated.bars,
-              notes: updated.notes,
-              // Conditional because `tags` is optional here: writing an
-              // explicit `undefined` over it is a different thing from
-              // leaving it alone, and only one of them typechecks.
-              ...(updated.tags !== undefined ? { tags: updated.tags } : {}),
-            }
-          : tx,
-      ),
-    }));
+    const row = await inPairTurn(mix, async () =>
+      isHeld() ? null : updateTransitionRequest(id, patch),
+    );
+    if (row === null) return NOT_YET;
+    const answer = adaptTransition(row);
+    const was = { ...save.confirmed, ...pickFields(sent, fields) };
+    save.confirmed = valuesOf(answer);
+    for (const entry of entries) {
+      for (const field of fields) save.entries.get(entry)?.delete(field);
+      if (save.entries.get(entry)?.size === 0) save.entries.delete(entry);
+    }
+    const here = mixById(id);
+    if (here !== undefined) {
+      // Field by field: `adaptTransition` fills the columns the API does not
+      // have with blanks, and one that has been changed since is the newer
+      // claim.
+      const unchanged = MIX_FIELDS.filter((field) => here[field] === was[field]);
+      showMixValues(id, {
+        ...pickFields(answer, unchanged),
+        // Conditional because `tags` is optional here: writing an explicit
+        // `undefined` over it is a different thing from leaving it alone.
+        ...(answer.tags !== undefined ? { tags: answer.tags } : {}),
+      });
+    }
+    return null;
   } catch (error) {
-    useWorkspace.setState((state) => ({
-      transitions: state.transitions.map((tx) =>
-        tx.id === transitionId ? { ...tx, ...entry.rollback } : tx,
-      ),
-    }));
-    const state = useWorkspace.getState();
-    const tx = state.transitions.find((held) => held.id === transitionId);
-    const name = tx === undefined ? "that mix" : mixName(state, tx);
-    state.announceFailure(failureText(error, `Could not save the change to ${name}.`));
+    return error ?? new Error("The server refused the change.");
   } finally {
-    transitionPatchesInFlight.delete(transitionId);
-    settleSaveState();
+    save.asked = null;
   }
+}
+
+/** Takes back what the server refused of a mix, where it has not been changed again since. */
+function refuseMixFields(
+  id: string,
+  save: MixSave,
+  sent: readonly MixField[],
+  values: MixValues,
+  error: unknown,
+): void {
+  // It has been taken out since, and the row went before the change got there.
+  const isGone = mixById(id) === undefined;
+  if (isGone && error instanceof ApiError && error.status === 404) return;
+  // Or put back since, with what has now been refused.
+  const here = mixById(idNow(id));
+  const last = here ?? save.last ?? values;
+  const fields = sent.filter((field) => last[field] === values[field]);
+  if (fields.length === 0) return;
+
+  const state = useWorkspace.getState();
+  const name = mixName(state, here ?? { ...values, targetTrackId: "" });
+  showMixValues(idNow(id), pickFields(save.confirmed, fields));
+  for (const field of fields) forgetMixChange(id, save, field, values);
+
+  // It is the step that was refused, unless the edit it was of has turned out
+  // to be one the server never took. Then there is nothing to try again.
+  const isLeft = entryInFlight?.change.transitions.some(
+    (row) => idNow(row.id) === id && fields.some((field) => field in (row.from ?? {})),
+  );
+  if (save.step !== null && isLeft && fields.every((field) => save.step?.fields.has(field))) {
+    save.step.refusal = error;
+    // All of the step can be tried again, so all of it is put back: also what
+    // it only had to change here, because that had never been sent.
+    const { from, to } = save.step;
+    const others = [...save.step.fields].filter(
+      (field) => !fields.includes(field) && mixById(id)?.[field] === to[field],
+    );
+    showMixValues(id, pickFields(from, others));
+  } else {
+    state.announceFailure(
+      failureText(error, `Could not save the change to ${here === undefined ? "a mix" : name}.`),
+    );
+  }
+}
+
+/**
+ * Takes a value the server refused out of the undo stack.
+ *
+ * A step back from it would undo something that never happened. Where several
+ * edits led to it and an earlier one of them had been taken, what is left is
+ * one step from before the first of them to what the server has. And a mix that
+ * has been taken out since is not to be put back with it.
+ */
+function forgetMixChange(id: string, save: MixSave, field: MixField, refused: MixValues): void {
+  const unsettled = [...save.entries].flatMap(([entry, fields]) =>
+    fields.has(field) ? [entry] : [],
+  );
+  for (const entry of unsettled) save.entries.get(entry)?.delete(field);
+  const [first] = unsettled.sort((a, b) => a - b);
+  const confirmed = save.confirmed[field];
+
+  correctHistory((entry) => {
+    const index = entry.change.transitions.findIndex((row) => idNow(row.id) === idNow(id));
+    const row = entry.change.transitions[index];
+    if (!row?.from) return entry;
+    const withRow = (next: RowChange<WorkspaceTransition>): HistoryEntry => ({
+      ...entry,
+      change: { ...entry.change, transitions: entry.change.transitions.with(index, next) },
+    });
+    if (row.to === null) {
+      if (row.from[field] !== refused[field]) return entry;
+      return withRow({ ...row, from: { ...row.from, [field]: confirmed } });
+    }
+    if (!unsettled.includes(entry.id) || !(field in row.from)) return entry;
+    if (entry.id === first && row.from[field] !== confirmed) {
+      return withRow({ ...row, to: { ...row.to, [field]: confirmed } });
+    }
+    const without = (values: Partial<WorkspaceTransition>) => {
+      const { [field]: _, ...rest } = values;
+      return rest;
+    };
+    const next = { ...row, from: without(row.from), to: without(row.to) };
+    return Object.keys(next.from).length === 0 ? null : withRow(next);
+  });
+}
+
+/** Forgets what was still to be sent of a mix, for one that is not there any more. */
+function forgetMixSave(id: string, only = mixSaves.get(id)): void {
+  if (only === undefined || mixSaves.get(id) !== only) return;
+  if (only.timer !== null) clearTimeout(only.timer);
+  mixSaves.delete(id);
+}
+
+/**
+ * Holds what is still to be sent of a mix that is being taken out: the server
+ * would answer that there is no such mix. Returns the save, for when it has
+ * gone. Where the server refuses to take it out, `takeBack` goes on with it.
+ */
+function holdMixSave(removed: WorkspaceTransition): MixSave | undefined {
+  const save = mixSaves.get(removed.id);
+  if (save === undefined) return undefined;
+  if (save.timer !== null) clearTimeout(save.timer);
+  save.timer = null;
+  save.last = valuesOf(removed);
+  return save;
+}
+
+/**
+ * Gives a mix that is on screen under a temporary id the row it has now.
+ *
+ * `asked` is what the server was asked to make, and `row` is what it has. What
+ * the DJ has changed since is the newer claim, and is sent.
+ */
+function adoptMix(tempId: string, asked: MixValues, row: WorkspaceTransition): void {
+  freeMixId(row.id, tempId);
+  nameRow(tempId, row.id);
+  const here = mixById(tempId);
+  // Two were asked for in the same place, and the other was refused.
+  if (here === undefined) inDoubt.add("graph");
+  const since = here === undefined ? [] : fieldsChanged(asked, here);
+  useWorkspace.setState((state) => ({
+    transitions: state.transitions.map((tx) =>
+      tx.id === tempId ? { ...row, ...pickFields(tx, since) } : tx,
+    ),
+    // Follow the id, so an inspector opened on the draft stays open on the
+    // real row rather than emptying out when the swap lands.
+    selectedTransitionId:
+      state.selectedTransitionId === tempId ? row.id : state.selectedTransitionId,
+  }));
+  const entries = mixSaves.get(tempId)?.entries;
+  forgetMixSave(tempId);
+  // One that is left of the mix that had the row before is of no use any more.
+  forgetMixSave(row.id);
+  if (since.length === 0) return;
+  const save = mixSaveOf(row.id, row);
+  for (const [entry, fields] of entries ?? []) save.entries.set(entry, fields);
+  void saveMixNow(row.id);
+}
+
+/** The last request about the mixes of each pair of songs, while it is open. */
+const pairTurns = new Map<string, Promise<void>>();
+
+/**
+ * Sends something about a mix once what was sent before it about the same two
+ * songs has been answered.
+ *
+ * The server keeps one row per pair and technique, and one that was deleted is
+ * made again under its old id. So a mix that is taken out and drawn again, or
+ * put back, is the same row to it, and which request got there first would
+ * decide what is left. What `send` does with an answer is part of the turn.
+ */
+function inPairTurn<T>(
+  { sourceTrackId, targetTrackId }: Pick<TransitionIdentity, "sourceTrackId" | "targetTrackId">,
+  send: () => Promise<T>,
+): Promise<T> {
+  const pair = `${sourceTrackId} ${targetTrackId}`;
+  const last = pairTurns.get(pair);
+  const turn = last === undefined ? send() : last.then(send);
+  const isDone = () => {
+    if (pairTurns.get(pair) === done) pairTurns.delete(pair);
+  };
+  const done: Promise<void> = turn.then(isDone, isDone);
+  pairTurns.set(pair, done);
+  return turn;
+}
+
+/**
+ * Takes the row of a mix back off the server that was removed here before the
+ * server had answered for it. Never rejects.
+ */
+async function deleteUnwantedMix(mix: WorkspaceTransition): Promise<void> {
+  try {
+    await deleteTransitionRequest(mix.id);
+  } catch (error) {
+    const name = mixName(useWorkspace.getState(), mix);
+    keepUnwanted(error, `Could not remove ${name}.${reasonOf(error)}`);
+  }
+}
+
+/**
+ * Those of these songs that are not on screen, whose rows are to be deleted.
+ *
+ * One can have been placed again by now: the server keeps one row per song, so
+ * that is the row this one is given, or has been.
+ */
+function stillOff(nodes: readonly WorkspaceGraphNode[]): readonly WorkspaceGraphNode[] {
+  const shown = useWorkspace.getState().nodes;
+  const off = nodes.filter(({ trackId }) => !shown.some((node) => node.trackId === trackId));
+  // The later one may still be refused, and then the row is there all the same.
+  if (off.length < nodes.length) inDoubt.add("graph");
+  return off;
+}
+
+/** The same for songs on the canvas. */
+function removeUnwantedNodes(graphId: string, made: readonly WorkspaceGraphNode[]): void {
+  const nodes = stillOff(made);
+  if (nodes.length === 0) return;
+  const [only] = nodes;
+  const request =
+    nodes.length === 1 && only !== undefined
+      ? removeNodeRequest(graphId, only.id)
+      : removeNodesRequest(graphId, idsOf(nodes));
+  void request.catch((error: unknown) => {
+    const songs = titlesOf(
+      useWorkspace.getState(),
+      nodes.map((node) => node.trackId),
+    );
+    keepUnwanted(error, `Could not take ${songs} off the canvas.${reasonOf(error)}`);
+  });
+}
+
+/**
+ * For a row the server would not let go of. It is there, so it is to be shown,
+ * unless it is not: two that were made and taken out again can be one row.
+ */
+function keepUnwanted(error: unknown, message: string): void {
+  const isGone = error instanceof ApiError && error.status === 404;
+  if (!isGone) useWorkspace.getState().announceFailure(message);
+  inDoubt.add("graph");
+  settleSaveState();
 }
 
 /** "the Blend into Opus". */
@@ -1659,28 +2079,6 @@ const mixName = (
   state: WorkspaceState,
   tx: { readonly technique: string; readonly targetTrackId: string },
 ): string => `the ${techniqueSpec(tx.technique).label} into ${titleOf(state, tx.targetTrackId)}`;
-
-/** Forgets a queued refinement, for a transition that is being removed. */
-function discardTransitionPatch(transitionId: string): void {
-  const entry = pendingTransitionEdits.get(transitionId);
-  if (entry?.timer != null) clearTimeout(entry.timer);
-  pendingTransitionEdits.delete(transitionId);
-}
-
-/**
- * Moves a draft's queued edits onto the id the server just assigned.
- *
- * Without this, refining a transition in the moment between drawing it and
- * the create returning would apply on screen and never be sent — the swap
- * replaces the draft row wholesale.
- */
-function rekeyTransitionPatch(tempId: string, realId: string): void {
-  const entry = pendingTransitionEdits.get(tempId);
-  if (!entry) return;
-  pendingTransitionEdits.delete(tempId);
-  pendingTransitionEdits.set(realId, { ...entry, timer: null });
-  void flushTransitionPatch(realId);
-}
 
 /* --------------------------------------------------------- status channel -- */
 
@@ -1773,13 +2171,10 @@ function titleOf(state: WorkspaceState, trackId: string): string {
   return state.tracks.find((track) => track.id === trackId)?.title ?? "that track";
 }
 
-function sameEdge(a: TransitionIdentity, b: TransitionIdentity): boolean {
-  return (
-    a.sourceTrackId === b.sourceTrackId &&
-    a.targetTrackId === b.targetTrackId &&
-    a.technique === b.technique
-  );
-}
+const sameEdge = (a: TransitionIdentity, b: TransitionIdentity): boolean =>
+  a.sourceTrackId === b.sourceTrackId &&
+  a.targetTrackId === b.targetTrackId &&
+  a.technique === b.technique;
 
 /**
  * A transition's identity.
@@ -1964,9 +2359,6 @@ let openBatch: {
  * Only refinements coalesce, and only of the same transition inside
  * `HISTORY_COALESCE_MS`: typing "32" into a bar count is two changes and
  * holding a stepper is many, and one Cmd-Z has to take all of them back.
- * "The same transition" is checked through the edges rather than an id
- * because changing the technique changes the identity — the edge this edit
- * started from is the edge the previous one ended on.
  */
 function coalesceRefinement(
   previous: HistoryEntry,
@@ -1976,41 +2368,15 @@ function coalesceRefinement(
   if (previous.kind !== "refine-transition" || entry.kind !== "refine-transition") {
     return coalesceTrim(previous, entry) ?? coalesceEffect(previous, entry);
   }
-
-  const previousRevert = previous.revert[0];
-  const previousReapply = previous.reapply[0];
-  const entryRevert = entry.revert[0];
-  const entryReapply = entry.reapply[0];
-  // An edit the API cannot express carries no ops, and nothing here says two
-  // of those are of the same transition.
-  if (previousRevert === undefined || previousRevert.op !== "patchTransition") return null;
-  if (previousReapply === undefined || previousReapply.op !== "patchTransition") return null;
-  if (entryRevert === undefined || entryRevert.op !== "patchTransition") return null;
-  if (entryReapply === undefined || entryReapply.op !== "patchTransition") return null;
-  if (!sameEdge(previousRevert.edge, entryReapply.edge)) return null;
-
+  // An edit the API cannot express carries no ops, and is a step of its own.
+  if (previous.reapply.length === 0 || entry.reapply.length === 0) return null;
+  const [first, last] = [previous.change.transitions[0], entry.change.transitions[0]];
+  if (first === undefined || last === undefined || idNow(first.id) !== idNow(last.id)) return null;
   return {
     ...previous,
     label: entry.label,
     change: followedBy(previous.change, entry.change),
     at: entry.at,
-    revert: [
-      {
-        op: "patchTransition",
-        edge: entryRevert.edge,
-        // The *first* edit of a field owns the rollback value, for the same
-        // reason `queueTransitionPatch` does it: rolling back only the last
-        // keystroke leaves a value the user never typed.
-        patch: { ...entryRevert.patch, ...previousRevert.patch },
-      },
-    ],
-    reapply: [
-      {
-        op: "patchTransition",
-        edge: previousReapply.edge,
-        patch: { ...previousReapply.patch, ...entryReapply.patch },
-      },
-    ],
   };
 }
 
@@ -2103,7 +2469,12 @@ function commitHistory(edit: Omit<HistoryEntry, "id" | "at">): number {
   const entry: HistoryEntry = { ...edit, id: historySeq, at: nowMs() };
 
   const previous = state.past[state.past.length - 1];
-  const merged = previous === undefined ? null : coalesceRefinement(previous, entry);
+  // One that is about to be undone is not added to: that would undo this too.
+  // Nor is one that is just being redone, and may be refused.
+  const isMoving =
+    entryInFlight?.id === previous?.id ||
+    queuedSteps.some((step) => step.entryId === previous?.id);
+  const merged = previous === undefined || isMoving ? null : coalesceRefinement(previous, entry);
   const past = merged
     ? [...state.past.slice(0, -1), merged]
     : [...state.past, entry].slice(-HISTORY_LIMIT);
@@ -2135,6 +2506,36 @@ function correctHistory(correct: (entry: HistoryEntry) => HistoryEntry | null): 
     entries.flatMap((entry) => correct(entry) ?? []);
   useWorkspace.setState(({ past, future }) => ({ past: each(past), future: each(future) }));
   if (entryInFlight !== null) entryInFlight = correct(entryInFlight);
+}
+
+/**
+ * Keeps the undo stack off an id the server is about to use for another mix.
+ *
+ * It gives a mix that is drawn the row of a deleted one with that technique,
+ * and the stack can hold edits to the mix that had the row before. Those are
+ * about the mix that stands in for it today, or about none until one does.
+ */
+function freeMixId(id: string, tempId: string): void {
+  const now = idNow(id);
+  if (now === idNow(tempId)) return;
+  localSeq += 1;
+  const to = now === id ? `${GONE_PREFIX}${localSeq}` : now;
+  const next = (given: string) => (idNow(given) === now ? to : given);
+  const each = (ops: readonly EditOp[]) =>
+    ops.map((op) => ("transitionId" in op ? { ...op, transitionId: next(op.transitionId) } : op));
+  correctHistory((entry) =>
+    concerns(entry, new Set([now]))
+      ? {
+          ...entry,
+          change: {
+            ...entry.change,
+            transitions: entry.change.transitions.map((row) => ({ ...row, id: next(row.id) })),
+          },
+          revert: each(entry.revert),
+          reapply: each(entry.reapply),
+        }
+      : entry,
+  );
 }
 
 /** Drops one entry, for a recovery that has already been taken another way. */
@@ -2194,8 +2595,19 @@ function takeBack(change: EditChange, since: number): void {
           change: { nodes: nodes.newer, transitions: transitions.newer, items: items.newer },
         };
       });
+    const { nodes, transitions } = state;
     return {
-      ...applyChange(state, left, "from"),
+      ...applyChange(
+        state,
+        {
+          ...left,
+          nodes: withRoom(left.nodes, nodes, (a, b) => a.trackId === b.trackId),
+          transitions: withRoom(left.transitions, transitions, (a, b) =>
+            sameEdge(edgeOf(a), edgeOf(b)),
+          ),
+        },
+        "from",
+      ),
       past,
       future: state.future.filter((entry) => !isMoot(entry)),
     };
@@ -2208,11 +2620,38 @@ function takeBack(change: EditChange, since: number): void {
   for (const id of unmade) {
     finishMaking(id);
     cancelledTempIds.delete(id);
-    discardTransitionPatch(id);
+    forgetMixSave(id);
+  }
+  // A mix that is there after all, with what was still to be sent of it, unless
+  // another has its place by now.
+  for (const { id, to } of change.transitions) {
+    if (to !== null) continue;
+    if (mixById(idNow(id)) === undefined) forgetMixSave(id);
+    else void saveMixNow(idNow(id));
   }
   // A row that was to stand in for a deleted one does not, so the deleted one
   // goes by its own id again. The next undo starts from there.
   for (const [id, next] of remade) if (unmade.has(next)) remade.delete(id);
+}
+
+/**
+ * Leaves out the rows of a refused removal that something on screen has taken
+ * the place of since: a song that has been placed again, or a mix that has been
+ * drawn again. The server will answer for that one with the row it has kept.
+ * Should it refuse, or the DJ take it back, there is still that row, so what
+ * the server has is read once everything has been answered.
+ */
+function withRoom<Row extends { readonly id: string }>(
+  changes: readonly RowChange<Row>[],
+  shown: readonly Row[],
+  isSamePlace: (a: Row, b: Row) => boolean,
+): readonly RowChange<Row>[] {
+  return changes.filter(({ id, from, to }) => {
+    if (from === null || to !== null) return true;
+    const instead = shown.find((row) => isSamePlace(row, from as Row));
+    if (instead !== undefined && instead.id !== idNow(id)) inDoubt.add("graph");
+    return instead === undefined;
+  });
 }
 
 /**
@@ -2283,6 +2722,11 @@ function takeBackEdit({ entryId, change }: Edit): void {
   if (entryId !== null && undoneEntries.has(entryId)) {
     // It is off the screen already. What is left is whoever waits for its row.
     for (const { id, from } of change.items) if (from === null) finishMaking(id);
+    // What was not taken out is still there, whatever comes of putting it back.
+    const isGraphRowLeft = [...change.nodes, ...change.transitions].some((row) => row.to === null);
+    if (isGraphRowLeft) inDoubt.add("graph");
+    // And the step sends what was still to be sent of a mix.
+    for (const { id, to } of change.transitions) if (to === null) forgetMixSave(id);
   } else {
     const entry = useWorkspace.getState().past.find((held) => held.id === entryId);
     // The entry's own copy where there is one: an older refusal may have moved
@@ -2408,27 +2852,28 @@ type ResolvedOp =
       /** What the row it makes is called until the server names it. See `nameNewRows`. */
       readonly tempId: string | null;
     }
-  | { readonly kind: "removeNode"; readonly nodeId: string }
+  | { readonly kind: "removeNode"; readonly node: WorkspaceGraphNode }
   | {
       readonly kind: "placeNodes";
       readonly nodes: readonly TrackPlacement[];
       /** Aligned with `nodes`; null where the step has no row for one. */
       readonly tempIds: readonly (string | null)[];
     }
-  | { readonly kind: "removeNodes"; readonly nodeIds: readonly string[] }
+  | { readonly kind: "removeNodes"; readonly nodes: readonly WorkspaceGraphNode[] }
   | { readonly kind: "moveNode"; readonly nodeId: string; readonly x: number; readonly y: number }
   | {
       readonly kind: "createTransition";
       readonly edge: TransitionIdentity;
       readonly bars: number | null;
       readonly notes: string;
-      readonly tempId: string | null;
+      readonly tempId: string;
     }
-  | { readonly kind: "deleteTransition"; readonly transitionId: string }
+  | { readonly kind: "deleteTransition"; readonly mix: WorkspaceTransition }
+  /** `from` is what the mix was before the step changed anything. */
   | {
       readonly kind: "patchTransition";
       readonly transitionId: string;
-      readonly patch: { technique?: TransitionTechnique; bars?: number | null; notes?: string | null };
+      readonly from: MixValues;
     }
   /** `order` is the running order the step leads to, by id. */
   | {
@@ -2453,13 +2898,6 @@ function findNodeByTrack(
   trackId: string,
 ): WorkspaceGraphNode | undefined {
   return state.nodes.find((node) => node.trackId === trackId);
-}
-
-function findTransitionByEdge(
-  state: EditableSlices,
-  edge: TransitionIdentity,
-): WorkspaceTransition | undefined {
-  return state.transitions.find((tx) => sameEdge(edgeOf(tx), edge));
 }
 
 /** Finishes a plan once the step is on screen, which is where its new rows are. */
@@ -2508,14 +2946,14 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
       }
 
       case "removeNodes": {
-        const nodeIds: string[] = [];
+        const nodes: WorkspaceGraphNode[] = [];
         for (const trackId of op.trackIds) {
           const node = findNodeByTrack(state, trackId);
           if (node === undefined) return { ok: false, reason: REFUSE_NO_NODE };
           if (isTempId(node.id)) return { ok: false, reason: REFUSE_PENDING };
-          nodeIds.push(node.id);
+          nodes.push(node);
         }
-        plan.push({ kind: "removeNodes", nodeIds });
+        plan.push({ kind: "removeNodes", nodes });
         break;
       }
 
@@ -2526,33 +2964,37 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
         if (isTempId(node.id)) return { ok: false, reason: REFUSE_PENDING };
         plan.push(
           op.op === "removeNode"
-            ? { kind: "removeNode", nodeId: node.id }
+            ? { kind: "removeNode", node }
             : { kind: "moveNode", nodeId: node.id, x: op.x, y: op.y },
         );
         break;
       }
 
       case "createTransition": {
-        const { edge, bars, notes } = op;
-        plan.push((shown) => ({
-          kind: "createTransition",
-          edge,
-          bars,
-          notes,
-          tempId: findTransitionByEdge(shown, edge)?.id ?? null,
-        }));
+        const { transitionId } = op;
+        plan.push((shown) => {
+          const id = idNow(transitionId);
+          const tx = shown.transitions.find((held) => held.id === id)!;
+          return {
+            kind: "createTransition",
+            edge: edgeOf(tx),
+            bars: tx.bars,
+            notes: tx.notes,
+            tempId: id,
+          };
+        });
         break;
       }
 
       case "deleteTransition":
       case "patchTransition": {
-        const tx = findTransitionByEdge(state, op.edge);
+        const tx = mixById(idNow(op.transitionId));
         if (tx === undefined) return { ok: false, reason: REFUSE_NO_TRANSITION };
         if (isTempId(tx.id)) return { ok: false, reason: REFUSE_PENDING };
         plan.push(
           op.op === "deleteTransition"
-            ? { kind: "deleteTransition", transitionId: tx.id }
-            : { kind: "patchTransition", transitionId: tx.id, patch: op.patch },
+            ? { kind: "deleteTransition", mix: tx }
+            : { kind: "patchTransition", transitionId: tx.id, from: valuesOf(tx) },
         );
         break;
       }
@@ -2613,20 +3055,40 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
  * back, so the row keeps the id it has. Returns those ids: the step has
  * nothing to send for them, and asking twice would have the first answer
  * delete what the second had been given.
+ *
+ * And there may be one in its place: a song that the server would not let go
+ * of when the mix it came with was undone is on the canvas still. A track has
+ * one node, so that is the one the step is about.
  */
-function nameNewRows(change: EditChange, side: Side): ReadonlySet<string> {
+function nameNewRows(
+  { nodes, transitions }: EditableSlices,
+  change: EditChange,
+  side: Side,
+): ReadonlySet<string> {
   const isNew = (row: RowChange<unknown>) =>
     row[side] !== null && row[otherSide(side)] === null;
   const awaited = new Set<string>();
-  const nameAnew = (row: RowChange<unknown>, tempId: () => string) => {
+  const nameAnew = (
+    row: RowChange<unknown>,
+    inItsPlace: { readonly id: string } | undefined,
+    tempId: () => string,
+  ) => {
     const id = idNow(row.id);
-    if (cancelledTempIds.delete(id)) awaited.add(id);
+    if (inItsPlace?.id === id) return;
+    if (inItsPlace !== undefined) remade.set(id, inItsPlace.id);
+    else if (cancelledTempIds.delete(id)) awaited.add(id);
     else remade.set(id, tempId());
   };
   for (const row of change.nodes.filter(isNew)) {
-    nameAnew(row, () => tempNodeId(row[side]?.trackId ?? ""));
+    const { trackId = "" } = row[side]!;
+    const here = nodes.find((node) => node.trackId === trackId);
+    nameAnew(row, here, () => tempNodeId(trackId));
   }
-  for (const row of change.transitions.filter(isNew)) nameAnew(row, tempTransitionId);
+  for (const row of change.transitions.filter(isNew)) {
+    const edge = edgeOf(row[side] as WorkspaceTransition);
+    const here = transitions.find((tx) => sameEdge(edgeOf(tx), edge));
+    nameAnew(row, here, tempTransitionId);
+  }
   for (const row of change.items.filter(isNew)) {
     const tempId = tempItemId(row[side]?.trackId ?? "");
     remade.set(idNow(row.id), tempId);
@@ -2674,22 +3136,16 @@ function adoptPlacedNodes(
   created: readonly WorkspaceGraphNode[],
   tempIds: readonly (string | null)[],
 ): void {
-  const orphans: string[] = [];
+  const orphans: WorkspaceGraphNode[] = [];
   const adopted = new Map<string, WorkspaceGraphNode>();
   created.forEach((node, index) => {
     const tempId = tempIds[index] ?? null;
     if (tempId === null) return;
-    if (cancelledTempIds.delete(tempId)) orphans.push(node.id);
+    if (cancelledTempIds.delete(tempId)) orphans.push(node);
     else adopted.set(tempId, node);
   });
 
-  if (orphans.length > 0) {
-    void removeNodesRequest(graphId, orphans).catch(() => {
-      useWorkspace
-        .getState()
-        .announceFailure("Removed tracks may still be on the server. Reload to check.");
-    });
-  }
+  if (orphans.length > 0) removeUnwantedNodes(graphId, orphans);
   if (adopted.size === 0) return;
 
   for (const [tempId, node] of adopted) nameRow(tempId, node.id);
@@ -2712,6 +3168,53 @@ function adoptPlacedNodes(
 }
 
 /**
+ * Makes a mix that an undo or a redo has put back on screen. Resolves to a
+ * warning, or to null, and to false when it has to wait: see `makeOnceFree`.
+ */
+async function makeMixAgain(
+  op: Extract<ResolvedOp, { readonly kind: "createTransition" }>,
+): Promise<string | null | false> {
+  const { edge, tempId } = op;
+  const created = await makeMix(edge, op.notes);
+  if (!cancelledTempIds.has(tempId) && isAnothers(tempId, created)) return false;
+
+  // POST then PATCH: `POST /v1/transitions` has no `bars` field, and it
+  // answers with the mix as it is when another window has made it since.
+  // What is not as the step has it is a second call, which can fail on
+  // its own.
+  let { bars, notes } = op;
+  let warning: string | null = null;
+  if (created.bars !== bars || created.notes !== notes) {
+    try {
+      await updateTransitionRequest(created.id, {
+        ...(created.bars !== bars ? { bars } : {}),
+        ...(created.notes !== notes ? { notes } : {}),
+      });
+    } catch {
+      ({ bars, notes } = created);
+      warning = PARTIAL_TRANSITION;
+    }
+  }
+
+  if (cancelledTempIds.delete(tempId)) {
+    forgetMixSave(tempId);
+    if (!isAnothers(tempId, created)) await deleteUnwantedMix(created);
+    return warning;
+  }
+
+  // `confidence` is the server's freshly computed score, not the one it
+  // had: it is deterministic over the same pair and technique, so it comes
+  // back equal without being asserted. The rest it has no columns for.
+  const { id, confidence, technique } = created;
+  adoptMix(
+    tempId,
+    { technique: edge.technique, bars: op.bars, notes: op.notes },
+    { ...(mixById(tempId) ?? created), id, confidence, technique, bars, notes },
+  );
+  return warning;
+}
+
+/**
  * Sends one op and reconciles the ids it changed.
  *
  * Returns a warning when the row came back but part of it did not, which is
@@ -2730,11 +3233,7 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       // Removed again while the request was open: the row exists now and
       // nothing on the client points at it, so take it back out.
       if (cancelledTempIds.delete(tempId)) {
-        void removeNodeRequest(graphId, created.id).catch(() => {
-          useWorkspace
-            .getState()
-            .announceFailure("A removed track may still be on the server. Reload to check.");
-        });
+        removeUnwantedNodes(graphId, [created]);
         return null;
       }
 
@@ -2757,7 +3256,8 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
     }
 
     case "removeNode":
-      await removeNodeRequest(requireGraphId(), op.nodeId);
+      if (stillOff([op.node]).length === 0) return null;
+      await removeNodeRequest(requireGraphId(), op.node.id);
       return null;
 
     case "placeNodes": {
@@ -2767,9 +3267,12 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       return null;
     }
 
-    case "removeNodes":
-      await removeNodesRequest(requireGraphId(), op.nodeIds);
+    case "removeNodes": {
+      const nodes = stillOff(op.nodes);
+      if (nodes.length === 0) return null;
+      await removeNodesRequest(requireGraphId(), idsOf(nodes));
       return null;
+    }
 
     case "moveNode":
       // Through the same debounced batch a drag uses, which owns its own
@@ -2780,81 +3283,36 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       return null;
 
     case "createTransition": {
-      const created = adaptTransition(
-        await createTransitionRequest({
-          fromTrackId: op.edge.sourceTrackId,
-          toTrackId: op.edge.targetTrackId,
-          technique: op.edge.technique,
-          notes: op.notes,
-        }),
-      );
-
-      // POST then PATCH: `POST /v1/transitions` has no `bars` field, and it
-      // answers with the mix as it is when another window has made it since.
-      // What is not as the step has it is a second call, which can fail on
-      // its own.
-      let { bars, notes } = op;
-      let warning: string | null = null;
-      if (created.bars !== bars || created.notes !== notes) {
-        try {
-          await updateTransitionRequest(created.id, {
-            ...(created.bars !== bars ? { bars } : {}),
-            ...(created.notes !== notes ? { notes } : {}),
-          });
-        } catch {
-          ({ bars, notes } = created);
-          warning = PARTIAL_TRANSITION;
-        }
-      }
-
-      const { tempId } = op;
-      if (tempId === null) return warning;
-
-      if (cancelledTempIds.delete(tempId)) {
-        discardTransitionPatch(tempId);
-        void deleteTransitionRequest(created.id).catch(() => {
-          useWorkspace
-            .getState()
-            .announceFailure("A removed transition may still be on the server. Reload to check.");
-        });
-        return warning;
-      }
-
-      // A refinement made while the request was open is the newer claim, so
-      // it is laid over the restored row and then sent under the real id.
-      const queued = pendingTransitionEdits.get(tempId)?.patch ?? {};
-      nameRow(tempId, created.id);
-      useWorkspace.setState((state) => ({
-        transitions: state.transitions.map((tx) =>
-          tx.id === tempId
-            ? applyTransitionPatch(
-                // `confidence` is the server's freshly computed score, not the
-                // one it had: it is deterministic over the same pair and
-                // technique, so it comes back equal without being asserted.
-                { ...tx, id: created.id, confidence: created.confidence, bars, notes },
-                queued,
-              )
-            : tx,
-        ),
-        selectedTransitionId:
-          state.selectedTransitionId === tempId ? created.id : state.selectedTransitionId,
-      }));
-      rekeyTransitionPatch(tempId, created.id);
+      let warning: string | null | false = null;
+      await makeOnceFree(op.edge, async () => {
+        warning = await makeMixAgain(op);
+        return warning !== false;
+      });
       return warning;
     }
 
-    case "deleteTransition":
-      // A queued refinement of a row on its way out would 404 and report a
-      // failure about an edit this step already superseded.
-      discardTransitionPatch(op.transitionId);
-      await deleteTransitionRequest(op.transitionId);
+    case "deleteTransition": {
+      const { mix } = op;
+      const save = holdMixSave(mix);
+      await sendMixRemoval(mix);
+      forgetMixSave(mix.id, save);
       return null;
+    }
 
-    case "patchTransition":
-      // Same reason: an in-flight burst would land after the undo and undo it.
-      discardTransitionPatch(op.transitionId);
-      await updateTransitionRequest(op.transitionId, op.patch);
+    case "patchTransition": {
+      // The step has already put the values on the mix, so what is sent is what
+      // is on screen, in turn with any change made to it just before.
+      const { transitionId, from } = op;
+      const save = mixSaveOf(transitionId, from);
+      const here = mixById(transitionId);
+      const to = here ? valuesOf(here) : from;
+      const step = { fields: new Set(fieldsChanged(from, to)), from, to, refusal: null };
+      save.step = step;
+      await saveMixNow(transitionId);
+      save.step = null;
+      if (step.refusal !== null) throw step.refusal;
       return null;
+    }
 
     case "addSetItem": {
       const { item, order, instead } = op;
@@ -2984,9 +3442,12 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
     const { past, future } = useWorkspace.getState();
     const others = (entries: readonly HistoryEntry[]) =>
       entries.filter((held) => held.id !== entry.id);
-    const isCovered = past.some((held) => held.id > since);
+    const isCovered = past.some((held) => held.id > (direction === "undo" ? entry.id : since));
+    // Another mix has the technique, and trying again does not change that. Left
+    // on top, it would be in the way of every edit before it.
+    const isHopeless = error instanceof TransitionConflictError;
     // None, when the edit it is of has turned out to be one the server refused.
-    const back = entryInFlight === null ? [] : [entryInFlight];
+    const back = entryInFlight === null || isHopeless ? [] : [entryInFlight];
     useWorkspace.setState({
       past: direction === "undo" ? byAge([...others(past), ...back]) : others(past),
       // A new edit is what empties the redo stack, and there has been one.
@@ -2997,8 +3458,11 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
     // refused undo is to press Undo again, and the DJ has to be told that it
     // is still available rather than left guessing whether it was spent.
     const reason = reasonOf(error);
-    const next = !isCovered
-      ? `Nothing changed; ${direction === "undo" ? "Undo" : "Redo"} will try it again.`
+    const button = direction === "undo" ? "Undo" : "Redo";
+    const next = isHopeless
+      ? `${button} will skip it.`
+      : !isCovered
+      ? `Nothing changed; ${button} will try it again.`
       : direction === "undo"
         ? "What you have done since is kept, and Undo takes that back first."
         : "What you have done since is kept.";
@@ -3012,6 +3476,12 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
   return true;
 }
 
+/** A press of undo or redo that has to wait, and the edit it was pressed for. */
+interface QueuedStep {
+  readonly direction: "undo" | "redo";
+  readonly entryId: number;
+}
+
 /**
  * Live steps waiting for the one in flight, oldest first.
  *
@@ -3021,8 +3491,11 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
  * sequential round trips, not three plans built against the same stale ids.
  * Queued rather than refused: pressing Undo repeatedly is how anyone walks
  * back several edits, and a "still saving" toast per press would punish it.
+ *
+ * Each is for the edit that was next when it was pressed, not for whatever is
+ * on top when its turn comes: an edit made in between is not what was meant.
  */
-const queuedSteps: ("undo" | "redo")[] = [];
+const queuedSteps: QueuedStep[] = [];
 let stepInFlight: Promise<void> | null = null;
 
 /**
@@ -3050,10 +3523,105 @@ export function onHistoryStep(
   return () => stepListeners.delete(hear);
 }
 
+/** Whether a step is on its way to the server, so that another would have to wait. */
+export const isStepOpen = (): boolean => stepInFlight !== null;
+
+/** The undo and redo stacks as they will be once the queued steps have been taken. */
+function stacksAhead(): Pick<WorkspaceState, "past" | "future"> {
+  let { past, future } = useWorkspace.getState();
+  for (const { direction, entryId } of queuedSteps) {
+    const entry = [...past, ...future].find((held) => held.id === entryId);
+    if (entry === undefined) continue;
+    const isOnTop = past.at(-1) === entry;
+    past = past.filter((held) => held !== entry);
+    future = future.filter((held) => held !== entry);
+    if (direction === "redo") past = byAge([...past, entry]);
+    else if (isOnTop) future = [...future, entry];
+  }
+  return { past, future };
+}
+
 /** Takes the next queued step, or drops them all when it cannot be taken. */
 function nextStep(): void {
   const next = queuedSteps.shift();
-  if (next !== undefined && stepHistory(next) !== null) queuedSteps.length = 0;
+  if (next === undefined) return;
+  const { past, future } = useWorkspace.getState();
+  const stack = next.direction === "undo" ? past : future;
+  const entry = stack.find((held) => held.id === next.entryId);
+  if (entry === undefined) {
+    // An edit that was made since has emptied the redo stack.
+    if (next.direction === "redo" && future.length === 0) {
+      useWorkspace.getState().announceFailure(REFUSE_NO_REDO);
+      queuedSteps.length = 0;
+    }
+    // Or the server has refused the edit since, and that has been said.
+    else nextStep();
+    return;
+  }
+  if (next.direction === "undo" && isBuiltOn(entry)) {
+    useWorkspace
+      .getState()
+      .announceFailure(`${entry.label} was not undone: a newer edit builds on it.`);
+    queuedSteps.length = 0;
+    return;
+  }
+  if (takeStep(next.direction, entry) !== null) queuedSteps.length = 0;
+}
+
+/** Whether two changes are of the same thing about the same row, or one is of all of it. */
+const isSameField = <Row extends { readonly id: string }>(
+  a: readonly RowChange<Row>[],
+  b: readonly RowChange<Row>[],
+): boolean =>
+  a.some((one) =>
+    b.some(
+      (other) =>
+        idNow(one.id) === idNow(other.id) &&
+        (!one.from || !one.to || !other.from || !other.to ||
+          Object.keys(one.from).some((field) => field in other.from!)),
+    ),
+  );
+
+/**
+ * Whether what an entry changed has been changed again by a newer one, so that
+ * undoing just the older of them would take something of the newer with it, or
+ * not lead back to where it started.
+ */
+function isBuiltOn(entry: HistoryEntry): boolean {
+  const newer = useWorkspace.getState().past.filter((held) => held.id > entry.id);
+
+  /** The songs it put in the set or took out, and any effects on them with them. */
+  const songsOf = ({ change }: HistoryEntry) =>
+    new Set(
+      change.items.filter(({ from, to }) => from === null || to === null).map(({ id }) => idNow(id)),
+    );
+  const effectsOf = ({ reapply }: HistoryEntry) =>
+    reapply.flatMap((op) => (op.op === "changeEffect" ? [op.effectId] : []));
+  const [songs, effects] = [songsOf(entry), effectsOf(entry)];
+  // A place in the set is a place among the other songs.
+  const isAboutOrder = ({ change }: HistoryEntry) => change.items.some((row) => row.order !== null);
+  // There is one mix per pair and technique, and one node per song, so one that
+  // was made or taken out since had the place this would go back to.
+  const placesOf = ({ change }: HistoryEntry) => [
+    ...change.nodes.flatMap(({ from, to }) => (from && to ? [] : [(from ?? to)?.trackId])),
+    ...change.transitions.flatMap(({ id, from, to }) => {
+      if (from && to && !("technique" in from)) return [];
+      const mix = { ...mixById(idNow(id)), ...from, ...to };
+      return [`${mix.sourceTrackId} ${mix.targetTrackId}`];
+    }),
+  ];
+  const places = placesOf(entry);
+  return newer.some(
+    (held) =>
+      isSameField(held.change.nodes, entry.change.nodes) ||
+      isSameField(held.change.transitions, entry.change.transitions) ||
+      isSameField(held.change.items, entry.change.items) ||
+      (isAboutOrder(held) && isAboutOrder(entry)) ||
+      concerns(held, songs) ||
+      concerns(entry, songsOf(held)) ||
+      placesOf(held).some((place) => places.includes(place)) ||
+      effectsOf(held).some((id) => effects.includes(id)),
+  );
 }
 
 /** The ops that change which songs are in the set, or their order. */
@@ -3065,19 +3633,17 @@ const ORDER_OPS: ReadonlySet<EditOp["op"]> = new Set([
 
 /** One step in either direction. Returns the refusal, or null. */
 function stepHistory(direction: "undo" | "redo"): string | null {
-  if (stepInFlight !== null) {
-    queuedSteps.push(direction);
-    return null;
-  }
-
-  const { past, future } = useWorkspace.getState();
+  const { past, future } = stacksAhead();
   const entry = (direction === "undo" ? past : future).at(-1);
   if (entry === undefined) {
     const reason = direction === "undo" ? REFUSE_NO_UNDO : REFUSE_NO_REDO;
     useWorkspace.getState().announceFailure(reason);
     return reason;
   }
-
+  if (stepInFlight !== null) {
+    queuedSteps.push({ direction, entryId: entry.id });
+    return null;
+  }
   return takeStep(direction, entry);
 }
 
@@ -3092,24 +3658,31 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
   // tell, so there is nothing to resolve and nothing that can refuse.
   const resolved: Resolution = live ? resolvePlan(state, ops) : { ok: true, plan: () => [] };
   if (!resolved.ok) {
+    // What it was about is gone for good. Left on top, it would be in the way
+    // of every edit before it.
+    if (resolved.reason !== REFUSE_PENDING) forgetHistoryEntry(entry.id);
     useWorkspace.getState().announceFailure(resolved.reason);
     return resolved.reason;
   }
 
   if (direction === "undo") undoneEntries.add(entry.id);
   else undoneEntries.delete(entry.id);
-  const awaited = live ? nameNewRows(entry.change, side) : new Set<string>();
+  const awaited = live ? nameNewRows(state, entry.change, side) : new Set<string>();
   const shown = applyChange(state, entry.change, side);
-  // A refused trim is taken back where it is saved, to the points the server
-  // has. Those need not be the ones this step started from.
-  const isTrim = ops.some((op) => op.op === "trimSetItem");
-  const change = changeBetween(state, isTrim ? state : shown, ops);
+  // A refused trim, or change to a mix, is taken back where it is saved, to
+  // what the server has. That need not be what this step started from.
+  const isSavedApart = ops.some((op) => op.op === "trimSetItem" || op.op === "patchTransition");
+  const change = changeBetween(state, isSavedApart ? state : shown, ops);
   const others = (entries: readonly HistoryEntry[]) =>
     entries.filter((held) => held.id !== entry.id);
+  // An edit made since it was pressed leaves nothing to redo, as it would have
+  // had the step not had to wait.
+  const isOnTop = state.past.at(-1)?.id === entry.id;
+  const undone = isOnTop ? [...state.future, entry] : state.future;
   useWorkspace.setState((current) => ({
     ...shown,
     past: direction === "undo" ? others(current.past) : byAge([...current.past, entry]),
-    future: direction === "undo" ? [...current.future, entry] : others(current.future),
+    future: direction === "undo" ? undone : others(current.future),
     // An offer standing over the edit we just stepped over would, if taken,
     // apply the same recovery a second time.
     undoOffer: null,
@@ -4189,9 +4762,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         // Removed while this was open. The row exists now and nothing on the
         // client references it, so delete what we just made.
         if (cancelledTempIds.delete(tempId)) {
-          void removeNodeRequest(graphId, created.id).catch(() => {
-            get().announceFailure("A removed track may still be on the server. Reload to check.");
-          });
+          removeUnwantedNodes(graphId, [created]);
           return;
         }
 
@@ -4352,7 +4923,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: live ? "saving" : "unsaved",
     }));
 
-    const edge: TransitionIdentity = { sourceTrackId, targetTrackId, technique };
     const into = titleOf(before, targetTrackId);
     const edit = pushHistory({
       kind: "draw-transition",
@@ -4360,11 +4930,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       before,
       // The mix first each way: see `runStep`.
       revert: [
-        { op: "deleteTransition", edge },
+        { op: "deleteTransition", transitionId: tempId },
         ...(trackIds.length > 0 ? [{ op: "removeNodes" as const, trackIds }] : []),
       ],
       reapply: [
-        { op: "createTransition", edge, bars: null, notes: "", tags: [] },
+        { op: "createTransition", transitionId: tempId },
         ...(trackIds.length > 0 ? [{ op: "placeNodes" as const, nodes: placements }] : []),
       ],
     });
@@ -4389,42 +4959,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     seeThrough(async () => {
       try {
-        const created = adaptTransition(
-          await createTransitionRequest({
-            fromTrackId: sourceTrackId,
-            toTrackId: targetTrackId,
-            technique,
-          }),
-        );
-
-        // Deleted while this was open — the row exists now, so remove it. The
-        // songs that came with it were not, and still go on the canvas.
-        if (cancelledTempIds.delete(tempId)) {
-          discardTransitionPatch(tempId);
-          void deleteTransitionRequest(created.id).catch(() => {
-            get().announceFailure(
-              "A removed transition may still be on the server. Reload to check.",
-            );
-          });
-          await placeSongs();
-          return;
-        }
-
-        nameRow(tempId, created.id);
-        set((state) => ({
-          transitions: state.transitions.map((tx) =>
-            // Queued edits are re-applied over the server row: the user made
-            // them after this create was sent, so they are the newer claim.
-            tx.id === tempId
-              ? applyTransitionPatch(created, pendingTransitionEdits.get(tempId)?.patch ?? {})
-              : tx,
-          ),
-          // Follow the id, so an inspector opened on the draft stays open on
-          // the real row rather than emptying out when the swap lands.
-          selectedTransitionId:
-            state.selectedTransitionId === tempId ? created.id : state.selectedTransitionId,
-        }));
-        rekeyTransitionPatch(tempId, created.id);
+        await makeOnceFree(edgeOf(draft), async () => {
+          const created = await makeMix(edgeOf(draft));
+          if (cancelledTempIds.delete(tempId)) {
+            // Deleted while this was open: the row exists now, so remove it. The
+            // songs that came with it were not, and still go on the canvas.
+            forgetMixSave(tempId);
+            if (!isAnothers(tempId, created)) await deleteUnwantedMix(created);
+          } else if (isAnothers(tempId, created)) return false;
+          else adoptMix(tempId, draft, created);
+          return true;
+        });
         await placeSongs();
       } catch (error) {
         takeBackEdit(edit);
@@ -4486,35 +5031,35 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const restore = () => {
       undone = true;
       forgetHistoryEntry(edit?.entryId ?? null);
-      set((state) => ({
-        nodes: [...state.nodes, removed],
-        saveState: state.source === "live" ? "saving" : "unsaved",
-      }));
-
-      const state = get();
-      if (state.source !== "live" || state.graphId === null) return;
-      // Its own create is still open, and answers for it after all.
-      if (cancelledTempIds.delete(nodeId)) return;
+      const { source, graphId } = get();
+      const show = (node: WorkspaceGraphNode) =>
+        set((state) => ({
+          nodes: [...state.nodes, node],
+          saveState: source === "live" ? "saving" : "unsaved",
+        }));
+      // In the demo, or its own create is still open, and answers for it after all.
+      if (source !== "live" || graphId === null || cancelledTempIds.delete(nodeId)) {
+        show(removed);
+        return;
+      }
 
       // Re-placed rather than un-deleted: the row is gone, so this is a fresh
-      // node at the same coordinates, and its id changes.
+      // node at the same coordinates, and its id changes. Until the server has
+      // named it, it goes by one of its own, as any new node does: it can be
+      // dragged or taken off again in the meantime.
+      const tempId = tempNodeId(removed.trackId);
+      remade.set(nodeId, tempId);
+      show({ ...removed, id: tempId });
       seeThrough(async () => {
         try {
-          const recreated = adaptNode(
-            await addNodeRequest(state.graphId!, {
-              trackId: removed.trackId,
-              x: removed.x,
-              y: removed.y,
-            }),
-          );
-          // The same id when the server had not taken it off yet.
-          if (recreated.id !== nodeId) remade.set(nodeId, recreated.id);
-          set((current) => ({
-            nodes: current.nodes.map((node) => (node.id === nodeId ? recreated : node)),
-          }));
+          const { trackId, x, y } = removed;
+          const recreated = adaptNode(await addNodeRequest(graphId, { trackId, x, y }));
+          adoptPlacedNodes(graphId, [recreated], [tempId]);
         } catch (error) {
+          cancelledTempIds.delete(tempId);
+          remade.delete(nodeId);
           set((current) => ({
-            nodes: current.nodes.filter((node) => node.id !== nodeId),
+            nodes: current.nodes.filter((node) => node.id !== tempId),
           }));
           get().announceFailure(
             failureText(error, `Could not put ${name} back on the canvas.`),
@@ -4574,19 +5119,25 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       return;
     }
 
+    const placedBefore = timesPlaced.get(removed.trackId);
     seeThrough(async () => {
       try {
         await removeNodeRequest(graphId, nodeId);
       } catch (error) {
-        // Already undone: the node is back on screen and `restore` has posted
-        // a fresh row for it. Adding it again here is the duplicate this flag
-        // exists to prevent, and the failure is no longer a failure — the DJ
-        // asked for the node to stay and it stayed.
-        if (undone) return;
-        // Cmd-Z reaches the same recovery through the history stack rather
-        // than by calling `restore`, so the flag above cannot see it. Either way the track is on the canvas and a
-        // second copy of it is the one outcome worse than a stale row.
-        if (get().nodes.some((node) => node.trackId === removed.trackId)) return;
+        // Already undone, or placed again: the node is back on screen and a
+        // fresh row has been asked for. Adding it again here would be a second
+        // copy, the one outcome worse than a stale row, and the failure is no
+        // longer a failure: the DJ asked for the node to stay and it stayed.
+        // Or it has been placed and taken off once more, and that removal has
+        // an answer of its own. Cmd-Z does not call `restore`, so the flag
+        // alone cannot tell. What came of it all is read once everything has
+        // been answered.
+        const isPast = timesPlaced.get(removed.trackId) !== placedBefore;
+        const isBack = get().nodes.some((node) => node.trackId === removed.trackId);
+        if (undone || isPast || isBack) {
+          inDoubt.add("graph");
+          return;
+        }
         // Put it back locally only. `restore` re-places the node on the server,
         // which is right after a *successful* delete and wrong here — the row
         // was never removed, so re-posting would leave two. The removal did
@@ -4603,17 +5154,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     });
   },
 
-  removeTransition: (transitionId) => {
+  removeTransition: (givenId) => {
+    const transitionId = idNow(givenId);
     const before = get();
     const removed = before.transitions.find((tx) => tx.id === transitionId);
     if (!removed) return;
 
-    // Drop any queued refinement first. Patching a row that is on its way out
-    // fails with a 404 and reports "could not save that transition" about an
-    // edit the user already superseded by deleting the whole thing. One that
-    // waits for the row to be made is kept until the row is answered for, in
-    // case an undo has put it back by then.
-    if (!isTempId(transitionId)) discardTransitionPatch(transitionId);
+    // What was changed about it and not sent yet waits to hear how this goes.
+    const save = holdMixSave(removed);
 
     set((state) => ({
       transitions: state.transitions.filter((tx) => tx.id !== transitionId),
@@ -4622,26 +5170,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }));
 
     // `bars` and `notes` are what a re-create can actually carry — the POST
-    // takes notes and a follow-up PATCH takes bars. Everything else on the
-    // row (fx, warnings, cue bindings, origin, and tags, which `PATCHABLE`
-    // does not include) has no write path, so the entry's own copy of the row
-    // is the only thing that brings it back. `tags` rides along in the op regardless so the
-    // entry describes the whole edge rather than the half of it we can send.
+    // takes notes and a follow-up PATCH takes bars. Everything else on the row
+    // (fx, warnings, cue bindings, origin, tags) has no write path, so the
+    // entry's own copy of the row is the only thing that brings it back.
     const into = titleOf(before, removed.targetTrackId);
     const edit = pushHistory({
       kind: "remove-transition",
       label: `Remove ${techniqueSpec(removed.technique).label} into ${into}`,
       before,
-      revert: [
-        {
-          op: "createTransition",
-          edge: edgeOf(removed),
-          bars: removed.bars,
-          notes: removed.notes,
-          tags: removed.tags ?? [],
-        },
-      ],
-      reapply: [{ op: "deleteTransition", edge: edgeOf(removed) }],
+      revert: [{ op: "createTransition", transitionId }],
+      reapply: [{ op: "deleteTransition", transitionId }],
     });
 
     if (before.source !== "live") return;
@@ -4655,8 +5193,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     seeThrough(async () => {
       try {
-        await deleteTransitionRequest(transitionId);
+        await sendMixRemoval(removed);
+        forgetMixSave(transitionId, save);
       } catch (error) {
+        // Undone or drawn again since: the DJ has the mix, and so has the
+        // server. It is no failure then, and one step of undo as before.
+        if (get().transitions.some((tx) => sameEdge(edgeOf(tx), edgeOf(removed)))) {
+          forgetMixSave(transitionId, save);
+          inDoubt.add("graph");
+          return;
+        }
         // Put it back. A delete that failed on the server but succeeded on
         // screen is the one outcome worse than a visible error.
         takeBackEdit(edit);
@@ -4665,55 +5211,47 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     });
   },
 
-  updateTransition: (transitionId, patch) => {
+  updateTransition: (givenId, patch) => {
+    // An inspector may have been opened before the server answered for the mix.
+    const transitionId = idNow(givenId);
     const state0 = get();
     const before = state0.transitions.find((tx) => tx.id === transitionId);
     if (!before) return;
+    // One mix per pair and technique, which the server would say as well.
+    const after = { ...before, ...patch };
+    const isTaken = state0.transitions.some(
+      (tx) => tx.id !== transitionId && sameEdge(edgeOf(tx), edgeOf(after)),
+    );
+    if (isTaken) {
+      get().announce("Those tracks are already connected with that technique.");
+      return;
+    }
 
     const live = state0.source === "live";
     set((state) => ({
-      transitions: state.transitions.map((tx) =>
-        tx.id === transitionId ? { ...tx, ...patch } : tx,
-      ),
+      transitions: state.transitions.map((tx) => (tx.id === transitionId ? after : tx)),
       saveState: live ? "saving" : "unsaved",
     }));
 
     /*
-     * Only the three persistable fields become ops.
+     * Only a change to something the server stores has an op.
      *
-     * A refinement of anything else is still one undoable step — the entry
-     * restores it — but there is no request that expresses it, and an op the
-     * server would reject is worse than no op at all. `PATCHABLE` is the same
-     * list the debounced write uses, so a history step and a server PATCH
-     * cover exactly the same ground.
+     * One to anything else is still one undoable step — the entry restores it
+     * — but there is no request that expresses it, and an op the server would
+     * reject is worse than no op at all.
      */
-    const revertPatch: TransitionPatch = {};
-    const reapplyPatch: TransitionPatch = {};
-    for (const field of PATCHABLE) {
-      if (!(field in patch)) continue;
-      Object.assign(revertPatch, { [field]: before[field] });
-      Object.assign(reapplyPatch, { [field]: patch[field] });
-    }
-    const hasOps = Object.keys(reapplyPatch).length > 0;
-    const after = get().transitions.find((tx) => tx.id === transitionId) ?? before;
-
-    const into = titleOf(state0, after.targetTrackId);
-    pushHistory({
+    const isStored = fieldsChanged(before, after).length > 0;
+    const ops: readonly EditOp[] = isStored ? [{ op: "patchTransition", transitionId }] : [];
+    const { entryId } = pushHistory({
       kind: "refine-transition",
-      label: `Refine ${techniqueSpec(after.technique).label} into ${into}`,
+      label: `Refine ${techniqueSpec(after.technique).label} into ${titleOf(state0, after.targetTrackId)}`,
       before: state0,
-      // The identity flips when the technique itself changed: the undo has to
-      // find the edge as it is *now*, and the redo as it was before.
-      revert: hasOps
-        ? [{ op: "patchTransition", edge: edgeOf(after), patch: revertPatch }]
-        : [],
-      reapply: hasOps
-        ? [{ op: "patchTransition", edge: edgeOf(before), patch: reapplyPatch }]
-        : [],
+      revert: ops,
+      reapply: ops,
     });
 
     if (!live) return;
-    queueTransitionPatch(transitionId, patch, before);
+    queueMixSave(transitionId, before, entryId);
     // Some of what can be changed is not stored, and then nothing was queued.
     settleSaveState();
   },
