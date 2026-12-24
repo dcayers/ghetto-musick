@@ -40,6 +40,7 @@ const PX_PER_SECOND = 8;
 
 const ACTIVE_SET = "/src/lib/active-set.ts";
 const PLAYBACK = "/src/state/playback.ts";
+const WORKSPACE = "/src/state/workspace.ts";
 const WRITES = /^\/v1\/sets\/[^/]+\/(items|effects)(\/[^/]+)?$/;
 
 const pathOf = (request: Request) => new URL(request.url()).pathname;
@@ -167,6 +168,15 @@ test.describe("joining a split song on the Timeline", () => {
     await expect.poll(effectsOnServer).toEqual(effects);
   };
 
+  /** Where the clips on screen come in and go out, by their place in the set. */
+  const partsOnScreen = () =>
+    page.evaluate(async (path) => {
+      const { useWorkspace } = await import(path);
+      const items: { inSeconds?: number | null; outSeconds?: number | null }[] =
+        useWorkspace.getState().set.items;
+      return items.map(({ inSeconds, outSeconds }) => [inSeconds ?? null, outSeconds ?? null]);
+    }, WORKSPACE);
+
   const placeCursor = async (seconds: number) => {
     const { x, y, height } = (await ruler().boundingBox())!;
     await page.mouse.click(x + seconds * PX_PER_SECOND, y + height / 2);
@@ -286,7 +296,7 @@ test.describe("joining a split song on the Timeline", () => {
       // the write that one of these steps makes fail.
       if (
         message.type() === "error" &&
-        !/401 \(Unauthorized\)|422 \(Unprocessable/.test(message.text())
+        !/401 \(Unauthorized\)|422 \(Unprocessable|502 \(Bad Gateway/.test(message.text())
       ) {
         consoleErrors.push(message.text());
       }
@@ -534,8 +544,81 @@ test.describe("joining a split song on the Timeline", () => {
     );
     await placeCursor(5);
     await press("j");
-    await expect(said(new RegExp(`^Could not join ${LOW.title}`))).toBeVisible();
+    await expect(
+      said(
+        `Could not join ${LOW.title}, so it is still in two parts. The server said no. Press J again to join.`,
+      ),
+    ).toBeVisible();
     await expectSaved(SPLIT, ON_PARTS);
+  });
+
+  test("a server that goes away in the middle of a join leaves no half of one", async () => {
+    await open(SPLIT, ON_PARTS);
+    let isAway = false;
+    await page.route(/\/v1\/sets\/[^/]+(\/(items|effects)(\/[^/]+)?)?$/, async (route) => {
+      if (isAway) {
+        return route.fulfill({
+          status: 502,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "The server is away" }),
+        });
+      }
+      // The first part has its new end, and that is the last that is heard.
+      const isTrim =
+        route.request().method() === "PATCH" &&
+        /"outSeconds"/.test(route.request().postData() ?? "");
+      if (isTrim) isAway = true;
+      return route.continue();
+    });
+    await placeCursor(5);
+    await press("j");
+    await expect.poll(() => isAway).toBe(true);
+    await expect(page.getByRole("status").getByText("Unsaved", { exact: true })).toBeVisible();
+    // One shape or the other on screen, and never the song twice from the cut.
+    const shapes = [WHOLE, SPLIT].map((parts) => parts.map(([, ...points]) => points));
+    expect(shapes).toContainEqual(await partsOnScreen());
+    if (process.env.SHOTS !== undefined) {
+      await page.screenshot({ path: `${process.env.SHOTS}/join-server-away.png` });
+    }
+
+    isAway = false;
+    // Exactly: "Unsaved" has it in it as well.
+    await expect(page.getByRole("status").getByText("Saved", { exact: true })).toBeVisible({
+      timeout: 45_000,
+    });
+    const parts = await partsOnServer();
+    expect([WHOLE, SPLIT]).toContainEqual(parts);
+    await expectSaved(parts, parts.length === WHOLE.length ? ON_WHOLE : ON_PARTS);
+    if (process.env.SHOTS !== undefined) {
+      await page.screenshot({ path: `${process.env.SHOTS}/join-server-back.png` });
+    }
+  });
+
+  test("what another window has done to the first part is shown, and J joins it then", async () => {
+    await open(SPLIT, ON_PARTS);
+    const [first] = await itemsOnServer();
+    await call("patch", `/v1/sets/${setId}/items/${first!.id}`, { notes: "Bass out first" });
+    await placeCursor(5);
+    await press("j");
+    await expect(
+      said(
+        `Could not join ${LOW.title}, so it is still in two parts. Another window has changed the notes on the first part of ${LOW.title}, and that would have been lost. Press J again to join.`,
+      ),
+    ).toBeVisible();
+    await expectSaved(SPLIT, ON_PARTS);
+    expect(sent).toEqual([]);
+    if (process.env.SHOTS !== undefined) {
+      await page.screenshot({ path: `${process.env.SHOTS}/join-first-changed.png` });
+    }
+
+    await press("j");
+    await expect(said(JOINED)).toBeVisible();
+    await expectSaved(WHOLE, ON_WHOLE);
+    const [joined] = await call<{ items: { notes: string | null }[] }>(
+      "get",
+      `/v1/sets/${setId}`,
+    ).then(({ items }) => items);
+    expect(joined!.notes).toBe("Bass out first");
   });
 
   test("what another window has put on the second part is shown, and J joins it then", async () => {

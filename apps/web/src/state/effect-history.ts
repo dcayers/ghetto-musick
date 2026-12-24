@@ -113,10 +113,15 @@ function withoutParts(
  *
  * One of its own that comes to nothing stays. Two moves of a group can be one
  * entry that ends where it began, and the second be refused for each in turn.
+ * So does any with `isMore`, for when more is to be taken out of it.
  */
-export function withOps(entry: HistoryEntry, ops: readonly EffectOp[]): HistoryEntry | null {
+export function withOps(
+  entry: HistoryEntry,
+  ops: readonly EffectOp[],
+  isMore = false,
+): HistoryEntry | null {
   const own = effectOps(entry);
-  const left = ops.filter((op) => own.includes(op) || !isNoChange(op));
+  const left = ops.filter((op) => isMore || own.includes(op) || !isNoChange(op));
   const besides = (held: readonly EditOp[]) => held.filter((op) => op.op !== "changeEffect");
   const reapply = [...besides(entry.reapply), ...left];
   if (reapply.length === 0) return null;

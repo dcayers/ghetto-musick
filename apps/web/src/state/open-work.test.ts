@@ -615,14 +615,16 @@ describe("Saved", () => {
       expect(state().saveState).toBe("saving");
       expect(hasOpenWork()).toBe(true);
       // The part goes when all that was on it has gone from it.
-      if (next.name === "removeSetItem") expect(names).toHaveLength(5);
+      if (next.name === "removeSetItem") expect(names).toHaveLength(6);
       names.push(next.name);
       await next.answer();
     }
-    expect(names).toHaveLength(6);
-    expect(names.slice(0, 3).sort()).toEqual(["noteSetItem", "trimSetItem", "updateSetEffect"]);
-    // And when it has been looked at once more, for what another window did.
-    expect(names.slice(3, 5).sort()).toEqual(["getSet", "listSetEffects"]);
+    expect(names).toHaveLength(7);
+    // Nothing is sent before both parts have been looked at, for what another window did.
+    expect(names[0]).toBe("getSet");
+    expect(names.slice(1, 4).sort()).toEqual(["noteSetItem", "trimSetItem", "updateSetEffect"]);
+    // And the second once more before it goes.
+    expect(names.slice(4, 6).sort()).toEqual(["getSet", "listSetEffects"]);
     expect(state().saveState).toBe("saved");
     expect(hasOpenWork()).toBe(false);
     expect(songs[0]).toMatchObject({ outSeconds: null, notes: `${first!.id}\n${second!.id}` });
@@ -637,6 +639,7 @@ describe("Saved", () => {
     const [first, second] = state().set.items;
     state().joinSetItems(first!.id, second!.id);
     await flush();
+    await request("getSet").answer();
     await request("trimSetItem").answer();
     await request("updateSetEffect").refuse();
     await flush();
