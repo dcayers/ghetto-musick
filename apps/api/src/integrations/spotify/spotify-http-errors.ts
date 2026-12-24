@@ -75,6 +75,12 @@ export const DEVICE_PROBLEM_MESSAGE: Readonly<Record<SpotifyDeviceProblemCode, s
   "no-active-device":
     "Spotify says it has no active device to play on. Play any song in the Spotify app for a " +
     "moment, then press Play here again.",
+  "device-not-chosen":
+    "It is not clear on which device Spotify should play, so nothing was started. Choose a " +
+    "device for it.",
+  "in-use":
+    "Spotify is playing something already, and the song was not started over it. Press Play to " +
+    "play the set.",
 };
 
 /** For a Play that named its device, which the DJ may have chosen or only been shown. */

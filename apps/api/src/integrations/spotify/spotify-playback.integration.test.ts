@@ -272,6 +272,7 @@ describe("Spotify playback integration", () => {
     ["no-device", []],
     ["device-unusable", [device("car", { isRestricted: true })]],
     ["no-active-device", [device("mac")]],
+    ["device-not-chosen", [device("kitchen", { type: "Speaker" })]],
   ])("refuses with %s, and logs it", async (code, devices) => {
     await connect();
     const track = await spotifyTrack(workspaceId);

@@ -8,6 +8,7 @@ import {
   type SpotifyPlaybackStartedDto,
   type SpotifyPlayerDeviceDto,
   type SpotifyPlayerStateDto,
+  type SpotifyStartReason,
   type StartSpotifyPlaybackInput,
 } from "@flowgraph/contracts";
 
@@ -25,6 +26,7 @@ import {
   deviceRef,
   isControllable,
   pickDevice,
+  pickUnasked,
   toOpenDevice,
   type TargetDevice,
 } from "./spotify-devices.js";
@@ -171,11 +173,19 @@ export class SpotifyPlaybackService {
     };
   }
 
-  /** Where the account has Spotify open, and which of them Play would use. */
-  async devices(workspaceId: string): Promise<SpotifyDeviceListDto> {
+  /**
+   * Where the account has Spotify open, and which of them Play would use. An
+   * answer from a few seconds ago will do, unless it has to be a fresh one.
+   */
+  async devices(workspaceId: string, isFresh = false): Promise<SpotifyDeviceListDto> {
     await this.requirePermission(workspaceId);
 
-    const devices = await this.read(workspaceId, (token) => this.list(workspaceId, token));
+    const devices = await this.read(workspaceId, (token) => {
+      const ask = () => this.api.listDevices(token);
+      return isFresh
+        ? this.known.read(workspaceId, token, ask)
+        : this.known.look(workspaceId, token, ask);
+    });
     const target = pickDevice(devices);
 
     return {
@@ -210,7 +220,8 @@ export class SpotifyPlaybackService {
     let device: SpotifyDevice | null;
     try {
       device = await this.connection.withAccessToken(workspaceId, (token) => {
-        const start: Start = { workspaceId, token, spotifyId, positionMs: input.positionMs, log };
+        const { positionMs, startedBy = "press" } = input;
+        const start: Start = { workspaceId, token, spotifyId, positionMs, startedBy, log };
         return input.deviceRef === undefined
           ? this.startAnywhere(start)
           : this.startOnNamed(start, input.deviceRef);
@@ -263,57 +274,64 @@ export class SpotifyPlaybackService {
   }
 
   /**
-   * Starts the track where Spotify is active, or failing that where
-   * `pickDevice` says, and reports where.
+   * Starts the track when the DJ has neither chosen a device nor been shown one,
+   * and reports where.
    *
-   * Tried first with no device named, which plays on the account's active
-   * device. Spotify calls a device active only for a while after it last
-   * played, so an app that has sat open and idle is not. Nor will an active
-   * device play if it is one that takes no commands. In both cases the open
-   * devices are listed and the command is aimed at one.
+   * The list comes first, because where the sound may come from is decided here
+   * and not by Spotify: a press goes to the active device or a computer, and a
+   * start that nobody pressed to fewer (`pickUnasked`). Otherwise nothing is
+   * sent, and the DJ is asked.
    *
-   * A 404 in words we do not know may be about the device or about the track.
-   * With no active device there was nothing to play on, whatever it says, and
-   * the track is only blamed when there was.
+   * Two starts go to Spotify's active device without a name for it. A press for
+   * which nothing is listed, or not in time: Spotify leaves some models out of
+   * the list and may be playing on one. And the next song of a set of which the
+   * one before went there that way: a set that plays does not stop because of a
+   * list that cannot be read.
    */
   private async startAnywhere(start: Start): Promise<SpotifyDevice | null> {
+    const isPressed = start.startedBy === "press";
+    const devices = this.limits.isLimited(start.workspaceId)
+      ? null
+      : // There is something to do without it only when it was pressed for.
+        await (isPressed ? this.listInTime(start) : this.listIfPossible(start));
+    const isEmpty = devices?.length === 0;
+    if (isPressed ? devices === null || isEmpty : devices === null && this.isGoingOnUnseen(start)) {
+      return this.startUnseen(start, devices);
+    }
+    if (devices === null) throw this.problem(start, "device-not-chosen", null);
+    if (isEmpty) throw this.problem(start, "no-device", devices);
+    if (!devices.some(isControllable)) throw this.problem(start, "device-unusable", devices);
+    const device = isPressed ? pickDevice(devices) : pickUnasked(devices);
+    if (device === null) throw this.problem(start, "device-not-chosen", devices);
+
+    return this.startOn(start, device, { wasNamed: false, isRemembered: false });
+  }
+
+  private isGoingOnUnseen({ workspaceId, startedBy }: Start): boolean {
+    return startedBy === "set" && this.known.isUnseen(workspaceId);
+  }
+
+  /**
+   * Starts the track wherever Spotify is active. Where that is, the next look at
+   * the player tells. `devices` is the empty list, or null when there is none.
+   */
+  private async startUnseen(
+    start: Start,
+    devices: readonly SpotifyDevice[] | null,
+  ): Promise<null> {
     try {
       await this.command(start, null);
     } catch (refusal) {
-      if (
-        !(
-          refusal instanceof SpotifyNoDeviceError ||
-          refusal instanceof SpotifyForbiddenError ||
-          refusal instanceof SpotifyNotFoundError
-        )
-      ) {
-        throw refusal;
+      const isNotFound = refusal instanceof SpotifyNotFoundError;
+      if (refusal instanceof SpotifyNoDeviceError || (isNotFound && devices !== null)) {
+        throw this.problem(start, devices === null ? "no-active-device" : "no-device", devices);
       }
-
-      const devices = await this.listIfPossible(start);
-      if (
-        refusal instanceof SpotifyNotFoundError &&
-        (devices === null || devices.some((device) => device.isActive))
-      ) {
-        throw new SpotifyTrackUnavailableError();
-      }
-      if (
-        refusal instanceof SpotifyForbiddenError &&
-        !devices?.some((device) => device.isActive && device.isRestricted)
-      ) {
-        // Not about the device, as far as anyone can tell.
-        throw refusal;
-      }
-
-      if (devices === null) throw this.problem(start, "no-active-device", null);
-      if (devices.length === 0) throw this.problem(start, "no-device", devices);
-      const device = pickDevice(devices);
-      if (device === null) throw this.problem(start, "device-unusable", devices);
-
-      return this.startOn(start, device, { wasNamed: false, isRemembered: false });
+      // In words we do not know. It may be about the device or about the track.
+      if (isNotFound) throw new SpotifyTrackUnavailableError();
+      throw refusal;
     }
-
-    return this.activeDevice(start);
+    this.known.playedUnseen(start.workspaceId);
+    return null;
   }
 
   /**
@@ -361,6 +379,7 @@ export class SpotifyPlaybackService {
     device: TargetDevice,
     { wasNamed, isRemembered }: { readonly wasNamed: boolean; readonly isRemembered: boolean },
   ): Promise<SpotifyDevice> {
+    if (start.startedBy === "wait") await this.mustBeQuiet(start, wasNamed);
     try {
       await this.command(start, device);
     } catch (refusal) {
@@ -406,6 +425,21 @@ export class SpotifyPlaybackService {
     return this.problem(start, code, devices, true);
   }
 
+  /**
+   * The last look before a song that has waited starts by itself. The browser
+   * has asked already, and music that the listener put on since is not in that
+   * answer. When Spotify does not say, nothing is started either.
+   */
+  private async mustBeQuiet(start: Start, wasNamed: boolean): Promise<void> {
+    const { workspaceId, token } = start;
+    this.limits.check(workspaceId);
+    const { isPlaying, device } = await this.api.getPlayback(token);
+    if (device !== null) this.known.heardOf(workspaceId, device);
+    if (isPlaying) {
+      throw this.problem(start, "in-use", device === null ? null : [device], wasNamed);
+    }
+  }
+
   private async command(start: Start, device: TargetDevice | null): Promise<void> {
     await start.log.send(device, () =>
       this.api.startPlayback(start.token, {
@@ -416,16 +450,11 @@ export class SpotifyPlaybackService {
     );
   }
 
-  /** Asks Spotify which devices are open, and remembers them. */
-  private async list(workspaceId: string, token: string): Promise<readonly SpotifyDevice[]> {
-    const devices = await this.api.listDevices(token);
-    this.known.listed(workspaceId, devices);
-    return devices;
-  }
-
-  /** The same for a Play, whose log has what came of it. */
+  /** Asks Spotify which devices are open. A Play does not go by what another look was told. */
   private listFor({ workspaceId, token, log }: Start): Promise<readonly SpotifyDevice[]> {
-    return log.list(() => this.list(workspaceId, token));
+    return log.list(() =>
+      this.known.read(workspaceId, token, () => this.api.listDevices(token)),
+    );
   }
 
   /**
@@ -469,19 +498,6 @@ export class SpotifyPlaybackService {
     );
   }
 
-  /** The device a command with no device named went to, if Spotify will say. */
-  private async activeDevice({ workspaceId, token }: Start): Promise<SpotifyDevice | null> {
-    try {
-      const devices = await this.list(workspaceId, token);
-      return devices.find((device) => device.isActive) ?? null;
-    } catch (error) {
-      this.limits.after(workspaceId, error);
-      // The track is playing. Not knowing where is not worth an error, and a
-      // 401 here must not make the caller run the whole command again.
-      return null;
-    }
-  }
-
   /** A question to Spotify, unless it has said not to ask for a while. */
   private async read<T>(workspaceId: string, ask: (token: string) => Promise<T>): Promise<T> {
     this.limits.check(workspaceId);
@@ -511,6 +527,7 @@ interface Start {
   readonly token: string;
   readonly spotifyId: string;
   readonly positionMs: number;
+  readonly startedBy: SpotifyStartReason;
   readonly log: PlayerCommandLog;
 }
 

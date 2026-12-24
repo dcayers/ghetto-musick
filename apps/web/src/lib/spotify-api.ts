@@ -44,6 +44,11 @@ type SpotifyPlayConflict =
 /** Why a Play had no device to go to. The contract says what each one means. */
 export type SpotifyDeviceProblem = NonNullable<SpotifyPlayConflict["code"]>;
 
+/** What a start comes from. The contract says where each of them may go. */
+export type SpotifyStartReason = NonNullable<
+  paths["/v1/integrations/spotify/player/play"]["put"]["requestBody"]["content"]["application/json"]["startedBy"]
+>;
+
 /** Shared by the status query and everything that invalidates it. */
 export const spotifyConnectionQueryKey = ["spotify", "connection"] as const;
 export const spotifyPlaylistsQueryKey = ["spotify", "playlists"] as const;
@@ -165,15 +170,18 @@ export async function getSpotifyPlayer(): Promise<SpotifyPlayerState> {
 
 /**
  * Where the account has Spotify open. Asks Spotify, so for when the answer is
- * about to be used, and not for a steady poll.
+ * about to be used, and not for a steady poll. It can be the one that another
+ * tab was given a few seconds ago, unless it has to be fresh.
  */
-export async function listSpotifyDevices(): Promise<SpotifyDeviceList> {
-  const { data, error, response } = await api.GET("/v1/integrations/spotify/player/devices", {});
+export async function listSpotifyDevices(isFresh = false): Promise<SpotifyDeviceList> {
+  const { data, error, response } = await api.GET("/v1/integrations/spotify/player/devices", {
+    params: { query: isFresh ? { fresh: true } : {} },
+  });
   if (error || !data) fail(response.status, "Could not ask Spotify where it is open", error);
   return data;
 }
 
-/** A Play that found no device: the server's sentence, with what it is about. */
+/** A Play that was sent to no device: the server's sentence, with what it is about. */
 export class SpotifyDeviceError extends ApiError {
   constructor(
     message: string,
@@ -189,15 +197,16 @@ export class SpotifyDeviceError extends ApiError {
 
 /**
  * Has the listener's Spotify play one of the library's tracks from a position,
- * on the device with this `ref` when one is chosen.
+ * on the device with this `ref` when it is known which.
  */
 export async function playOnSpotify(
   trackId: string,
   positionMs: number,
   deviceRef: string | null = null,
+  startedBy: SpotifyStartReason = "press",
 ): Promise<SpotifyPlaybackStarted> {
   const { data, error, response } = await api.PUT("/v1/integrations/spotify/player/play", {
-    body: { trackId, positionMs, ...(deviceRef === null ? {} : { deviceRef }) },
+    body: { trackId, positionMs, startedBy, ...(deviceRef === null ? {} : { deviceRef }) },
   });
   if (error && "code" in error && error.code !== undefined) {
     throw new SpotifyDeviceError(

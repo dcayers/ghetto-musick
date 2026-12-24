@@ -44,7 +44,7 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
   const { chosen } = state;
 
   return (
-    <MenuTrigger onOpenChange={(isOpen) => isOpen && refreshSpotifyDevices()}>
+    <MenuTrigger onOpenChange={(isOpen) => isOpen && refreshSpotifyDevices(true)}>
       <Button
         aria-label={`${label}. Choose where Spotify plays`}
         className="rounded-control text-ink-muted hover:bg-surface-hover hover:text-ink flex h-7 min-w-0 shrink-0 items-center gap-1 px-1.5 text-label transition-colors"
@@ -61,7 +61,7 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
         <Menu
           aria-label="Where Spotify plays"
           className="outline-none"
-          onAction={(key) => key === "look" && refreshSpotifyDevices()}
+          onAction={(key) => key === "look" && refreshSpotifyDevices(true)}
         >
           <MenuSection
             selectionMode="single"
