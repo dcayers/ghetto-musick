@@ -38,6 +38,8 @@ const world = vi.hoisted(() => ({
   devices: [] as SpotifyOpenDevice[],
   /** Listed, and no command wakes them. */
   areAsleep: false,
+  /** Spotify is closed as soon as it has said what it is playing. */
+  closesAfterLook: false,
   /** Where Spotify is playing. */
   soundsOn: null as SpotifyOpenDevice | null,
   readError: null as Error | null,
@@ -75,8 +77,11 @@ vi.mock("../lib/spotify-api.js", async (original) => {
     },
     pauseSpotify: () => world.spotify.pause(),
     getSpotifyPlayer: async () => {
+      // Closed, it has nothing to say about a song either.
+      world.spotify.isOpen = world.devices.length > 0;
       const seen = await world.spotify.look();
-      return { ...seen, device: world.soundsOn ?? seen.device };
+      if (world.closesAfterLook) world.devices = [];
+      return { ...seen, device: seen.device && (world.soundsOn ?? seen.device) };
     },
     listSpotifyDevices: async () => {
       world.looks += 1;
@@ -161,6 +166,7 @@ beforeEach(() => {
   world.spotify = new FakeSpotify();
   world.devices = [];
   world.areAsleep = false;
+  world.closesAfterLook = false;
   world.soundsOn = null;
   world.readError = null;
   world.problem = "no-device";
@@ -333,21 +339,45 @@ describe("Play when Spotify is open nowhere", () => {
 });
 
 describe("a loop whose song finds no device when it comes round", () => {
-  it("ends in one message and one wait, not one for every pass", async () => {
+  const plays = () => world.spotify.commands.filter((command) => command.startsWith("play"));
+
+  /** In the last seconds of the first pass, which is over 30 s after its start. */
+  async function nearlyRound(): Promise<void> {
     world.devices = [MAC];
     open(onSpotify("s"));
     expect(state().setLoop({ startSeconds: 10, endSeconds: 40 })).toBeNull();
     state().playFrom(10);
-    await pass(3);
-    expect(world.spotify.heard).toBe("sp-s");
+    await pass(29);
+    expect(state().status).toBe("playing");
+    expect(plays()).toHaveLength(1);
+  }
 
-    // Closed in the middle of a pass.
+  it("is held by the look before the jump, with a message and no wait", async () => {
+    await nearlyRound();
     world.devices = [];
-    await pass(60);
-    expect(failures()).toHaveLength(1);
+    await pass(10);
+    const closed = "Spotify is no longer open on any device. Open it, then press Play.";
+    expect(failures()).toEqual([closed]);
     expect(state().status).toBe("paused");
-    const played = world.spotify.commands.filter((command) => command.startsWith("play"));
-    expect(played).toHaveLength(2);
+    expect(trouble()).toBeNull();
+
+    // Closing it is something the listener did. Opening it again starts nothing.
+    world.devices = [MAC];
+    await readSpotifyDevices();
+    await pass(60);
+    expect(plays()).toHaveLength(1);
+    expect(failures()).toEqual([closed]);
+    expect(state().status).toBe("paused");
+  });
+
+  it("ends in one message and one wait when it closes between that look and the jump", async () => {
+    await nearlyRound();
+    world.closesAfterLook = true;
+    await pass(60);
+    expect(plays()).toHaveLength(2);
+    expect(failures()).toEqual([CONNECTED_AS]);
+    expect(state().status).toBe("paused");
+    expect(trouble()?.phase).toBe("waiting");
   });
 });
 
