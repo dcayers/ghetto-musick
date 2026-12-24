@@ -38,6 +38,7 @@ model Workspace {
   localFiles  LocalFile[]
   importRuns  ImportRun[]
   setVersions SetVersion[]
+  setItemEffects SetItemEffect[]
   connectedAccounts ConnectedAccount[]
 
   @@map("workspaces")
@@ -565,6 +566,7 @@ model Set {
 
   workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   items     SetItem[]
+  effects   SetItemEffect[]
   versions  SetVersion[]
 
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
@@ -588,8 +590,9 @@ model SetItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  set   Set   @relation(fields: [setId], references: [id], onDelete: Cascade)
-  track Track @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  set     Set             @relation(fields: [setId], references: [id], onDelete: Cascade)
+  track   Track           @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  effects SetItemEffect[]
 
   // Two items sharing a rank would tie, and the order would become whatever
   // the planner happened to return.
@@ -597,6 +600,53 @@ model SetItem {
   @@index([setId, rank])
   @@index([trackId])
   @@map("set_items")
+}
+
+// An effect laid over a stretch of one track in one set — ADR-0015. A clip: a
+// filter sweep, an echo, an EQ cut.
+//
+// On the item and not on the track or the transition. The item is one
+// occurrence, so a track played twice can be treated differently each time;
+// and a transition is shared by every set and graph that uses the pair, where
+// an effect is a decision about this set.
+//
+// Positioned in the track's own time. Reordering the set moves the track on
+// the set clock and must leave the effect on the same moment of the music, so
+// nothing here has to be rewritten when an item moves.
+//
+// `setId` repeats what the item already says, so that a set's effects are
+// listed and counted without a join. An item never changes set, and the
+// repository only writes an item it has found in that set.
+model SetItemEffect {
+  id          String @id @db.Uuid
+  workspaceId String @db.Uuid
+  setId       String @db.Uuid
+  setItemId   String @db.Uuid
+
+  /// "filter", "echo", "reverb", "eq" or "gain". Text, as the contract owns the
+  /// list (`setEffectKinds`): a new kind is a contract change, not a migration.
+  kind String
+
+  /// Seconds from the start of the track's audio. Kept to the millisecond,
+  /// which is finer than anyone can place or hear a clip.
+  startSeconds    Decimal @db.Decimal(8, 3)
+  durationSeconds Decimal @db.Decimal(8, 3)
+
+  /// The kind's own settings, in the shape the contract gives that kind. JSON
+  /// because they are read whole and never queried into.
+  params Json
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  set       Set       @relation(fields: [setId], references: [id], onDelete: Cascade)
+  setItem   SetItem   @relation(fields: [setItemId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([setId])
+  @@index([setItemId])
+  @@map("set_item_effects")
 }
 
 // --- Published set snapshots ------------------------------------------------

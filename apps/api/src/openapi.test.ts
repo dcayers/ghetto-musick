@@ -116,13 +116,19 @@ describe("§8.9 contract gates", () => {
   )(
     "$id documents a request body schema",
     ({ operation }) => {
+      type BodySchema = { properties?: Record<string, unknown>; oneOf?: BodySchema[] };
       const schema = operation.requestBody?.content?.["application/json"]?.schema as
-        | { properties?: Record<string, unknown> }
+        | BodySchema
         | undefined;
 
       // Not merely present — populated. An empty schema object satisfies a
-      // naive existence check while telling a client nothing.
-      expect(Object.keys(schema?.properties ?? {}).length).toBeGreaterThan(0);
+      // naive existence check while telling a client nothing. A body that is a
+      // choice between shapes has to say what is in every one of them.
+      const shapes = schema?.oneOf ?? [schema];
+      expect(shapes.length).toBeGreaterThan(0);
+      for (const shape of shapes) {
+        expect(Object.keys(shape?.properties ?? {}).length).toBeGreaterThan(0);
+      }
     },
   );
 

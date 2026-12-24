@@ -18,6 +18,7 @@ Decisions that shape the FlowGraph codebase. Each ADR is immutable once accepted
 | [0012](0012-library-load.md) | Load the library whole, at the contract's page size, under a 50,000-track ceiling | Accepted |
 | [0013](0013-spotify-connect-and-import.md) | Spotify connect and playlist import — own PKCE client, catalog metadata only | Accepted |
 | [0014](0014-spotify-playback.md) | Spotify playback — the listener's own Spotify app plays, and mixes become cuts | Accepted |
+| [0015](0015-set-effects.md) | Set effects — clips on set items, in the track's own time | Accepted |
 
 ## Format
 

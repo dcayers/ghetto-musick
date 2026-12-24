@@ -5,6 +5,7 @@ export * from "./track.js";
 export * from "./graph.js";
 export * from "./set.js";
 export * from "./set-version.js";
+export * from "./set-effect.js";
 export * from "./import.js";
 export * from "./health.js";
 export * from "./job-queue.js";

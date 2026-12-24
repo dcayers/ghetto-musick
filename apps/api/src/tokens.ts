@@ -25,6 +25,7 @@ export const WORKSPACE_CONTEXT = Symbol.for("flowgraph.WorkspaceContextService")
 export const GRAPH_SERVICE = Symbol.for("flowgraph.GraphService");
 export const SET_SERVICE = Symbol.for("flowgraph.SetService");
 export const SET_VERSION_SERVICE = Symbol.for("flowgraph.SetVersionService");
+export const SET_EFFECT_SERVICE = Symbol.for("flowgraph.SetEffectService");
 export const IMPORT_SERVICE = Symbol.for("flowgraph.ImportService");
 export const EXPORT_SERVICE = Symbol.for("flowgraph.ExportService");
 export const SPOTIFY_CONNECTION_SERVICE = Symbol.for("flowgraph.SpotifyConnectionService");
