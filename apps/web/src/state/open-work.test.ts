@@ -1346,7 +1346,8 @@ describe("any run of all kinds of edits", () => {
         state().trimSetItem(item.id, { inSeconds, outSeconds });
       } else if (kind === 9 && clip) effectsState().update(clip.id, { startSeconds: below(20) * 5 });
       else if (kind === 9 && item) effectsState().create(echoOn(item.id));
-      else if (kind === 10) chance(0.6) ? state().undo() : state().redo();
+      else if (kind === 10 && chance(0.6)) state().undo();
+      else if (kind === 10) state().redo();
       did.push(`${kind}: ${onScreen().join(" | ")}`);
 
       if (chance(0.4)) await flush();
