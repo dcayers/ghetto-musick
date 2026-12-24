@@ -9,11 +9,13 @@ import {
   type RefObject,
 } from "react";
 
+import { afterMenu } from "./after-menu.js";
 import { isTypingTarget } from "../canvas-tools.js";
 import type { EffectActions } from "./effect-menu.js";
 import type { EffectGrabHandler } from "./effect-clip.js";
 import { snapSource } from "./snap-source.js";
 import { useEdgeScroll } from "./use-edge-scroll.js";
+import { takesHold } from "./use-hold.js";
 import { usePlannedOnly } from "./use-planned-only.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import type { EffectKind, SetEffect } from "../../lib/set-effects-api.js";
@@ -175,12 +177,16 @@ export function useEffectEditing({
   /** What to put focus on once it has been drawn: a clip, or the song it was on. */
   const focusNext = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (focusNext.current === null) return;
-    const target = lanesRef.current?.querySelector<HTMLElement>(focusNext.current);
-    if (!target) return;
+    const selector = focusNext.current;
+    const find = () =>
+      selector === null ? null : lanesRef.current?.querySelector<HTMLElement>(selector);
+    if (!find()) return;
     focusNext.current = null;
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    afterMenu(() => {
+      const target = find();
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
   });
   const focusEffect = (effectId: string) => {
     focusNext.current = `[data-effect="${CSS.escape(effectId)}"] [data-effect-body]`;
@@ -311,9 +317,11 @@ export function useEffectEditing({
     focusEffect(effect.id);
   }
 
-  function remove(effect: SetEffect): void {
+  function remove(effect: SetEffect, isFromMenu = false): void {
     const song = songOf(effect.setItemId);
+    // A menu has the focus itself, and nothing to give it back to afterwards.
     const hadFocus =
+      isFromMenu ||
       document.activeElement
         ?.closest("[data-effect]")
         ?.getAttribute("data-effect") === effect.id;
@@ -335,7 +343,7 @@ export function useEffectEditing({
       duplicate: () => duplicate(effect),
       toPrevious: to(songs[at - 1]),
       toNext: to(songs[at + 1]),
-      remove: () => remove(effect),
+      remove: () => remove(effect, true),
     };
   }
 
@@ -553,7 +561,7 @@ export function useEffectEditing({
   useEffect(() => () => useSetEffects.getState().tryOut(null), []);
 
   const grab: EffectGrabHandler = (event, effect, part) => {
-    if (event.button !== 0 || drag.current !== null) return;
+    if (!takesHold(event) || drag.current !== null) return;
     // A finger on a clip that is not selected pans the timeline. Selecting it
     // is what makes it something to drag.
     const { selectedEffectId } = useSetEffects.getState();
