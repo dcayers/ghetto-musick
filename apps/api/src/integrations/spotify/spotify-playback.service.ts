@@ -97,9 +97,9 @@ export class SpotifyTrackUnavailableError extends Error {
       isSure
         ? "Spotify could not find this track. It may have been removed, or may " +
             "not be available in your country."
-        : "Spotify did not play this track, and did not say why. Spotify may be closed on that " +
-            "device, or the track may not be available in your country. Check that Spotify is " +
-            "open there, then press Play again.",
+        : "Spotify did not play this track, and did not say why. Spotify may be closed, or the " +
+            "track may not be available in your country. Check that Spotify is open, then press " +
+            "Play again.",
     );
     this.name = "SpotifyTrackUnavailableError";
   }

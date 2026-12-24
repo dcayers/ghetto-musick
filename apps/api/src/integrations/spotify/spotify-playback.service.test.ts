@@ -554,7 +554,7 @@ describe("a 404 in words nobody has seen before", () => {
       throw new SpotifyUpstreamError("Spotify answered 500");
     };
     await expect(playOn("mac")).rejects.toThrow(
-      /did not say why.*Check that Spotify is open there, then press Play again\.$/,
+      /did not say why.*Check that Spotify is open, then press Play again\.$/,
     );
   });
 });

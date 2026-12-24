@@ -140,8 +140,7 @@ export const SECOND_LOOK_MS = 1_500;
 /**
  * How long after a start that the app made by itself, and that failed, there may
  * be another on the same device. One that comes and goes in Spotify's list would
- * be tried at every return. Twice as long after each that follows: the DJ hears
- * of every one that fails.
+ * be tried at every return, and the DJ hears of every one that fails.
  */
 export const OWN_START_EVERY_MS = 10_000;
 /** How long Spotify gets to say what is on. Its own time is up before that. */

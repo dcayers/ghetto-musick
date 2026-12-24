@@ -1364,6 +1364,27 @@ describe("where the transport says Spotify plays", () => {
     expect(messages()).not.toContain("Playing on Ada's MacBook.");
   });
 
+  it("takes it for one when it goes back to where the set was played long ago", async () => {
+    world.devices = [{ ...PHONE, isActive: true }, MAC];
+    world.soundsOn = PHONE;
+    await readSpotifyDevices();
+    open(onSpotify("s"));
+    state().play();
+    await pass(10);
+    state().stop();
+    await pass(300);
+    moveTo(MAC);
+    await readSpotifyDevices();
+    state().play();
+    await pass(1);
+    moveTo(PHONE);
+    await pass(3);
+    expect(messages()).toContain("Playing on Ada's phone.");
+    state().playFrom(30);
+    await pass(1);
+    expect(world.aimed).toEqual(["phone", "mac", "phone"]);
+  });
+
   it("does not take it for one when the server has gone elsewhere with the song", async () => {
     world.devices = [{ ...PHONE, isActive: true }, OFFICE];
     world.soundsOn = PHONE;
@@ -1433,6 +1454,26 @@ describe("where the transport says Spotify plays", () => {
     expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify is not open");
   });
 
+  it("gives it up at Stop as well, when it has left the list during a file", async () => {
+    world.devices = [{ ...MAC, isActive: true }, OFFICE];
+    world.soundsOn = MAC;
+    await readSpotifyDevices();
+    open(onSpotify("s"), file("f"), onSpotify("t"));
+    state().playFrom(90);
+    await pass(15);
+    // Closed there. The DJ comes back to the window while the file plays.
+    world.devices = [OFFICE];
+    world.soundsOn = null;
+    await readSpotifyDevices();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's MacBook");
+    state().stop();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Office iMac");
+    state().play();
+    await pass(1);
+    expect(world.aimed).toEqual(["mac", "office"]);
+    expect(failures()).toEqual([]);
+  });
+
   it("does not give up the device that the DJ chose, when that leaves the list", async () => {
     await playingOnTheMac(10);
     chooseSpotifyDevice("mac");
@@ -1486,6 +1527,37 @@ describe("the DJ's own music", () => {
     expect(world.aimed).toEqual(["mac"]);
     expect(world.spotify.heard).toBe("sp-s");
     expect(trouble()).toBeNull();
+  });
+
+  it("is played over on the computer that the card names, listed or not", async () => {
+    world.devices = [{ ...MAC, isActive: true }, OFFICE];
+    world.soundsOn = MAC;
+    await readSpotifyDevices();
+    open(onSpotify("s"));
+    state().play();
+    await pass(10);
+    state().pause();
+    await pass(5);
+    world.devices = [];
+    state().play();
+    await pass(4);
+    world.spotify.listenerPlays("own-song");
+    world.devices = [{ ...MAC, isActive: true }, OFFICE];
+    await pass(30);
+    expect(trouble()).toMatchObject({
+      phase: "resting",
+      update:
+        "Spotify is ready on Ada's MacBook and is playing something else. Press Try again to play the set.",
+    });
+
+    // One list has missed it, and the card still names it.
+    world.devices = [OFFICE];
+    world.unlisted = [{ ...MAC, isActive: true }];
+    await readSpotifyDevices();
+    world.aimed = [];
+    trySpotifyAgain();
+    await pass(1);
+    expect(world.aimed).toEqual(["mac"]);
   });
 });
 

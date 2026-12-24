@@ -297,7 +297,7 @@ const spotify = new SpotifyRemote({
       hasGoneBack = false;
       const start: SentStart = {
         go,
-        before: [activeRef, lastStart?.ref ?? null],
+        before: [activeRef, isLateFor(lastStart, elapsedMs()) ? lastStart.ref : null],
         isOver: false,
         spotifyId: null,
         ref: isOn?.ref ?? null,
@@ -478,7 +478,7 @@ function goingTo({ chosen, playedOn }: SpotifyDevicesState): ChosenDevice | null
 interface SentStart {
   /** Which song it is, and which time it is that the set plays it (`goOf`). */
   readonly go: string | null;
-  /** Where Spotify was last seen, and where the song before it was sent. It can be late to say otherwise. */
+  /** Where Spotify was last seen, and where a song was sent that it may not have named yet. */
   readonly before: readonly (string | null)[];
   /** Spotify was told to pause since. */
   isOver: boolean;
@@ -499,6 +499,11 @@ interface SentStart {
 const LATE_MS = 5_000;
 
 let lastStart: SentStart | null = null;
+
+/** An answer from then need not know of that start yet. */
+function isLateFor(start: SentStart | null, askedAt: number): start is SentStart {
+  return start !== null && start.takenAt !== null && askedAt - start.takenAt < LATE_MS;
+}
 
 /** What Spotify is playing. Every look at that also says which device is the active one. */
 async function lookAtPlayer(): Promise<SpotifyPlayerState> {
@@ -564,8 +569,7 @@ function soundsOn(
     heardOnDevice({ ref, name });
     return;
   }
-  const isLate = start.takenAt !== null && askedAt - start.takenAt < LATE_MS;
-  if (isLate && start.before.includes(ref)) return;
+  if (isLateFor(start, askedAt) && start.before.includes(ref)) return;
   const movedSince = start.ref === null ? null : start.seenAt;
   start.ref = ref;
   start.seenAt = askedAt;
@@ -695,18 +699,36 @@ const recovery: SpotifyRecovery = new SpotifyRecovery({
   onChange: (trouble) => useSpotifyDevices.setState({ trouble }),
 });
 
-onSpotifyDevices((list, before) => {
-  const { chosen, playedOn } = useSpotifyDevices.getState();
-  const active = usableDevices(list).find((device) => device.isActive);
-  // While the set plays it stays where it is, whatever else is used meanwhile or
-  // is not listed. Without it the next Play goes where the list says, and the
-  // screen says so first.
-  if (playedOn !== null && controller.snapshot().status !== "playing") {
-    const { ref } = playedOn;
-    const hasLeft = before !== null && isListed(before, ref) && !isListed(list, ref);
-    if (active !== undefined && active.ref !== ref) forgetPlayedOn();
-    else if (chosen === null && hasLeft) heardItHasGone(ref);
+/** The set's device, once a list has had it. One that no list ever had has not left it either. */
+let listedRef: string | null = null;
+
+/**
+ * Gives up a device that nobody chose and that has left the list, once the set is
+ * not playing. The next Play then goes where the list says, and the screen says
+ * so first.
+ */
+function giveUpWhatHasLeft(): void {
+  const { chosen, playedOn, list } = useSpotifyDevices.getState();
+  if (playedOn === null || list === null) return;
+  const { ref } = playedOn;
+  if (isListed(list, ref)) listedRef = ref;
+  else if (chosen === null && listedRef === ref && controller.snapshot().status !== "playing") {
+    heardItHasGone(ref);
   }
+}
+
+onSpotifyDevices((list) => {
+  const { playedOn } = useSpotifyDevices.getState();
+  const active = usableDevices(list).find((device) => device.isActive);
+  // While the set plays it stays where it is, whatever else is used meanwhile.
+  if (
+    active !== undefined &&
+    active.ref !== playedOn?.ref &&
+    controller.snapshot().status !== "playing"
+  ) {
+    forgetPlayedOn();
+  }
+  giveUpWhatHasLeft();
   recovery.sawDevices(list);
 });
 
@@ -843,6 +865,7 @@ const controller: TransportController = new TransportController({
       heldFor.clear();
       sayWhatCannotBeHeard(snapshot);
     }
+    giveUpWhatHasLeft();
     recovery.transportChanged();
   },
 });
