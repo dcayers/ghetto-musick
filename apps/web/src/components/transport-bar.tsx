@@ -23,6 +23,11 @@ import { usePlayback } from "../state/playback.js";
  *
  * The position is the set clock's, so the time here and the time on the
  * Timeline view's ruler are the same number.
+ *
+ * While one mix is being heard on its own, the strip is that mix's: it says
+ * so, the bar runs from the start of what is heard to its end, and the
+ * buttons for other tracks give way to one that starts the mix again. The
+ * times stay the set clock's when the mix is in the set.
  */
 export function TransportBar() {
   const active = usePlayback((state) => state.status !== "stopped");
@@ -33,11 +38,16 @@ export function TransportBar() {
 
 function ActiveTransport() {
   const status = usePlayback((state) => state.status);
-  const position = usePlayback((state) => state.positionSeconds);
-  const plan = usePlayback((state) => state.plan);
+  const audition = usePlayback((state) => state.audition);
+  const setPosition = usePlayback((state) => state.positionSeconds);
+  const setPlan = usePlayback((state) => state.plan);
+  const position = audition?.positionSeconds ?? setPosition;
+  const plan = audition?.plan ?? setPlan;
   const toggle = usePlayback((state) => state.toggle);
   const stop = usePlayback((state) => state.stop);
-  const seek = usePlayback((state) => state.seek);
+  const seek = usePlayback((state) =>
+    state.audition === null ? state.seek : state.seekInMix,
+  );
   const step = usePlayback((state) => state.step);
   const spotify = usePlayback((state) => state.spotify);
   // Only ever about songs played from a file: nothing is done to Spotify's.
@@ -48,9 +58,19 @@ function ActiveTransport() {
    * the audio stays where it was. Seeking on every pixel of a drag would
    * restart two decks dozens of times a second; one seek on release is what
    * the DJ asked for.
+   *
+   * Held with what it is a place in. A mix can end while the thumb is down,
+   * and a time in the mix is then no place in the set.
    */
-  const [scrub, setScrub] = useState<number | null>(null);
-  const shown = scrub ?? position;
+  const playingOf = audition?.transitionId ?? null;
+  const [scrub, setScrub] = useState<{ of: string | null; seconds: number } | null>(null);
+  const shown = scrub !== null && scrub.of === playingOf ? scrub.seconds : position;
+  // Whole seconds outward, so that both ends of a mix can be reached.
+  const from = audition === null ? 0 : Math.floor(audition.startSeconds);
+  const until =
+    audition === null
+      ? Math.max(1, Math.round(plan.totalSeconds))
+      : Math.ceil(audition.endSeconds);
 
   const playing = status === "playing";
   /*
@@ -66,7 +86,9 @@ function ActiveTransport() {
   const hasNext = stepTarget(plan, position, 1) !== null;
   // Said for as long as it is true, from the first second: by the time the
   // skip happens it is too late to explain why the music stopped.
-  const skipNote = comingSkipsMessage(comingSkips(plan, position));
+  // About a mix on its own, the note is what to expect of it.
+  const skipNote =
+    audition === null ? comingSkipsMessage(comingSkips(plan, position)) : audition.note;
   // The track Spotify is playing, and what Spotify has said about it so far.
   const onSpotify = current !== null && current.medium === "spotify";
   const credit =
@@ -81,19 +103,25 @@ function ActiveTransport() {
       className="border-border-quiet bg-surface flex min-h-10 shrink-0 flex-wrap items-center gap-x-3 border-b px-3"
     >
       <div className="flex shrink-0 items-center gap-0.5">
-        <IconButton icon={SkipBack} label="Previous track" onPress={() => step(-1)} />
+        <IconButton
+          icon={SkipBack}
+          label={audition === null ? "Previous track" : "Start this mix again"}
+          onPress={() => step(-1)}
+        />
         <IconButton
           icon={playing ? Pause : Play}
           label={playing ? "Pause" : "Play"}
           iconClassName="fill-current"
           onPress={toggle}
         />
-        <IconButton
-          icon={SkipForward}
-          label={hasNext ? "Next track" : "Next track — this is the last one with audio"}
-          isDisabled={!hasNext}
-          onPress={() => step(1)}
-        />
+        {audition === null && (
+          <IconButton
+            icon={SkipForward}
+            label={hasNext ? "Next track" : "Next track — this is the last one with audio"}
+            isDisabled={!hasNext}
+            onPress={() => step(1)}
+          />
+        )}
       </div>
 
       <span className="text-ink w-10 shrink-0 text-right text-body tabular-nums">
@@ -102,15 +130,17 @@ function ActiveTransport() {
 
       <Slider
         value={Math.min(shown, plan.totalSeconds)}
-        minValue={0}
-        maxValue={Math.max(1, Math.round(plan.totalSeconds))}
+        minValue={from}
+        maxValue={until}
         step={1}
-        onChange={setScrub}
+        onChange={(seconds) =>
+          setScrub((held) => ({ of: held === null ? playingOf : held.of, seconds }))
+        }
         onChangeEnd={(value) => {
           setScrub(null);
-          seek(value);
+          if (scrub === null || scrub.of === playingOf) seek(value);
         }}
-        aria-label="Position in the set"
+        aria-label={audition === null ? "Position in the set" : "Position in the mix"}
         // Read as a length of time, not a bare number.
         formatOptions={{ style: "unit", unit: "second", unitDisplay: "long" }}
         className="min-w-24 flex-1"
@@ -139,11 +169,14 @@ function ActiveTransport() {
           track it cannot be: Spotify's policy asks for the cover art, the
           title and artist, and the credit with its link for as long as its
           audio is on. So there it takes a row of its own under the controls,
-          which also keeps Stop on the screen. */}
+          which also keeps Stop on the screen. A mix heard on its own takes
+          that row too: a strip that did not say so would pass for the set. */}
       <div
         className={cx(
           "min-w-0 items-center gap-3 md:flex md:flex-1",
-          onSpotify ? "order-last flex w-full pb-2 md:order-none md:w-auto md:pb-0" : "hidden",
+          onSpotify || audition !== null
+            ? "order-last flex w-full pb-2 md:order-none md:w-auto md:pb-0"
+            : "hidden",
         )}
       >
         {onSpotify && credit?.artworkUrl != null && (
@@ -161,6 +194,13 @@ function ActiveTransport() {
             the end, and a title read out at every handover would talk over
             whatever the DJ is doing. */}
         <p className="text-ink flex min-w-0 flex-1 items-baseline gap-3 text-body">
+          {audition !== null && (
+            <span className="flex max-w-[60%] min-w-0 shrink-0 items-baseline gap-1 font-medium">
+              {/* The gap is what is seen; the space is for whoever has it read out. */}
+              <span className="shrink-0">Hearing the mix into{" "}</span>
+              <Truncate>{audition.into}</Truncate>
+            </span>
+          )}
           {current !== null && (
             // Capped beside a note so a long title cannot push the note off the
             // strip: of the two, the note is the one the DJ has not seen before.
@@ -205,7 +245,11 @@ function ActiveTransport() {
         {onSpotify && <SpotifyCredit title={current.title} now={credit} />}
       </div>
 
-      <IconButton icon={Square} label="Stop playback" onPress={stop} />
+      <IconButton
+        icon={Square}
+        label={audition === null ? "Stop playback" : "Stop hearing this mix"}
+        onPress={stop}
+      />
     </section>
   );
 }

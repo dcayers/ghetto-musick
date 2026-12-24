@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { clipPlan, type Audition } from "./audition.js";
 import { TransportController, type TransportSnapshot } from "./controller.js";
 import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
 
@@ -38,12 +39,14 @@ function harness(plan: PlaybackPlan = TWO) {
   const said: string[] = [];
   const failures: string[] = [];
   const syncs: Array<{ position: number; playing: boolean; jumped: boolean }> = [];
+  const plans: PlaybackPlan[] = [];
   let resets = 0;
   const snapshots: TransportSnapshot[] = [];
 
   const controller = new TransportController({
     engine: {
-      sync: (_plan, position, playing, _now, jumped = false) => {
+      sync: (heard, position, playing, _now, jumped = false) => {
+        plans.push(heard);
         syncs.push({ position, playing, jumped });
       },
       reset: () => {
@@ -68,6 +71,7 @@ function harness(plan: PlaybackPlan = TWO) {
     said,
     failures,
     syncs,
+    plans,
     snapshots,
     resets: () => resets,
     ticking: () => ticking,
@@ -503,5 +507,415 @@ describe("TransportController and Spotify", () => {
     ]);
     expect(state().status).toBe("stopped");
     expect(syncs.filter((sync) => sync.playing)).toEqual([]);
+  });
+});
+
+describe("hearing one mix", () => {
+  /** Three tracks of 100 s, each mixed into the next over 10 s. */
+  const SET = planOf(entry(0, 0, 100), entry(1, 90, 190), entry(2, 180, 280));
+
+  /** The mix from the first track into the second: 82 to 108. */
+  function auditionOf(plan: PlaybackPlan, over: Partial<Audition> = {}): Audition {
+    const window = {
+      startSeconds: over.startSeconds ?? 82,
+      endSeconds: over.endSeconds ?? 108,
+    };
+    return {
+      transitionId: "tx",
+      from: "Track 0",
+      into: "Track 1",
+      outgoingStartSeconds: 0,
+      inSet: true,
+      blocker: null,
+      note: null,
+      ...over,
+      ...window,
+      plan: clipPlan(plan, window),
+    };
+  }
+  const MIX = auditionOf(SET);
+  /** Two songs that are not in the set, on a clock of their own. */
+  const PAIR = auditionOf(planOf(entry(0, 0, 100), entry(1, 90, 190)), {
+    transitionId: "pair",
+    into: "Another",
+    inSet: false,
+  });
+
+  it("starts at the start of the window and says what it is", () => {
+    const { controller, state, said, syncs, ticking, plans } = harness(SET);
+    controller.hear(MIX);
+
+    expect(state()).toMatchObject({
+      status: "playing",
+      positionSeconds: 82,
+      audition: { transitionId: "tx", positionSeconds: 82 },
+    });
+    expect(said).toEqual(["Hearing the mix into Track 1."]);
+    expect(syncs).toEqual([{ position: 82, playing: true, jumped: true }]);
+    expect(plans[0]).toBe(MIX.plan);
+    expect(ticking()).toBe(true);
+    // The set is still the set: everything that draws it goes on doing so.
+    expect(state().plan).toBe(SET);
+  });
+
+  it("adds what to expect of it", () => {
+    const { controller, said } = harness(SET);
+    controller.hear({ ...MIX, note: "Plays as a cut." });
+    expect(said).toEqual(["Hearing the mix into Track 1. Plays as a cut."]);
+  });
+
+  it("stops at the end, back where it was: stopped", () => {
+    const { controller, state, pass, said, ticking, resets } = harness(SET);
+    controller.hear(MIX);
+    pass(25.9);
+    expect(state().status).toBe("playing");
+    pass(0.2);
+
+    expect(state()).toMatchObject({ status: "stopped", positionSeconds: 0, audition: null });
+    expect(ticking()).toBe(false);
+    expect(resets()).toBe(1);
+    expect(said.at(-1)).toBe("End of the mix into Track 1.");
+  });
+
+  it("goes back to where the set was paused", () => {
+    const { controller, state, pass, said } = harness(SET);
+    controller.play();
+    controller.seek(200);
+    controller.pause();
+    controller.hear(MIX);
+    pass(30);
+
+    expect(state()).toMatchObject({ status: "paused", positionSeconds: 200, audition: null });
+    expect(said.at(-1)).toBe("End of the mix into Track 1. Back at 3:20.");
+
+    // And Play carries on from there.
+    controller.play();
+    pass(1);
+    expect(state().positionSeconds).toBeCloseTo(201, 6);
+  });
+
+  it("stops a set that was playing, to the moment it was interrupted", () => {
+    const { controller, state, pass, ticking } = harness(SET);
+    controller.play();
+    pass(12);
+    controller.hear(MIX);
+    pass(30);
+
+    expect(state()).toMatchObject({ status: "paused", positionSeconds: 12 });
+    expect(ticking()).toBe(false);
+  });
+
+  it("stops when asked, back where it was", () => {
+    const { controller, state, pass, said } = harness(SET);
+    controller.play();
+    controller.seek(200);
+    controller.hear(MIX);
+    pass(5);
+    controller.stop();
+
+    expect(state()).toMatchObject({ status: "paused", positionSeconds: 200, audition: null });
+    expect(said.at(-1)).toBe("Stopped. Back at 3:20.");
+    // The next Stop is the set's own.
+    controller.stop();
+    expect(state()).toMatchObject({ status: "stopped", positionSeconds: 0 });
+  });
+
+  it("pauses and resumes inside the mix", () => {
+    const { controller, state, pass, said } = harness(SET);
+    controller.hear(MIX);
+    pass(10);
+    controller.pause();
+    pass(60);
+    expect(state()).toMatchObject({ status: "paused", audition: { positionSeconds: 92 } });
+
+    controller.play();
+    pass(1);
+    expect(state().audition?.positionSeconds).toBeCloseTo(93, 6);
+    expect(said.at(-1)).toBe("Playing from 1:32.");
+  });
+
+  it("keeps the first place when one mix is heard straight after another", () => {
+    const { controller, state, pass, said } = harness(SET);
+    controller.play();
+    controller.seek(50);
+    controller.hear(MIX);
+    pass(5);
+    controller.hear(PAIR);
+    expect(state().audition?.transitionId).toBe("pair");
+    expect(said.at(-1)).toBe("Hearing the mix into Another.");
+    pass(30);
+
+    expect(state()).toMatchObject({ status: "paused", positionSeconds: 50, audition: null });
+  });
+
+  it("refuses one that cannot be heard, and leaves the set alone", () => {
+    const { controller, state, failures, pass } = harness(SET);
+    controller.play();
+    pass(3);
+    controller.hear({ ...MIX, blocker: "Neither song can be played: no files." });
+
+    expect(failures).toEqual([
+      "Cannot play the mix into Track 1. Neither song can be played: no files.",
+    ]);
+    expect(state()).toMatchObject({ status: "playing", positionSeconds: 3, audition: null });
+  });
+
+  it("starts at the song that can be heard, without naming the other again", () => {
+    const plan = planOf(entry(0, 0, 100, STREAMING), entry(1, 90, 190));
+    const { controller, state, said } = harness(plan);
+    controller.hear(auditionOf(plan, { note: "Only Track 1 can be heard." }));
+
+    expect(state().audition?.positionSeconds).toBe(90);
+    expect(said).toEqual(["Hearing the mix into Track 1. Only Track 1 can be heard."]);
+  });
+
+  it("ends when the only song it can play does", () => {
+    const plan = planOf(entry(0, 0, 100), entry(1, 90, 190, STREAMING));
+    const { controller, state, pass } = harness(plan);
+    controller.hear(auditionOf(plan));
+    pass(17);
+    expect(state().status).toBe("playing");
+    pass(1.1);
+    expect(state()).toMatchObject({ status: "stopped", audition: null });
+  });
+
+  describe("a pair that is not in the set", () => {
+    it("runs on its own clock, and the set's place does not move", () => {
+      const { controller, state, pass } = harness(SET);
+      controller.play();
+      controller.seek(200);
+      controller.hear(PAIR);
+      pass(4);
+
+      expect(state().positionSeconds).toBe(200);
+      expect(state().audition).toMatchObject({ positionSeconds: 86, inSet: false });
+    });
+
+    it("can be heard over a set with nothing in it", () => {
+      const { controller, state, pass } = harness(planOf());
+      controller.hear(PAIR);
+      expect(state().status).toBe("playing");
+      pass(30);
+      expect(state()).toMatchObject({ status: "stopped", audition: null });
+    });
+
+    it("gives way to the set when the set is asked for a place", () => {
+      const { controller, state, said } = harness(SET);
+      controller.hear(PAIR);
+      // 95 is inside the pair's window, on the pair's clock. This is the set's.
+      controller.seek(95);
+
+      expect(state()).toMatchObject({ status: "playing", positionSeconds: 95, audition: null });
+      expect(said.at(-1)).toBe("Back to Friday, at 1:35.");
+    });
+  });
+
+  describe("seeking", () => {
+    it("moves inside the window", () => {
+      const { controller, state, syncs } = harness(SET);
+      controller.hear(MIX);
+      controller.seek(100);
+      expect(state().audition?.positionSeconds).toBe(100);
+      expect(syncs.at(-1)).toEqual({ position: 100, playing: true, jumped: true });
+
+      controller.seekInMix(85);
+      expect(state().audition?.positionSeconds).toBe(85);
+    });
+
+    it("ends the audition outside it and carries on as the set", () => {
+      const { controller, state, pass, plans } = harness(SET);
+      controller.play();
+      controller.seek(200);
+      controller.hear(MIX);
+      controller.seek(150);
+
+      expect(state()).toMatchObject({ status: "playing", positionSeconds: 150, audition: null });
+      expect(plans.at(-1)).toBe(SET);
+      // Past where the window ended, and on into the next track.
+      pass(45);
+      expect(state()).toMatchObject({ status: "playing", positionSeconds: 195 });
+    });
+
+    it("stays paused when it was paused", () => {
+      const { controller, state } = harness(SET);
+      controller.hear(MIX);
+      controller.pause();
+      controller.seek(20);
+      expect(state()).toMatchObject({ status: "paused", positionSeconds: 20, audition: null });
+    });
+
+    it("keeps the transport's own bar inside the mix", () => {
+      const { controller, state } = harness(SET);
+      controller.hear(MIX);
+      controller.seekInMix(0);
+      expect(state().audition?.positionSeconds).toBe(82);
+      // Its far end is the end of it.
+      controller.seekInMix(500);
+      expect(state().audition).toBeNull();
+    });
+
+    it("goes back to the start of the mix, and has no next track", () => {
+      const { controller, state, pass } = harness(SET);
+      controller.hear(MIX);
+      pass(20);
+      controller.step(1);
+      expect(state().audition?.positionSeconds).toBeCloseTo(102, 6);
+      controller.step(-1);
+      expect(state().audition?.positionSeconds).toBe(82);
+    });
+  });
+
+  describe("round and round", () => {
+    it("starts over at the end until it is stopped", () => {
+      const { controller, state, pass, syncs, said, plans } = harness(SET);
+      controller.setLooping(true);
+      expect(said).toEqual(["Loop on. A mix you hear repeats until you stop it."]);
+      controller.hear(MIX);
+      // The engine is told where it goes back to, so it can have it ready.
+      expect(plans.at(-1)?.repeatFromSeconds).toBe(82);
+      const before = said.length;
+
+      for (let time = 0; time < 3; time += 1) {
+        pass(25.9);
+        expect(state().audition?.positionSeconds).toBeCloseTo(107.9, 6);
+        pass(0.2);
+        expect(state()).toMatchObject({ status: "playing", audition: { positionSeconds: 82 } });
+        expect(syncs.at(-1)).toEqual({ position: 82, playing: true, jumped: true });
+      }
+      // Not a word each time round.
+      expect(said).toHaveLength(before);
+
+      controller.stop();
+      expect(state()).toMatchObject({ status: "stopped", audition: null, looping: true });
+    });
+
+    it("ends after this time round when it is turned off", () => {
+      const { controller, state, pass, plans } = harness(SET);
+      controller.setLooping(true);
+      controller.hear(MIX);
+      pass(27);
+      controller.setLooping(false);
+      pass(10);
+      expect(state().status).toBe("playing");
+      expect(plans.at(-1)?.repeatFromSeconds).toBeUndefined();
+      pass(20);
+      expect(state()).toMatchObject({ status: "stopped", audition: null });
+    });
+
+    it("starts over from the song that can be heard", () => {
+      const plan = planOf(entry(0, 0, 100, STREAMING), entry(1, 90, 190));
+      const { controller, state, pass } = harness(plan);
+      controller.setLooping(true);
+      controller.hear(auditionOf(plan));
+      pass(18.5);
+      expect(state().audition?.positionSeconds).toBe(90);
+    });
+  });
+
+  describe("when the mix is edited under it", () => {
+    /** The same mix, 20 s long: the second track comes in at 80. */
+    const LONGER = planOf(entry(0, 0, 100), entry(1, 80, 180));
+
+    it("follows the new window, keeping its place in the song", () => {
+      const { controller, state, pass, said, plans } = harness(SET);
+      controller.setLooping(true);
+      controller.hear(MIX);
+      pass(5);
+      const before = said.length;
+      const longer = auditionOf(LONGER, { startSeconds: 72, endSeconds: 108 });
+      controller.setPlan(LONGER, "Friday", longer);
+
+      expect(state().audition?.positionSeconds).toBeCloseTo(87, 6);
+      expect(plans.at(-1)?.entries[1]!.startSeconds).toBe(80);
+      expect(said).toHaveLength(before);
+
+      // The next time round starts where the longer mix needs it to.
+      pass(21.5);
+      expect(state().audition?.positionSeconds).toBe(72);
+    });
+
+    it("starts the new window from its beginning when the place is before it", () => {
+      const { controller, state } = harness(LONGER);
+      controller.hear(auditionOf(LONGER, { startSeconds: 72, endSeconds: 108 }));
+      controller.setPlan(SET, "Friday", MIX);
+      expect(state().audition?.positionSeconds).toBe(82);
+    });
+
+    it("moves along the set with the mix when a track before it goes", () => {
+      const later = planOf(entry(0, 0, 50), entry(1, 50, 150), entry(2, 140, 240));
+      const { controller, state, pass } = harness(later);
+      controller.hear(
+        auditionOf(later, { startSeconds: 132, endSeconds: 158, outgoingStartSeconds: 50 }),
+      );
+      pass(6);
+      expect(state().positionSeconds).toBe(138);
+      controller.setPlan(SET, "Friday", MIX);
+      // Still 88 seconds into the same song.
+      expect(state().positionSeconds).toBe(88);
+    });
+
+    it("goes back to the set when the transition is deleted", () => {
+      const { controller, state, said, pass } = harness(SET);
+      controller.play();
+      controller.seek(200);
+      controller.hear(MIX);
+      pass(5);
+      controller.setPlan(SET, "Friday", null);
+
+      expect(state()).toMatchObject({ status: "paused", positionSeconds: 200, audition: null });
+      expect(said.at(-1)).toBe("The mix into Track 1 is gone. Back at 3:20.");
+    });
+
+    it("stops when neither song can be played any more", () => {
+      const { controller, state, said } = harness(SET);
+      controller.hear(MIX);
+      controller.setPlan(SET, "Friday", { ...MIX, blocker: "Neither song can be played." });
+      expect(state()).toMatchObject({ status: "stopped", audition: null });
+      expect(said.at(-1)).toBe("The mix into Track 1 stopped. Neither song can be played.");
+    });
+
+    it("does not go back into a set that has nothing left to play", () => {
+      const { controller, state } = harness(SET);
+      controller.play();
+      controller.seek(200);
+      controller.hear(PAIR);
+      controller.setPlan(planOf(), "Friday", PAIR);
+      expect(state().status).toBe("playing");
+      controller.stop();
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 0 });
+    });
+  });
+
+  it("is over without a word when the set itself is switched", () => {
+    const { controller, state, said } = harness(SET);
+    controller.play();
+    controller.hear(MIX);
+    const before = said.length;
+    controller.abandon();
+    expect(state()).toMatchObject({ status: "stopped", positionSeconds: 0, audition: null });
+    expect(said).toHaveLength(before);
+  });
+
+  describe("with Spotify", () => {
+    it("is not left when Spotify's copy of the last song runs out at the window's end", () => {
+      const { controller, state, pass } = harness(SET);
+      controller.setLooping(true);
+      controller.hear(MIX);
+      pass(20);
+      controller.songEnded(108);
+      // The end of the window, reached early: round again, not on into the set.
+      expect(state().audition?.positionSeconds).toBe(82);
+    });
+
+    it("holds in the mix when Spotify could not carry on, and resumes there", () => {
+      const { controller, state, pass, failures } = harness(SET);
+      controller.hear(MIX);
+      pass(10);
+      controller.hold("Spotify is not open anywhere on this account.");
+      expect(state()).toMatchObject({ status: "paused", audition: { positionSeconds: 92 } });
+      expect(failures).toHaveLength(1);
+      controller.play();
+      expect(state()).toMatchObject({ status: "playing", audition: { positionSeconds: 92 } });
+    });
   });
 });

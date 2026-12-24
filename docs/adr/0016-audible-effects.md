@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-24
+- **Amended:** 2026-12-24. One mix can be heard on its own (§7), which this record did not cover.
 - **Plan reference:** §10, §15.1
 - **Builds on:** ADR-0014 (Spotify playback), ADR-0015 (effect clips on set items)
 
@@ -78,6 +79,35 @@ The decks fall back to plain audio elements when the browser has no Web Audio, t
 ### 6. What is sounding is said, and published
 
 The transport strip names what is being done beside the song: "Echo", "High-pass", "Echo out". The same is state on the playback store, `soundingNow`, with the ids of the effect clips and of the transition, so that the timeline can light them up. It lists what can really be heard. A plain crossfade is not named, a cut has no duration to be named over, and a clip's tail does not count as the clip.
+
+### 7. One mix can be heard on its own
+
+*Added 2026-12-24.* Judging a mix meant playing the set up to it, or finding its start by hand on the slider. "Hear this mix" plays the last bars of one song, the mix, and the first bars of the next, and then stops.
+
+**It is a window on the set's plan, not a second player.** `audition.ts` clips the plan to a stretch of the same clock, and the same transport plays it through the same decks. So the mix sounds as it does in the set, with its technique and with every effect that falls inside the window, and there is one thing that makes sound to pause, stop or fail.
+
+The window runs from four bars before the mix to four bars after it, at the tempo of the song that is alone there. Four bars are eight seconds when that tempo is unknown. It never reaches past either song.
+
+| What happens | What it does |
+|---|---|
+| The window ends | It stops, and the set is where it was before: paused at that place, or stopped if it was stopped. |
+| Stop | The same, at once. |
+| Another mix is asked for | It changes to that one. The place to go back to stays the first one. |
+| A seek inside the window | Moves within the mix. |
+| A seek outside it, on the set's ruler | Ends the audition, and the set carries on from there. |
+| Loop is on | At its end the window starts again, until it is stopped. |
+| The mix is edited | The window follows it, and the place is kept by how far into the outgoing song it was. |
+| The mix is deleted | It stops, and says why. |
+
+A set that was playing is paused afterwards and not resumed: a DJ who has just heard a mix wants to change something, and music starting again by itself is in the way.
+
+**A mix the set does not play is heard as a pair.** The graph holds every transition the DJ has drawn, and hearing one is often how they decide whether it belongs in the set. Its two songs are planned as a set of two by the same `buildPlan`. Clips are laid on the songs of a set, so a pair has none.
+
+**The set's clock stays the set's.** `plan` and `positionSeconds` on the store go on describing the set while a mix is heard, because the timeline, the ruler and the graph draw from them. A mix the set plays moves that position along with it, since it is a stretch of the same clock. For a pair the set stays where it was left, and nothing on it is shown as playing. The mix's own plan and position are in `audition`.
+
+**A loop comes round without a gap where it can.** The engine cues the first song on the spare deck shortly before the window ends, as it does for the next song of a set. When that song is still on a deck, that deck is let go of first, so that it fades instead of stopping dead.
+
+**Spotify gets nothing new.** A mix with a Spotify song is still a cut at the middle, and hearing it sends what Play sends: play at a position, and pause. The end of the window is handled as the end of a set, with the same early pause. The inspector says that it will be a cut before the button is pressed, and names a song that cannot be played.
 
 ## Consequences
 

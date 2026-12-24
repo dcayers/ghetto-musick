@@ -13,9 +13,16 @@
  *
  * Effects reach Play through `setSetEffects`, and what is sounding is
  * published as `soundingNow` (ADR-0016).
+ *
+ * A control that lets one mix be heard on its own needs three things from
+ * here: `toggleAudition` to press, `useIsAuditioning` for whether it is this
+ * mix that is on, and `useAuditionOf` for whether it can be heard and what to
+ * say about it.
  */
 
+import { useMemo } from "react";
 import { create } from "zustand";
+import { auditionOf, type Audition } from "../lib/playback/audition.js";
 import { AudioOutput, RELEASE_MS } from "../lib/playback/audio-graph.js";
 import type { PlaybackEffect } from "../lib/playback/effects.js";
 import { PlaybackEngine, type DeckFailure } from "../lib/playback/engine.js";
@@ -28,6 +35,7 @@ import {
   buildPlan,
   needsProcessing,
   soundingNow,
+  type PlaybackPlan,
   type SoundingNow,
   type SpotifyAccess,
 } from "../lib/playback/plan.js";
@@ -42,6 +50,7 @@ import {
   playOnSpotify,
   spotifyFailureMessage,
 } from "../lib/spotify-api.js";
+import type { WorkspaceTransition } from "../lib/workspace-data.js";
 import { useWorkspace } from "./workspace.js";
 
 /** How often the transport's clock is read while playing. */
@@ -73,6 +82,15 @@ export interface PlaybackState extends TransportSnapshot {
   seek: (positionSeconds: number) => void;
   /** The previous (-1) or next (1) track that has audio. */
   step: (direction: -1 | 1) => void;
+  /**
+   * Plays one mix on its own, with a few bars either side, and then puts the
+   * set back where it was. The mix need not be in the set.
+   */
+  hearMix: (transitionId: string) => void;
+  /** Whether a mix heard on its own starts over at its end. */
+  setLooping: (looping: boolean) => void;
+  /** To a place in the mix being heard, on its own clock. `seek` is the set's. */
+  seekInMix: (positionSeconds: number) => void;
 }
 
 /**
@@ -217,7 +235,7 @@ const spotify = new SpotifyRemote({
       controller.interrupted(INTERRUPTED[why]);
     }
   },
-  onEnded: (untilSeconds) => controller.seek(untilSeconds),
+  onEnded: (untilSeconds) => controller.songEnded(untilSeconds),
   onNowPlaying: (now) => usePlayback.setState({ spotify: now }),
 });
 
@@ -254,10 +272,10 @@ const controller: TransportController = new TransportController({
   },
 });
 
-function whatSounds({ status, plan, positionSeconds }: TransportSnapshot): SoundingNow {
-  return status === "stopped"
-    ? NOTHING_SOUNDING
-    : soundingNow(plan, positionSeconds, output.processes);
+function whatSounds(snapshot: TransportSnapshot): SoundingNow {
+  if (snapshot.status === "stopped") return NOTHING_SOUNDING;
+  const { plan, positionSeconds } = snapshot.audition ?? snapshot;
+  return soundingNow(plan, positionSeconds, output.processes);
 }
 
 function unlessSame(before: SoundingNow, after: SoundingNow): SoundingNow {
@@ -273,7 +291,8 @@ function unlessSame(before: SoundingNow, after: SoundingNow): SoundingNow {
 /** Said once, and only over a set that has something to miss. */
 let saidEffectsUnheard = false;
 
-function sayWhatCannotBeHeard({ plan }: TransportSnapshot): void {
+function sayWhatCannotBeHeard(snapshot: TransportSnapshot): void {
+  const { plan } = snapshot.audition ?? snapshot;
   if (saidEffectsUnheard || output.processes || !needsProcessing(plan)) return;
   saidEffectsUnheard = true;
   useWorkspace
@@ -313,10 +332,53 @@ export function setSetEffects(effects: readonly PlaybackEffect[]): void {
 
 function refreshPlan(): void {
   const { set, tracks, transitions } = useWorkspace.getState();
+  const plan = buildPlan(set, tracks, transitions, unplayable, spotifyAccess, setEffects);
   controller.setPlan(
-    buildPlan(set, tracks, transitions, unplayable, spotifyAccess, setEffects),
+    plan,
     set.name,
+    controller.snapshot().audition === null ? null : auditionAgain(plan),
   );
+}
+
+/* ----------------------------------------------- one mix on its own -- */
+
+/** How a transition would be heard, beside this plan of the open set. */
+function planAudition(transition: WorkspaceTransition, plan: PlaybackPlan): Audition | null {
+  const { set, tracks, transitions } = useWorkspace.getState();
+  return auditionOf(transition, {
+    set,
+    tracks,
+    transitions,
+    unplayable,
+    spotify: spotifyAccess,
+    plan,
+  });
+}
+
+/** The transition being heard, as it was last seen. */
+let hearing: WorkspaceTransition | null = null;
+
+/**
+ * The mix being heard, worked out again after an edit.
+ *
+ * By id first. A transition drawn a moment ago changes id when the server
+ * answers, and one put back by undo comes back under a new one.
+ */
+function auditionAgain(plan: PlaybackPlan): Audition | null {
+  const was = hearing;
+  if (was === null) return null;
+  const { transitions } = useWorkspace.getState();
+  const found =
+    transitions.find((tx) => tx.id === was.id) ??
+    transitions.find(
+      (tx) =>
+        tx.sourceTrackId === was.sourceTrackId &&
+        tx.targetTrackId === was.targetTrackId &&
+        tx.technique === was.technique,
+    );
+  if (found === undefined) return null;
+  hearing = found;
+  return planAudition(found, plan);
 }
 
 export const usePlayback = create<PlaybackState>(() => ({
@@ -328,17 +390,68 @@ export const usePlayback = create<PlaybackState>(() => ({
     else controller.toggle();
   },
   play: () => {
-    if (controller.snapshot().status === "stopped" && unplayable.size > 0) {
-      unplayable.clear();
-      refreshPlan();
-    }
+    tryFilesAgain();
     controller.play();
   },
   pause: () => controller.pause(),
   stop: () => controller.stop(),
   seek: (positionSeconds) => controller.seek(positionSeconds),
   step: (direction) => controller.step(direction),
+  hearMix: (transitionId) => {
+    tryFilesAgain();
+    const { transitions } = useWorkspace.getState();
+    const transition = transitions.find((tx) => tx.id === transitionId);
+    if (transition === undefined) return;
+    const audition = planAudition(transition, controller.snapshot().plan);
+    if (audition === null) return;
+    // One that cannot be heard is refused, and another may still be playing.
+    if (audition.blocker === null) hearing = transition;
+    controller.hear(audition);
+  },
+  setLooping: (looping) => controller.setLooping(looping),
+  seekInMix: (positionSeconds) => controller.seekInMix(positionSeconds),
 }));
+
+/** From a stop, a file that would not play before may have come back since. */
+function tryFilesAgain(): void {
+  if (controller.snapshot().status !== "stopped" || unplayable.size === 0) return;
+  unplayable.clear();
+  refreshPlan();
+}
+
+/** Hears a mix on its own, or stops it when it is the one being heard. */
+export function toggleAudition(transitionId: string): void {
+  const { audition, hearMix, stop } = usePlayback.getState();
+  if (audition?.transitionId === transitionId) stop();
+  else hearMix(transitionId);
+}
+
+/** True while this is the mix being heard on its own, playing or paused. */
+export function useIsAuditioning(transitionId: string | null): boolean {
+  return usePlayback(
+    (state) => transitionId !== null && state.audition?.transitionId === transitionId,
+  );
+}
+
+/**
+ * How a transition would be heard on its own: `blocker` is why it cannot be,
+ * and `note` is what to say before it is pressed. Null when there is no such
+ * transition, or one of its songs has left the library.
+ */
+export function useAuditionOf(transitionId: string | null): Audition | null {
+  const transition = useWorkspace((state) =>
+    transitionId === null
+      ? null
+      : (state.transitions.find((tx) => tx.id === transitionId) ?? null),
+  );
+  // Rebuilt whenever anything a mix is planned from changes: the tracks, what
+  // can be played, the Spotify connection. So this is as fresh as Play is.
+  const plan = usePlayback((state) => state.plan);
+  return useMemo(
+    () => (transition === null ? null : planAudition(transition, plan)),
+    [transition, plan],
+  );
+}
 
 refreshPlan();
 

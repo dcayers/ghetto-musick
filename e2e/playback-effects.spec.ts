@@ -1,16 +1,15 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { GONE, HEARD, contextStates, levelsAt, listenIn } from "./listening.js";
 
 /**
  * Hearing effects on local files — ADR-0016.
  *
  * Everything here is real: WAV files on disk, read by the real import, served
  * by the real audio route, decoded by the browser and played through the
- * app's own Web Audio graph. Nobody listens, so the speakers are stood in
- * for: `connect` is wrapped so that whatever the app sends to them also goes
- * to an analyser, and the songs are made of pure tones, so "the bass is gone"
- * is a number.
+ * app's own Web Audio graph. Nobody listens, so `listening.ts` does: the songs
+ * are made of pure tones, so "the bass is gone" is a number.
  *
  * The effects are handed over through `setSetEffects`, as the timeline will
  * hand them over. The page imports the app's own module to do it, which the
@@ -27,65 +26,6 @@ const ACCOUNT = {
 
 /** The browser's own line for the session probe before sign-in; see `workspace.spec.ts`. */
 const EXPECTED_CONSOLE_NOISE = [/401 \(Unauthorized\)/];
-
-/** What the init script leaves on the page. */
-interface Heard {
-  contexts: AudioContext[];
-  tap: AnalyserNode | null;
-}
-
-/**
- * Records every context the page makes, and listens in on what it plays.
- * Runs in the page, before any of its scripts.
- */
-function listenIn(): void {
-  const heard: Heard = { contexts: [], tap: null };
-  (window as unknown as { __heard: Heard }).__heard = heard;
-  const Native = window.AudioContext;
-  window.AudioContext = class extends Native {
-    constructor(options?: AudioContextOptions) {
-      super(options);
-      heard.contexts.push(this);
-    }
-  };
-  const connect = AudioNode.prototype.connect as (this: AudioNode, ...args: unknown[]) => unknown;
-  AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
-    if (args[0] instanceof AudioDestinationNode && this.context instanceof Native) {
-      if (heard.tap === null) {
-        heard.tap = this.context.createAnalyser();
-        heard.tap.fftSize = 8192;
-        heard.tap.smoothingTimeConstant = 0;
-      }
-      connect.call(this, heard.tap);
-    }
-    return connect.apply(this, args);
-  } as typeof AudioNode.prototype.connect;
-}
-
-/** How loud the page is playing each frequency right now, in dB. */
-function levelsAt(page: Page, frequencies: readonly number[]): Promise<number[]> {
-  return page.evaluate((wanted) => {
-    const { tap } = (window as unknown as { __heard: Heard }).__heard;
-    if (tap === null) return wanted.map(() => -200);
-    const bins = new Float32Array(tap.frequencyBinCount);
-    tap.getFloatFrequencyData(bins);
-    const width = tap.context.sampleRate / tap.fftSize;
-    return wanted.map((hz) => {
-      const near = Math.round(hz / width);
-      // The two bins either side: a tone rarely lands on one exactly.
-      return Math.max(-200, ...bins.slice(Math.max(0, near - 2), near + 3));
-    });
-  }, frequencies);
-}
-
-const contextStates = (page: Page): Promise<string[]> =>
-  page.evaluate(() =>
-    (window as unknown as { __heard: Heard }).__heard.contexts.map((context) => context.state),
-  );
-
-/** Audible, and gone. A quarter-level tone reads about -20 dB. */
-const HEARD = -40;
-const GONE = -70;
 
 test.describe.configure({ mode: "serial" });
 

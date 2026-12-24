@@ -152,6 +152,11 @@ export interface PlaybackPlan {
   readonly entries: readonly PlaybackEntry[];
   /** The end of the last track. */
   readonly totalSeconds: number;
+  /**
+   * Where the clock goes back to at the end, when this is played round and
+   * round. The engine loads what is heard there before it is needed.
+   */
+  readonly repeatFromSeconds?: number;
 }
 
 export const EMPTY_PLAN: PlaybackPlan = { entries: [], totalSeconds: 0 };
@@ -326,12 +331,17 @@ export function playBlockerFix(plan: PlaybackPlan): string | null {
   const blocker = playBlocker(plan);
   if (blocker === null) return null;
   if (blocker === SPOTIFY_BLOCKED.checking) return "Press Play again in a moment.";
+  return spotifyFix(blocker);
+}
+
+/** What to do about a reason that connecting Spotify would put right; null for any other. */
+export function spotifyFix(reason: string): string | null {
   const connection: readonly string[] = [
     SPOTIFY_BLOCKED.disconnected,
     SPOTIFY_BLOCKED.reconnect,
     SPOTIFY_BLOCKED.permission,
   ];
-  return connection.includes(blocker)
+  return connection.includes(reason)
     ? "Open Import from Spotify, in the library, to connect it."
     : null;
 }

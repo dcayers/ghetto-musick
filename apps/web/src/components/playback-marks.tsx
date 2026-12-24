@@ -1,5 +1,5 @@
 import { isAudible } from "../lib/playback/plan.js";
-import { usePlayback } from "../state/playback.js";
+import { usePlayback, type PlaybackState } from "../state/playback.js";
 
 /**
  * Where Play is, drawn on the set.
@@ -16,6 +16,14 @@ import { usePlayback } from "../state/playback.js";
  * track is very often not the selected one.
  */
 
+/**
+ * True when what is on is somewhere in the set. A pair of songs being heard on
+ * its own need not be, and then the set has nothing sounding to mark.
+ */
+function isInSet(state: PlaybackState): boolean {
+  return state.status !== "stopped" && (state.audition === null || state.audition.inSet);
+}
+
 /** A hairline across the Timeline view's lane at the transport's position. */
 export function TimelinePlayhead({
   pxPerSecond,
@@ -25,7 +33,7 @@ export function TimelinePlayhead({
   /** The lane's left padding: positions are measured from the ruler's zero. */
   offsetX: number;
 }) {
-  const active = usePlayback((state) => state.status !== "stopped");
+  const active = usePlayback(isInSet);
   const position = usePlayback((state) => state.positionSeconds);
   if (!active) return null;
   return (
@@ -46,7 +54,7 @@ export function TimelinePlayhead({
  */
 export function CardProgress({ index }: { index: number }) {
   const fraction = usePlayback((state) => {
-    if (state.status === "stopped") return null;
+    if (!isInSet(state)) return null;
     const entry = state.plan.entries[index];
     if (!entry || !isAudible(entry)) return null;
     const position = state.positionSeconds;
