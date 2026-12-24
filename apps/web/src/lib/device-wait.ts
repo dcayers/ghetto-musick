@@ -86,15 +86,25 @@ function onlyComputer(devices: Devices): SpotifyOpenDevice | undefined {
  * Whether the song can start without a word from the DJ, once something changes
  * about the devices that are open. The screen promises it only then. With two
  * computers open, or somebody on another device, it is for the DJ to say, and
- * one that takes no commands does not get ready by waiting for it.
+ * one that takes no commands does not get ready by waiting for it. Nor is the
+ * song started on a computer that the DJ is being asked about (`offeredRef`).
  */
-export function mayStartByItself(wantedRef: string | null, now: Devices): boolean {
+export function mayStartByItself(
+  wantedRef: string | null,
+  now: Devices,
+  offeredRef: string | null = null,
+): boolean {
   if (wantedRef !== null) {
     const wanted = now.find((device) => device.ref === wantedRef);
     return wanted === undefined || canPlay(wanted);
   }
   const isSomebodyElsewhere = now.some((device) => device.isActive && !isComputer(device));
-  return !isSomebodyElsewhere && now.filter(canPlay).filter(isComputer).length < 2;
+  const [computer, another] = now.filter(canPlay).filter(isComputer);
+  return (
+    !isSomebodyElsewhere &&
+    another === undefined &&
+    (computer === undefined || computer.ref !== offeredRef)
+  );
 }
 
 /** What is known when a list of devices arrives. */
@@ -188,6 +198,8 @@ export interface DeviceWaitDeps {
   readonly look: () => Promise<unknown>;
   /** The device the song is waiting for, as of now. Null when any may do. */
   readonly wanted: () => WantedDevice | null;
+  /** The last start on this device failed a moment ago, and it is not time for another. */
+  readonly isTooSoon: (ref: string) => boolean;
   /** To start on. The wait is over, unless it is told to go on (`resume`). */
   readonly onFound: (device: FoundDevice) => void;
   /** To ask the DJ about, or null when there is none (any more). The wait goes on. */
@@ -240,14 +252,19 @@ export class DeviceWait {
       triedRef,
       isNoneTried: problem === "device-gone" || problem === "device-not-chosen",
       offeredRef: null,
-      before: devices ?? (triedRef === null ? [] : null),
+      // Where Spotify says that a device has gone, it is news when it is there,
+      // also when the list of that moment had not noticed.
+      before:
+        problem === "device-gone"
+          ? (devices ?? []).filter((device) => device.ref !== triedRef)
+          : (devices ?? (triedRef === null ? [] : null)),
       gapMs: LOOK_FOR_DEVICE_EVERY_MS,
       cancel: () => undefined,
     };
     this.wait = wait;
     this.next(wait);
     // What is open came with the refusal, so the DJ is asked in the same breath.
-    const next = devices === null || !wait.isNoneTried ? null : this.nextIn(wait, devices);
+    const next = devices === null || !wait.isNoneTried ? null : this.nextNow(wait, devices);
     if (next?.isToStart === false) this.offer(wait, next.device);
   }
 
@@ -280,7 +297,7 @@ export class DeviceWait {
       return;
     }
     wait.before = stillNoNews(wait.before ?? list.devices, list.devices);
-    const next = this.nextIn(wait, list.devices);
+    const next = this.nextNow(wait, list.devices);
     if (next?.isToStart === true) {
       this.stop();
       this.ended = { wait, list };
@@ -288,6 +305,20 @@ export class DeviceWait {
     } else {
       this.offer(wait, next?.device ?? null);
     }
+  }
+
+  /**
+   * As `nextIn`. While it is too soon for the device to start on, the DJ is
+   * asked about the next best, unless it is the one they chose. It stays news
+   * for as long as it is there, so a later list starts on it.
+   */
+  private nextNow(wait: Wait, now: Devices): NextDevice | null {
+    const next = this.nextIn(wait, now);
+    if (next?.isToStart !== true || !this.deps.isTooSoon(next.device.ref)) return next;
+    if (this.deps.wanted()?.isChosen === true) return null;
+    const others = now.filter((device) => device.ref !== next.device.ref);
+    const other = this.nextIn(wait, others);
+    return other && { ...other, isToStart: false };
   }
 
   private nextIn(wait: Wait, now: Devices): NextDevice | null {

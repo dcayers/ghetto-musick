@@ -196,6 +196,7 @@ function harness() {
   const state = {
     answer: list() as SpotifyDeviceList | Error,
     chosenRef: null as string | null,
+    tooSoonRef: null as string | null,
   };
   const looks: number[] = [];
   const found: FoundDevice[] = [];
@@ -217,6 +218,7 @@ function harness() {
       wait.saw(state.answer);
     },
     wanted: () => (state.chosenRef === null ? null : { ref: state.chosenRef, isChosen: true }),
+    isTooSoon: (ref) => ref === state.tooSoonRef,
     onFound: (device) => found.push(device),
     onOffer: (device) => {
       if (offered.at(-1) !== (device?.ref ?? null)) offered.push(device?.ref ?? null);
@@ -262,6 +264,19 @@ const asleep = (...devices: SpotifyOpenDevice[]): NoDevice => ({
 });
 
 describe("waiting for a device", () => {
+  it("lets one be for a while that would not start a moment ago, and then starts on it", async () => {
+    const h = harness();
+    h.wait.start(NOTHING_OPEN);
+    h.state.answer = list(device("mac"));
+    h.state.tooSoonRef = "mac";
+    await h.pass(11);
+    expect([h.looks, h.found]).toEqual([[5, 10], []]);
+
+    h.state.tooSoonRef = null;
+    await h.pass(5);
+    expect(h.found).toMatchObject([{ ref: "mac" }]);
+  });
+
   it("looks every five seconds, finds the one that appears, and looks no more", async () => {
     const h = harness();
     h.wait.start(NOTHING_OPEN);

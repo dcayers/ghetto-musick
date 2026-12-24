@@ -9,6 +9,7 @@ import {
   type SpotifyOpenDevice,
 } from "../lib/spotify-api.js";
 import {
+  activeSince,
   chooseSpotifyDevice,
   forgetSpotifyDevices,
   goWithShownDevice,
@@ -222,6 +223,53 @@ describe("the device that the player names", () => {
     // The set was going there all the same.
     goWithShownDevice(false);
     expect(state().playedOn).toEqual({ ...mac, isOpen: false });
+  });
+
+  it("is closed by that list once ten seconds have gone by without another word", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    heardOnDevice(phone);
+    await pass(2);
+    learnSpotifyDevices(listOf("mac", MAC));
+    await pass(7);
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+    await pass(1);
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
+
+    // Not when the player has named it again since, which was the last word on it.
+    heardOnDevice(phone);
+    await pass(2);
+    learnSpotifyDevices(listOf("mac", MAC));
+    await pass(5);
+    heardOnDevice(phone);
+    await pass(60);
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+    learnSpotifyDevices(listOf("mac", MAC));
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
+
+    // Nor when a newer list has it.
+    heardOnDevice(phone);
+    learnSpotifyDevices(listOf("mac", MAC));
+    await pass(2);
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    await pass(20);
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+  });
+
+  it("was the active one only by a list that is new enough to tell", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    await pass(1);
+    const before = elapsedMs();
+    await pass(1);
+    heardOnDevice(phone);
+    learnSpotifyDevices(listOf("mac", { ...MAC, isActive: true }));
+    const after = elapsedMs();
+    expect(activeSince(before)).toBe("mac");
+    expect(activeSince(after)).toBeNull();
+    // Looked at again when the ten seconds are over, it is as old as it was.
+    await pass(20);
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
+    expect(activeSince(after)).toBeNull();
   });
 
   it("is closed at once when Spotify says that it is", () => {

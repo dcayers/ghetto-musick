@@ -78,6 +78,9 @@ function setup(over: Partial<SpotifyConnectionDto> = {}, api?: SpotifyApi) {
     expiresAt: null,
     ...over,
   };
+  const connectAgain = (at: string) => {
+    status.connectedAt = at;
+  };
 
   /** Connected as `status` says, and failing the way the real one does when not. */
   const connection = {
@@ -123,7 +126,7 @@ function setup(over: Partial<SpotifyConnectionDto> = {}, api?: SpotifyApi) {
       deviceRef: deviceRef(WORKSPACE, deviceId),
     });
 
-  return { service, spotify, library, play, playOn, log, pass };
+  return { service, spotify, library, play, playOn, log, pass, connectAgain };
 }
 
 /** Closes what `closing` names as soon as the devices have been listed once. */
@@ -902,6 +905,96 @@ describe("a set that plays on", () => {
       }),
     ).rejects.toBeInstanceOf(SpotifyUpstreamError);
     expect(spotify.playing).toBeNull();
+  });
+});
+
+describe("a device that has no id", () => {
+  const TV = { ...device("tv", { type: "TV", isActive: true }), id: null };
+  const goOn = ({ service }: ReturnType<typeof setup>) =>
+    service.play(WORKSPACE, { trackId: TRACK, positionMs: 0, startedBy: "set" });
+
+  it("does not stop the set that was started on it, listed or not", async () => {
+    for (const isListed of [true, false]) {
+      const world = setup();
+      const { spotify, service, play } = world;
+      spotify.devices = [TV];
+      const listDevices = spotify.listDevices.bind(spotify);
+      spotify.listDevices = async () => [];
+      await play();
+      if (isListed) spotify.listDevices = listDevices;
+
+      // The player names it, and that says nothing that could be sent.
+      expect((await service.state(WORKSPACE)).device).toMatchObject({ ref: null, type: "TV" });
+      await goOn(world);
+      await service.devices(WORKSPACE, true);
+      await goOn(world);
+      expect(spotify.playerCalls.filter((call) => call.startsWith("play"))).toEqual([
+        `play:${SPOTIFY_ID}@0`,
+        `play:${SPOTIFY_ID}@0`,
+        `play:${SPOTIFY_ID}@0`,
+      ]);
+    }
+  });
+
+  it("holds while others are open, as long as none of them is the active one", async () => {
+    const world = setup();
+    const { spotify, service, play } = world;
+    spotify.devices = [TV];
+    const listDevices = spotify.listDevices.bind(spotify);
+    spotify.listDevices = async () => [];
+    await play();
+    spotify.listDevices = async (token) => (await listDevices(token)).filter(({ id }) => id !== null);
+    spotify.devices = [TV, device("mac")];
+    await service.devices(WORKSPACE, true);
+    expect((await goOn(world)).device.ref).toBeNull();
+    expect(spotify.devices).toMatchObject([{ type: "TV", isActive: true }, { isActive: false }]);
+
+    // The TV is closed, and the set goes where one goes without a device.
+    spotify.devices = [device("mac")];
+    expect((await goOn(world)).device).toMatchObject({ name: "Device mac" });
+  });
+
+  it("is where the set is for as long as it is heard there, and a quarter of an hour more", async () => {
+    const world = setup();
+    const { spotify, service, play, pass } = world;
+    spotify.devices = [TV];
+    spotify.listDevices = async () => [];
+    await play();
+    for (let look = 0; look < 3; look += 1) {
+      pass(10 * 60);
+      await service.state(WORKSPACE);
+    }
+    pass(14 * 60);
+    await goOn(world);
+    // By then it may be anybody's device, with their own music on it.
+    pass(16 * 60);
+    await expect(goOn(world)).rejects.toMatchObject({ code: "no-device" });
+  });
+
+  it("is no reason to go on once another device is the active one", async () => {
+    const world = setup();
+    const { spotify, service, play } = world;
+    spotify.devices = [TV];
+    spotify.listDevices = async () => [];
+    await play();
+    spotify.devices = [device("phone", { type: "Smartphone", isActive: true })];
+    await service.state(WORKSPACE);
+    await expect(goOn(world)).rejects.toMatchObject({ code: "no-device" });
+  });
+});
+
+describe("another account in the same workspace", () => {
+  it("is not sent the devices of the one before", async () => {
+    const { spotify, service, playOn, connectAgain } = setup();
+    spotify.devices = [device("mac", { isActive: true })];
+    await service.devices(WORKSPACE);
+    await playOn("mac");
+    spotify.playerCalls.length = 0;
+
+    connectAgain("2026-12-25T09:00:00.000Z");
+    spotify.devices = [device("office")];
+    await expect(playOn("mac")).rejects.toMatchObject({ code: "device-gone" });
+    expect(spotify.playerCalls).toEqual(["devices"]);
   });
 });
 
