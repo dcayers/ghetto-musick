@@ -154,8 +154,11 @@ export function barLines(
 
   const layers = stretches.flatMap(({ fromPx, toPx, beatPx, firstPx }) => {
     // Whole pixels for the layer, and what is over in where its lines start.
-    const left = Math.round(Math.max(part.from, fromPx - offset));
-    const width = Math.round(Math.min(part.to, toPx - offset)) - left;
+    // Where one tempo gives way to the next it is the whole pixel before that:
+    // there is a beat just there, whose line would be cut off by the one after.
+    const left = Math.max(Math.round(part.from), Math.floor(fromPx - offset));
+    const right = toPx - offset < part.to ? Math.floor(toPx - offset) : Math.round(part.to);
+    const width = right - left;
     if (width <= 0) return [];
     /** One line for every so many beats, counted from the first of bar 1. */
     const every = (beats: number, linePx: number, color: string): string[] => {
