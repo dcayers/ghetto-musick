@@ -38,7 +38,9 @@
  * approximate. The assumption is never shown as the track's length.
  *
  * An out point settles it. Where the track stops is then known, whatever is
- * left in the file after that, so nothing about it is assumed.
+ * left in the file after that, so nothing about it is assumed. So does opening
+ * the file, to play it or to draw it: its real length is put on the track in
+ * the page (`state/learned-lengths.ts`), and the layout follows from that.
  */
 
 /**

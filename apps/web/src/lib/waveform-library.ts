@@ -89,6 +89,8 @@ export interface WaveformSources {
   readonly read: (trackId: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   /** Decodes and reduces. This is the step that takes the memory. */
   readonly analyse: (bytes: ArrayBuffer) => Promise<Peaks>;
+  /** Told a file's true length whenever its shape is known, kept or just read. */
+  readonly learnLength?: (trackId: string, seconds: number) => void;
   readonly store: ShapeStore;
 }
 
@@ -218,6 +220,7 @@ export class WaveformLibrary {
   private ready(trackId: string, { fileKey: key, peaks }: KeptShape): void {
     this.fileKeys.set(trackId, key);
     this.set(trackId, { status: "ready", peaks });
+    this.sources.learnLength?.(trackId, peaks.seconds);
     this.trim();
   }
 

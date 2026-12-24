@@ -18,6 +18,7 @@ class FakeDeck implements Deck {
   paused = true;
   ready = true;
   ended = false;
+  lengthSeconds: number | null = null;
   volume = 1;
   readonly calls: string[] = [];
 
@@ -63,6 +64,7 @@ function entry(index: number, start: number, end: number, over: Partial<Playback
     startSeconds: start,
     endSeconds: end,
     inSeconds: 0,
+    audioSeconds: end - start,
     soundFromSeconds: start,
     soundUntilSeconds: end,
     medium: over.silentBecause == null ? "file" : null,
@@ -101,6 +103,8 @@ function harness<D extends FakeDeck = FakeDeck>(
 ) {
   const decks: D[] = [];
   const failures: Array<[string, DeckFailure]> = [];
+  const measured: Array<[string, number]> = [];
+  const ended: number[] = [];
   const engine = new PlaybackEngine({
     createDeck: (report) => {
       const deck = new Make(report);
@@ -109,11 +113,13 @@ function harness<D extends FakeDeck = FakeDeck>(
     },
     urlFor: (trackId) => `/audio/${trackId}`,
     onFailure: (trackId, failure) => failures.push([trackId, failure]),
+    onMeasured: (trackId, seconds) => measured.push([trackId, seconds]),
+    onEnded: (position) => ended.push(position),
     // Synchronous, so a test reads the failure on the next line.
     defer: (callback) => callback(),
   });
   const holding = (trackId: string) => decks.find((deck) => deck.url === `/audio/${trackId}`);
-  return { engine, decks, failures, holding };
+  return { engine, decks, failures, measured, ended, holding };
 }
 
 /** Two tracks of 100 s with a 10 s mix between them. */
@@ -751,5 +757,134 @@ describe("PlaybackEngine and techniques", () => {
     rig.engine.sync(plan, 20, true, 90, true);
     expect(a!.rate).toBe(1);
     expect(a!.position).toBe(20);
+  });
+});
+
+describe("PlaybackEngine and a file's real length", () => {
+  /** A file the plan has a hundred seconds for, over at 80. */
+  function over(deck: FakeDeck, at = 80): void {
+    deck.position = at;
+    deck.ended = true;
+    deck.paused = true;
+  }
+
+  it("reports it once it is known, for the song that is on and the one cued", () => {
+    const { engine, holding, measured } = harness();
+    engine.sync(MIXED, 85, true, 0);
+    expect(measured).toEqual([]);
+    holding("t0")!.lengthSeconds = 99.5;
+    holding("t1")!.lengthSeconds = 101;
+    engine.sync(MIXED, 85.05, true, 0.05);
+    engine.sync(MIXED, 85.1, true, 0.1);
+    expect(measured).toEqual([
+      ["t0", 99.5],
+      ["t1", 101],
+    ]);
+    // An estimate the browser has corrected.
+    holding("t0")!.lengthSeconds = 98;
+    engine.sync(MIXED, 85.15, true, 0.15);
+    expect(measured.at(-1)).toEqual(["t0", 98]);
+  });
+
+  it("moves on to the start of the mix when a file runs out before it", () => {
+    const { engine, holding, ended } = harness();
+    engine.sync(MIXED, 70, true, 0);
+    over(holding("t0")!);
+    engine.sync(MIXED, 80, true, 10);
+    expect(ended).toEqual([90]);
+    // Once, however many steps pass before the transport has moved.
+    engine.sync(MIXED, 80.05, true, 10.05);
+    expect(ended).toEqual([90]);
+  });
+
+  it("leaves a mix alone when the outgoing file runs out inside it", () => {
+    const { engine, holding, ended } = harness();
+    engine.sync(MIXED, 88, true, 0);
+    engine.sync(MIXED, 91, true, 3);
+    over(holding("t0")!, 92);
+    engine.sync(MIXED, 92, true, 4);
+    expect(ended).toEqual([]);
+  });
+
+  it("moves to its own end when what follows makes no sound", () => {
+    const { engine, holding, ended } = harness();
+    const plan = planOf(entry(0, 0, 100), entry(1, 90, 190, { silentBecause: "its file is missing" }));
+    engine.sync(plan, 70, true, 0);
+    over(holding("t0")!);
+    engine.sync(plan, 80, true, 10);
+    // The transport says what it skips from there.
+    expect(ended).toEqual([100]);
+  });
+
+  it("does not hurry the last moment of a song, which a deck may reach first", () => {
+    const { engine, holding, ended } = harness();
+    const plan = planOf(entry(0, 0, 100), entry(1, 100, 200));
+    engine.sync(plan, 95, true, 0);
+    over(holding("t0")!, 100);
+    engine.sync(plan, 99.8, true, 4.8);
+    expect(ended).toEqual([]);
+  });
+
+  it("waits for the plan that knows the length before moving on", () => {
+    const { engine, holding, ended, measured } = harness();
+    engine.sync(MIXED, 70, true, 0);
+    const deck = holding("t0")!;
+    over(deck);
+    deck.lengthSeconds = 80;
+    engine.sync(MIXED, 80, true, 10);
+    expect(measured).toEqual([["t0", 80]]);
+    expect(ended).toEqual([]);
+    engine.sync(MIXED, 80.05, true, 10.05);
+    expect(ended).toEqual([90]);
+  });
+
+  it("says so again for a file that was played over again", () => {
+    const { engine, holding, ended } = harness();
+    engine.sync(MIXED, 70, true, 0);
+    const deck = holding("t0")!;
+    over(deck);
+    engine.sync(MIXED, 80, true, 10);
+    engine.sync(MIXED, 20, true, 11, true);
+    deck.ended = false;
+    over(deck);
+    engine.sync(MIXED, 80, true, 71);
+    expect(ended).toEqual([90, 90]);
+  });
+});
+
+describe("PlaybackEngine: cueing past songs that are skipped", () => {
+  const MISSING = { silentBecause: "its file is missing" };
+  /** A song, two hundred seconds that are skipped, a song. */
+  const GAP = planOf(entry(0, 0, 100), entry(1, 100, 300, MISSING), entry(2, 300, 400));
+
+  it("loads the next song as early as when it follows directly", () => {
+    const { engine, holding } = harness();
+    engine.sync(GAP, 100 - CUE_AHEAD_SECONDS - 1, true, 0);
+    expect(holding("t2")).toBeUndefined();
+    engine.sync(GAP, 100 - CUE_AHEAD_SECONDS, true, 1);
+    expect(holding("t2")!.calls).toEqual(["load /audio/t2", "seek 0"]);
+  });
+
+  it("has nothing left to put right when it comes in", () => {
+    const { engine, holding } = harness();
+    engine.sync(GAP, 95, true, 0);
+    const deck = holding("t2")!;
+    deck.calls.length = 0;
+    engine.sync(GAP, 300, true, 5, true);
+    expect(deck.calls).toEqual(["play"]);
+  });
+
+  it("counts the same way to where a repeated mix starts over", () => {
+    const { engine, holding } = harness();
+    // The second song is silent, so it starts over when the first is out.
+    const round: PlaybackPlan = {
+      ...planOf(entry(0, 0, 100, { soundFromSeconds: 60 }), entry(1, 100, 300, MISSING)),
+      totalSeconds: 300,
+      repeatFromSeconds: 60,
+    };
+    engine.sync(round, 95, true, 0);
+    engine.sync(round, 100, true, 5);
+    engine.sync(round, 100.05, true, 5.05);
+    expect(holding("t0")!.calls.slice(-2)).toEqual(["load /audio/t0", "seek 60"]);
   });
 });

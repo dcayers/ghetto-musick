@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  EMPTY_PLAN,
   buildPlan,
   comingSkips,
   comingSkipsMessage,
   cutNotice,
   gainAt,
   hasAudio,
+  heardSeconds,
   nextAudible,
   needsProcessing,
   nextThrough,
   playBlocker,
   playBlockerFix,
   playability,
+  samePlace,
   settle,
   silentReason,
   skippedMessage,
@@ -112,6 +115,14 @@ describe("buildPlan", () => {
       [0, 0],
     ]);
     expect(plan.entries[1]!.startSeconds).toBe(100);
+  });
+
+  it("says how long the whole song is, and nothing where the library does not know", () => {
+    const tracks = [track("a"), track("b", { duration: null }), track("c", { duration: 0 })];
+    const plan = buildPlan(setOf("a", "b", "c"), tracks, []);
+    // The layout reads 0 as not known too, and assumes a length for both.
+    expect(plan.entries.map((entry) => entry.audioSeconds)).toEqual([100, null, null]);
+    expect(plan.entries[2]!.endSeconds - plan.entries[2]!.startSeconds).toBe(100);
   });
 
   it("plays its own side of a mix with a track that makes no sound", () => {
@@ -308,6 +319,72 @@ describe("settle", () => {
     // The streaming track has "come in" at 90, but A is still sounding.
     expect(settle(plan, 95)).toEqual({ positionSeconds: 95, skipped: [] });
     expect(settle(plan, 100).positionSeconds).toBe(180);
+  });
+});
+
+describe("heardSeconds", () => {
+  it("is the clock's own time where something is sounding throughout", () => {
+    const plan = buildPlan(setOf("a", "b"), [track("a"), track("b")], [mix("a", "b", 5)]);
+    expect(heardSeconds(plan, 40, 150)).toBe(110);
+  });
+
+  it("leaves out what is skipped", () => {
+    const tracks = [track("a"), track("b", { source: "missing" }), track("c")];
+    const plan = buildPlan(setOf("a", "b", "c"), tracks, []);
+    expect(heardSeconds(plan, 95, 200)).toBe(5);
+    expect(heardSeconds(plan, 95, 210)).toBe(15);
+    expect(heardSeconds(plan, 120, 180)).toBe(0);
+  });
+});
+
+describe("samePlace", () => {
+  const planWith = (seconds: number | null, trim = {}) => {
+    const set = setOf("a", "b", "c");
+    const items = set.items.map((item, index) => (index === 1 ? { ...item, ...trim } : item));
+    return buildPlan(
+      { ...set, items },
+      [track("a"), track("b", { duration: seconds }), track("c")],
+      [],
+    );
+  };
+  // The middle song is assumed to be as long as the others: 100 to 200.
+  const before = planWith(null);
+
+  it("stays in its song, the same way into it", () => {
+    for (const after of [planWith(60), planWith(300)]) {
+      expect(samePlace(before, after, 0)).toBe(0);
+      expect(samePlace(before, after, 42)).toBe(42);
+      expect(samePlace(before, after, 130)).toBe(130);
+    }
+    expect(samePlace(before, planWith(60), 200)).toBe(160);
+    expect(samePlace(before, planWith(300), 215)).toBe(415);
+  });
+
+  it("keeps its distance from the end where the song turned out not to go so far", () => {
+    // Eight seconds before the song after it.
+    expect(samePlace(before, planWith(60), 192)).toBe(152);
+    // Never before the song's own start.
+    expect(samePlace(before, planWith(20), 125)).toBe(100);
+  });
+
+  it("goes by the song's own time when it is trimmed", () => {
+    // In at 80 with no length known: half the assumed length is taken to follow.
+    const trimmed = planWith(null, { inSeconds: 80 });
+    const known = planWith(300, { inSeconds: 80 });
+    expect(samePlace(trimmed, known, 110)).toBe(110);
+    expect(samePlace(trimmed, known, trimmed.entries[2]!.startSeconds + 5)).toBe(325);
+  });
+
+  it("leaves a place past the end of the set as far past it", () => {
+    expect(samePlace(before, before, 350)).toBe(350);
+    expect(samePlace(before, planWith(60), 350)).toBe(310);
+  });
+
+  it("leaves a place alone when its song has gone", () => {
+    // Only the first song is left.
+    const after = buildPlan(setOf("a"), [track("a")], []);
+    expect(samePlace(before, after, 130)).toBe(130);
+    expect(samePlace(EMPTY_PLAN, after, 30)).toBe(30);
   });
 });
 

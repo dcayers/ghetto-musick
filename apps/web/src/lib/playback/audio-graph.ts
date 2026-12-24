@@ -545,6 +545,9 @@ export function createGraphDeck(
     get ended() {
       return file.ended;
     },
+    get lengthSeconds() {
+      return file.lengthSeconds ?? null;
+    },
   };
 }
 
