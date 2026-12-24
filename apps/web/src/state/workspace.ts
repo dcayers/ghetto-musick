@@ -38,6 +38,7 @@ import { ApiError, updateTrackEnergy } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
 import { mixPlacements } from "../lib/placement-layout.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
+import { coalesceEffects, effectOps, inverseEffect, without, withOps } from "./effect-history.js";
 import {
   GraphConflictError,
   TransitionConflictError,
@@ -2391,7 +2392,7 @@ function coalesceRefinement(
 ): HistoryEntry | null {
   if (entry.at - previous.at > HISTORY_COALESCE_MS) return null;
   if (previous.kind !== "refine-transition" || entry.kind !== "refine-transition") {
-    return coalesceTrim(previous, entry) ?? coalesceEffect(previous, entry);
+    return coalesceTrim(previous, entry) ?? coalesceEffects(previous, entry);
   }
   // An edit the API cannot express carries no ops, and is a step of its own.
   if (previous.reapply.length === 0 || entry.reapply.length === 0) return null;
@@ -2445,42 +2446,6 @@ function followedBy(first: EditChange, last: EditChange): EditChange {
 }
 
 /**
- * The same for an effect clip: a held arrow key nudges it many times, and one
- * Cmd-Z takes it back to where it was. Only the same edit to the same clip,
- * and never one that added or removed it. Two of its settings are two edits,
- * however soon one follows the other.
- */
-function coalesceEffect(previous: HistoryEntry, entry: HistoryEntry): HistoryEntry | null {
-  if (previous.kind !== entry.kind) return null;
-  const first = previous.reapply[0];
-  const last = entry.reapply[0];
-  if (first?.op !== "changeEffect" || last?.op !== "changeEffect") return null;
-  if (first.effectId !== last.effectId) return null;
-  if (first.from === null || first.to === null || last.to === null) return null;
-  if (changedSettings(first) !== changedSettings(last)) return null;
-
-  const op: EffectOp = { ...first, to: last.to };
-  return {
-    ...previous,
-    label: entry.label,
-    at: entry.at,
-    revert: [inverseEffect(op)],
-    reapply: [op],
-  };
-}
-
-/** The names of the settings an op changes, as one string to compare. */
-function changedSettings({ from, to }: EffectOp): string {
-  const before: Record<string, unknown> = { ...from?.params };
-  return Object.entries({ ...to?.params })
-    .filter(([name, value]) => before[name] !== value)
-    .map(([name]) => name)
-    .join();
-}
-
-const inverseEffect = (op: EffectOp): EffectOp => ({ ...op, from: op.to, to: op.from });
-
-/**
  * Commits one entry. Returns its id.
  *
  * Clearing `undoOffer` here is what makes the toast's Undo and Cmd-Z the same
@@ -2495,9 +2460,10 @@ function commitHistory(edit: Omit<HistoryEntry, "id" | "at">): number {
 
   const previous = state.past[state.past.length - 1];
   // One that is about to be undone is not added to: that would undo this too.
-  // Nor is one that is just being redone, and may be refused.
+  // Nor is one that is just being redone, and may be refused, or one from before
+  // the edit an undo is still taking back: refused, that comes in between.
   const isMoving =
-    entryInFlight?.id === previous?.id ||
+    (entryInFlight !== null && previous !== undefined && previous.id <= entryInFlight.id) ||
     queuedSteps.some((step) => step.entryId === previous?.id);
   const merged = previous === undefined || isMoving ? null : coalesceRefinement(previous, entry);
   const past = merged
@@ -2566,6 +2532,61 @@ function freeMixId(id: string, tempId: string): void {
 /** Drops one entry, for a recovery that has already been taken another way. */
 export function forgetHistoryEntry(id: number | null): void {
   if (id !== null) correctHistory((entry) => (entry.id === id ? null : entry));
+}
+
+/** Leaves one clip out of an entry, for a clip that is gone for good. */
+export function leaveEffectOut(entryId: number | null, effectId: string): void {
+  correctHistory((entry) =>
+    entry.id === entryId
+      ? withOps(
+          entry,
+          effectOps(entry).filter((op) => op.effectId !== effectId),
+        )
+      : entry,
+  );
+}
+
+/**
+ * Takes what a refused edit did to one clip out of the undo stack. Returns the
+ * clip as it is without it, from `here`, which is how it is on screen.
+ *
+ * `entryId` is the entry the edit went into, which it may share with others
+ * that were folded into it, or null for a step back or forward. The entries
+ * after `since` were made on top of it: see `without`.
+ */
+export function takeEffectBack(
+  refused: EffectOp,
+  here: SetEffect | null,
+  { entryId, since }: { readonly entryId: number | null; readonly since: number },
+): SetEffect | null {
+  const { next, clip } = without(refused);
+  const corrected = new Map<number, HistoryEntry | null>();
+  const correct = (entry: HistoryEntry): HistoryEntry | null => {
+    const known = corrected.get(entry.id);
+    if (known !== undefined) return known;
+    const ops = effectOps(entry);
+    const isAbout = ops.some((op) => op.effectId === refused.effectId);
+    const isBefore = entry.id <= since && entry.id !== entryId;
+    const left =
+      !isAbout || isBefore
+        ? entry
+        : withOps(
+            entry,
+            ops.flatMap((op) => {
+              if (op.effectId !== refused.effectId) return [op];
+              return entry.id === entryId ? [{ ...op, to: refused.from }] : (next(op) ?? []);
+            }),
+          );
+    corrected.set(entry.id, left);
+    return left;
+  };
+  // In the order they were made. What has been undone is not on screen.
+  const { past, future } = useWorkspace.getState();
+  past.forEach(correct);
+  const left = clip(here);
+  [...future].reverse().forEach(correct);
+  correctHistory(correct);
+  return left;
 }
 
 /** Whether an entry is about any of these rows, or an effect on one of them. */
@@ -2638,9 +2659,9 @@ function takeBack(change: EditChange, since: number): void {
     };
   });
   // Before anything that waited for the song hears that it was refused.
-  for (const [effectId, to] of strays) {
-    effectHistory?.show({ op: "changeEffect", effectId, from: null, to });
-  }
+  effectHistory?.show(
+    [...strays].map(([effectId, to]) => ({ op: "changeEffect", effectId, from: null, to })),
+  );
   for (const { id, from } of change.items) if (from === null) finishMaking(id);
   for (const id of unmade) {
     finishMaking(id);
@@ -2680,9 +2701,10 @@ function withRoom<Row extends { readonly id: string }>(
 }
 
 /**
- * What is left of an entry about a row the server never made: nothing, unless
- * it took an effect off that song again. Then it is of the effect going from
- * where it had been before to where it is now.
+ * What is left of an entry about a row the server never made: what it did to
+ * effects on other songs, and nothing else, unless it took an effect off that
+ * song again. Then it is of the effect going from where it had been before to
+ * where it is now.
  *
  * `strays` gathers, oldest entry first, what each effect was before it was put
  * on the song. Those still in it at the end have to go back to that.
@@ -2692,17 +2714,21 @@ function leaveOut(
   unmade: ReadonlySet<string>,
   strays: Map<string, SetEffect | null>,
 ): readonly HistoryEntry[] {
-  const [op] = entry.reapply;
-  if (op?.op !== "changeEffect") return [];
-  if (!strays.has(op.effectId)) strays.set(op.effectId, op.from);
-  if (op.to !== null && unmade.has(idNow(op.to.setItemId))) return [];
+  const isUnmade = (effect: SetEffect | null) =>
+    effect !== null && unmade.has(idNow(effect.setItemId));
+  const left = effectOps(entry).flatMap((op) => {
+    if (!isUnmade(op.from) && !isUnmade(op.to)) return [op];
+    if (!strays.has(op.effectId)) strays.set(op.effectId, op.from);
+    if (isUnmade(op.to)) return [];
 
-  const from = strays.get(op.effectId) ?? null;
-  strays.delete(op.effectId);
-  // Put on the song and taken off it again, and never anywhere else.
-  if (from === null && op.to === null) return [];
-  const left: EffectOp = { ...op, from };
-  return [{ ...entry, revert: [inverseEffect(left)], reapply: [left] }];
+    const from = strays.get(op.effectId) ?? null;
+    strays.delete(op.effectId);
+    // Put on the song and taken off it again, and never anywhere else.
+    return from === null && op.to === null ? [] : [{ ...op, from }];
+  });
+  return left.length === 0
+    ? []
+    : [{ ...entry, revert: left.map(inverseEffect), reapply: left }];
 }
 
 /** Gives a newer change what a refused one started from, wherever both say the same thing. */
@@ -2810,13 +2836,20 @@ export interface EffectHistory {
    * `isNew` is whether they are any different.
    */
   readonly readAgain: () => Promise<{ readonly isNew: boolean; readonly take: () => void }>;
-  /** Shows what an op leads to, at once. */
-  readonly show: (op: EffectOp) => void;
+  /** Shows what some ops lead to, at once. */
+  readonly show: (ops: readonly EffectOp[]) => void;
   /**
-   * Sends what `show` did. Rejects when the server refuses, by which time the
-   * clip is back to what the server has.
+   * Sends what `show` did. Rejects as soon as the server refuses one of them,
+   * by which time that clip is back to what the server has, and any edit to it
+   * that the server had not agreed to before has been taken back and said. But
+   * not `entryId`: that is the step's own, which is for the caller to report.
    */
-  readonly send: (op: EffectOp) => Promise<void>;
+  readonly send: (ops: readonly EffectOp[], entryId: number) => Promise<void>;
+  /**
+   * Takes back what `show` did for a step the server has refused one op of, so
+   * that a group goes back whole. Edits made after `since` stand.
+   */
+  readonly takeBack: (ops: readonly EffectOp[], since: number) => void;
   /**
    * Null when every effect of the set is known here. Otherwise they are read,
    * again if that has failed before, and this resolves to whether they are
@@ -2839,19 +2872,23 @@ export function connectEffectHistory(effects: EffectHistory): void {
 }
 
 /**
- * Records an edit to an effect clip that is already on screen.
+ * Records an edit to some effect clips that is already on screen, as one step.
  *
- * Returns the entry's id for `forgetHistoryEntry`: a new one, or the previous
- * entry's when the edit was folded into it.
+ * Returns the entry's id: a new one, or the previous entry's when the edit was
+ * folded into it.
  */
-export function recordEffectEdit(kind: EditKind, label: string, op: EffectOp): number | null {
+export function recordEffectEdit(
+  kind: EditKind,
+  label: string,
+  ops: readonly EffectOp[],
+): number | null {
   return pushHistory({
     kind,
     label,
-    // Nothing in this store changes: the clip is the op's to describe.
+    // Nothing in this store changes: the clips are the ops' to describe.
     before: useWorkspace.getState(),
-    revert: [inverseEffect(op)],
-    reapply: [op],
+    revert: ops.map(inverseEffect),
+    reapply: ops,
   }).entryId;
 }
 
@@ -2916,7 +2953,8 @@ type ResolvedOp =
     }
   /** `from` is what the item was trimmed to before the step moved anything. */
   | { readonly kind: "trimSetItem"; readonly itemId: string; readonly from: TrimPoints }
-  | { readonly kind: "changeEffect"; readonly op: EffectOp };
+  /** Every effect the step changes, together. */
+  | { readonly kind: "changeEffects"; readonly ops: readonly EffectOp[] };
 
 function findNodeByTrack(
   state: EditableSlices,
@@ -3054,12 +3092,14 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
         break;
       }
 
-      // Its store knows the clip's row on the server, whatever that is by now.
+      // Below, all of them at once.
       case "changeEffect":
-        plan.push({ kind: "changeEffect", op });
         break;
     }
   }
+  // Their store knows each clip's row on the server, whatever that is by now.
+  const effects = effectOps({ reapply: ops });
+  if (effects.length > 0) plan.push({ kind: "changeEffects", ops: effects });
 
   return {
     ok: true,
@@ -3245,7 +3285,7 @@ async function makeMixAgain(
  * Returns a warning when the row came back but part of it did not, which is
  * not the same thing as a failure and must not be reported as success either.
  */
-async function runOp(op: ResolvedOp): Promise<string | null> {
+async function runOp(op: ResolvedOp, entryId: number): Promise<string | null> {
   switch (op.kind) {
     case "placeNode": {
       const graphId = requireGraphId();
@@ -3364,8 +3404,8 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       return null;
     }
 
-    case "changeEffect":
-      await effectHistory?.send(op.op);
+    case "changeEffects":
+      await effectHistory?.send(op.ops, entryId);
       return null;
   }
 }
@@ -3413,8 +3453,10 @@ const byAge = (entries: readonly HistoryEntry[]): readonly HistoryEntry[] =>
  * was open are newer than the entry and stay where they are, on screen and on
  * the stack: a refused undo goes back in underneath them.
  *
- * Two kinds of step hold more than one op. A marquee drag's do not await, so
- * none of them can fail here. A mix that took songs onto the canvas with it is
+ * Three kinds of step hold more than one op. A marquee drag's do not await, so
+ * none of them can fail here. Effects that were changed together are one op,
+ * and at the first refusal all of them are put back. A mix that took
+ * songs onto the canvas with it is
  * the mix first and then the songs: refused at the first, nothing has been
  * accepted, and refused at the second, the mix has. That one keeps the mix,
  * gives up on the songs and says so.
@@ -3425,7 +3467,7 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
   try {
     for (const [index, op] of plan.entries()) {
       try {
-        const warning = await runOp(op);
+        const warning = await runOp(op, entry.id);
         if (warning !== null) warnings.push(warning);
       } catch (error) {
         const isAfterMix = index > 0 && (op.kind === "placeNodes" || op.kind === "removeNodes");
@@ -3464,6 +3506,10 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
     if (direction === "undo") undoneEntries.delete(entry.id);
     else undoneEntries.add(entry.id);
     takeBack(change, since);
+    if (entryInFlight !== null) {
+      const ops = effectOps(entryInFlight);
+      effectHistory?.takeBack(direction === "undo" ? ops.map(inverseEffect) : ops, since);
+    }
     const { past, future } = useWorkspace.getState();
     const others = (entries: readonly HistoryEntry[]) =>
       entries.filter((held) => held.id !== entry.id);
@@ -3713,7 +3759,7 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
     undoOffer: null,
     saveState: live ? "saving" : "unsaved",
   }));
-  for (const op of ops) if (op.op === "changeEffect") effectHistory?.show(op);
+  effectHistory?.show(effectOps({ reapply: ops }));
   for (const hear of [...stepListeners]) hear(direction, entry);
 
   if (!live) return null;
@@ -5608,6 +5654,21 @@ export function useIsItemSelected(): (itemId: string, trackId: string) => boolea
   const itemId = useWorkspace((state) => selectedSetItem(state)?.id ?? null);
   const trackId = useSelectedTrackId();
   return (item, track) => (itemId === null ? track === trackId : item === itemId);
+}
+
+/**
+ * Whether it is the one that is meant, which is what "current" says of it: the
+ * copy that was picked, or the only one of a song that was picked somewhere
+ * else. Two copies are then both lit, and which was meant is not known.
+ */
+export function useIsItemCurrent(): (itemId: string, trackId: string) => boolean {
+  const isSelected = useIsItemSelected();
+  const isPicked = useWorkspace((state) => selectedSetItem(state) !== null);
+  const isTwice = useWorkspace(
+    ({ set, selectedTrackId }) =>
+      set.items.filter((item) => item.trackId === selectedTrackId).length > 1,
+  );
+  return (item, track) => isSelected(item, track) && (isPicked || !isTwice);
 }
 
 export function useSelectedTransitionId(): string | null {
