@@ -1,6 +1,7 @@
 /**
  * Effect clips on the timeline: where they may sit, how an edit moves them,
- * which row each is drawn on, and what each says it does.
+ * which row each is drawn on, and what each says about its place. What a clip
+ * says it *does* is in `set-effect-text.ts`, beside the published versions' line.
  *
  * Pure, so the arithmetic behind "it snapped to the beat" is tested without a
  * pointer. Every time here is the song's own — seconds from the start of its
@@ -8,8 +9,8 @@
  * except `stackRows`, which is handed boxes.
  */
 
-import { effectText } from "./set-effect-text.js";
-import type { EffectKind, EffectParams, SetEffect } from "./set-effects-api.js";
+import { spanWords, tenths } from "./set-effect-text.js";
+import type { EffectKind, EffectParams } from "./set-effects-api.js";
 import type { Box } from "./timeline-lanes.js";
 import { secondsPerBar } from "./timeline-layout.js";
 
@@ -45,9 +46,6 @@ export const DEFAULT_PARAMS: { readonly [K in EffectKind]: EffectParams<K> } = {
   eq: { lowDb: -26, midDb: 0, highDb: 0 },
   gain: { from: 1, to: 0 },
 };
-
-/** At this a band is silent, not merely quiet. The contract's lowest value. */
-export const EQ_KILL_DB = -26;
 
 /* ------------------------------------------------------------ position -- */
 
@@ -296,85 +294,13 @@ export function stackRows(boxes: readonly Box[]): { rows: number[]; count: numbe
 
 /* --------------------------------------------------------------- words -- */
 
-/** A clip's kind with that kind's settings, and nothing about where it is. */
-export type EffectSettings<E = SetEffect> = E extends SetEffect
-  ? Pick<E, "kind" | "params">
-  : never;
-
-const BEATS = { 0.25: "¼", 0.5: "½", 0.75: "¾", 1: "1" } as const;
-
-const percent = (amount: number): string => `${Math.round(amount * 100)}%`;
-
-/** To one decimal place, and none when it is a whole number. */
-const tenths = (value: number): string => String(Math.round(value * 10) / 10);
-
-/**
- * What a clip does, for beside its kind: "High-pass closing" next to Filter,
- * "½ beat" next to Echo.
- */
-export function effectDetail(effect: EffectSettings): string {
-  switch (effect.kind) {
-    case "filter": {
-      const { mode, from, to } = effect.params;
-      const name = mode === "highpass" ? "High-pass" : "Low-pass";
-      // The amount is how far the filter is closed, so a rising one closes.
-      return from === to ? `${name} at ${percent(from)}` : `${name} ${to > from ? "closing" : "opening"}`;
-    }
-    case "echo":
-      return `${BEATS[effect.params.beats]} beat`;
-    case "reverb":
-      return `${tenths(effect.params.decaySeconds)} s tail`;
-    case "eq": {
-      const { lowDb, midDb, highDb } = effect.params;
-      const bands = [
-        { name: "bass", db: lowDb },
-        { name: "mids", db: midDb },
-        { name: "highs", db: highDb },
-      ];
-      const out = bands.filter((band) => band.db <= EQ_KILL_DB).map((band) => band.name);
-      const set = bands
-        .filter((band) => band.db > EQ_KILL_DB && band.db !== 0)
-        .map((band) => `${band.name} ${band.db > 0 ? "+" : "−"}${tenths(Math.abs(band.db))} dB`);
-      const parts = [...(out.length > 0 ? [`${out.join(" and ")} out`] : []), ...set];
-      return parts.length === 0 ? "Flat" : capitalised(parts.join(", "));
-    }
-    case "gain": {
-      const { from, to } = effect.params;
-      if (from === to) return `At ${percent(from)}`;
-      if (to === 0) return "Fade out";
-      if (from === 0) return "Fade in";
-      return `${to > from ? "Up" : "Down"} to ${percent(to)}`;
-    }
-  }
-}
-
-/** What a clip does, on its own: "High-pass closing", "Echo ½ beat", "Bass out". */
-export function effectLine(effect: EffectSettings): string {
-  const detail = effectDetail(effect);
-  switch (effect.kind) {
-    case "echo":
-    case "reverb":
-      return `${EFFECT_LABEL[effect.kind]} ${detail}`;
-    case "eq":
-      return detail === "Flat" ? "EQ flat" : detail;
-    case "gain":
-      return detail.startsWith("Fade") ? detail : `Level ${detail.toLowerCase()}`;
-    default:
-      return detail;
-  }
-}
-
-const capitalised = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
-
 /**
  * A clip's place in its song: "1:00, 8 bars" when the tempo is known, and
  * "1:00, 0:15 long" when it is not.
  */
 export function spanText(span: EffectSpan, bpm: number | null): string {
-  // Only the times and the bars are read, so any kind will do.
-  const { when, bars } = effectText({ kind: "gain", params: DEFAULT_PARAMS.gain, ...span }, bpm);
-  const [start, length] = when.split(" for ") as [string, string];
-  return bars === null ? `${start}, ${length} long` : `${start}, ${bars}`;
+  const { starts, lasts, bars } = spanWords(span, bpm);
+  return bars === null ? `${starts}, ${lasts} long` : `${starts}, ${bars}`;
 }
 
 /** What one press of an arrow key moves a clip by, in this song. */
@@ -389,11 +315,10 @@ export function stepText(bpm: number | null): string {
  * song's tempo, and which bar that makes it needs a beat grid to say.
  */
 export function spanReadout(span: EffectSpan, bpm: number | null): string {
-  const { when } = effectText({ kind: "gain", params: DEFAULT_PARAMS.gain, ...span }, bpm);
-  const [start, length] = when.split(" for ") as [string, string];
+  const { starts, lasts } = spanWords(span, bpm);
   return hasTempo(bpm)
-    ? `${start} · ${barsText(span.startSeconds, bpm)} in · ${barsText(span.durationSeconds, bpm)} long`
-    : `${start} · ${length} long`;
+    ? `${starts} · ${barsText(span.startSeconds, bpm)} in · ${barsText(span.durationSeconds, bpm)} long`
+    : `${starts} · ${lasts} long`;
 }
 
 const QUARTERS = ["", "¼", "½", "¾"] as const;

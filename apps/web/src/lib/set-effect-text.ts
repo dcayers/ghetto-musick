@@ -1,5 +1,6 @@
 import { DEFAULT_BEATS_PER_BAR } from "@flowgraph/domain";
 
+import { EQ_KILL_DB } from "./playback/effects.js";
 import type { SetVersionEffect } from "./set-version-api.js";
 import { secondsPerBar } from "./timeline-layout.js";
 
@@ -15,11 +16,12 @@ import { secondsPerBar } from "./timeline-layout.js";
  */
 
 /** A clip's kind with that kind's settings, wherever the clip is stored. */
-type EffectSettings<E = SetVersionEffect> = E extends SetVersionEffect
+export type EffectSettings<E = SetVersionEffect> = E extends SetVersionEffect
   ? Pick<E, "kind" | "params">
   : never;
 
-type EffectClip = EffectSettings & Pick<SetVersionEffect, "startSeconds" | "durationSeconds">;
+type EffectPlace = Pick<SetVersionEffect, "startSeconds" | "durationSeconds">;
+type EffectClip = EffectSettings & EffectPlace;
 
 /** The parts of the line, so a view can weigh them differently. */
 export interface EffectText {
@@ -32,12 +34,75 @@ export interface EffectText {
 }
 
 export function effectText(effect: EffectClip, bpm: number | null): EffectText {
+  const { starts, lasts, bars } = spanWords(effect, bpm);
   return {
     what: effectTitle(effect),
-    when: `${clockTenths(effect.startSeconds)} for ${lengthTenths(effect.durationSeconds)}`,
-    bars: lengthInBars(effect.durationSeconds, bpm),
+    when: `${starts} for ${lasts}`,
+    bars,
     settings: effectSettings(effect),
   };
+}
+
+/** A clip's place in its song, in pieces, for a view with its own sentence. */
+export interface SpanWords {
+  readonly starts: string;
+  readonly lasts: string;
+  /** The length in bars, or null when the track's tempo is not known. */
+  readonly bars: string | null;
+}
+
+export function spanWords(span: EffectPlace, bpm: number | null): SpanWords {
+  return {
+    starts: clockTenths(span.startSeconds),
+    lasts: lengthTenths(span.durationSeconds),
+    bars: lengthInBars(span.durationSeconds, bpm),
+  };
+}
+
+/**
+ * What a clip does in a few words, to go beside its kind on the timeline:
+ * "High-pass closing" next to Filter, "½ beat" next to Echo, "Bass out" next
+ * to EQ.
+ *
+ * Shorter than `effectText`, which has a line to itself. A clip is often no
+ * wider than this, so it gives the one thing that tells it from the next.
+ */
+export function effectDetail(effect: EffectSettings): string {
+  switch (effect.kind) {
+    case "filter": {
+      const { from, to } = effect.params;
+      return from === to
+        ? `${FILTER_NAMES[effect.params.mode]} at ${percent(from)}`
+        : `${FILTER_NAMES[effect.params.mode]} ${movement(from, to, "closing", "opening")}`;
+    }
+    case "echo":
+      return `${BEAT_FRACTIONS[effect.params.beats]} beat`;
+    case "reverb":
+      return `${tenths(effect.params.decaySeconds)} s tail`;
+    case "eq": {
+      const { lowDb, midDb, highDb } = effect.params;
+      const bands = [
+        { name: "bass", db: lowDb },
+        { name: "mids", db: midDb },
+        { name: "highs", db: highDb },
+      ];
+      const out = bands.filter(({ db }) => db <= EQ_KILL_DB).map(({ name }) => name);
+      const parts = [
+        ...(out.length > 0 ? [`${out.join(" and ")} out`] : []),
+        ...bands
+          .filter(({ db }) => db > EQ_KILL_DB && db !== 0)
+          .map(({ name, db }) => `${name} ${decibels(db)}`),
+      ];
+      return parts.length === 0 ? "Flat" : capitalised(parts.join(", "));
+    }
+    case "gain": {
+      const { from, to } = effect.params;
+      if (from === to) return `At ${percent(from)}`;
+      if (to === 0) return "Fade out";
+      if (from === 0) return "Fade in";
+      return `${movement(from, to, "Up", "Down")} to ${percent(to)}`;
+    }
+  }
 }
 
 /** The kind, and for the two that move, which way. */
@@ -45,9 +110,7 @@ function effectTitle(effect: EffectSettings): string {
   switch (effect.kind) {
     case "filter": {
       const { mode, from, to } = effect.params;
-      const name = mode === "highpass" ? "High-pass" : "Low-pass";
-      // The amount is how far the filter is closed, so a rising one closes.
-      return `${name}, ${movement(from, to, "closing", "opening")}`;
+      return `${FILTER_NAMES[mode]}, ${movement(from, to, "closing", "opening")}`;
     }
     case "echo":
       return "Echo";
@@ -60,6 +123,12 @@ function effectTitle(effect: EffectSettings): string {
   }
 }
 
+const FILTER_NAMES = { highpass: "High-pass", lowpass: "Low-pass" } as const;
+
+/**
+ * Which way a setting goes. A filter's amount is how far it is closed, so a
+ * rising one closes.
+ */
 function movement(from: number, to: number, up: string, down: string): string {
   return from === to ? "held" : to > from ? up : down;
 }
@@ -87,20 +156,22 @@ function effectSettings(effect: EffectSettings): string {
 
 const BEAT_FRACTIONS = { 0.25: "¼", 0.5: "½", 0.75: "¾", 1: "1" } as const;
 
-/** Where the contract puts a kill: the band is silent, not merely quiet. */
-const KILL_DB = -26;
-
 /** One EQ band, or null for one left alone, which is not worth a word. */
 function bandText(band: string, db: number): string | null {
   if (db === 0) return null;
-  if (db <= KILL_DB) return `${band} killed`;
-  return `${band} ${db > 0 ? "+" : "−"}${tenths(Math.abs(db))} dB`;
+  if (db <= EQ_KILL_DB) return `${band} killed`;
+  return `${band} ${decibels(db)}`;
 }
+
+/** With a true minus sign, so it is as wide as the plus. */
+const decibels = (db: number) => `${db > 0 ? "+" : "−"}${tenths(Math.abs(db))} dB`;
+
+const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 const percent = (amount: number) => `${Math.round(amount * 100)}%`;
 
 /** To one decimal place, and none when it is a whole number. */
-const tenths = (value: number) => String(Math.round(value * 10) / 10);
+export const tenths = (value: number) => String(Math.round(value * 10) / 10);
 
 /**
  * "1:00", or "1:00.5" when it does not fall on a second.

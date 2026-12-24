@@ -16,13 +16,12 @@ import { Field, Section } from "../ui.js";
 import type { EffectOf, SetEffect } from "../../lib/set-effects-api.js";
 import {
   EFFECT_LABEL,
-  EQ_KILL_DB,
   barsText,
   drawnSpan,
-  effectDetail,
   hasTempo,
 } from "../../lib/set-effects.js";
-import { effectText } from "../../lib/set-effect-text.js";
+import { EQ_KILL_DB } from "../../lib/playback/effects.js";
+import { effectDetail, spanWords } from "../../lib/set-effect-text.js";
 import type { WorkspaceTrack } from "../../lib/workspace-data.js";
 import { useSetEffects, withTrial } from "../../state/set-effects.js";
 import { useWorkspace } from "../../state/workspace.js";
@@ -62,7 +61,7 @@ function EffectInspectorBody({ effect, track }: { effect: SetEffect; track: Work
   const planned = usePlannedOnly().get(effect.setItemId) ?? null;
   const word = EFFECT_LABEL[effect.kind];
   const { bpm } = track;
-  const [starts, lasts] = effectText(effect, bpm).when.split(" for ") as [string, string];
+  const { starts, lasts } = spanWords(effect, bpm);
   const isCut =
     track.durationSeconds !== null && drawnSpan(effect, track.durationSeconds).isCut;
 
