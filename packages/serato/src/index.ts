@@ -1,6 +1,7 @@
 export * from "./tlv.js";
 export * from "./library.js";
 export * from "./manifest.js";
+export * from "./streaming-metadata.js";
 export * from "./read.js";
 export * from "./crate.js";
 // `./write/crate-writer.ts` is deliberately absent: importing this package

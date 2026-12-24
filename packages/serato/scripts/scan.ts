@@ -5,8 +5,13 @@ import { join } from "node:path";
 import {
   defaultSeratoRoots,
   locateLibrary,
+  mergeStreamingCache,
   readLibrary,
   readCrate,
+  readStreamingCache,
+  streamingCacheToManifests,
+  toManifests,
+  type SeratoTrackManifest,
 } from "../src/index.js";
 
 /**
@@ -117,10 +122,14 @@ function main(): void {
 
   const location = locateLibrary(root);
 
+  // What the database contributes to an import, for the comparison below.
+  let fromDatabase: SeratoTrackManifest[] = [];
+
   // --- Library --------------------------------------------------------------
   if (location.databasePath) {
     const library = readLibrary(location.databasePath);
     const again = readLibrary(location.databasePath);
+    fromDatabase = toManifests(library.tracks);
 
     console.log(`\ndatabase V2`);
     console.log(`  version:        ${library.version ?? "(none)"}`);
@@ -166,6 +175,38 @@ function main(): void {
         `idempotent=${JSON.stringify(crate) === JSON.stringify(again) ? "yes" : "NO"}`,
     );
   }
+
+  // --- Streaming metadata ---------------------------------------------------
+  // Serato keeps a file per streaming track it has loaded, and keeps it after
+  // dropping the track from the database (ADR-0010, "S1 addendum"). The
+  // difference between the two counts below is what an import of the database
+  // alone would miss.
+  const cache = readStreamingCache(root);
+  const cacheAgain = readStreamingCache(root);
+  const fromCache = streamingCacheToManifests(cache);
+  const merged = mergeStreamingCache(fromDatabase, fromCache);
+  const added = merged.slice(fromDatabase.length);
+
+  console.log(`\nMetadata (streaming): ${cache.length} file(s)`);
+  if (cache.length > 0) {
+    console.log(
+      `  idempotent:        ${JSON.stringify(cache) === JSON.stringify(cacheAgain) ? "yes" : "NO"}`,
+    );
+    console.log(`  without a title:   ${cache.length - fromCache.length}`);
+    console.log(`  not in database:   ${added.length}`);
+    const unmapped = [...new Set(cache.flatMap((entry) => entry.metadata.unmappedElements))].sort();
+    if (unmapped.length > 0) console.log(`  unmapped elements: ${unmapped.join(" ")}`);
+
+    for (const manifest of added.slice(0, 5)) {
+      console.log(`    ${manifest.artist} — ${manifest.title}  [${manifest.streamingProvider}] ${manifest.bpm ?? ""}`);
+    }
+    if (added.length > 5) console.log(`    ... and ${added.length - 5} more`);
+  }
+
+  console.log(
+    `\nAn import would see ${merged.length} track(s): ` +
+      `${fromDatabase.length} from the database, ${added.length} from streaming metadata.`,
+  );
 
   // --- The gate -------------------------------------------------------------
   const after = digestTree(root);

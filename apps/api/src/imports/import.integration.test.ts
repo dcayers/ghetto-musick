@@ -1,9 +1,13 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import type { SeratoTrackManifest } from "@flowgraph/serato";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serializeRecords, type SeratoRecord, type SeratoTrackManifest } from "@flowgraph/serato";
 
 import { useDatabase, seedWorkspace } from "../testing/harness.js";
 import { ImportRepository } from "./import.repository.js";
 import { ImportService } from "./import.service.js";
+import { LocalSeratoSource } from "./serato-source.js";
 
 /**
  * Import idempotency against the constraints that actually enforce it.
@@ -185,6 +189,94 @@ describe("Serato import", () => {
     });
     expect(run.finishedAt).not.toBeNull();
     expect(await db().track.count({ where: { workspaceId } })).toBe(2);
+  });
+
+  it("keeps one row for a streaming track that moves from Serato's metadata into its database", async () => {
+    // Serato lists a streaming track in `database V2` only some of the time;
+    // its metadata file stays. An import between the two states must update
+    // the row the first one made, not add a second (ADR-0010, "S1 addendum").
+    const dir = mkdtempSync(join(tmpdir(), "flowgraph-import-"));
+    try {
+      const root = join(dir, "_Serato_");
+      const spotify = join(root, "Metadata", "Spotify");
+      mkdirSync(spotify, { recursive: true });
+
+      const text = (tag: string, value: string): SeratoRecord => ({
+        tag,
+        value: { type: tag.startsWith("p") ? "path" : "text", value },
+      });
+      const entry = (children: SeratoRecord[]): SeratoRecord => ({
+        tag: "otrk",
+        value: { type: "container", children },
+      });
+      const writeDatabase = (entries: SeratoRecord[]): void => {
+        writeFileSync(
+          join(root, "database V2"),
+          serializeRecords([text("vrsn", "2.0/Serato Scratch LIVE Database"), ...entries]),
+        );
+      };
+
+      const localEntry = entry([
+        text("ttyp", "mp3"),
+        text("pfil", "Users/dj/Music/Awake.mp3"),
+        text("tsng", "Awake"),
+        text("tart", "Solomun"),
+      ]);
+
+      writeDatabase([localEntry]);
+      writeFileSync(
+        join(spotify, "56GaYWGPrKJt6e6SGKKiUD.xml"),
+        "<SSLMetadata><Name>Locket</Name><Artist>AUDREY NUNA</Artist>" +
+          "<Length>01:45.00</Length><BPM>144.00</BPM><Key>9B</Key></SSLMetadata>",
+      );
+
+      const service = new ImportService(
+        new ImportRepository(db()),
+        new LocalSeratoSource(join(dir, "home"), [root]),
+        ["/nonexistent"],
+      );
+
+      const first = await service.importSerato(workspaceId, undefined);
+      expect(first).toMatchObject({
+        status: "SUCCEEDED",
+        tracksSeen: 2,
+        tracksCreated: 2,
+        streamingSeen: 1,
+      });
+
+      const cached = await db().track.findFirstOrThrow({
+        where: { workspaceId, sourceExternalId: "56GaYWGPrKJt6e6SGKKiUD" },
+      });
+      expect(cached).toMatchObject({ title: "Locket", sourceProvider: "spotify", keySignature: "9B" });
+      expect(Number(cached.bpm)).toBe(144);
+      expect(cached.durationSeconds).toBe(105);
+
+      // Serato now lists the track itself, retitled and a second longer.
+      writeDatabase([
+        localEntry,
+        entry([
+          text("ttyp", "streaming"),
+          text("pfil", "56GaYWGPrKJt6e6SGKKiUD.spotify"),
+          text("tsng", "Locket [E]"),
+          text("tart", "AUDREY NUNA"),
+          text("tbpm", "144.00"),
+          text("tkey", "9B"),
+          text("tlen", "1:45.74"),
+        ]),
+      ]);
+
+      const second = await service.importSerato(workspaceId, undefined);
+      expect(second).toMatchObject({ tracksSeen: 2, tracksCreated: 0, tracksUpdated: 2 });
+
+      expect(await titles()).toEqual(["Awake", "Locket [E]"]);
+      const listed = await db().track.findFirstOrThrow({
+        where: { workspaceId, sourceExternalId: "56GaYWGPrKJt6e6SGKKiUD" },
+      });
+      expect(listed.id).toBe(cached.id);
+      expect(listed.durationSeconds).toBe(106);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("marks a run failed and keeps no path in the stored message", async () => {

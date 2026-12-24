@@ -1,4 +1,5 @@
 import type { SeratoTrackEntry } from "./library.js";
+import type { SeratoStreamingCacheEntry } from "./streaming-metadata.js";
 
 /**
  * Serato entries to a normalized import manifest — plan §12.3 S1.
@@ -201,4 +202,76 @@ export function toManifests(
   entries: readonly SeratoTrackEntry[],
 ): SeratoTrackManifest[] {
   return entries.map(toManifest);
+}
+
+/**
+ * Serato's streaming metadata files as import manifests — ADR-0010, "S1
+ * addendum".
+ *
+ * A file with no title is left out. In the database every entry is imported,
+ * because Serato put it in the library; a cache file nobody could recognise in
+ * a list is not evidence of a track the DJ wants, only of a file.
+ */
+export function streamingCacheToManifests(
+  entries: readonly SeratoStreamingCacheEntry[],
+): SeratoTrackManifest[] {
+  return entries.flatMap(({ provider, id, metadata }) => {
+    const title = trimmed(metadata.title);
+    if (title === null) return [];
+
+    return [
+      {
+        filePath: null,
+        location: "streaming" as const,
+        // What Serato writes in `ttyp` for the same track when it is in the
+        // database; the metadata file itself records no type.
+        fileType: "streaming",
+        streamingProvider: provider,
+        streamingId: id,
+        title,
+        artist: trimmed(metadata.artist) ?? "Unknown artist",
+        album: trimmed(metadata.album),
+        genre: trimmed(metadata.genre),
+        bpm: parseBpm(metadata.bpm),
+        key: trimmed(metadata.key),
+        durationSeconds: parseDurationSeconds(metadata.length),
+      },
+    ];
+  });
+}
+
+/**
+ * The library's manifests, plus the cached streaming tracks it does not hold.
+ *
+ * The database wins wherever both know a track: it is the library, and the
+ * cache is what Serato kept from having played something. Matching is on the
+ * provider id, which is exact — the same rule the import uses to recognise a
+ * streaming track on a second run, so a track that moves from the cache into
+ * the database later updates its row instead of gaining a twin.
+ */
+export function mergeStreamingCache(
+  library: readonly SeratoTrackManifest[],
+  cached: readonly SeratoTrackManifest[],
+): SeratoTrackManifest[] {
+  const identity = (manifest: SeratoTrackManifest): string | null =>
+    manifest.streamingProvider !== null && manifest.streamingId !== null
+      ? `${manifest.streamingProvider}:${manifest.streamingId}`
+      : null;
+
+  const known = new Set<string>();
+  for (const manifest of library) {
+    const key = identity(manifest);
+    if (key !== null) known.add(key);
+  }
+
+  const merged = [...library];
+  for (const manifest of cached) {
+    const key = identity(manifest);
+    // Without an id there is nothing exact to match on, and a title match
+    // would merge two recordings of one song.
+    if (key === null || known.has(key)) continue;
+    known.add(key);
+    merged.push(manifest);
+  }
+  return merged;
 }
