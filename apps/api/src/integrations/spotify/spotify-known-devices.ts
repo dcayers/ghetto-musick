@@ -1,5 +1,5 @@
 import type { SpotifyDevice } from "./spotify-api.js";
-import { deviceRef, isControllable, type TargetDevice } from "./spotify-devices.js";
+import { deviceRef } from "./spotify-devices.js";
 
 /**
  * Which device a `ref` stood for when Spotify last spoke of it — ADR-0014,
@@ -12,11 +12,15 @@ import { deviceRef, isControllable, type TargetDevice } from "./spotify-devices.
  * id goes to Spotify and to nobody else.
  *
  * That a device is known does not say that it is still there. Spotify is told
- * to play on it, and says so if it is not.
+ * to play on it, and says so if it is not. A list without it does not say that
+ * it has gone either: Spotify leaves some models out, and may be playing on one.
  */
 
-/** For how long there is no need to ask again before playing on a device. */
-const FRESH_MS = 60_000;
+/**
+ * For how long a device is remembered that Spotify has not spoken of. A browser
+ * that plays is a new device each time, and they would pile up.
+ */
+const REMEMBERED_MS = 24 * 60 * 60_000;
 /**
  * For how long the list is given out again to whoever asks what is open. A
  * little less than the gap between two looks of one tab that waits, so that each
@@ -58,7 +62,7 @@ export class SpotifyKnownDevices {
     return this.unseen.has(workspaceId);
   }
 
-  /** Asks Spotify for its whole list. What is not in it is not known any more. */
+  /** Asks Spotify for its whole list. */
   async read(
     workspaceId: string,
     token: string,
@@ -70,8 +74,8 @@ export class SpotifyKnownDevices {
       const devices = await listing.devices;
       listing.saidAt = this.now();
       this.unseen.delete(workspaceId);
-      this.workspaces.set(workspaceId, new Map());
       for (const device of devices) this.note(workspaceId, device);
+      this.dropOld(workspaceId);
       return devices;
     } catch (error) {
       if (this.listings.get(workspaceId) === listing) this.listings.delete(workspaceId);
@@ -119,15 +123,15 @@ export class SpotifyKnownDevices {
     this.workspaces.set(workspaceId, known);
   }
 
-  /** The device behind a `ref`, when it is known and takes commands. */
-  find(
-    workspaceId: string,
-    ref: string,
-  ): { readonly device: TargetDevice; readonly isFresh: boolean } | null {
-    const known = this.workspaces.get(workspaceId)?.get(ref);
-    if (known === undefined || !isControllable(known.device)) return null;
-    const age = this.now() - known.saidAt;
-    // Less than nothing is a clock that has been set back.
-    return { device: known.device, isFresh: age >= 0 && age < FRESH_MS };
+  private dropOld(workspaceId: string): void {
+    const known = this.workspaces.get(workspaceId);
+    known?.forEach(({ saidAt }, ref) => {
+      if (this.now() - saidAt > REMEMBERED_MS) known.delete(ref);
+    });
+  }
+
+  /** The device behind a `ref`, as Spotify last described it. */
+  find(workspaceId: string, ref: string): SpotifyDevice | null {
+    return this.workspaces.get(workspaceId)?.get(ref)?.device ?? null;
   }
 }
