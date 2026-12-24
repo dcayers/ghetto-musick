@@ -182,6 +182,7 @@ function serveEverything(): void {
       const clip = clips.find((row) => row.id === id);
       if (clip === undefined) throw missing("Effect");
       const next = { ...clip, ...patch } as SetEffect;
+      rowOf(next.setItemId);
       clips = clips.map((row) => (row === clip ? next : row));
       return next;
     }),
@@ -1873,6 +1874,14 @@ describe("any run of edits", () => {
     ...[...kept.clips].filter((id) => !effectsState().effects.some((effect) => effect.id === id)),
   ];
 
+  /** Long enough for what is not answered to be given up on, and for the next thing to be. */
+  async function minutes(count: number): Promise<void> {
+    for (let minute = 0; minute < count; minute += 1) {
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await flush();
+    }
+  }
+
   /** A few of the effects in the set, each once. */
   function someOf(chance: (odds: number) => boolean): readonly SetEffect[] {
     return effectsState().effects.filter(() => chance(0.6));
@@ -1883,7 +1892,12 @@ describe("any run of edits", () => {
    * they are drawn from: the first nine are to one thing at a time, the next
    * four are to several effects as one, and the last three split a song.
    */
-  async function work(seed: number, refusals: number, kinds = 9): Promise<string[]> {
+  async function work(
+    seed: number,
+    refusals: number,
+    kinds = 9,
+    losses = 0,
+  ): Promise<string[]> {
     const { chance, below } = dice(seed);
     await openSet(["a", "b", "c"], [clipOf(), clipOf({ setItemId: "item-b", startSeconds: 50 })]);
     kept = {
@@ -1891,7 +1905,16 @@ describe("any run of edits", () => {
       clips: new Set(effectsState().effects.map((effect) => effect.id)),
     };
     const open: (() => Promise<void>)[] = [];
+    /** Those that are answered after all, when they have been given up on. */
+    const late: (() => Promise<void>)[] = [];
     fate = (request) => {
+      if (losses > 0 && chance(losses)) {
+        // Half of them have been done all the same.
+        const answer = hold(request, chance(0.5) ? REFUSED : null);
+        if (chance(0.3)) late.push(answer);
+        did.push(`  ${arrived.at(-1)} is not answered`);
+        return;
+      }
       const isRefused = chance(refusals);
       if (isRefused || chance(0.5)) open.push(hold(request, isRefused ? REFUSED : null));
     };
@@ -1899,6 +1922,8 @@ describe("any run of edits", () => {
     // "Saved" is what Publish goes by, so it must never be said too soon.
     const did: string[] = [];
     const checkSaved = (isTrue: boolean) => {
+      // One that has been given up on is not answered here and need not be.
+      if (losses > 0) return;
       if (state().saveState === "saved" && !isTrue) did.push("SAID TO BE SAVED TOO SOON");
     };
     said = [];
@@ -1966,10 +1991,16 @@ describe("any run of edits", () => {
         const [answer] = open.splice(below(open.length), 1);
         await answer!();
       }
+      if (losses > 0 && chance(0.15)) await minutes(1);
     }
 
     fate = null;
     for (const answer of open.splice(0)) await answer();
+    if (losses > 0) {
+      await minutes(8);
+      for (const answer of late) await answer();
+      await minutes(2);
+    }
     await settled();
     stopWatching();
     expect(did, `seed ${seed}`).not.toContain("SAID TO BE SAVED TOO SOON");
@@ -2135,6 +2166,39 @@ describe("any run of edits", () => {
       expect(problems(), run).toEqual([]);
       expectAgreement();
       useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+    }
+  });
+
+  it.each([
+    ["songs and effects", 9],
+    ["groups of effects", 13],
+    ["songs split in two", 16],
+  ])("does so when some are never answered, or a minute too late: %s", async (_what, kinds) => {
+    vi.useFakeTimers();
+    try {
+      for (let seed = 1; seed <= SEEDS; seed += 1) {
+        const did = await work(seed, 0.1, kinds, 0.2);
+        const agree = () => {
+          try {
+            expectAgreement();
+            expect(state().set.items.filter((item) => item.id.startsWith("pending-"))).toEqual([]);
+            expect(state().saveState).toBe("saved");
+          } catch (error) {
+            const run = `seed ${seed}\n${did.join("\n")}\n${said.join("\n")}`;
+            throw new Error(`${run}\n${String((error as Error).message)}`, { cause: error });
+          }
+        };
+        agree();
+        for (let steps = state().past.length; steps > 0; steps -= 1) {
+          did.push(`undo ${labels().at(-1)}`);
+          await undo();
+          await minutes(1);
+          agree();
+        }
+        useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
