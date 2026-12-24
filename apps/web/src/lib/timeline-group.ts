@@ -57,6 +57,31 @@ export function membersOf(
 /** When an effect starts, on the set's clock. */
 const startOf = ({ effect, song }: Member): number => onSetClock(song, effect.startSeconds);
 
+/**
+ * What is in hand as the set has it now, or null when that is not what was
+ * taken hold of: one of them has been moved, stretched or taken off since, by
+ * an undo or in another window. Kept as it was held, it would take that back.
+ *
+ * A song that is still being added gets the id of its row at any moment, and
+ * its effects with it (`idNow`). That is the same song, and the hold goes on.
+ */
+export function stillHeld(
+  held: readonly SetEffect[],
+  effects: readonly SetEffect[],
+  idNow: (itemId: string) => string,
+): readonly SetEffect[] | null {
+  const now = held.flatMap((before) => {
+    const effect = effects.find(({ id }) => id === before.id);
+    return effect !== undefined &&
+      idNow(effect.setItemId) === idNow(before.setItemId) &&
+      Math.abs(effect.startSeconds - before.startSeconds) < SAME &&
+      Math.abs(effect.durationSeconds - before.durationSeconds) < SAME
+      ? [effect]
+      : [];
+  });
+  return now.length === held.length ? now : null;
+}
+
 /* -------------------------------------------------------------- moving -- */
 
 /** How far a group can go each way, and which of it is in the way there. */

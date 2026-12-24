@@ -18,7 +18,7 @@ import type { Hand } from "./hand.js";
 import { useEdgeScroll } from "./use-edge-scroll.js";
 import { isAdding } from "./use-effect-box.js";
 import { letGoOfText, withItsGroup, type EffectKeyActions } from "./use-effect-keys.js";
-import { takesHold } from "./use-hold.js";
+import { EFFECTS_CHANGED, takesHold } from "./use-hold.js";
 import { usePlannedOnly } from "./use-planned-only.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import type { EffectKind, SetEffect } from "../../lib/set-effects-api.js";
@@ -60,6 +60,7 @@ import {
   groupDraggedBy,
   membersOf,
   songsAt,
+  stillHeld,
   type Member,
 } from "../../lib/timeline-group.js";
 import {
@@ -73,7 +74,7 @@ import {
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects, withTrial, type NewEffect } from "../../state/set-effects.js";
 import { useTimelineEditor } from "../../state/timeline-editor.js";
-import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
+import { idNow, selectedSetItem, useWorkspace } from "../../state/workspace.js";
 
 /** A press that has moved less than this is a press, not a drag. */
 const DRAG_THRESHOLD_PX = 3;
@@ -115,7 +116,7 @@ export function useShownEffects(isShown: boolean): readonly SetEffect[] {
 
 interface Drag extends EffectGrab {
   /** The whole group in hand, where it is of one that is selected together. */
-  readonly group: readonly Member[] | null;
+  readonly group: readonly SetEffect[] | null;
   /** The clip stays where it is and a copy of it is what moves. */
   readonly isCopy: boolean;
   readonly pointerId: number;
@@ -602,9 +603,17 @@ export function useEffectEditing({
   }
 
   /** A group where it is held: all of them as far along as the one in hand. */
-  function followGroup(current: Drag, members: readonly Member[], place: PointerPlace, isFree: boolean) {
+  function followGroup(
+    current: Drag,
+    effects: readonly SetEffect[],
+    place: PointerPlace,
+    isFree: boolean,
+  ): void {
     const { origin, isCopy } = current;
-    const own = members.find(({ effect }) => effect.id === origin.id)!;
+    const members = membersOf(effects, songs);
+    const own = members.find(({ effect }) => effect.id === origin.id);
+    // One of their songs is not drawn yet, or no longer. The next change says which.
+    if (own === undefined || members.length < effects.length) return;
     const { seconds, snap: point } = groupDraggedBy(
       own,
       place.seconds - current.offsetSeconds,
@@ -666,35 +675,72 @@ export function useEffectEditing({
     );
   }
 
+  /**
+   * A drag with what is in hand as the set has it now, or null when that has
+   * been changed since it was taken hold of. See `stillHeld`.
+   */
+  function asItIsNow(current: Drag): Drag | null {
+    const { origin, group } = current;
+    const now = stillHeld(group ?? [origin], useSetEffects.getState().effects, idNow);
+    if (now === null) return null;
+    return {
+      ...current,
+      origin: now.find(({ id }) => id === origin.id)!,
+      group: group === null ? null : now,
+      itemId: idNow(current.itemId),
+    };
+  }
+
+  // The set can change under a drag. An undo of what is in hand ends it, or
+  // letting go would take that back. A song that has got its row since goes by
+  // another id, which it is drawn and saved by from here.
+  const effects = useSetEffects((state) => state.effects);
+  useLayoutEffect(() => {
+    if (drag.current === null) return;
+    const current = asItIsNow(drag.current);
+    if (current === null) {
+      letGo(false);
+      return;
+    }
+    drag.current = current;
+    if (current.hasMoved) follow();
+    // Only for a change of theirs: the rest of what this reads is as it is now.
+  }, [effects]);
+
   function letGo(isKept: boolean): void {
-    const current = drag.current;
+    const wasHeld = drag.current;
     drag.current = null;
     hand.letGo(drag);
     setHeld(null);
-    if (current === null) return;
+    if (wasHeld === null) return;
     const { trial } = useSetEffects.getState();
     putDown();
+    const current = asItIsNow(wasHeld);
+    if (current === null) {
+      if (wasHeld.hasMoved) say(EFFECTS_CHANGED);
+      return;
+    }
     if (!isKept) return;
     // A press on an edge is a press on its clip.
     if (!current.hasMoved && current.part !== "body") selectEffect(current.origin.id);
     if (!current.hasMoved || trial === null) return;
 
-    const song = songOf(trial.setItemId);
+    const song = songOf(idNow(trial.setItemId));
     if (song === undefined) return;
     if (current.group !== null) {
       letGoOfGroup(current, current.group, song);
       return;
     }
     if (current.isCopy) {
-      const id = add({ ...copyOf(trial), setItemId: trial.setItemId } as NewEffect);
+      const id = add({ ...copyOf(trial), setItemId: song.itemId } as NewEffect);
       if (id !== null) focusEffect(id);
       return;
     }
     const isChanged = useSetEffects
       .getState()
-      .update(trial.id, { setItemId: trial.setItemId, ...spanOf(trial) });
+      .update(trial.id, { setItemId: song.itemId, ...spanOf(trial) });
     if (!isChanged) return;
-    if (trial.setItemId === current.origin.setItemId) {
+    if (song.itemId === current.origin.setItemId) {
       tell(`${EFFECT_LABEL[trial.kind]} on ${song.title}`, trial);
       return;
     }
@@ -705,11 +751,10 @@ export function useEffectEditing({
 
   function letGoOfGroup(
     { origin, isCopy, bySeconds }: Drag,
-    members: readonly Member[],
+    effects: readonly SetEffect[],
     song: EffectSong,
   ): void {
     const { createAll, selectEffects, updateAll } = useSetEffects.getState();
-    const effects = members.map(({ effect }) => effect);
     const now = { ...origin, startSeconds: shifted(origin, bySeconds) };
     if (isCopy) {
       const ids = createAll(
@@ -818,7 +863,7 @@ export function useEffectEditing({
       part,
       origin: effect,
       // An edge is of one effect, whatever else is selected.
-      group: members.length > 1 ? members : null,
+      group: members.length > 1 ? members.map(({ effect: member }) => member) : null,
       bySeconds: 0,
       offsetSeconds: place.seconds - heldMoment(part, effect, song),
       isCopy,

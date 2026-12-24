@@ -80,6 +80,7 @@ export function setClock(
       const next = resolved[index + 1];
       const bars = next ? transitionBetween(transitions, track.id, next.track.id)?.bars : null;
       return {
+        trackId: track.id,
         durationSeconds: track.durationSeconds,
         inSeconds: item.inSeconds ?? null,
         outSeconds: item.outSeconds ?? null,

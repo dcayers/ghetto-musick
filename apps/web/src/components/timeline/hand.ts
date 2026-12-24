@@ -33,6 +33,21 @@ export function createHand(): Hand {
   };
 }
 
+const NAMES: Readonly<Record<Holdable, string>> = {
+  edge: "edge",
+  cursor: "cursor",
+  effect: "effect",
+  box: "selection box",
+};
+
+/**
+ * Why nothing is taken out or copied by a key just now, or null when it can be:
+ * something is in hand, and what the key is for may be that, or be under it.
+ */
+export function editWaitsFor(held: Holdable | null, edit: string): string | null {
+  return held === null ? null : `Let go of the ${NAMES[held]} first, then ${edit}.`;
+}
+
 /**
  * Why the keys do not move the cursor just now, or null when they do. An edge
  * in hand moves the clock, so what a key found for the cursor to be on would

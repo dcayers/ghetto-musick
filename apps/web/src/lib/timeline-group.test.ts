@@ -15,6 +15,7 @@ import {
   nudgedBy,
   pasted,
   songsAt,
+  stillHeld,
 } from "./timeline-group.js";
 import { editorLanes, stackLanes } from "./timeline-lanes.js";
 
@@ -62,6 +63,31 @@ describe("a group", () => {
     );
     // On the set's clock: 55 and 40.
     expect(members.map(({ effect: { id } }) => id)).toEqual(["early", "late"]);
+  });
+});
+
+describe("what is in hand while the set changes", () => {
+  const one = effect("one", "pending", 10, 4);
+  const two = effect("two", "Opus", 30, 8);
+  const idNow = (itemId: string) => (itemId === "pending" ? "Strobe" : itemId);
+
+  it("goes on being held when its song gets the id of its row", () => {
+    const now = [{ ...one, setItemId: "Strobe" }, two];
+    expect(stillHeld([one, two], now, idNow)).toEqual(now);
+    // Before the effects have heard of it, too.
+    expect(stillHeld([one, two], [one, two], idNow)).toEqual([one, two]);
+  });
+
+  it("is as the set has it, in the order it was taken hold of", () => {
+    const louder = { ...two, params: { beats: 1, feedback: 0.5, mix: 1 } } as SetEffect;
+    expect(stillHeld([two, one], [one, louder], (id) => id)).toEqual([louder, one]);
+  });
+
+  it("is not what was taken hold of once one has been moved, stretched or taken off", () => {
+    for (const change of [{ startSeconds: 12 }, { durationSeconds: 6 }, { setItemId: "Strobe" }]) {
+      expect(stillHeld([one, two], [one, { ...two, ...change }], (id) => id)).toBeNull();
+    }
+    expect(stillHeld([one, two], [one], (id) => id)).toBeNull();
   });
 });
 

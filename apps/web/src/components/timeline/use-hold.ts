@@ -19,6 +19,10 @@ export type HoldEnd = "kept" | "put-back" | "gone";
 export const SET_CHANGED =
   "The set changed while its edge was held, so nothing was saved. Drag it again.";
 
+/** The same for effects, which are held by the whole of them as well. */
+export const EFFECTS_CHANGED =
+  "The set changed while this was held, so nothing was saved. Drag it again.";
+
 /**
  * Whether a press takes hold of what is under it. On a Mac, one with Control
  * is a right-click: the browser says so after it, and a menu opens.
