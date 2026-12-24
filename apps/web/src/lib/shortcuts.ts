@@ -87,6 +87,9 @@ export const NEXT_CUE_KEY = ".";
 /** The letter that splits the song under the timeline's cursor. */
 export const SPLIT_KEY = "s";
 
+/** The letter that makes one song of its two parts again, with the cursor in either. */
+export const JOIN_KEY = "j";
+
 /** The letter that turns snapping off on the timeline, and back on. */
 export const SNAP_KEY = "n";
 
@@ -268,7 +271,8 @@ export function shortcutGroups(
       // drags of tracks, mixes and techniques, timeline/snap-control.tsx for what
       // they snap to, timeline/use-loop.ts for the loop, timeline/use-trim.ts for a
       // track's in and out points, timeline/use-split.ts for cutting one in
-      // two, and timeline/use-effect-editing.ts,
+      // two, timeline/use-join.ts for making it one again, and
+      // timeline/use-effect-editing.ts,
       // use-effect-box.ts and use-effect-keys.ts for everything done to
       // effects.
       id: "timeline",
@@ -355,6 +359,10 @@ export function shortcutGroups(
         {
           inputs: [chord(SPLIT_KEY.toUpperCase())],
           action: "Split the track in two at the cursor",
+        },
+        {
+          inputs: [chord(JOIN_KEY.toUpperCase())],
+          action: "Join two parts of a track again, with the cursor in either",
         },
         {
           inputs: [gesture("Drag an effect onto a song")],

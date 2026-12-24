@@ -15,7 +15,7 @@ import { EffectItems, MENU_ITEM, MENU_POPOVER } from "./effect-menu.js";
 import { cx } from "../primitives.js";
 import type { EffectKind } from "../../lib/set-effects-api.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
-import { SPLIT_KEY, currentPlatform, modifierNames } from "../../lib/shortcuts.js";
+import { JOIN_KEY, SPLIT_KEY, currentPlatform, modifierNames } from "../../lib/shortcuts.js";
 
 /** Putting one end of a clip on a cue. */
 interface CueEnd {
@@ -52,6 +52,8 @@ export interface ClipActions extends TrimActions {
   readonly pasteEffects: (() => void) | null;
   /** Says why, where the cursor is no place to split it. */
   readonly split: () => void;
+  /** Says why, where the two do not go on. Null unless the next song is this one again. */
+  readonly join: (() => void) | null;
   /** To the place before in the set. Null for the first. */
   readonly moveEarlier: (() => void) | null;
   readonly moveLater: (() => void) | null;
@@ -162,7 +164,7 @@ function CueItems({
 /** The items themselves, for whichever of its triggers opened the menu. */
 export function ClipItems({ label, actions }: { label: string; actions: ClipActions }) {
   const { shift, alt, mod } = modifierNames(currentPlatform());
-  const { step, nudge, reset, moveEarlier, moveLater, pasteEffects } = actions;
+  const { step, nudge, reset, moveEarlier, moveLater, pasteEffects, join } = actions;
   const cues = actions.cues?.() ?? null;
   const trims: readonly Item[] = [
     { id: "in-earlier", text: `Come in ${step} earlier`, keys: "←", run: () => nudge("in", -1) },
@@ -214,6 +216,16 @@ export function ClipItems({ label, actions }: { label: string; actions: ClipActi
             ]),
         <Separator key="trim-rule" className="bg-border-quiet my-1 h-px" />,
         draw(split),
+        ...(join === null
+          ? []
+          : [
+              draw({
+                id: "join",
+                text: "Join with the next part",
+                keys: JOIN_KEY.toUpperCase(),
+                run: join,
+              }),
+            ]),
         ...trims.map(draw),
         ...(cues === null
           ? []
