@@ -302,9 +302,16 @@ export class ImportRepository {
   }
 }
 
-/** Case-folded so a re-import does not create a second "AWAKE". */
+/**
+ * Case-folded so a re-import does not create a second "AWAKE".
+ *
+ * Title and artist are joined on U+0000 so that "ab" + "c" and "a" + "bc"
+ * stay two keys; Postgres cannot store that character, so no stored title
+ * holds one. Written as an escape: the raw character made git and grep
+ * take this file for a binary one.
+ */
 export function streamingKey(title: string, artist: string): string {
-  return `${title.trim().toLowerCase()} ${artist.trim().toLowerCase()}`;
+  return `${title.trim().toLowerCase()}\u0000${artist.trim().toLowerCase()}`;
 }
 
 /**
