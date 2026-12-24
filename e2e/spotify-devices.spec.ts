@@ -82,11 +82,11 @@ test.describe("a Play that finds no Spotify device", () => {
     if (isLeft) await page.keyboard.press("Escape");
   };
 
-  /** As a page that has been reloaded, where nothing has been chosen. */
+  /** As a page that has been reloaded, where nothing has been chosen or played yet. */
   const forgetChoice = () =>
     page.evaluate(async (path) => {
       const { useSpotifyDevices } = await import(path);
-      useSpotifyDevices.setState({ chosen: null });
+      useSpotifyDevices.setState({ chosen: null, playedOn: null });
     }, DEVICES);
 
   /** The window gets the focus, until it has done what it does then. */
@@ -494,6 +494,7 @@ test.describe("a Play that finds no Spotify device", () => {
   });
 
   test("with several devices the DJ chooses, and Play goes there", async () => {
+    await forgetChoice();
     open = [MACBOOK, PHONE];
     const item = (name: string) => page.getByRole("menuitemradio", { name });
     await openChooser(false);
