@@ -257,30 +257,73 @@ export function laneWidth(layout: TimelineLayout, pxPerSecond: number): number {
 /* --------------------------------------------------------------- ruler -- */
 
 /**
- * Candidate tick steps, in seconds. A ruler reads in round minutes until it is
- * zoomed in far enough for a mix to be edited bar by bar.
+ * What there can be from one time on the ruler to the next, in seconds. It
+ * reads in round minutes until it is zoomed in far enough for a mix to be
+ * edited bar by bar, and in seconds once there are beats to work on.
  */
-const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600] as const;
+const LABEL_STEPS = [
+  1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600,
+] as const;
+/** The same between two times. Half a second is a beat at 120 BPM. */
+const BETWEEN_STEPS = [0.5, ...LABEL_STEPS] as const;
+
+/** From one time to the next: the widest of them, "1:02:30", with air around it. */
+const LABEL_APART_PX = 64;
+/**
+ * What the last time needs before it. It is written back from the set's end and
+ * not about it, so that it is not cut off there.
+ */
+const LAST_APART_PX = LABEL_APART_PX + 10;
+/** The least from one tick to the next. Closer, they are a texture and not a scale. */
+const TICK_APART_PX = 24;
+
+export interface RulerTicks {
+  /** Ticks with their times. */
+  readonly labels: readonly number[];
+  /** Ticks between those, with nothing written at them. */
+  readonly between: readonly number[];
+}
 
 /**
- * Ruler ticks from 0 to the total, at the smallest round step that leaves at
- * least `minSpacingPx` between labels. The total itself is always the last
- * tick, so the ruler ends where the set does — dropping the penultimate round
- * tick if it would crowd the total's label.
+ * The ruler's ticks from 0 to the total, at the smallest round steps there is
+ * room for. The total itself is always the last with a time, so the ruler ends
+ * where the set does: the round time before it is left out where the two would
+ * collide.
+ *
+ * `within` is the stretch that is drawn, for a ruler too long to draw whole.
+ * What is in it is the same whichever stretch that is.
  */
 export function rulerTicks(
   totalSeconds: number,
   pxPerSecond: number,
-  minSpacingPx = 64,
-): number[] {
-  if (totalSeconds <= 0 || pxPerSecond <= 0) return [0];
+  within: { readonly from: number; readonly to: number } = { from: 0, to: totalSeconds },
+): RulerTicks {
+  if (totalSeconds <= 0 || pxPerSecond <= 0) return { labels: [0], between: [] };
   const step: number =
-    TICK_STEPS.find((candidate) => candidate * pxPerSecond >= minSpacingPx) ?? 3_600;
+    LABEL_STEPS.find((candidate) => candidate * pxPerSecond >= LABEL_APART_PX) ?? 3600;
+  const shortest = BETWEEN_STEPS.find(
+    (candidate) => step % candidate === 0 && candidate * pxPerSecond >= TICK_APART_PX,
+  );
+  const isIn = (seconds: number) => seconds >= within.from && seconds <= within.to;
 
-  const ticks: number[] = [];
-  for (let at = 0; at < totalSeconds; at += step) ticks.push(at);
-  const last = ticks[ticks.length - 1]!;
-  if (ticks.length > 1 && (totalSeconds - last) * pxPerSecond < minSpacingPx) ticks.pop();
-  ticks.push(totalSeconds);
-  return ticks;
+  // Counted in whole steps, so that no error builds up along the set.
+  const roundTimes = (by: number): number[] => {
+    const times: number[] = [];
+    const last = Math.min(within.to, totalSeconds);
+    for (let at = Math.max(0, Math.ceil(within.from / by)); at * by <= last; at += 1) {
+      times.push(at * by);
+    }
+    return times;
+  };
+  const hasRoom = (seconds: number) =>
+    seconds === 0 || (totalSeconds - seconds) * pxPerSecond >= LAST_APART_PX;
+  const labels = roundTimes(step).filter(hasRoom);
+  if (isIn(totalSeconds)) labels.push(totalSeconds);
+  return {
+    labels,
+    between:
+      shortest === undefined
+        ? []
+        : roundTimes(shortest).filter((at) => !(at % step === 0 && hasRoom(at)) && at < totalSeconds),
+  };
 }
