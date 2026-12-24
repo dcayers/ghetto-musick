@@ -598,7 +598,9 @@ export class SpotifyRemote {
   /** A loop has waited too long to be left waiting without a word. */
   private waitForAnswer(): void {
     const { due } = this;
-    if (due !== null && this.now - due.silentSince >= STOP_PATIENCE_SECONDS) this.notAnswered();
+    if (due !== null && this.now - due.silentSince >= STOP_PATIENCE_SECONDS) {
+      this.notAnswered("has not said");
+    }
   }
 
   /** Spotify has answered. What has to wait for it waits for the next answer from now. */
@@ -614,7 +616,7 @@ export class SpotifyRemote {
    * that too. For a stop there is one more question (`askBeforeStopping`), or a
    * file would come in over a song that is still sounding.
    */
-  private notAnswered(): void {
+  private notAnswered(why: "has not said" | "could not be asked"): void {
     const { held } = this;
     const isPlay = this.due?.offset !== null;
     this.due = null;
@@ -624,7 +626,7 @@ export class SpotifyRemote {
       if (held !== null) held.isTold = true;
       this.defer(() =>
         this.options.onFailure(
-          "The loop is paused, because Spotify has not said whether it is still playing the set. " +
+          `The loop is paused, because Spotify ${why} whether it is still playing the set. ` +
             "It may still be playing there. Press Play to go on.",
         ),
       );
@@ -769,7 +771,7 @@ export class SpotifyRemote {
       // and a command that fails will say so itself.
       () => {
         if (!isAwaited() || this.due === null) return;
-        if (this.due.hasFailed) this.notAnswered();
+        if (this.due.hasFailed) this.notAnswered("could not be asked");
         else {
           this.due.hasFailed = true;
           this.due.askFrom = this.now + ASK_AGAIN_SECONDS;

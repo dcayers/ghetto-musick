@@ -286,7 +286,7 @@ describe("the look before a jump", () => {
     expect(plays()).toHaveLength(1);
     expect(state().status).toBe("paused");
     expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/^The loop is paused, because Spotify has not said/),
+      expect.stringMatching(/^The loop is paused, because Spotify could not be asked/),
     );
   });
 
@@ -444,7 +444,7 @@ describe("a loop when the connection goes for a moment", () => {
     expect(world.spotify.heard).toBe(`sp-${s}`);
     expect(state().status).toBe("paused");
     expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
-      "The loop is paused, because Spotify has not said whether it is still playing the set. " +
+      "The loop is paused, because Spotify could not be asked whether it is still playing the set. " +
         "It may still be playing there. Press Play to go on.",
     );
   });

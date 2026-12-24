@@ -1190,7 +1190,7 @@ describe("SpotifyRemote: round and round", () => {
     await h.answer("look", new Error("Failed to fetch"));
     h.runDeferred();
     expect(h.failures).toEqual([
-      "The loop is paused, because Spotify has not said whether it is still playing the set. " +
+      "The loop is paused, because Spotify could not be asked whether it is still playing the set. " +
         "It may still be playing there. Press Play to go on.",
     ]);
     expect(h.commands()).toEqual(["play t0 40000"]);
@@ -1259,7 +1259,10 @@ describe("SpotifyRemote: round and round", () => {
     h.sync(20, 40);
     h.sync(20 + STOP_PATIENCE_SECONDS, 40);
     h.runDeferred();
-    expect(h.failures).toHaveLength(1);
+    expect(h.failures).toEqual([
+      "The loop is paused, because Spotify has not said whether it is still playing the set. " +
+        "It may still be playing there. Press Play to go on.",
+    ]);
     expect(h.remote.blocking).toBe(false);
     expect(h.commands()).toEqual(["play t0 40000"]);
     // An answer that comes after all is not gone by.
