@@ -238,14 +238,26 @@ export async function pauseSpotify(): Promise<void> {
  *
  * The server's own message is already one (`spotify-http-errors.ts` writes
  * them to be acted on). What it cannot say is that it was never reached, or
- * that the session ended, and a bare "Failed to fetch" helps nobody.
+ * that the session ended, and a bare "Failed to fetch" helps nobody. Nor does
+ * it know what was asked, so how to go on after a Play (`isPlay`) that came at a
+ * limit is said here.
  */
-export function spotifyFailureMessage(error: unknown): string {
+export function spotifyFailureMessage(error: unknown, isPlay = false): string {
   if (error instanceof ApiError) {
     if (error.status === 401) return "You are signed out of FlowGraph. Sign in and press Play.";
+    if (isPlay && error instanceof SpotifyLimitError) {
+      return `${error.message} Wait ${roughly(error.retryAfterSeconds)}, then press Play again.`;
+    }
     return error.message;
   }
   return "FlowGraph's server could not be reached, so Spotify was not told.";
+}
+
+/** A wait as somebody would say it. Rounded up: a press too early is turned away again. */
+function roughly(seconds: number): string {
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes <= 1) return "a minute";
+  return minutes <= 90 ? `${minutes} minutes` : `${Math.ceil(minutes / 60)} hours`;
 }
 
 /** How long Spotify said to leave it alone. Null when it did not. */

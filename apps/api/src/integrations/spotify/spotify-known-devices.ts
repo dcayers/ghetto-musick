@@ -56,8 +56,9 @@ export class SpotifyKnownDevices {
   /**
    * When a song was last started, or heard, on a device that cannot be named: it
    * went wherever Spotify is active, and nothing that was said since can be sent.
+   * With what Spotify calls that device, once it has said so.
    */
-  private readonly unseen = new Map<string, number>();
+  private readonly unseen = new Map<string, { readonly at: number; readonly name: string | null }>();
   /** When the account was connected that all of this is about. */
   private readonly connectedAt = new Map<string, string | null>();
 
@@ -76,14 +77,14 @@ export class SpotifyKnownDevices {
   }
 
   /** A song was started wherever Spotify is active, and nothing says where that is. */
-  playedUnseen(workspaceId: string): void {
-    this.unseen.set(workspaceId, this.now());
+  playedUnseen(workspaceId: string, name: string | null = null): void {
+    this.unseen.set(workspaceId, { at: this.now(), name });
   }
 
   /** The last song went to the active device, and that is all there is to go by. */
   isUnseen(workspaceId: string): boolean {
-    const at = this.unseen.get(workspaceId);
-    return at !== undefined && this.now() - at < UNSEEN_MS;
+    const last = this.unseen.get(workspaceId);
+    return last !== undefined && this.now() - last.at < UNSEEN_MS;
   }
 
   /** Spotify is not active on any device, so that song is not on one. */
@@ -135,11 +136,13 @@ export class SpotifyKnownDevices {
   /**
    * The device that Spotify is active on, by its own word or because we have just
    * played on it. One without an id cannot be named in a Play, so a song that is
-   * on it is still one that went wherever Spotify is active.
+   * on it is still one that went wherever Spotify is active. That holds after any
+   * time when Spotify says that it is on that very device, and that nothing is on.
    */
-  heardOf(workspaceId: string, device: SpotifyDevice): void {
+  heardOf(workspaceId: string, device: SpotifyDevice, isPlaying = true): void {
+    const isTheSame = !isPlaying && this.unseen.get(workspaceId)?.name === device.name;
     if (device.id !== null) this.unseen.delete(workspaceId);
-    else if (this.isUnseen(workspaceId)) this.playedUnseen(workspaceId);
+    else if (isTheSame || this.isUnseen(workspaceId)) this.playedUnseen(workspaceId, device.name);
     this.note(workspaceId, device);
     const last = this.listings.get(workspaceId);
     void last?.devices.then(

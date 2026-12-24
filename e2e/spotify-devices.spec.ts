@@ -696,7 +696,7 @@ test.describe("a Play that finds no Spotify device", () => {
   test("Spotify is left alone when it says so, and not waited for when it is not connected", async () => {
     turnedAway = {
       status: 503,
-      message: "Spotify is limiting requests right now",
+      message: "Spotify is limiting requests right now.",
       details: { retryAfterSeconds: 20 },
     };
     const before = looks();

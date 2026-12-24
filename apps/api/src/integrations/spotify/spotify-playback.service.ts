@@ -21,6 +21,7 @@ import {
   type SpotifyApi,
   type SpotifyError,
   type SpotifyDevice,
+  type SpotifyPlayback,
 } from "./spotify-api.js";
 import {
   deviceRef,
@@ -90,10 +91,15 @@ export class NotASpotifyTrackError extends Error {
 
 /** The library has a Spotify id for the track and Spotify has no track for it. */
 export class SpotifyTrackUnavailableError extends Error {
-  constructor() {
+  /** `isSure` is false when it may as well be the device that Spotify did not find. */
+  constructor(isSure = true) {
     super(
-      "Spotify could not find this track. It may have been removed, or may " +
-        "not be available in your country.",
+      isSure
+        ? "Spotify could not find this track. It may have been removed, or may " +
+            "not be available in your country."
+        : "Spotify did not play this track, and did not say why. Spotify may be closed on that " +
+            "device, or the track may not be available in your country. Check that Spotify is " +
+            "open there, then press Play again.",
     );
     this.name = "SpotifyTrackUnavailableError";
   }
@@ -152,7 +158,7 @@ export class SpotifyPlaybackService {
 
     const playback = await this.read(workspaceId, (token) => this.api.getPlayback(token));
     const { item } = playback;
-    if (playback.device !== null) this.known.heardOf(workspaceId, playback.device);
+    this.heard(workspaceId, playback);
 
     return {
       device: playback.device === null ? null : toDeviceDto(workspaceId, playback.device),
@@ -343,7 +349,7 @@ export class SpotifyPlaybackService {
         throw this.problem(start, devices?.length === 0 ? "no-device" : "no-active-device", devices);
       }
       // In words we do not know. It may be about the device or about the track.
-      if (isNotFound) throw new SpotifyTrackUnavailableError();
+      if (isNotFound) throw new SpotifyTrackUnavailableError(false);
       throw refusal;
     }
     this.known.playedUnseen(start.workspaceId);
@@ -395,9 +401,10 @@ export class SpotifyPlaybackService {
   ): Promise<SpotifyDevice> {
     const isGone = gone !== null && devices?.every((device) => device.id !== gone.id) === true;
     const next = start.mayGoElsewhere && isGone ? pickUnasked(devices!) : null;
-    if (next === null || !(await this.isQuiet(start))) {
+    const player = next === null ? null : await this.lookIfPossible(start);
+    if (next === null || player === null || player.isPlaying) {
       const code = devices?.length === 0 ? "no-device" : "device-gone";
-      throw this.problem(start, code, devices, wasNamed);
+      throw this.problem(start, code, withActive(devices, player?.device), wasNamed);
     }
     return this.startOn({ ...start, mayGoElsewhere: false }, next, {
       wasNamed: false,
@@ -445,7 +452,7 @@ export class SpotifyPlaybackService {
         refusal instanceof SpotifyNotFoundError &&
         (devices === null || devices.some((each) => each.isActive))
       ) {
-        throw new SpotifyTrackUnavailableError();
+        throw new SpotifyTrackUnavailableError(devices !== null);
       }
       throw this.problem(start, "no-active-device", devices, wasNamed);
     }
@@ -462,26 +469,33 @@ export class SpotifyPlaybackService {
    * answer. When Spotify does not say, nothing is started either.
    */
   private async mustBeQuiet(start: Start, wasNamed: boolean): Promise<void> {
-    const { workspaceId, token } = start;
-    this.limits.check(workspaceId);
-    const { isPlaying, device } = await this.api.getPlayback(token);
-    if (device !== null) this.known.heardOf(workspaceId, device);
+    const { isPlaying, device } = await this.look(start);
     if (isPlaying) {
       throw this.problem(start, "in-use", device === null ? null : [device], wasNamed);
     }
   }
 
-  /** Whether Spotify says that nothing is on. When it does not say, that is no yes. */
-  private async isQuiet(start: Start): Promise<boolean> {
-    const { workspaceId, token } = start;
+  /** What is on, and where. */
+  private async look({ workspaceId, token }: Start): Promise<SpotifyPlayback> {
+    this.limits.check(workspaceId);
+    const playback = await this.api.getPlayback(token);
+    this.heard(workspaceId, playback);
+    return playback;
+  }
+
+  /** The same, or null when Spotify does not say. */
+  private async lookIfPossible(start: Start): Promise<SpotifyPlayback | null> {
     try {
-      this.limits.check(workspaceId);
-      return !(await this.api.getPlayback(token)).isPlaying;
+      return await this.look(start);
     } catch (error) {
       if (error instanceof SpotifyUnauthorizedError) throw error;
-      this.limits.after(workspaceId, error);
-      return false;
+      this.limits.after(start.workspaceId, error);
+      return null;
     }
+  }
+
+  private heard(workspaceId: string, { device, isPlaying }: SpotifyPlayback): void {
+    if (device !== null) this.known.heardOf(workspaceId, device, isPlaying);
   }
 
   private async command(start: Start, device: TargetDevice | null): Promise<void> {
@@ -576,6 +590,15 @@ interface Start {
   readonly startedBy: SpotifyStartReason;
   readonly mayGoElsewhere: boolean;
   readonly log: PlayerCommandLog;
+}
+
+/** The list, with the device as the active one that the player has named since. */
+function withActive(
+  devices: readonly SpotifyDevice[] | null,
+  active: SpotifyDevice | null | undefined,
+): readonly SpotifyDevice[] | null {
+  if (devices === null || active == null) return devices;
+  return devices.map((device) => ({ ...device, isActive: device.id === active.id }));
 }
 
 /** What a failure is called in the log: a code, or the name of our own error. */

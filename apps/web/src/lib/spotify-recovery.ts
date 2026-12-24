@@ -58,9 +58,12 @@ export interface SpotifyTrouble {
   readonly offer: FoundDevice | null;
 }
 
-/** The question that goes with an offer. */
+/**
+ * The question that goes with an offer. Spotify says which device is the active
+ * one, and not whether anything is on there. So "in use" would be a guess.
+ */
 export function offerText({ name, isActive }: FoundDevice): string {
-  return `${name} is ${isActive ? "in use" : "open"}. Play there?`;
+  return `${name} is ${isActive ? "active in Spotify" : "open"}. Play there?`;
 }
 
 const isSameOffer = (a: FoundDevice | null | undefined, b: FoundDevice | null | undefined) =>
@@ -151,7 +154,9 @@ interface Resting extends Partial<Pick<SpotifyTrouble, "update" | "note">> {
 }
 
 const RAN_OUT: Resting = {
-  note: `Stopped waiting for Spotify after ${LOOK_FOR_DEVICE_MS / 60_000} minutes.`,
+  note:
+    `Stopped waiting for Spotify after ${LOOK_FOR_DEVICE_MS / 60_000} minutes. ` +
+    "Press Try again to play the set.",
 };
 
 type Playing = Pick<SpotifyPlayerState, "device" | "isPlaying">;
@@ -188,11 +193,10 @@ export class SpotifyRecovery {
   private foundAt = 0;
   /** While the transport is held and set going again for one press. */
   private isReplacing = false;
-  /** The last start that failed on a device that may be there, and how long to leave that be. */
+  /** The last start that failed on a device that may be there. */
   private refused: {
     readonly ref: string;
     readonly at: number;
-    readonly forMs: number;
     /** The choice there was. A newer one is the DJ asking for it, and that waits for nothing. */
     readonly chosenRef: string | null;
   } | null = null;
@@ -224,7 +228,7 @@ export class SpotifyRecovery {
       isTooSoon: (ref) =>
         this.refused?.ref === ref &&
         this.refused.chosenRef === (deps.chosen()?.ref ?? null) &&
-        deps.now() - this.refused.at < this.refused.forMs,
+        deps.now() - this.refused.at < OWN_START_EVERY_MS,
       onFound: (device) => void this.startOn(device),
       onOffer: (offer) => this.offer(offer),
       onRanOut: () => this.rest(RAN_OUT),
@@ -272,22 +276,18 @@ export class SpotifyRecovery {
     this.until = this.wait.until;
   }
 
-  /** What is not to be tried again at once, after this. A press begins to count anew. */
+  /** What is not to be tried again at once, after this. */
   private refusedBy(noDevice?: NoDevice): SpotifyRecovery["refused"] {
     const { found, refused } = this;
     const chosenRef = this.deps.chosen()?.ref ?? null;
-    if (found !== null) {
-      const isAgain = refused?.ref === found.ref;
-      const forMs = isAgain ? refused!.forMs * 2 : OWN_START_EVERY_MS;
-      return { ref: found.ref, at: this.foundAt, forMs, chosenRef };
-    }
+    if (found !== null) return { ref: found.ref, at: this.foundAt, chosenRef };
     // Spotify says that it has gone and lists it, so the next list has it as well.
     const { problem, triedRef, devices } = noDevice ?? {};
     const isListed = devices?.some((device) => device.ref === triedRef) === true;
     if (problem === "device-gone" && triedRef != null && isListed) {
-      return { ref: triedRef, at: this.deps.now(), forMs: OWN_START_EVERY_MS, chosenRef };
+      return { ref: triedRef, at: this.deps.now(), chosenRef };
     }
-    return refused && { ...refused, forMs: OWN_START_EVERY_MS, chosenRef };
+    return refused && { ...refused, chosenRef };
   }
 
   /**
