@@ -1305,10 +1305,14 @@ describe("where the transport says Spotify plays", () => {
     chooseSpotifyDevice("mac");
     open(onSpotify("s"), file("f"), onSpotify("t"));
     state().playFrom(90);
-    // The DJ uses the phone in Spotify during the file, and pauses it. No list says so.
+    // The DJ plays something of their own on the phone during the file, and pauses
+    // it. No list says so.
     await pass(15);
     world.soundsOn = PHONE;
-    await pass(95.5);
+    world.spotify.listenerPlays("own-song");
+    await pass(5);
+    world.spotify.listenerPauses();
+    await pass(90.5);
     expect(world.aimed).toEqual(["mac", "mac"]);
     world.soundsOn = PHONE;
     await pass(3);
