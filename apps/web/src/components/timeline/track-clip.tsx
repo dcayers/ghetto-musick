@@ -1,18 +1,19 @@
-import {
-  memo,
-  type HTMLAttributes,
-  type KeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
+import type {
+  HTMLAttributes,
+  KeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
 } from "react";
 import { Button, Tooltip, TooltipTrigger } from "react-aria-components";
 import { MoreHorizontal, Plus, X } from "lucide-react";
 
-import { Bpm, CamelotKey, EnergyDots, Waveform, cx } from "../primitives.js";
+import { Bpm, CamelotKey, EnergyDots, cx } from "../primitives.js";
 import { ClipMenu, type ClipActions } from "./clip-menu.js";
 import { CueMarks, type CuePress } from "./cue-marks.js";
 import { AddEffectMenu } from "./effect-menu.js";
+import { GridLines, gridLinesText } from "./grid-lines.js";
 import { Readout } from "./readout.js";
+import { SongWaveform } from "./song-waveform.js";
 import type { TrimClip } from "./use-trim.js";
 import { cardLabel, reorderDelta, type Slot } from "../set-lane.js";
 import { ByHand } from "../tempo/by-hand.js";
@@ -30,7 +31,6 @@ import {
   type Grip,
   type Room,
 } from "../../lib/timeline-clip-face.js";
-import { barLines, barLinesText } from "../../lib/timeline-bar-lines.js";
 import {
   outOf,
   type Box,
@@ -40,63 +40,17 @@ import {
 } from "../../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../../lib/timeline-layout.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
-import type { SongGrid } from "../../lib/song-grid.js";
-import { formatCueTime } from "../../lib/track-analysis.js";
 import {
   byHandClause,
   formatDuration,
   isSetByHand,
-  peaksAreInvented,
   type WorkspaceTrack,
 } from "../../lib/workspace-data.js";
 
 /** The right grip starts under the buttons in that corner. */
 const BELOW_BUTTONS = 28;
-
-/**
- * The waveform, kept from re-rendering while a mix or an edge is dragged:
- * every clip after it moves on every step, and none of them changes shape.
- */
-const ClipWaveform = memo(Waveform);
-
-/**
- * Bars for a clip's width, in steps rather than continuously. The peaks are
- * generated per count, so a count that followed the width would redraw a
- * different shape at every step of a zoom.
- */
-function waveformBars(width: number): number {
-  return width < 120 ? 24 : width < 320 ? 48 : width < 900 ? 96 : width < 1800 ? 192 : 512;
-}
-
-/**
- * A song's whole shape at the timeline's scale, for a box that shows part of
- * it. `left` is where its first second falls in that box, so a trim slides the
- * box over the shape and the shape itself is never drawn again.
- */
-function SongWaveform({
-  track,
-  left,
-  width,
-  isSelected = false,
-}: {
-  track: WorkspaceTrack;
-  left: number;
-  width: number;
-  isSelected?: boolean;
-}) {
-  return (
-    <span className="absolute inset-y-0 flex items-center" style={{ left, width }}>
-      <ClipWaveform
-        trackId={track.id}
-        bars={waveformBars(width)}
-        energy={track.energy}
-        muted={peaksAreInvented(track.source)}
-        className="h-full max-h-9"
-        {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
-      />
-    </span>
-  );
-}
+/** A clip's border, which what is drawn against the clock starts after. */
+const BORDER_PX = 1;
 
 /** Which edge is held, and everything done to where a clip comes in and goes out. */
 export interface ClipTrimming {
@@ -322,7 +276,7 @@ export function TrackClip({
                 number={index + 1}
                 clip={clip}
                 face={face}
-                width={box.width}
+                box={box}
                 pxPerSecond={scale.pxPerSecond}
                 played={played}
                 isTrimmed={isTrimmed}
@@ -463,7 +417,7 @@ function Across({
   number,
   clip,
   face,
-  width,
+  box,
   pxPerSecond,
   played,
   isTrimmed,
@@ -476,7 +430,7 @@ function Across({
   number: number;
   clip: TrimClip;
   face: ClipFace;
-  width: number;
+  box: Box;
   pxPerSecond: number;
   /** Null when the length is not known. */
   played: number | null;
@@ -488,9 +442,8 @@ function Across({
   hasTempoButton: boolean;
   stickyLeft: number;
 }) {
+  const { width } = box;
   const isHeader = face.title === "header";
-  const grid = clip.grid ?? null;
-  const bars = grid?.isByHand ? null : barLines(grid, clip, pxPerSecond, 1);
   return (
     <>
       <span
@@ -514,14 +467,18 @@ function Across({
 
       {/* Out to the clip's own edges, so what is under a moment on the ruler
           is what is heard at it. The border is the pixel it starts after. */}
-      <span
-        className="relative -mx-1.5 min-h-0 flex-1"
-        style={bars === null ? undefined : { background: bars }}
-      >
-        {grid?.isByHand && <BarsByHand grid={grid} clip={clip} pxPerSecond={pxPerSecond} />}
+      <span className="relative -mx-1.5 min-h-0 flex-1">
+        <GridLines
+          clip={clip}
+          x={box.x + BORDER_PX}
+          width={width - 2 * BORDER_PX}
+          offset={BORDER_PX}
+          pxPerSecond={pxPerSecond}
+        />
         <SongWaveform
           track={track}
-          left={-1 - Math.round(clip.inSeconds * pxPerSecond)}
+          x={box.x + BORDER_PX}
+          left={-BORDER_PX - Math.round(clip.inSeconds * pxPerSecond)}
           width={Math.round(clip.audioSeconds * pxPerSecond)}
           isSelected={isSelected}
         />
@@ -555,35 +512,6 @@ function Across({
         )}
       </span>
     </>
-  );
-}
-
-/** `barLines` draws the bars of a grid that was read, and none for any other. */
-const asDrawn = (grid: SongGrid | null): SongGrid | null =>
-  grid?.isByHand ? { ...grid, isRead: true } : grid;
-
-/**
- * The bars of a song that were counted from a first beat the DJ set: the same
- * lines, and dashed. They are as exact as whoever set it was, and a small error
- * in a tempo adds up over a song, which lines read from the file do not have.
- */
-function BarsByHand({
-  grid,
-  clip,
-  pxPerSecond,
-}: {
-  grid: SongGrid;
-  clip: TrimClip;
-  pxPerSecond: number;
-}) {
-  const bars = barLines(asDrawn(grid), clip, pxPerSecond, 1);
-  return bars === null ? null : (
-    <span
-      aria-hidden="true"
-      data-bars-by-hand=""
-      className="absolute inset-0 [mask-image:repeating-linear-gradient(0deg,black_0_4px,transparent_4px_8px)]"
-      style={{ background: bars }}
-    />
   );
 }
 
@@ -675,13 +603,7 @@ function ClipTooltip({
   placement: "top" | "bottom";
 }) {
   const whole = formatDuration(track.durationSeconds);
-  const grid = clip.grid ?? null;
-  const bars = [
-    grid?.isByHand && track.firstBeatSeconds != null
-      ? `Bars counted from ${formatCueTime(track.firstBeatSeconds * 1000)}, set by hand`
-      : null,
-    pxPerSecond === null ? null : barLinesText(asDrawn(grid), clip, pxPerSecond),
-  ].filter((text) => text !== null);
+  const lines = gridLinesText(clip, track.firstBeatSeconds, pxPerSecond);
   return (
     <Tooltip
       offset={6}
@@ -708,7 +630,7 @@ function ClipTooltip({
         </span>
         <span className="text-ink-muted">in at {clockText(clip.startSeconds, layout)}</span>
       </span>
-      {bars.length > 0 && <span className="text-ink-muted mt-1 block">{bars.join(". ")}</span>}
+      {lines.length > 0 && <span className="text-ink-muted mt-1 block">{lines.join(". ")}</span>}
       {isEditable && (
         <span className="text-ink-subtle mt-1 block text-meta">
           Drag to move it, or an edge to trim it. Right-click for more.
@@ -826,7 +748,7 @@ export function TrimmedAway({
         style={{ left: x, width, top: lane.top, height: lane.height }}
       >
         <span className="absolute inset-x-0 top-1/2 h-9 -translate-y-1/2">
-          <SongWaveform track={track} left={left - 1} width={whole} />
+          <SongWaveform track={track} x={x + BORDER_PX} left={left - BORDER_PX} width={whole} />
         </span>
       </div>
     ));

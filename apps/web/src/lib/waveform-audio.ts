@@ -4,7 +4,7 @@
  */
 
 import { WaveformError, type FileFacts } from "./waveform-library.js";
-import type { Peaks } from "./waveform-peaks.js";
+import type { Shape } from "./waveform-peaks.js";
 import type { ReduceRequest } from "./waveform-worker.js";
 
 /** Sends for a track's audio, or says why there is none in the words the shapes use. */
@@ -70,7 +70,7 @@ export function audioSeconds(url: string, signal: AbortSignal): Promise<number> 
 const DECODE_RATE = 44_100;
 
 /** Decodes a whole file and reduces it. */
-export async function analyseAudio(bytes: ArrayBuffer): Promise<Peaks> {
+export async function analyseAudio(bytes: ArrayBuffer): Promise<Shape> {
   // An offline context, because it decodes without a press of anything and is
   // never something the page could play through.
   const context = new OfflineAudioContext(1, 1, DECODE_RATE);
@@ -81,10 +81,10 @@ export async function analyseAudio(bytes: ArrayBuffer): Promise<Peaks> {
   return reduceInWorker({ channels, seconds: audio.duration });
 }
 
-function reduceInWorker(request: ReduceRequest): Promise<Peaks> {
+function reduceInWorker(request: ReduceRequest): Promise<Shape> {
   const worker = new Worker(new URL("./waveform-worker.ts", import.meta.url), { type: "module" });
-  return new Promise<Peaks>((resolve, reject) => {
-    worker.onmessage = ({ data }: MessageEvent<Peaks>) => resolve(data);
+  return new Promise<Shape>((resolve, reject) => {
+    worker.onmessage = ({ data }: MessageEvent<Shape>) => resolve(data);
     worker.onerror = () => reject(new WaveformError("unreadable"));
     try {
       // Handed over rather than copied, or the song would be in memory twice.

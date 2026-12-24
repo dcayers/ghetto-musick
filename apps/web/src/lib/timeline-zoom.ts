@@ -20,13 +20,21 @@ import { COMPACT_LABEL_WIDTH, type MixSpan } from "./timeline-mix.js";
  */
 export const MIN_CLIP_PX = 36;
 /**
- * The closest a fitted set is drawn, one step out from `MAX_PX_PER_SECOND`. A
- * set of four or five minutes fills a wide window at this. One song on its own
- * does not become a wall, and there is still somewhere to zoom to.
+ * The closest a fitted set is drawn. A set of four or five minutes fills a wide
+ * window at this. One song on its own does not become a wall, and there is
+ * still somewhere to zoom to.
  */
 export const MAX_FIT = 5;
-/** As close as it goes: a bar at club tempo is about 15px. */
-export const MAX_PX_PER_SECOND = 8;
+/**
+ * As close as it goes: far enough in to work on single beats, with 36px from
+ * one to the next at 120 BPM, and never under 24px at any tempo a set is mixed
+ * at (180 BPM). A laptop's window then has five to eight bars in it, which is
+ * still enough to see where in a phrase they are.
+ *
+ * A second has room for its own label on the ruler, and half a second for a
+ * tick. Closer would show nothing more: nothing snaps finer than a beat.
+ */
+export const MAX_PX_PER_SECOND = 72;
 /** One press of a zoom control. */
 export const ZOOM_STEP = 1.5;
 
@@ -113,15 +121,99 @@ export function zoomBy(current: number, factor: number, fit: number): number | n
 /** Pixels a wheel "line" and "page" stand for, where the browser counts in them. */
 const WHEEL_UNIT = [1, 16, 400] as const;
 
+/** How far a wheel is turned to scale by e, about 2.7. */
+const WHEEL_PER_E = 250;
+/** A browser reports a pinch as a wheel turned by 100 for each e the fingers move apart by. */
+const PINCH_PER_E = 100;
+
 /**
  * What one wheel event scales by. Exponential, so scrolling up and back down
- * by the same amount returns to where it started, and capped so one notch of a
- * coarse mouse wheel is a step rather than a leap.
+ * by the same amount returns to where it started, and capped, so that one notch
+ * of a coarse mouse wheel is one press of a button rather than a leap.
+ *
+ * `isPinch` is a pinch on a trackpad, which goes with the fingers: twice as far
+ * apart is twice as close.
  */
-export function wheelFactor(deltaY: number, deltaMode: number): number {
-  const px = deltaY * (WHEEL_UNIT[deltaMode] ?? 1);
-  return Math.exp(-Math.max(-120, Math.min(120, px)) * 0.004);
+export function wheelFactor(deltaY: number, deltaMode: number, isPinch = false): number {
+  const turned = (deltaY * (WHEEL_UNIT[deltaMode] ?? 1)) / (isPinch ? PINCH_PER_E : WHEEL_PER_E);
+  const most = Math.log(ZOOM_STEP);
+  return Math.exp(-Math.max(-most, Math.min(most, turned)));
 }
+
+/* --------------------------------------------------------- about a point -- */
+
+/** A moment, and the place in the window it was put at by the last zoom. */
+export interface HeldMoment {
+  readonly seconds: number;
+  /** From the window's left edge. */
+  readonly offset: number;
+  /** Where that left the set scrolled to. */
+  readonly scrollLeft: number;
+}
+
+/**
+ * The moment to keep where it is while the scale changes: the one drawn at this
+ * place in the window.
+ *
+ * A scroll position is whole pixels, and at the scale of a whole set a pixel is
+ * seconds of music. Reading the moment off the screen again at each of the
+ * dozens of small zooms in one pinch would walk it away from the fingers. So a
+ * zoom about the place the last one was about, with nothing scrolled since, is
+ * about the same moment.
+ *
+ * `laneStart` is where 0:00 is, from the start of what scrolls.
+ */
+export function momentAt(
+  { offset, scrollLeft }: { readonly offset: number; readonly scrollLeft: number },
+  { pxPerSecond, laneStart }: { readonly pxPerSecond: number; readonly laneStart: number },
+  last: HeldMoment | null,
+): number {
+  const isSamePlace =
+    last !== null &&
+    Math.abs(last.offset - offset) < 1 &&
+    Math.abs(last.scrollLeft - scrollLeft) < 1;
+  return isSamePlace ? last.seconds : (scrollLeft + offset - laneStart) / pxPerSecond;
+}
+
+/* ---------------------------------------------------- to what is selected -- */
+
+/** A stretch of the set's clock. */
+export interface Stretch {
+  readonly startSeconds: number;
+  readonly endSeconds: number;
+}
+
+/** From the first of these to the last, or null with none. */
+export function stretchOver(stretches: readonly Stretch[]): Stretch | null {
+  if (stretches.length === 0) return null;
+  return {
+    startSeconds: Math.min(...stretches.map(({ startSeconds }) => startSeconds)),
+    endSeconds: Math.max(...stretches.map(({ endSeconds }) => endSeconds)),
+  };
+}
+
+/** Room left on each side of what is zoomed to, as a share of the window, and at most. */
+const SHOW_MARGIN_SHARE = 0.08;
+const SHOW_MARGIN_PX = 64;
+
+/**
+ * The zoom at which a stretch fills the window, with a little of what is around
+ * it on each side. Null, which is "fit", where that is no closer than the whole
+ * set. A stretch with no length, like a cut, is shown as close as it goes.
+ */
+export function zoomToShow(
+  { startSeconds, endSeconds }: Stretch,
+  viewportPx: number,
+  fit: number,
+): number | null {
+  const room = viewportPx - 2 * Math.min(SHOW_MARGIN_PX, viewportPx * SHOW_MARGIN_SHARE);
+  const seconds = Math.max(0, endSeconds - startSeconds);
+  const filling = seconds > 0 ? room / seconds : MAX_PX_PER_SECOND;
+  const next = Math.min(MAX_PX_PER_SECOND, filling);
+  return next <= fit * 1.001 ? null : next;
+}
+
+/* ------------------------------------------------------ arriving at a mix -- */
 
 /** The widest a mix is drawn on arrival, as a share of the lane on screen. */
 const MIX_SHARE = 0.6;

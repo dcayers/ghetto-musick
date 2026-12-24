@@ -1,9 +1,11 @@
 /**
  * A song's shape: how loud it is from one moment to the next.
  *
- * All pure. `reducePeaks` turns decoded audio into a fixed number of buckets
- * once per file, `resamplePeaks` turns those into the bars a given width has
- * room for, and `barsPath` turns the bars into one SVG path.
+ * All pure. `reduceShape` turns decoded audio into buckets once per file, a
+ * fixed number for the whole song and a finer lot for looking at it closely.
+ * `resamplePeaks` turns those into the bars a given width has room for,
+ * `resampleStretch` does it for a part of that width, and `barsPath` turns the
+ * bars into one SVG path.
  *
  * Two numbers are kept per bucket. The peak is the loudest sample in it, and
  * the RMS is its average power. In modern masters the peak is close to full
@@ -12,11 +14,19 @@
  */
 
 /**
- * Buckets per file. The closest zoom of the timeline is 8 px a second, so a
- * song at the length limit is 7,200 px wide there, and this is still more than
- * one bucket for each bar drawn.
+ * Buckets per file: more than one for each bar of a song that is drawn whole,
+ * wherever that is. It is little enough (8 KB) to keep for every song there is.
  */
 export const PEAK_BUCKETS = 4096;
+
+/**
+ * Buckets a second of the finer shape, for a song that is drawn wider than any
+ * window: one for each pixel as close as the timeline zooms. (A test holds it to
+ * `MAX_PX_PER_SECOND`, which would bring half the timeline into the worker.) Six
+ * minutes are 52 KB, so it is kept for the songs that were looked at last and
+ * not for all of them.
+ */
+export const FINE_BUCKETS_PER_SECOND = 72;
 
 /**
  * The quietest a file's loudest moment may be and still fill the height. Below
@@ -76,6 +86,27 @@ export function reducePeaks(
   return { seconds, peak: quantise(loudest), rms: quantise(power) };
 }
 
+/** What one decode of a file is worth keeping. */
+export interface Shape {
+  readonly peaks: Peaks;
+  /** The same audio in more buckets, or the same ones for a song too short to have more. */
+  readonly fine: Peaks;
+}
+
+/**
+ * Both at once, while the audio is there: decoding it is what costs. The gain
+ * is worked out from the loudest sample of the file in both, so that a song
+ * keeps its height when the finer one takes the other's place.
+ */
+export function reduceShape(channels: readonly Float32Array[], seconds: number): Shape {
+  const peaks = reducePeaks(channels, seconds);
+  const buckets = Math.ceil(seconds * FINE_BUCKETS_PER_SECOND);
+  return {
+    peaks,
+    fine: buckets > PEAK_BUCKETS ? reducePeaks(channels, seconds, buckets) : peaks,
+  };
+}
+
 /** The bars of a drawn waveform, 0–1. */
 export interface Bars {
   readonly peak: readonly number[];
@@ -92,13 +123,27 @@ export interface Bars {
  * drawn across the whole width.
  */
 export function resamplePeaks(peaks: Peaks, bars: number, spanSeconds: number | null): Bars {
+  return resampleStretch(peaks, { from: 0, to: bars }, bars, spanSeconds);
+}
+
+/**
+ * Some of those bars, from one to another. They are the same ones whatever part
+ * of the song is asked for, so a part that is scrolled into meets the last
+ * without a seam.
+ */
+export function resampleStretch(
+  peaks: Peaks,
+  { from: firstBar, to: endBar }: { readonly from: number; readonly to: number },
+  bars: number,
+  spanSeconds: number | null,
+): Bars {
   const buckets = peaks.peak.length;
   const span = spanSeconds !== null && spanSeconds > 0 ? spanSeconds : peaks.seconds;
   const bucketsPerBar = peaks.seconds > 0 ? (buckets * span) / peaks.seconds / bars : 0;
   const peak: number[] = [];
   const rms: number[] = [];
 
-  for (let bar = 0; bar < bars; bar += 1) {
+  for (let bar = firstBar; bar < endBar; bar += 1) {
     const from = Math.floor(bar * bucketsPerBar);
     // At least one bucket each, for a width with more bars than buckets.
     const to = Math.min(buckets, Math.max(from + 1, Math.floor((bar + 1) * bucketsPerBar)));

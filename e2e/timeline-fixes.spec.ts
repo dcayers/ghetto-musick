@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * What the Timeline does when something else happens at the same time: the set
@@ -26,7 +27,7 @@ const ACCOUNT = {
 
 const [LOW, HIGH] = AUDIO_TRACKS;
 
-/** As close as the timeline goes, where a beat of these songs is four pixels. */
+/** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
 const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
@@ -138,13 +139,7 @@ test.describe("the timeline while something else happens", () => {
     expect((await page.request.delete(`/v1/transitions/${id}`)).ok()).toBe(true);
   };
 
-  const zoomIn = async () => {
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
-  };
+  const zoomIn = () => zoomTo(page, PX_PER_SECOND);
 
   /** A new set of these songs. */
   const makeSet = async (titles: readonly string[]) => {

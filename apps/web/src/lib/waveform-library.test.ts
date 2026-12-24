@@ -9,7 +9,7 @@ import {
   type KeptShape,
   type ShapeStore,
 } from "./waveform-library.js";
-import type { Peaks } from "./waveform-peaks.js";
+import type { Peaks, Shape } from "./waveform-peaks.js";
 
 const FACTS: FileFacts = { sizeBytes: 1000, modified: "Thu, 24 Dec 2026 10:00:00 GMT" };
 
@@ -42,18 +42,22 @@ const settle = () => new Promise((wake) => setTimeout(wake, 0));
  * A library over files that are only described. Decoding waits for `decoded`
  * when `hold` is set; otherwise it is immediate.
  */
-function harness({ store = new FakeStore(), hold = false } = {}) {
+function harness({
+  store = new FakeStore(),
+  fineStore = new FakeStore(),
+  hold = false,
+} = {}) {
   const files = new Map<string, FileFacts | WaveformError>();
   const lengths = new Map<string, number | null>();
   const held: Array<() => void> = [];
   let decoding = 0;
   let mostAtOnce = 0;
-  const analyse = vi.fn(async (_bytes: ArrayBuffer): Promise<Peaks> => {
+  const analyse = vi.fn(async (_bytes: ArrayBuffer): Promise<Shape> => {
     decoding += 1;
     mostAtOnce = Math.max(mostAtOnce, decoding);
     if (hold) await new Promise<void>((resolve) => held.push(resolve));
     decoding -= 1;
-    return peaks(200);
+    return { peaks: peaks(200), fine: peaks(201) };
   });
   const read = vi.fn(async (_trackId: string, _signal: AbortSignal) => new ArrayBuffer(8));
   const measure = vi.fn(async () => 300);
@@ -72,10 +76,12 @@ function harness({ store = new FakeStore(), hold = false } = {}) {
     read,
     analyse,
     store,
+    fineStore,
   });
   return {
     library,
     store,
+    fineStore,
     files,
     lengths,
     analyse,
@@ -344,5 +350,151 @@ describe("a file that cannot be read", () => {
     await settle();
 
     expect(library.get("a")).toEqual({ status: "ready", peaks: peaks(50) });
+  });
+});
+
+describe("the finer shape of a song that is looked at closely", () => {
+  /** What a drawing of it does while it is on screen. */
+  const lookClosely = (library: WaveformLibrary, trackId: string) => {
+    const heard = vi.fn();
+    const stops = [
+      library.subscribeFine(trackId, heard),
+      library.want(trackId),
+      library.wantFine(trackId),
+    ];
+    return { heard, leave: () => stops.forEach((stop) => stop()) };
+  };
+
+  it("comes out of the same decode as the other, and is not read for twice", async () => {
+    const { library, analyse, read, fineStore } = harness();
+    const { heard } = lookClosely(library, "a");
+    await settle();
+    expect(library.get("a")).toEqual({ status: "ready", peaks: peaks(200) });
+    expect(library.getFine("a")).toEqual(peaks(201));
+    expect(heard).toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(analyse).toHaveBeenCalledTimes(1);
+    expect(fineStore.shapes.get("a")!.fileKey).toBe(fileKey(FACTS));
+  });
+
+  it("is kept for a song that was only seen from afar, so that zooming in reads nothing", async () => {
+    const first = harness();
+    first.library.want("a");
+    await settle();
+    // Nobody is drawing it, so it is not held in memory.
+    expect(first.library.getFine("a")).toBeNull();
+
+    for (const library of [first.library, harness(first).library]) {
+      lookClosely(library, "a");
+      await settle();
+      expect(library.getFine("a")).toEqual(peaks(201));
+    }
+    expect(first.analyse).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes one more decode where the song was read before there was one", async () => {
+    const store = new FakeStore();
+    store.shapes.set("a", { fileKey: fileKey(FACTS), peaks: peaks(50) });
+    const { library, analyse, decoded } = harness({ store, hold: true });
+    const seen: string[] = [];
+    library.subscribe("a", () => seen.push(library.get("a").status));
+    lookClosely(library, "a");
+    await settle();
+    expect(analyse).toHaveBeenCalledTimes(1);
+    // It shows what it has the whole time.
+    expect(library.get("a")).toEqual({ status: "ready", peaks: peaks(50) });
+    await decoded();
+    expect(library.getFine("a")).toEqual(peaks(201));
+    expect(library.get("a")).toEqual({ status: "ready", peaks: peaks(50) });
+    expect(new Set(seen)).toEqual(new Set(["ready"]));
+  });
+
+  it("waits its turn, and is not read for once nobody is looking", async () => {
+    const store = new FakeStore();
+    store.shapes.set("b", { fileKey: fileKey(FACTS), peaks: peaks(50) });
+    const { library, read, mostAtOnce, decoded } = harness({ store, hold: true });
+    library.want("a");
+    const { leave } = lookClosely(library, "b");
+    const other = lookClosely(library, "a");
+    await settle();
+    leave();
+    await decoded();
+    await decoded();
+    expect(read.mock.calls.map(([trackId]) => trackId)).toEqual(["a"]);
+    expect(library.getFine("b")).toBeNull();
+    expect(mostAtOnce()).toBe(1);
+    other.leave();
+  });
+
+  it("is not another file's", async () => {
+    const fineStore = new FakeStore();
+    const old = fileKey({ ...FACTS, sizeBytes: 1 });
+    fineStore.shapes.set("a", { fileKey: old, peaks: peaks(7) });
+    const { library } = harness({ fineStore });
+    lookClosely(library, "a");
+    await settle();
+    expect(library.getFine("a")).toEqual(peaks(201));
+    expect(fineStore.shapes.get("a")!.fileKey).toBe(fileKey(FACTS));
+  });
+
+  it("leaves the song its shape when the file cannot be decoded again, and asks once", async () => {
+    const store = new FakeStore();
+    store.shapes.set("a", { fileKey: fileKey(FACTS), peaks: peaks(50) });
+    const { library, analyse } = harness({ store });
+    analyse.mockRejectedValue(new Error("no"));
+    for (let time = 0; time < 2; time += 1) {
+      const { leave } = lookClosely(library, "a");
+      await settle();
+      expect(library.get("a")).toEqual({ status: "ready", peaks: peaks(50) });
+      expect(library.getFine("a")).toBeNull();
+      leave();
+    }
+    expect(analyse).toHaveBeenCalledTimes(1);
+  });
+
+  it("is tried again if the file was only out of reach", async () => {
+    const store = new FakeStore();
+    store.shapes.set("a", { fileKey: fileKey(FACTS), peaks: peaks(50) });
+    const { library, read } = harness({ store });
+    read.mockRejectedValueOnce(new WaveformError("unreachable"));
+    const { leave } = lookClosely(library, "a");
+    await settle();
+    expect(library.getFine("a")).toBeNull();
+    leave();
+    lookClosely(library, "a");
+    await settle();
+    expect(library.getFine("a")).toEqual(peaks(201));
+  });
+
+  it("is not looked for where the song has no shape at all", async () => {
+    const { library, read, fineStore } = harness();
+    read.mockRejectedValue(new WaveformError("missing"));
+    lookClosely(library, "a");
+    lookClosely(library, "streamed-1");
+    await settle();
+    expect(library.get("a").status).toBe("failed");
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(fineStore.get).not.toHaveBeenCalled();
+  });
+
+  it("is held for a few songs, and for every one that is on screen", async () => {
+    const { library, analyse } = harness();
+    lookClosely(library, "song-0");
+    await settle();
+    for (let index = 1; index < 40; index += 1) {
+      const { leave } = lookClosely(library, `song-${index}`);
+      await settle();
+      leave();
+    }
+    const held = Array.from({ length: 40 }, (_, index) => library.getFine(`song-${index}`));
+    expect(held.filter((shape) => shape !== null)).toHaveLength(24);
+    expect(held[0]).not.toBeNull();
+    expect(held[39]).not.toBeNull();
+
+    // Let go of and not lost: it is read back, and not worked out again.
+    lookClosely(library, "song-1");
+    await settle();
+    expect(library.getFine("song-1")).not.toBeNull();
+    expect(analyse).toHaveBeenCalledTimes(40);
   });
 });

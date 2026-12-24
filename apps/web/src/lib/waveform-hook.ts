@@ -16,7 +16,7 @@ import { trackAudioUrl } from "../state/playback.js";
 import { useWorkspace } from "../state/workspace.js";
 import { analyseAudio, audioBytes, audioFacts, audioSeconds } from "./waveform-audio.js";
 import { WaveformLibrary, type WaveformState } from "./waveform-library.js";
-import { barsForWidth } from "./waveform-peaks.js";
+import { barsForWidth, type Peaks } from "./waveform-peaks.js";
 import { IndexedDbShapeStore } from "./waveform-store.js";
 import type { WorkspaceTrack } from "./workspace-data.js";
 
@@ -33,6 +33,9 @@ function trackById(trackId: string): WorkspaceTrack | undefined {
   return byId.get(trackId);
 }
 
+/** 16 MB of them, for songs of six minutes: a few nights' sets. */
+const MOST_FINE_KEPT = 300;
+
 export const waveforms = new WaveformLibrary({
   fileOf: (trackId) => {
     const track = trackById(trackId);
@@ -47,6 +50,7 @@ export const waveforms = new WaveformLibrary({
   analyse: analyseAudio,
   learnLength,
   store: new IndexedDbShapeStore(),
+  fineStore: new IndexedDbShapeStore("flowgraph-fine-waveforms", MOST_FINE_KEPT),
 });
 
 /** What is known of a track's shape, without asking for it to be read. */
@@ -57,6 +61,50 @@ export function useWaveformState(trackId: string): WaveformState {
   );
   const snapshot = () => waveforms.get(trackId);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/**
+ * A track's finer shape, for a drawing with more bars than the other one has
+ * buckets, or null until there is one. Asked for while `ref` is on screen, by
+ * whoever has asked for the other with `useWaveform`.
+ */
+export function useFineShape(
+  trackId: string,
+  ref: RefObject<Element | null>,
+  isWanted: boolean,
+): Peaks | null {
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      isWanted ? waveforms.subscribeFine(trackId, listener) : () => undefined,
+    [trackId, isWanted],
+  );
+  const snapshot = () => (isWanted ? waveforms.getFine(trackId) : null);
+  const fine = useSyncExternalStore(subscribe, snapshot, snapshot);
+  useEffect(
+    () =>
+      isWanted && ref.current !== null
+        ? whileOnScreen(ref.current, () => waveforms.wantFine(trackId))
+        : undefined,
+    [trackId, ref, isWanted],
+  );
+  return fine;
+}
+
+/** Asks for something whenever an element comes on screen, and stops when it leaves. */
+function whileOnScreen(element: Element, want: () => () => void): () => void {
+  let release: (() => void) | null = null;
+  const seen = new IntersectionObserver((entries) => {
+    if (entries.at(-1)?.isIntersecting ?? false) release ??= want();
+    else {
+      release?.();
+      release = null;
+    }
+  });
+  seen.observe(element);
+  return () => {
+    seen.disconnect();
+    release?.();
+  };
 }
 
 /**
@@ -92,16 +140,7 @@ export function useWaveform(trackId: string, hasFile: boolean, ask: WaveformAsk)
       return;
     }
 
-    let release: (() => void) | null = null;
-    const seen = new IntersectionObserver((entries) => {
-      const isSeen = entries.at(-1)?.isIntersecting ?? false;
-      if (isSeen) release ??= waveforms.want(trackId, ask === "first");
-      else {
-        release?.();
-        release = null;
-      }
-    });
-    seen.observe(element);
+    const leave = whileOnScreen(element, () => waveforms.want(trackId, ask === "first"));
     const sized = new ResizeObserver(([entry]) => {
       if (entry !== undefined && entry.contentRect.width > 0) {
         setBars(barsForWidth(entry.contentRect.width));
@@ -109,9 +148,8 @@ export function useWaveform(trackId: string, hasFile: boolean, ask: WaveformAsk)
     });
     sized.observe(element);
     return () => {
-      seen.disconnect();
+      leave();
       sized.disconnect();
-      release?.();
     };
   }, [trackId, hasFile, ask]);
 
