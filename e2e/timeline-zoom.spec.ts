@@ -971,6 +971,107 @@ test.describe("zooming the Timeline in to the beat", () => {
       .click();
   });
 
+  /**
+   * Where the playhead is drawn at every frame of this many milliseconds, in
+   * seconds of the set, beside where the transport last said it was. From the
+   * first word of it on: how old what it said before that is cannot be told.
+   */
+  const watchPlayhead = (forMs: number) =>
+    page.evaluate(
+      async ([path, ms, pxPerSecond]) => {
+        const { usePlayback } = await import(path);
+        const place = (): number =>
+          (document.querySelector('[data-testid="timeline-playhead"]')!.getBoundingClientRect().left -
+            document.querySelector('[data-testid="time-ruler"]')!.getBoundingClientRect().left) /
+          pxPerSecond;
+        const heard: { seconds: number; atMs: number }[] = [];
+        const hear = ({ positionSeconds }: { positionSeconds: number }) =>
+          heard.push({ seconds: positionSeconds, atMs: performance.now() });
+        if (usePlayback.getState().status !== "playing") hear(usePlayback.getState());
+        const stop = usePlayback.subscribe(hear);
+        const frames: { seconds: number; told: number; sinceMs: number }[] = [];
+        const until = performance.now() + ms;
+        while (performance.now() < until) {
+          await new Promise(requestAnimationFrame);
+          const last = heard.at(-1);
+          if (last === undefined) continue;
+          frames.push({
+            seconds: place(),
+            told: last.seconds,
+            sinceMs: performance.now() - last.atMs,
+          });
+        }
+        stop();
+        return frames;
+      },
+      [PLAYBACK, forMs, CLOSEST] as const,
+    );
+  const distinct = (values: readonly number[]) => new Set(values.map((value) => value.toFixed(4))).size;
+
+  test("the playhead moves between the ticks of the transport, and stops where it is paused", async () => {
+    await zoomTo(page, CLOSEST);
+    await scrollTo(0);
+    await putCursor(1.3);
+    await press("Space");
+    await expect.poll(async () => (await transport()).positionSeconds).toBeGreaterThan(1.4);
+    const frames = await watchPlayhead(1500);
+    const pixel = 1 / CLOSEST;
+    for (const { seconds, told, sinceMs } of frames) {
+      // Where the clock is, or on its way there for as long as it has said nothing.
+      expect(seconds).toBeGreaterThan(told - pixel);
+      expect(seconds).toBeLessThan(told + Math.min(sinceMs / 1000, 0.1) + pixel);
+    }
+    // Twenty ticks a second, and more places than that.
+    expect(distinct(frames.map(({ seconds }) => seconds))).toBeGreaterThan(
+      1.5 * distinct(frames.map(({ told }) => told)),
+    );
+
+    await press("Space");
+    await expect.poll(async () => (await transport()).status).toBe("paused");
+    const { positionSeconds } = await transport();
+    const still = await watchPlayhead(200);
+    expect(distinct(still.map(({ seconds }) => seconds))).toBe(1);
+    expect(Math.abs(still[0]!.seconds - positionSeconds)).toBeLessThan(pixel);
+    await page
+      .getByRole("region", { name: "Playback" })
+      .getByRole("button", { name: "Stop playback" })
+      .click();
+  });
+
+  test("it waits where the transport waits, and only steps for who wants less motion", async () => {
+    // What the transport says of a song that has to wait for Spotify, said here
+    // by hand: the clock goes for half a second, and then it is where it was.
+    const tickByHand = () =>
+      page.evaluate(async (path) => {
+        const { usePlayback } = await import(path);
+        const tell = async (positionSeconds: number) => {
+          usePlayback.setState({ status: "playing", positionSeconds, cursorSeconds: positionSeconds });
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        };
+        for (let tick = 0; tick <= 10; tick += 1) await tell(4 + tick / 20);
+        for (let tick = 0; tick < 14; tick += 1) await tell(4.5);
+      }, PLAYBACK);
+    const stop = () =>
+      page.evaluate(async (path) => {
+        const { usePlayback } = await import(path);
+        usePlayback.setState({ status: "stopped", positionSeconds: 0, cursorSeconds: 0 });
+      }, PLAYBACK);
+
+    for (const reducedMotion of ["no-preference", "reduce"] as const) {
+      await page.emulateMedia({ reducedMotion });
+      const ticking = tickByHand();
+      await expect(page.getByTestId("timeline-playhead")).toBeVisible();
+      const frames = await watchPlayhead(1000);
+      await ticking;
+      await stop();
+      const between = frames.filter(({ seconds, told }) => Math.abs(seconds - told) > 1 / CLOSEST);
+      if (reducedMotion === "reduce") expect(between).toEqual([]);
+      else expect(between.length).toBeGreaterThan(5);
+      for (const { seconds } of frames.slice(-12)) expect(seconds).toBeCloseTo(4.5, 2);
+    }
+    await page.emulateMedia({ reducedMotion: null });
+  });
+
   test("nothing went wrong on the page", () => {
     expect(consoleErrors).toEqual([]);
   });
