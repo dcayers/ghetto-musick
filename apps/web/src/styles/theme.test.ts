@@ -44,6 +44,8 @@ const TECHNIQUE_TOKENS = [
   "tx-default",
 ] as const;
 
+const EFFECT_TOKENS = ["fx-filter", "fx-echo", "fx-reverb", "fx-eq", "fx-level"] as const;
+
 describe("The Legend Rule", () => {
   it("never gives two legend entries the same value", () => {
     // DESIGN.md: "No two legend entries share a value." Four once did, and a
@@ -57,6 +59,7 @@ describe("The Legend Rule", () => {
       "energy-4",
       "energy-5",
       ...TECHNIQUE_TOKENS,
+      ...EFFECT_TOKENS,
       "ok",
       "warn",
       "danger",
@@ -86,6 +89,22 @@ describe("technique hues as text", () => {
       }
     });
   }
+});
+
+describe("effect hues", () => {
+  // A clip's icon is drawn in its hue on a wash of the same hue, over the lane.
+  it("stand out from the lane they are laid on", () => {
+    for (const name of EFFECT_TOKENS) {
+      expect(contrast(token(name), token("canvas")), name).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(token(name), token("surface")), name).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("carry black text, which is how a clip that is sounding is lit", () => {
+    for (const name of EFFECT_TOKENS) {
+      expect(contrast("#000000", token(name)), name).toBeGreaterThanOrEqual(7);
+    }
+  });
 });
 
 describe("a text field's focus border", () => {

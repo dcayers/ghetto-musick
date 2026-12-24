@@ -22,7 +22,7 @@ export type DeckId = "a" | "b";
 export interface LaneSpec {
   readonly id: string;
   /** What the lane holds, which decides what may be dropped on it. */
-  readonly kind: "deck" | "transitions";
+  readonly kind: "deck" | "effects" | "transitions";
   /** The deck it belongs to, or null for a lane both decks share. */
   readonly deck: DeckId | null;
   /** The name in the gutter. */
@@ -45,12 +45,41 @@ export interface LaneStack {
 /** Pixels between two lanes. */
 export const LANE_GAP = 4;
 
-/** The transitions run between the decks, where the mix they plan happens. */
+/** One effect clip's height: the smallest target a mouse is asked to hit. */
+export const EFFECT_ROW_HEIGHT = 24;
+/** Pixels between two rows of effects, and above the first and below the last. */
+export const EFFECT_ROW_GAP = 2;
+
+/**
+ * How tall an effects lane is for the rows stacked in it.
+ *
+ * Never less than one row, so an empty lane is still somewhere to drop, and
+ * the first effect laid on it moves nothing below.
+ */
+export function effectsHeight(rows: number): number {
+  return Math.max(1, rows) * (EFFECT_ROW_HEIGHT + EFFECT_ROW_GAP) + EFFECT_ROW_GAP;
+}
+
+/**
+ * The transitions run between the decks, where the mix they plan happens.
+ * Each deck's effects run directly under it, over the songs they are laid on.
+ */
 export const EDITOR_LANES: readonly LaneSpec[] = [
   { id: "deck-a", kind: "deck", deck: "a", label: "Deck A", height: 96 },
+  { id: "effects-a", kind: "effects", deck: "a", label: "FX A", height: effectsHeight(1) },
   { id: "transitions", kind: "transitions", deck: null, label: "Mixes", height: 72 },
   { id: "deck-b", kind: "deck", deck: "b", label: "Deck B", height: 96 },
+  { id: "effects-b", kind: "effects", deck: "b", label: "FX B", height: effectsHeight(1) },
 ];
+
+/** The editor's lanes with each effects lane grown to the rows stacked in it. */
+export function editorLanes(rows: Readonly<Record<DeckId, number>>): LaneSpec[] {
+  return EDITOR_LANES.map((lane) =>
+    lane.kind === "effects" && lane.deck !== null
+      ? { ...lane, height: effectsHeight(rows[lane.deck]) }
+      : lane,
+  );
+}
 
 export function stackLanes(specs: readonly LaneSpec[], gap = LANE_GAP): LaneStack {
   const lanes: Lane[] = [];
@@ -65,6 +94,31 @@ export function stackLanes(specs: readonly LaneSpec[], gap = LANE_GAP): LaneStac
 /** The lane a deck's clips are drawn on. */
 export function deckLane(stack: LaneStack, deck: DeckId): Lane {
   return stack.lanes.find((lane) => lane.kind === "deck" && lane.deck === deck)!;
+}
+
+/** The lane the effects on a deck's songs are drawn on. */
+export function effectsLane(stack: LaneStack, deck: DeckId): Lane {
+  return stack.lanes.find((lane) => lane.kind === "effects" && lane.deck === deck)!;
+}
+
+/**
+ * The deck a height on the stack belongs to: its own lane or its effects.
+ *
+ * The lane between the decks belongs to neither, so it goes to the nearer
+ * one. A drop has to mean something wherever it lands on the way down.
+ */
+export function deckAt(stack: LaneStack, y: number): DeckId {
+  let nearest: DeckId = "a";
+  let best = Number.POSITIVE_INFINITY;
+  for (const lane of stack.lanes) {
+    if (lane.deck === null) continue;
+    const away = Math.max(lane.top - y, y - (lane.top + lane.height), 0);
+    if (away < best) {
+      nearest = lane.deck;
+      best = away;
+    }
+  }
+  return nearest;
 }
 
 /** The lane the transition blocks are drawn on. */
