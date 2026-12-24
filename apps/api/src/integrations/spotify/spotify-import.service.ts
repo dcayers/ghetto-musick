@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import type {
-  ImportRunDto,
   ListSpotifyPlaylistsQuery,
   SpotifyImportResultDto,
   SpotifyPlaylistPageDto,
 } from "@flowgraph/contracts";
-import type { ImportRun } from "@flowgraph/db";
 
+import { toRunDto } from "../../imports/import.service.js";
 import type {
   NewSpotifyTrack,
   SpotifyImportRepository,
@@ -312,22 +311,4 @@ export class SpotifyImportService {
 
     return tally;
   }
-}
-
-function toRunDto(run: ImportRun): ImportRunDto {
-  return {
-    id: run.id,
-    workspaceId: run.workspaceId,
-    source: run.source,
-    root: run.root,
-    status: run.status,
-    tracksSeen: run.tracksSeen,
-    tracksCreated: run.tracksCreated,
-    tracksUpdated: run.tracksUpdated,
-    filesMissing: run.filesMissing,
-    streamingSeen: run.streamingSeen,
-    error: run.error,
-    startedAt: run.startedAt.toISOString(),
-    finishedAt: run.finishedAt?.toISOString() ?? null,
-  };
 }
