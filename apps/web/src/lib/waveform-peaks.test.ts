@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 
+import { MAX_PX_PER_SECOND } from "./timeline-zoom.js";
 import {
+  FINE_BUCKETS_PER_SECOND,
   PEAK_BUCKETS,
   barsForWidth,
   barsPath,
   reducePeaks,
+  reduceShape,
   resamplePeaks,
+  resampleStretch,
   type Peaks,
 } from "./waveform-peaks.js";
 
@@ -75,6 +79,49 @@ describe("reducing audio to buckets", () => {
   });
 });
 
+describe("the finer shape", () => {
+  const RATE = 2000;
+  /** A kick every half second, and as good as nothing between them. */
+  const kicks = (seconds: number) =>
+    Float32Array.from({ length: seconds * RATE }, (_, index) =>
+      index % (RATE / 2) < 40 ? 0.5 : 0.01,
+    );
+
+  it("has a bucket for every pixel as close as the timeline zooms", () => {
+    expect(FINE_BUCKETS_PER_SECOND).toBeGreaterThanOrEqual(MAX_PX_PER_SECOND);
+    const { peaks, fine } = reduceShape([kicks(120)], 120);
+    expect(peaks.peak).toHaveLength(PEAK_BUCKETS);
+    expect(fine.peak).toHaveLength(120 * FINE_BUCKETS_PER_SECOND);
+    expect(fine.seconds).toBe(120);
+  });
+
+  it("is as high as the other wherever the song is loud: nothing jumps when it comes", () => {
+    const { peaks, fine } = reduceShape([kicks(120)], 120);
+    // Bars of a tenth of a second, over the same twenty seconds of both.
+    const at = { from: 400, to: 600 };
+    const coarse = resampleStretch(peaks, at, 1200, 120).peak;
+    const close = resampleStretch(fine, at, 1200, 120).peak;
+    expect(Math.max(...close)).toBe(Math.max(...coarse));
+    expect(Math.max(...fine.peak)).toBe(255);
+  });
+
+  it("shows what is between two beats, which the other has run together", () => {
+    const { peaks, fine } = reduceShape([kicks(360)], 360);
+    /** How much of ten seconds is as good as silent, a bar for every other pixel. */
+    const quiet = (shape: Peaks) =>
+      resampleStretch(shape, { from: 3600, to: 3960 }, 360 * 36, 360).peak.filter(
+        (level) => level < 0.1,
+      ).length / 360;
+    expect(quiet(fine)).toBeGreaterThan(0.9);
+    expect(quiet(peaks)).toBeLessThan(quiet(fine) - 0.05);
+  });
+
+  it("is the same one for a song too short to have more in it", () => {
+    const { peaks, fine } = reduceShape([kicks(30)], 30);
+    expect(fine).toBe(peaks);
+  });
+});
+
 describe("resampling to the width drawn", () => {
   it("takes the loudest of the buckets under a bar, and their power together", () => {
     const bars = resamplePeaks(shape(4, [255, 51, 0, 102], [153, 204, 0, 0]), 2, null);
@@ -95,6 +142,17 @@ describe("resampling to the width drawn", () => {
     expect(resamplePeaks(loudThenQuiet, 8, 20).peak).toEqual([1, 1, 0.2, 0.2, 0, 0, 0, 0]);
     // And half as long: only the loud part is under the width.
     expect(resamplePeaks(loudThenQuiet, 2, 5).peak).toEqual([1, 1]);
+  });
+
+  it("has the same bars for a part of a song as the whole of it has there", () => {
+    const loud = Array.from({ length: 997 }, (_, index) => (index * 37) % 256);
+    const song = shape(61, loud);
+    const whole = resamplePeaks(song, 640, 60);
+    for (const [from, to] of [[0, 100], [100, 356], [600, 640]] as const) {
+      const part = resampleStretch(song, { from, to }, 640, 60);
+      expect(part.peak).toEqual(whole.peak.slice(from, to));
+      expect(part.rms).toEqual(whole.rms.slice(from, to));
+    }
   });
 
   it("has nothing to show for a file with nothing in it", () => {

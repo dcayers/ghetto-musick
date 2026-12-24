@@ -11,6 +11,7 @@ import {
   rulerTicks,
   secondsPerBar,
 } from "./timeline-layout.js";
+import { MAX_PX_PER_SECOND } from "./timeline-zoom.js";
 
 const entry = (durationSeconds: number | null, mixBarsToNext: number | null = null) => ({
   durationSeconds,
@@ -131,26 +132,66 @@ describe("laneWidth", () => {
 
 describe("rulerTicks", () => {
   it("steps in round minutes and ends on the total", () => {
-    // 0.25px/s: a minute is 15px, five is 75px — the first step past 64px.
-    expect(rulerTicks(3_600, 0.25)).toEqual([
+    // 0.25px/s: a minute is 15px, five is 75px, the first step with room for a time.
+    expect(rulerTicks(3_600, 0.25).labels).toEqual([
       0, 300, 600, 900, 1_200, 1_500, 1_800, 2_100, 2_400, 2_700, 3_000, 3_300, 3_600,
     ]);
   });
 
-  it("drops a round tick that would crowd the total's label", () => {
-    // 1px/s with 50px spacing gives 60s steps; 600 is 16px from the 616 total.
-    const ticks = rulerTicks(616, 1, 50);
-    expect(ticks.at(-1)).toBe(616);
-    expect(ticks).not.toContain(600);
-    expect(ticks).toContain(540);
+  it("leaves out the time that would be written over the total's", () => {
+    // 600 is 16px from the end, and 570 is far enough.
+    const { labels, between } = rulerTicks(616, 2.5);
+    expect(labels.at(-1)).toBe(616);
+    expect(labels).not.toContain(600);
+    expect(labels).toContain(570);
+    // Its tick is still there.
+    expect(between).toContain(600);
   });
 
-  it("reads in seconds when zoomed in far enough to edit a mix", () => {
-    expect(rulerTicks(60, 8)).toEqual([0, 10, 20, 30, 40, 50, 60]);
+  it("reads in ever shorter steps as it is zoomed in", () => {
+    const steps = (pxPerSecond: number) => {
+      const { labels, between } = rulerTicks(120, pxPerSecond);
+      const all = [...labels, ...between].sort((a, b) => a - b);
+      return [labels[1], all[1]];
+    };
+    expect(steps(8)).toEqual([10, 5]);
+    expect(steps(13)).toEqual([5, 5]);
+    expect(steps(26)).toEqual([5, 1]);
+    expect(steps(40)).toEqual([2, 1]);
+    expect(steps(MAX_PX_PER_SECOND)).toEqual([1, 0.5]);
+  });
+
+  it("has room for every time it writes and every tick it draws, at any zoom", () => {
+    for (let pxPerSecond = 0.05; pxPerSecond <= MAX_PX_PER_SECOND; pxPerSecond *= 1.07) {
+      const total = Math.min(5_437, 40_000 / pxPerSecond);
+      const { labels, between } = rulerTicks(total, pxPerSecond);
+      const least = (times: readonly number[]) =>
+        Math.min(...times.slice(1).map((at, index) => (at - times[index]!) * pxPerSecond));
+      expect(least(labels)).toBeGreaterThanOrEqual(64 - 1e-6);
+      // The end of the set is wherever it is, which can be beside a tick.
+      const ticks = [...labels.slice(0, -1), ...between].sort((a, b) => a - b);
+      if (ticks.length > 1) expect(least(ticks)).toBeGreaterThanOrEqual(24 - 1e-6);
+      expect(labels.length).toBeGreaterThan(1);
+    }
+  });
+
+  it("draws the same ticks for a stretch as the whole ruler has there", () => {
+    const whole = rulerTicks(5_437, MAX_PX_PER_SECOND);
+    for (const within of [
+      { from: 0, to: 30 },
+      { from: 1_234.2, to: 1_260.9 },
+      { from: 5_420, to: 5_437 },
+    ]) {
+      const isIn = (at: number) => at >= within.from && at <= within.to;
+      const part = rulerTicks(5_437, MAX_PX_PER_SECOND, within);
+      expect(part.labels).toEqual(whole.labels.filter(isIn));
+      expect(part.between).toEqual(whole.between.filter(isIn));
+      expect(part.labels.length).toBeLessThan(40);
+    }
   });
 
   it("is a single tick for an empty set", () => {
-    expect(rulerTicks(0, 1)).toEqual([0]);
+    expect(rulerTicks(0, 1)).toEqual({ labels: [0], between: [] });
   });
 });
 

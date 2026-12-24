@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import { SHAPED_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * The real shape of a local file — ADR-0017.
@@ -137,10 +138,9 @@ test.describe("waveforms read from local files", () => {
 
   test("a closer clip has more bars, and the same shape", async () => {
     const before = await expectTheSongsShape();
-    const closer = page.getByRole("group", { name: "Timeline zoom" }).getByRole("button", {
-      name: /zoom in/i,
-    });
-    while (await closer.isEnabled()) await closer.click();
+    // Close, with the whole of the song still drawn. How one is drawn that is
+    // much wider than the window is in `timeline-zoom.spec.ts`.
+    await zoomTo(page, 8);
 
     await expect.poll(() => barsOf(SONG).then((bars) => bars.length)).toBeGreaterThan(before * 3);
     await expectTheSongsShape();

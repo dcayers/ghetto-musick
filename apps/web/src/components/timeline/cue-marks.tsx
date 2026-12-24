@@ -1,6 +1,7 @@
 import { memo, type CSSProperties } from "react";
 
 import { cx } from "../primitives.js";
+import { usePartInView } from "./in-view.js";
 import type { TrimClip } from "./use-trim.js";
 import { cueLabel, isPlayed, type SongCue } from "../../lib/song-cues.js";
 import { beatsOf } from "../../lib/song-grid.js";
@@ -37,7 +38,11 @@ export const CueMarks = memo(function CueMarks({
   onPress: CuePress;
 }) {
   const { x: from, width } = clipBox(clip, scale);
+  const part = usePartInView(from, width);
+  if (part === null) return null;
   const played = { inSeconds: clip.inSeconds, outSeconds: outOf(clip) };
+  // Put together from all of them, so that which ones are drawn as one, and
+  // which have room for a number, is the same wherever the window is.
   const marks = cueMarks(
     clip.cues
       .filter((cue) => isPlayed(cue, played))
@@ -45,7 +50,7 @@ export const CueMarks = memo(function CueMarks({
       // on its tick.
       .map((cue) => ({ cue, x: scale.toX(onSetClock(clip, cue.seconds)) - from })),
     width,
-  );
+  ).filter(({ x }) => x >= part.from && x <= part.to);
   if (marks.length === 0) return null;
   const beats = beatsOf(clip);
   return (

@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { CUED_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * A song's own beat grid and hot cues on the Timeline.
@@ -28,7 +29,7 @@ const ACCOUNT = {
 
 const [MARKED, PLAIN] = CUED_TRACKS;
 
-/** As close as the timeline goes, where a bar of these songs is 16 pixels. */
+/** What these steps zoom to, where a bar of these songs is 16 pixels. */
 const PX_PER_SECOND = 8;
 
 const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
@@ -115,11 +116,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     await page.reload();
     await page.getByRole("radio", { name: "Timeline" }).click();
     await expect(clip(1)).toBeVisible();
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
+    await zoomTo(page, PX_PER_SECOND);
   };
   /** Puts this moment at the left of the view, wherever the last step left it. */
   const scrollTo = (seconds: number) =>
@@ -231,9 +228,14 @@ test.describe("beat grids and hot cues on the timeline", () => {
     }
     // Eight more stops in the tab order for every song would be no help.
     await expect(mark(1, 2)).toHaveAttribute("tabindex", "-1");
-    // The same song again has them too, and the one with no markers has none.
+    // The same song again has them too, once it is on screen, and the one with
+    // no markers has none.
+    await expect(marks(2)).toHaveCount(0);
+    await scrollTo(200);
     await expect(marks(3)).toHaveCount(4);
     await expect(marks(2)).toHaveCount(0);
+    await scrollTo(0);
+    await expect(marks(1)).toHaveCount(4);
   });
 
   test("bar lines start at the song's first beat, and are not guessed for one without a grid", async () => {
@@ -337,7 +339,9 @@ test.describe("beat grids and hot cues on the timeline", () => {
       Math.abs((await boxOf(mark(1, 5))).x + 4 - start - (90.3 - 61.05) * PX_PER_SECOND),
     ).toBeLessThanOrEqual(1);
     // The same song further on keeps all of its own.
+    await scrollTo(140);
     await expect(marks(3)).toHaveCount(4);
+    await scrollTo(0);
 
     const undone = patched(SET_ITEM);
     await undo();

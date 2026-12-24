@@ -10,6 +10,7 @@ import {
 
 import { AUDIO_TRACKS, CUED_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
 import { listenIn } from "./listening.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * What the Timeline snaps to, a loop round a stretch of it, and Delete with a
@@ -142,13 +143,7 @@ test.describe("snapping and looping on the Timeline", () => {
       };
     }, PLAYBACK);
 
-  const zoomIn = async () => {
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
-  };
+  const zoomIn = () => zoomTo(page, PX_PER_SECOND);
   /** Puts this moment at the left of the view. */
   const scrollTo = (seconds: number) =>
     page.getByTestId("timeline-scroller").evaluate((scroller, x) => {

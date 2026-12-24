@@ -14,6 +14,7 @@ import {
   UNKNOWN_LENGTH_TRACK,
   swapInAudioLibrary,
 } from "./fixture-library.js";
+import { zoomTo } from "./timeline-zoom.js";
 
 /**
  * What a review of the Timeline found: an effect that started a beat after its
@@ -36,7 +37,7 @@ const [LOW, HIGH] = AUDIO_TRACKS;
 /** Two minutes, with cues at 0:00.3, 0:32.3, 1:01.05 and 1:30.3. */
 const [MARKED] = CUED_TRACKS;
 
-/** As close as the timeline goes. */
+/** What these steps zoom to. */
 const PX_PER_SECOND = 8;
 
 const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
@@ -183,11 +184,7 @@ test.describe("what a review of the timeline found", () => {
     await page.reload();
     await view("Timeline").click();
     await expect(clip(1)).toBeVisible();
-    const closer = page.getByRole("button", { name: "Zoom in (+)" });
-    await expect(async () => {
-      if (await closer.isEnabled()) await closer.click();
-      await expect(closer).toBeDisabled({ timeout: 100 });
-    }).toPass();
+    await zoomTo(page, PX_PER_SECOND);
     sent.length = 0;
   };
   /** A new set of these songs, trimmed like this, by position. */

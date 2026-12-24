@@ -87,3 +87,15 @@ The accessible name leads with "Waveform" only for a shape read from the file, a
 **Decode in pieces**, to lift the length limit. MP3 can be cut anywhere and WAV needs only a header, but M4A and FLAC need their containers parsed. Reconsider if hour-long mixes turn out to be planned in sets.
 
 **A waveform library** such as wavesurfer.js, which the plan names. It draws a player of its own and decodes the same way. What was missing here was the queue and the cache.
+
+## Amendment (2026-12-25): a finer shape for the closest zoom
+
+The Timeline now zooms in to 72 pixels a second, where a six-minute song is 26,000 pixels wide and 4,096 buckets are one for every six pixels. A drum hit is about as wide as that, so single beats could not be seen in the shape.
+
+**The same read makes a second shape**, of 72 buckets a second: one for every pixel at the closest zoom, and two for every bar drawn there. The file is still fetched and decoded once, and both are reduced from the same samples in the same worker, with the same gain, so a bar has the same height in either and nothing jumps when the finer one arrives.
+
+**It is asked for only where it can be seen**: by a clip on screen that is drawn with more bars than the coarse shape has buckets. A song that was read before this, or whose finer shape has been let go, is read again then, once, in the same queue. Until it is there the coarse shape is drawn, stretched.
+
+**It is kept apart**, in a database of its own (`flowgraph-fine-waveforms`), because it is about 52 KB for six minutes where the coarse one is 8, and most songs never need it. The last 300 are kept, about 16 MB, and the oldest goes first. Memory holds 24, and more only while more are on screen. The coarse shapes, which every view uses, are not touched by either limit.
+
+**Only the stretch in the window is drawn**, as SVG strokes 2 pixels apart, for a song more than 3,000 pixels wide. No element is as wide as the song, so no browser's limit on the size of a picture comes into it.
