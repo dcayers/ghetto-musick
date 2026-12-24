@@ -4,7 +4,13 @@ import { adaptTransition } from "../lib/adapt.js";
 import { ApiError } from "../lib/api.js";
 import * as graphApi from "../lib/graph-api.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
-import { hasOpenWork, historySettled, timedRead, useWorkspace } from "./workspace.js";
+import {
+  WRITE_LIMIT_MS,
+  hasOpenWork,
+  historySettled,
+  timedRead,
+  useWorkspace,
+} from "./workspace.js";
 
 vi.mock("../lib/graph-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof graphApi>()),
@@ -663,6 +669,103 @@ describe("a technique the pair already has", () => {
   });
 });
 
+describe("two mixes of the same songs that trade techniques", () => {
+  const other = () => state().transitions.find((tx) => tx.id !== "mix-ab")!;
+  const give = (id: string, technique: string) =>
+    state().updateTransition(id, { technique } as Parameters<typeof change>[0]);
+
+  /** Neither may be refused: on screen there was never more than one of each. */
+  const expectTraded = () => {
+    expect(failures()).toEqual([]);
+    expect([mix().technique, other().technique]).toEqual(["echo-out", "blend"]);
+    expectAgreement();
+    expect(state().saveState).toBe("saved");
+  };
+
+  it("both get theirs when the first of the changes is slow", async () => {
+    openMix("ab echo-out");
+    const answer = hold("updateTransition");
+    give("mix-ab", "cut");
+    await pause();
+    give(other().id, "blend");
+    await pause();
+    give("mix-ab", "echo-out");
+    await pause();
+    await answer();
+    await settled();
+    expectTraded();
+  });
+
+  it("both get theirs when all three are made while something else is slow", async () => {
+    openMix("ab echo-out");
+    const answer = hold("updateTransition");
+    change({ bars: 32 });
+    await pause();
+    give("mix-ab", "cut");
+    give(other().id, "blend");
+    give("mix-ab", "echo-out");
+    await pause();
+    await answer();
+    await settled();
+    expectTraded();
+    expect(mix().bars).toBe(32);
+  });
+
+  it("both get theirs when it is done before anything is sent", async () => {
+    openMix("ab echo-out");
+    give("mix-ab", "cut");
+    give(other().id, "blend");
+    give("mix-ab", "echo-out");
+    await settled();
+    expectTraded();
+
+    // And back again, step by step.
+    for (let steps = labels().length; steps > 0; steps -= 1) await undo();
+    expect(failures()).toEqual([]);
+    expect([mix().technique, other().technique]).toEqual(["blend", "echo-out"]);
+    expectAgreement();
+  });
+
+  it("all three get theirs when they go round", async () => {
+    openMix("ab echo-out", "ab cut");
+    const [echo, cut] = state().transitions.slice(1).map((tx) => tx.id);
+    const answer = hold("updateTransition");
+    change({ bars: 32 });
+    await pause();
+    give("mix-ab", "backspin");
+    give(echo!, "blend");
+    give(cut!, "echo-out");
+    give("mix-ab", "cut");
+    await pause();
+    await answer();
+    await settled();
+    expect(failures()).toEqual([]);
+    expect(mixesOnScreen()).toEqual(["ab blend 16", "ab cut 32", "ab echo-out 16"]);
+    expectAgreement();
+  });
+
+  it("are left as the server has them when it refuses one of them", async () => {
+    for (const nth of [0, 1, 2, 3]) {
+      openMix("ab echo-out");
+      give("mix-ab", "cut");
+      give(other().id, "blend");
+      give("mix-ab", "echo-out");
+      let count = 0;
+      fate = () => {
+        if (count === nth) refuse("updateTransition");
+        count += 1;
+      };
+      await settled();
+      fate = null;
+      await settled();
+      expectAgreement();
+      expect(new Set(state().transitions.map((tx) => tx.technique)).size).toBe(2);
+      expect(state().saveState).toBe("saved");
+      useWorkspace.setState({ source: "demo", graphId: null, setId: null });
+    }
+  });
+});
+
 describe("a mix changed before the server has answered for it", () => {
   const draft = () => state().transitions[0]!.id;
 
@@ -953,12 +1056,14 @@ describe("a song put on the canvas again while the server is still answering", (
     openGraph(["a", "b"]);
     const refusal = hold("removeNode", REFUSED);
     state().removeNode("node-b");
-    await undo();
-    await redo();
-    expect(onScreen()).toBe("a");
+    // Each waits for the one before it, so there is nothing to wait for here.
+    state().undo();
+    state().redo();
+    await flush();
     await refusal();
     await settled();
     expect(onScreen()).toBe("a");
+    expect(labels()).toEqual(["Remove that track"]);
     expectAgreement();
     expect(state().saveState).toBe("saved");
   });
@@ -995,11 +1100,20 @@ describe("any run of changes", () => {
       .sort()
       .join(", ");
 
-  async function work(seed: number, refusals: number): Promise<string[]> {
+  async function work(seed: number, refusals: number, losses = 0): Promise<string[]> {
     const { chance, below } = dice(seed);
     openMix("bc cut");
     const held: (() => Promise<void>)[] = [];
+    /** Those that are answered after all, when they have been given up on. */
+    const late: (() => Promise<void>)[] = [];
     fate = (request) => {
+      if (losses > 0 && chance(losses)) {
+        // Half of them have been done all the same.
+        const answer = hold(request, chance(0.5) ? REFUSED : null);
+        if (chance(0.3)) late.push(answer);
+        did.push(`${arrived.at(-1)} is not answered`);
+        return;
+      }
       const isRefused = chance(refusals);
       if (isRefused || chance(0.5)) held.push(hold(request, isRefused ? REFUSED : null));
     };
@@ -1031,13 +1145,27 @@ describe("any run of changes", () => {
         await answer!();
         did.push("answered");
       }
+      if (losses > 0 && chance(0.15)) await minutes(1);
     }
 
     fate = null;
     for (const answer of held.splice(0)) await answer();
+    if (losses > 0) {
+      await minutes(5);
+      for (const answer of late) await answer();
+      await minutes(2);
+    }
     await settled();
     await settled();
     return did;
+  }
+
+  /** Long enough for what is not answered to be given up on, and for the next thing to be. */
+  async function minutes(count: number): Promise<void> {
+    for (let minute = 0; minute < count; minute += 1) {
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await flush();
+    }
   }
 
   /** What went wrong, leaving out what a DJ is told about a press that could do nothing. */
@@ -1100,4 +1228,26 @@ describe("any run of changes", () => {
       }
     });
   }
+
+  it("does so when some are never answered, or a minute too late", async () => {
+    for (let seed = 1; seed <= SEEDS; seed += 1) {
+      const did = await work(seed, 0.1, 0.25);
+      const agree = () => {
+        try {
+          expectAgreement();
+          expect([hasOpenWork(), state().saveState]).toEqual([false, "saved"]);
+        } catch (error) {
+          const run = `seed ${seed}\n${did.join("\n")}\n${failures().join("\n")}`;
+          throw new Error(`${run}\n${String((error as Error).message)}`, { cause: error });
+        }
+      };
+      agree();
+      for (let steps = state().past.length; steps > 0; steps -= 1) {
+        did.push(`undo ${labels().at(-1)}`);
+        await undo();
+        agree();
+      }
+      useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+    }
+  });
 });
