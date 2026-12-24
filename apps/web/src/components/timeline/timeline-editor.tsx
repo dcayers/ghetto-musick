@@ -1,10 +1,12 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -23,6 +25,7 @@ import { EffectClip } from "./effect-clip.js";
 import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
 import { MenuAtPoint, SelectedMenu, type MenuTarget } from "./selected-menu.js";
 import { createHand } from "./hand.js";
+import { InView } from "./in-view.js";
 import { bothHandlers } from "./both-handlers.js";
 import { LoopBand } from "./loop-band.js";
 import { LoopMenu } from "./loop-menu.js";
@@ -57,12 +60,13 @@ import { fixedEdge, trimRipple, useTrim, type TrimClip, type TrimDraft } from ".
 import { placeEffects } from "../../lib/set-effects-layout.js";
 import { EFFECT_LABEL, spanReadout, toMs } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
-import { roomBeside } from "../../lib/timeline-clip-face.js";
-import { JOIN_KEY, SPLIT_KEY } from "../../lib/shortcuts.js";
+import { beatsShowFrom, roomBeside } from "../../lib/timeline-clip-face.js";
+import { JOIN_KEY, SPLIT_KEY, ZOOM_TO_SELECTED_KEY } from "../../lib/shortcuts.js";
 import { beatsOf } from "../../lib/song-grid.js";
 import { endOfSet, rippled } from "../../lib/timeline-cursor.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
 import { effectCount } from "../../lib/timeline-group.js";
+import { NOT_YET, WindowOnLanes } from "../../lib/timeline-in-view.js";
 import {
   clipBox,
   deckLane,
@@ -106,10 +110,15 @@ import {
   comfortableScale,
   drawnScale,
   fitScale,
+  momentAt,
   scrollToHold,
+  stretchOver,
   typicalLength,
   wheelFactor,
   zoomBy,
+  zoomToShow,
+  type HeldMoment,
+  type Stretch,
 } from "../../lib/timeline-zoom.js";
 import {
   TECHNIQUE_COLOR,
@@ -183,6 +192,8 @@ interface DropTarget {
   readonly at: number;
 }
 
+const NOTHING_TO_ZOOM_TO = "Select a song, a mix or an effect first, or set a loop.";
+
 /** For a song whose file has not been read, or that has none. */
 const NO_MARKS = { grid: null, cues: [] };
 
@@ -227,7 +238,16 @@ export interface OrderEditing {
  * The effects are such a layer: `use-effect-editing.ts` has everything done to
  * them, which goes through their own store and not through the props here.
  */
-export function TimelineEditor({
+export function TimelineEditor(props: ComponentProps<typeof Editor>) {
+  const [inView] = useState(() => new WindowOnLanes(NOT_YET));
+  return (
+    <InView.Provider value={inView}>
+      <Editor {...props} />
+    </InView.Provider>
+  );
+}
+
+function Editor({
   viewKey,
   slots,
   links,
@@ -281,11 +301,14 @@ export function TimelineEditor({
   const zoom = useTimelineEditor((state) => state.zooms[viewKey] ?? null);
   const setZoom = (next: number | null) => useTimelineEditor.getState().setZoom(viewKey, next);
 
+  const editorRef = useRef<HTMLDivElement | null>(null);
   const [scrollerRef, scrollerWidth] = useElementWidth<HTMLDivElement>();
   const lanesRef = useRef<HTMLDivElement | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
   /** Every handle here is asked for through it, so only one of them is ever held. */
   const [hand] = useState(createHand);
+  /** What of the lanes is on screen, for what is drawn no further than that. */
+  const inView = useContext(InView);
 
   /* ------------------------------------------------------------ geometry -- */
 
@@ -411,6 +434,39 @@ export function TimelineEditor({
     return inContent.find(({ x, width: wide }) => x + wide > left && x < left + viewport) ?? null;
   }
 
+  /**
+   * The same on the set's clock, for going to it: all of the effects that are
+   * selected, or the mix, or the song. With none of them, the loop.
+   */
+  function selectedStretch(): Stretch | null {
+    if (selectedEffectId !== null) {
+      return stretchOver(
+        placed
+          .filter(({ effect }) => selectedEffectIds.includes(effect.id))
+          .map(({ clip, played }) => ({
+            startSeconds: onSetClock(clip, played.startSeconds),
+            endSeconds: onSetClock(clip, played.endSeconds),
+          })),
+      );
+    }
+    const them: readonly Stretch[] =
+      selectedTransitionId !== null
+        ? spans.filter((span) => links[span.position]?.id === selectedTransitionId)
+        : clips
+            .filter((clip) => isItemSelected(clip.itemId, clip.trackId))
+            .map(({ startSeconds, durationSeconds }) => ({
+              startSeconds,
+              endSeconds: startSeconds + durationSeconds,
+            }));
+    // In a set more than once: the one that is being looked at, if any is.
+    const left = scrollerRef.current?.scrollLeft ?? 0;
+    const isSeen = ({ startSeconds, endSeconds }: Stretch) =>
+      toContentX(endSeconds) > left + GUTTER_WIDTH && toContentX(startSeconds) < left + scrollerWidth;
+    return them.find(isSeen) ?? them[0] ?? (order === null ? null : loopNow);
+  }
+  /** The loop, where there is one. */
+  const loopNow = usePlayback((state) => state.loop);
+
   /** Where a moment is, from the start of what scrolls. */
   const toContentX = (seconds: number) => GUTTER_WIDTH + LANE_PAD + scale.toX(seconds);
 
@@ -421,6 +477,8 @@ export function TimelineEditor({
     /** True to have the whole of what is selected in the window afterwards. */
     holdsSelected?: boolean;
   } | null>(null);
+  /** What the last zoom was about, for the next one to go on from. */
+  const lastHeld = useRef<HeldMoment | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (anchor.current === null || scroller === null) return;
@@ -431,6 +489,11 @@ export function TimelineEditor({
     if (box !== null) {
       scroller.scrollLeft = scrollToHold(scroller.scrollLeft, box, GUTTER_WIDTH, scrollerWidth);
     }
+    // At an end of the set there is nothing to scroll to, and what is under the
+    // pointer now is something else.
+    const { scrollLeft } = scroller;
+    const isThere = Math.abs(toContentX(seconds) - offset - scrollLeft) <= 1;
+    lastHeld.current = isThere ? { seconds, offset, scrollLeft } : null;
   });
 
   /**
@@ -464,7 +527,11 @@ export function TimelineEditor({
       }
     }
     anchor.current = {
-      seconds: (left + offset - GUTTER_WIDTH - LANE_PAD) / pxPerSecond,
+      seconds: momentAt(
+        { offset, scrollLeft: left },
+        { pxPerSecond, laneStart: GUTTER_WIDTH + LANE_PAD },
+        lastHeld.current,
+      ),
       offset,
       holdsSelected,
     };
@@ -476,6 +543,26 @@ export function TimelineEditor({
   // A long set still scrolls when it is fitted, so this has a place to keep too.
   const fitSet = () => rescale(null);
 
+  /** Fills the window with what is selected, and goes to it. */
+  function zoomToSelected(): void {
+    const scroller = scrollerRef.current;
+    const stretch = selectedStretch();
+    if (scroller === null || scrollerWidth === 0 || isEdgeHeld) return;
+    if (stretch === null) {
+      announce(NOTHING_TO_ZOOM_TO);
+      return;
+    }
+    const seconds = (stretch.startSeconds + stretch.endSeconds) / 2;
+    const offset = GUTTER_WIDTH + viewport / 2;
+    const next = zoomToShow(stretch, viewport, fit);
+    if (next === zoom) {
+      scroller.scrollLeft = toContentX(seconds) - offset;
+      return;
+    }
+    anchor.current = { seconds, offset };
+    setZoom(next);
+  }
+
   // One listener each for the life of the view, reading the latest closures:
   // the wheel has to be bound outside React to be allowed to stop the browser
   // zooming the page, and the keys work wherever focus is.
@@ -483,15 +570,20 @@ export function TimelineEditor({
   zoomRef.current = { about: zoomAbout, fit: fitSet };
 
   useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (scroller === null) return;
+    // All of the editor, its buttons too: a pinch that begins a little too high
+    // would otherwise make the whole page larger.
+    const editor = editorRef.current;
+    if (editor === null) return;
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      zoomRef.current.about(wheelFactor(event.deltaY, event.deltaMode), event.clientX);
+      // A browser says that Ctrl is down for a pinch, whether it is or not.
+      const factor = wheelFactor(event.deltaY, event.deltaMode, event.ctrlKey);
+      const isOverLanes = scrollerRef.current?.contains(event.target as Node) ?? false;
+      zoomRef.current.about(factor, isOverLanes ? event.clientX : undefined);
     };
-    scroller.addEventListener("wheel", onWheel, { passive: false });
-    return () => scroller.removeEventListener("wheel", onWheel);
+    editor.addEventListener("wheel", onWheel, { passive: false });
+    return () => editor.removeEventListener("wheel", onWheel);
   }, [scrollerRef]);
 
   useEffect(() => {
@@ -996,6 +1088,17 @@ export function TimelineEditor({
       target !== null,
   });
 
+  /** Tells everything that is drawn only as far as it is seen where that is. */
+  function lookThroughWindow(): void {
+    const scroller = scrollerRef.current;
+    if (scroller === null || scrollerWidth === 0) return;
+    const from = scroller.scrollLeft - GUTTER_WIDTH - LANE_PAD - shift;
+    inView.move(from, from + scrollerWidth);
+  }
+  // After everything above that scrolls: before the first paint at another
+  // scale, or of a set at the place it was left at.
+  useLayoutEffect(lookThroughWindow);
+
   const isBusy = () =>
     isEdgeHeld ||
     fx.held !== null ||
@@ -1008,6 +1111,13 @@ export function TimelineEditor({
   const letters = { scrollerRef, isEnabled: order !== null, isBusy };
   useLetterKey({ letter: SPLIT_KEY, onPress: () => split(null), ...letters });
   useLetterKey({ letter: JOIN_KEY, onPress: () => join(null), ...letters });
+  // Of a lone pair too, where it goes to the mix.
+  useLetterKey({
+    letter: ZOOM_TO_SELECTED_KEY,
+    onPress: zoomToSelected,
+    ...letters,
+    isEnabled: true,
+  });
   useSnapKey(scrollerRef);
 
   /* --------------------------------------------------------------- menus -- */
@@ -1111,6 +1221,13 @@ export function TimelineEditor({
       .filter((value): value is number => value !== null),
   );
   const axis = axisLabels(overlayMetric, domain);
+  // By the tempo in the middle: a set has more than one, and they are close.
+  const tempo = typicalLength(slots.flatMap(({ track }) => track.bpm ?? []));
+  const showsBeatsAt = tempo === null ? null : beatsShowFrom(tempo);
+  const showsBeatsNext =
+    showsBeatsAt !== null &&
+    pxPerSecond < showsBeatsAt &&
+    pxPerSecond * ZOOM_STEP >= showsBeatsAt;
   const pressTechnique = (technique: string) => {
     const position = links.findIndex(
       (link) => link !== null && link.id === selectedTransitionId,
@@ -1123,7 +1240,7 @@ export function TimelineEditor({
   };
 
   return (
-    <div data-timeline-editor="" className="flex min-h-0 flex-1 flex-col">
+    <div ref={editorRef} data-timeline-editor="" className="flex min-h-0 flex-1 flex-col">
       <div
         onClickCapture={letGoOfKeyboard}
         // On a phone the buttons have a row of their own. Beside the chips they
@@ -1157,7 +1274,15 @@ export function TimelineEditor({
             isFitted={pxPerSecond <= fit}
             isWhole={isWholeSetShown}
             canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
+            showsBeatsNext={showsBeatsNext}
+            canShowSelected={
+              selectedEffectId !== null ||
+              selectedTransitionId !== null ||
+              (order !== null && loopNow !== null) ||
+              clips.some((clip) => isItemSelected(clip.itemId, clip.trackId))
+            }
             onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
+            onShowSelected={zoomToSelected}
             onFit={fitSet}
           />
         </div>
@@ -1186,7 +1311,10 @@ export function TimelineEditor({
           fx.leaveChip();
         }}
         onDrop={onDrop}
-        onScroll={following.onScroll}
+        onScroll={() => {
+          lookThroughWindow();
+          following.onScroll();
+        }}
       >
         <div
           className="relative flex min-h-full"
