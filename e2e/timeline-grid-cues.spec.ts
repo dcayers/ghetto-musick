@@ -228,9 +228,13 @@ test.describe("beat grids and hot cues on the timeline", () => {
     }
     // Eight more stops in the tab order for every song would be no help.
     await expect(mark(1, 2)).toHaveAttribute("tabindex", "-1");
-    // The same song again has them too, and the one with no markers has none.
+    // The same song again has them too, once it is on screen, and the one with
+    // no markers has none.
+    await expect(marks(2)).toHaveCount(0);
+    await scrollTo(200);
     await expect(marks(3)).toHaveCount(4);
     await expect(marks(2)).toHaveCount(0);
+    await scrollTo(0);
   });
 
   test("bar lines start at the song's first beat, and are not guessed for one without a grid", async () => {
@@ -334,7 +338,9 @@ test.describe("beat grids and hot cues on the timeline", () => {
       Math.abs((await boxOf(mark(1, 5))).x + 4 - start - (90.3 - 61.05) * PX_PER_SECOND),
     ).toBeLessThanOrEqual(1);
     // The same song further on keeps all of its own.
+    await scrollTo(140);
     await expect(marks(3)).toHaveCount(4);
+    await scrollTo(0);
 
     const undone = patched(SET_ITEM);
     await undo();
