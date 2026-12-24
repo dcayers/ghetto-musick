@@ -18,6 +18,10 @@
  * here: `toggleAudition` to press, `useIsAuditioning` for whether it is this
  * mix that is on, and `useAuditionOf` for whether it can be heard and what to
  * say about it.
+ *
+ * The cursor is the transport's place in the set, so it is there while
+ * nothing plays: `positionSeconds` with `status` "stopped" is where Play will
+ * start. Each set keeps its own for as long as the page is open.
  */
 
 import { useMemo } from "react";
@@ -78,8 +82,12 @@ export interface PlaybackState extends TransportSnapshot {
   toggle: () => void;
   play: () => void;
   pause: () => void;
+  /** Back to where Play started from; once stopped, to the start of the set. */
   stop: () => void;
+  /** Moves the playhead, or, while stopped, the cursor. */
   seek: (positionSeconds: number) => void;
+  /** Plays the set from here, whatever it was doing. Stop comes back here. */
+  playFrom: (positionSeconds: number) => void;
   /** The previous (-1) or next (1) track that has audio. */
   step: (direction: -1 | 1) => void;
   /**
@@ -396,6 +404,10 @@ export const usePlayback = create<PlaybackState>(() => ({
   pause: () => controller.pause(),
   stop: () => controller.stop(),
   seek: (positionSeconds) => controller.seek(positionSeconds),
+  playFrom: (positionSeconds) => {
+    tryFilesAgain();
+    controller.playFrom(positionSeconds);
+  },
   step: (direction) => controller.step(direction),
   hearMix: (transitionId) => {
     tryFilesAgain();
@@ -455,10 +467,17 @@ export function useAuditionOf(transitionId: string | null): Audition | null {
 
 refreshPlan();
 
+/** Where the cursor was left in each set opened since the page was loaded, by set. */
+const cursors = new Map<string, number>();
+
 useWorkspace.subscribe((state, previous) => {
   if (state.setId !== previous.setId || state.source !== previous.source) {
     // Another set is a different thing to play, not this one edited.
     controller.abandon();
+    if (previous.setId !== null) {
+      cursors.set(previous.setId, controller.snapshot().cursorSeconds);
+    }
+    controller.open(state.setId === null ? 0 : (cursors.get(state.setId) ?? 0));
     unplayable.clear();
   }
   if (

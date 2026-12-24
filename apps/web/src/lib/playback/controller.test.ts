@@ -273,13 +273,6 @@ describe("TransportController", () => {
       expect(said.at(-1)).toBe(`Skipped Track 1: ${STREAMING}.`);
     });
 
-    it("does nothing while stopped", () => {
-      const { controller, state, syncs } = harness();
-      controller.seek(50);
-      expect(state().positionSeconds).toBe(0);
-      expect(syncs).toEqual([]);
-    });
-
     it("does not add the time since the last tick on top of the seek", () => {
       const { controller, state, pass } = harness();
       controller.play();
@@ -381,6 +374,186 @@ describe("TransportController", () => {
 
       expect(state().status).toBe("stopped");
       expect(said).toHaveLength(before);
+    });
+  });
+
+  describe("the cursor", () => {
+    const placed = (seconds: number, plan: PlaybackPlan = TWO) => {
+      const made = harness(plan);
+      made.controller.seek(seconds);
+      return made;
+    };
+
+    it("is put somewhere while stopped, without a sound or a word", () => {
+      const { state, syncs, said, snapshots, ticking } = placed(50);
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 50, cursorSeconds: 50 });
+      expect(snapshots.at(-1)).toMatchObject({ positionSeconds: 50 });
+      expect(syncs).toEqual([]);
+      expect(said).toEqual([]);
+      expect(ticking()).toBe(false);
+    });
+
+    it("stays inside the set", () => {
+      const { controller, state } = placed(900);
+      expect(state().positionSeconds).toBe(200);
+      controller.seek(-5);
+      expect(state().positionSeconds).toBe(0);
+    });
+
+    it("rests on a song with no audio, and Play goes on to one that has some", () => {
+      const plan = planOf(entry(0, 0, 100), entry(1, 100, 200, STREAMING), entry(2, 200, 300));
+      const { controller, state, said } = placed(150, plan);
+      expect(state().positionSeconds).toBe(150);
+
+      controller.play();
+      expect(state()).toMatchObject({ status: "playing", positionSeconds: 200 });
+      expect(said).toEqual([`Playing Friday from 2:30. Skipped Track 1: ${STREAMING}.`]);
+      // Where the DJ put it, not where the sound began.
+      controller.stop();
+      expect(state().positionSeconds).toBe(150);
+    });
+
+    it("is where Play starts, and where Stop comes back to", () => {
+      const { controller, state, pass, said, syncs } = placed(50);
+      controller.play();
+      expect(said).toEqual(["Playing Friday from 0:50."]);
+      expect(syncs).toEqual([{ position: 50, playing: true, jumped: true }]);
+      pass(12);
+      expect(state()).toMatchObject({ positionSeconds: 62, cursorSeconds: 62 });
+
+      controller.stop();
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 50 });
+      expect(said.at(-1)).toBe("Playback stopped. Back at 0:50.");
+
+      // The same stretch again.
+      controller.play();
+      expect(state().positionSeconds).toBe(50);
+    });
+
+    it("goes to the start when Stop is pressed again", () => {
+      const { controller, state, said } = placed(50);
+      controller.play();
+      controller.stop();
+      controller.stop();
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 0 });
+      expect(said.at(-1)).toBe("Cursor at the start.");
+
+      // And a third time there is nothing to do, or to say.
+      const before = said.length;
+      controller.stop();
+      expect(said).toHaveLength(before);
+    });
+
+    it("comes back to the same place after a seek while playing, and after a pause", () => {
+      const { controller, state, pass } = placed(50);
+      controller.play();
+      controller.seek(150);
+      pass(3);
+      controller.pause();
+      controller.play();
+      pass(3);
+      controller.stop();
+      expect(state().positionSeconds).toBe(50);
+    });
+
+    it("comes back to where it was put while paused, once that has been played", () => {
+      const { controller, state, pass } = placed(50);
+      controller.play();
+      pass(5);
+      controller.pause();
+      controller.seek(120);
+      controller.play();
+      pass(5);
+      controller.stop();
+      expect(state().positionSeconds).toBe(120);
+    });
+
+    it("comes back at the end of the set too", () => {
+      const { controller, state, pass, said } = placed(190);
+      controller.play();
+      pass(11);
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 190 });
+      expect(said.at(-1)).toBe("End of Friday. Back at 3:10.");
+    });
+
+    it("plays from the start when nothing after it can be played", () => {
+      const { controller, state, said } = placed(200);
+      controller.play();
+      expect(state()).toMatchObject({ status: "playing", positionSeconds: 0 });
+      expect(said).toEqual(["Nothing plays after 3:20. Playing Friday from the start."]);
+    });
+
+    it("steps from song to song, saying where it is", () => {
+      const { controller, state, said, syncs } = placed(50);
+      controller.step(1);
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 100 });
+      expect(said).toEqual(["Cursor at 1:40."]);
+      controller.step(-1);
+      expect(state().positionSeconds).toBe(0);
+      expect(syncs).toEqual([]);
+    });
+
+    it("is held inside a set made shorter, and put back when that is undone", () => {
+      const { controller, state } = placed(180);
+      controller.setPlan(planOf(entry(0, 0, 100)), "Friday");
+      expect(state().positionSeconds).toBe(100);
+      controller.setPlan(TWO, "Friday");
+      expect(state().positionSeconds).toBe(180);
+    });
+
+    it("is where it was left in a set that is opened again", () => {
+      const { controller, state, said } = placed(50);
+      controller.play();
+      const before = said.length;
+      controller.abandon();
+      expect(state()).toMatchObject({ status: "stopped", cursorSeconds: 50 });
+
+      // The next set is longer than the plan that is still there.
+      controller.open(250);
+      controller.setPlan(planOf(entry(0, 0, 300)), "Saturday");
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 250 });
+      expect(said).toHaveLength(before);
+    });
+  });
+
+  describe("playing from a place", () => {
+    it("starts there, and Stop comes back there", () => {
+      const { controller, state, pass, said } = harness();
+      controller.playFrom(120);
+      expect(state()).toMatchObject({ status: "playing", positionSeconds: 120 });
+      expect(said).toEqual(["Playing Friday from 2:00."]);
+      pass(10);
+      controller.stop();
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 120 });
+    });
+
+    it("starts again from there while something is playing", () => {
+      const { controller, state, pass, syncs, ticking } = harness();
+      controller.play();
+      pass(10);
+      controller.playFrom(120);
+      expect(syncs.at(-1)).toEqual({ position: 120, playing: true, jumped: true });
+      pass(1);
+      expect(state().positionSeconds).toBeCloseTo(121, 6);
+      expect(ticking()).toBe(true);
+      controller.stop();
+      expect(state().positionSeconds).toBe(120);
+    });
+
+    it("says so when nothing from there on can be played, and carries on", () => {
+      const { controller, state, failures } = harness(
+        planOf(entry(0, 0, 100), entry(1, 100, 200, STREAMING)),
+      );
+      controller.play();
+      controller.playFrom(150);
+      expect(failures).toEqual(["Nothing in Friday can be played from 2:30 on."]);
+      expect(state()).toMatchObject({ status: "playing", positionSeconds: 0 });
+    });
+
+    it("refuses a set with nothing to play, as Play does", () => {
+      const { controller, failures } = harness(planOf());
+      controller.playFrom(0);
+      expect(failures).toEqual(["Cannot play Friday: add tracks first."]);
     });
   });
 
@@ -578,6 +751,45 @@ describe("hearing one mix", () => {
     expect(said.at(-1)).toBe("End of the mix into Track 1.");
   });
 
+  it("leaves the cursor alone", () => {
+    const { controller, state, pass, said } = harness(SET);
+    controller.seek(200);
+    controller.hear(MIX);
+    pass(5);
+    // On the set's clock the playhead is in the mix. The cursor has not moved.
+    expect(state()).toMatchObject({ positionSeconds: 87, cursorSeconds: 200 });
+    controller.stop();
+    expect(state()).toMatchObject({ status: "stopped", positionSeconds: 200, cursorSeconds: 200 });
+    expect(said.at(-1)).toBe("Stopped.");
+
+    controller.hear(MIX);
+    pass(30);
+    expect(state()).toMatchObject({ status: "stopped", positionSeconds: 200 });
+  });
+
+  it("leaves the place Stop comes back to alone as well", () => {
+    const { controller, state, pass } = harness(SET);
+    controller.seek(20);
+    controller.play();
+    pass(30);
+    controller.hear(MIX);
+    pass(30);
+    expect(state()).toMatchObject({ status: "paused", positionSeconds: 50 });
+    controller.play();
+    controller.stop();
+    expect(state().positionSeconds).toBe(20);
+  });
+
+  it("is over when the set is played from a place", () => {
+    const { controller, state, plans } = harness(SET);
+    controller.hear(MIX);
+    controller.playFrom(150);
+    expect(state()).toMatchObject({ status: "playing", positionSeconds: 150, audition: null });
+    expect(plans.at(-1)).toBe(SET);
+    controller.stop();
+    expect(state().positionSeconds).toBe(150);
+  });
+
   it("goes back to where the set was paused", () => {
     const { controller, state, pass, said } = harness(SET);
     controller.play();
@@ -735,6 +947,16 @@ describe("hearing one mix", () => {
       // Past where the window ended, and on into the next track.
       pass(45);
       expect(state()).toMatchObject({ status: "playing", positionSeconds: 195 });
+    });
+
+    it("makes that the place Stop comes back to, when nothing was playing before", () => {
+      const { controller, state, pass } = harness(SET);
+      controller.seek(20);
+      controller.hear(MIX);
+      controller.seek(150);
+      pass(5);
+      controller.stop();
+      expect(state()).toMatchObject({ status: "stopped", positionSeconds: 150 });
     });
 
     it("stays paused when it was paused", () => {
