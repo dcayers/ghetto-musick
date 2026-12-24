@@ -4,7 +4,8 @@ import { swapInAudioLibrary } from "./fixture-library.js";
 
 /**
  * The Timeline's layers in the other three views: the effects a set has, and
- * what is playing, on the Graph, in the List and in the Booth.
+ * what is playing, on the Graph, in the List and in the Booth. And what a trim
+ * takes out of it, there and in a published version.
  *
  * Two songs of two minutes at 120 BPM that the browser really plays, mixed
  * over the last sixteen seconds of the first, and a third that is on the graph
@@ -47,6 +48,9 @@ test.describe("effects and playing, outside the Timeline", () => {
   let page: Page;
   let restoreLibrary: () => void = () => undefined;
   const consoleErrors: string[] = [];
+  let setPath: string;
+  /** Low Road, as the set first plays it. */
+  let firstItemId: string;
 
   const view = (name: "Graph" | "Timeline" | "List") => page.getByRole("radio", { name });
   const strip = () => page.getByRole("region", { name: "Playback" });
@@ -56,7 +60,7 @@ test.describe("effects and playing, outside the Timeline", () => {
       .filter({ has: page.getByRole("heading", { name: "Inspector", exact: true }) });
   /** A song's node, by the start of its name. */
   const node = (title: string) => page.locator(`.react-flow__node[aria-label^="${title} by"]`);
-  const effectsOn = (title: string) => node(title).getByRole("button", { name: /^\d+ effects?: / });
+  const effectsOn = (title: string) => node(title).getByRole("button", { name: /^\d+ effects?[:,] / });
   const edgeLabels = () => page.locator(".react-flow__edgelabel-renderer");
   const edge = (from: string, to: string) =>
     edgeLabels().getByRole("button", { name: new RegExp(` from ${from} to ${to}, `) });
@@ -65,6 +69,12 @@ test.describe("effects and playing, outside the Timeline", () => {
       .getByRole("grid", { name: "Set list, Friday" })
       .locator("tbody tr")
       .filter({ has: page.getByRole("rowheader", { name: title }) });
+  /** By place, for a song the set plays twice. */
+  const rowAt = (position: number) =>
+    page
+      .getByRole("grid", { name: "Set list, Friday" })
+      .locator("tbody tr")
+      .nth(position - 1);
   const mark = (name: string) =>
     row(LOW.title).getByRole("button", { name: new RegExp(`^${name}`) });
   const booth = () => page.getByRole("region", { name: /^Booth view/ });
@@ -145,6 +155,8 @@ test.describe("effects and playing, outside the Timeline", () => {
     await call("patch", `/v1/transitions/${mix.id}`, { bars: 8 });
     const set = await call<{ id: string }>("post", "/v1/sets", { name: "Friday" });
     const first = await call<{ id: string }>("post", `/v1/sets/${set.id}/items`, { trackId: low });
+    setPath = `/v1/sets/${set.id}`;
+    firstItemId = first.id;
     await call("post", `/v1/sets/${set.id}/items`, { trackId: high });
     // The later one first: they are listed as they are played.
     for (const effect of [
@@ -336,6 +348,124 @@ test.describe("effects and playing, outside the Timeline", () => {
     await transport("stop");
     await page.keyboard.press("Escape");
     await expect(booth()).toBeHidden();
+  });
+
+  test("an effect a trim cuts out is told as not played, and is no cue", async () => {
+    // Out at 1:20: twenty seconds into the filter, and before the echo.
+    await call("patch", `${setPath}/items/${firstItemId}`, { inSeconds: null, outSeconds: 80 });
+    await page.reload();
+    // The view is remembered.
+    await view("Graph").click();
+    await expect(effectsOn(LOW.title)).toHaveAccessibleName(
+      "2 effects, 1 not played: High-pass closing at 1:00, Echo ½ beat at 1:30 (not played). Open in the timeline",
+    );
+    await expect(effectsOn(LOW.title).locator("[data-unplayed]")).toHaveCount(1);
+    await expect(node(LOW.title)).toHaveAttribute("aria-label", /, 2 effects, 1 not played$/);
+
+    await view("List").click();
+    await expect(row(LOW.title)).toContainText("2 effects, 1 not played");
+    await expect(row(LOW.title)).toContainText("plays 1:20 of 2:00");
+    await expect(row(HIGH.title)).not.toContainText("plays");
+    // Twenty seconds of the filter are left, and the mix is still eight bars.
+    await expect(row(HIGH.title).getByRole("gridcell").nth(1)).toHaveText("1:04");
+    await expect(mark("Echo")).toHaveAccessibleName(
+      "Echo: ½ beat, on Low Road at 1:30, 4 bars. Not played: Low Road goes out at 1:20, before this starts",
+    );
+    await expect(mark("Echo").locator("[data-unplayed]")).toHaveCount(1);
+    await expect(mark("Filter")).toHaveAccessibleName(
+      "Filter: High-pass closing, on Low Road at 1:00, 12 bars. Low Road goes out at 1:20, part of the way through this",
+    );
+    await expect(mark("Filter").locator("[data-unplayed]")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Open booth view" }).click();
+    const cues = booth().getByRole("list", { name: `Effects on ${LOW.title}` });
+    await expect(cues.getByRole("listitem")).toHaveText([/1:00\s*High-pass closing · 10 bars/]);
+    await page.keyboard.press("Escape");
+    await expect(booth()).toBeHidden();
+  });
+
+  test("a published version says it of the same effect", async () => {
+    await view("Graph").click();
+    await page.getByRole("button", { name: /^publish friday as version 1$/i }).click();
+    await page.getByRole("button", { name: /^published versions — \d/i }).click();
+    const lines = page
+      .getByRole("dialog", { name: /^published versions of/i })
+      .getByRole("list", { name: `Effects on ${LOW.title}` })
+      .getByRole("listitem");
+    await expect(lines).toHaveText([
+      /^High-pass, closing · 1:00 for 0:24 .*Low Road goes out at 1:20, part of the way through this$/,
+      /^Echo · 1:30 for 0:08 .*Not played: Low Road goes out at 1:20, before this starts$/,
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(lines).toHaveCount(0);
+  });
+
+  test("a cue is called as it is heard when the song comes in late", async () => {
+    // In at 1:04, four seconds into the filter.
+    await call("patch", `${setPath}/items/${firstItemId}`, { inSeconds: 64, outSeconds: null });
+    await page.reload();
+    // The view is remembered.
+    await view("Graph").click();
+    await expect(effectsOn(LOW.title)).toHaveAccessibleName(`${SENTENCE}. Open in the timeline`);
+    await page.getByRole("button", { name: "Open booth view" }).click();
+    const cues = booth().getByRole("list", { name: `Effects on ${LOW.title}` });
+    await expect(cues.getByRole("listitem")).toHaveText([
+      /1:04\s*High-pass closing · 10 bars/,
+      /1:30\s*Echo ½ beat · 4 bars/,
+    ]);
+
+    const lit = cues.locator("[aria-current]");
+    await transport("play");
+    await expect(lit).toHaveText(/High-pass closing/);
+    // 1:30 of the song is 0:26 of the set.
+    await seek(22);
+    await expect(lit).toHaveCount(0);
+    await seek(27);
+    await expect(lit).toHaveText(/Echo ½ beat/);
+    await transport("stop");
+    await page.keyboard.press("Escape");
+    await expect(booth()).toBeHidden();
+  });
+
+  test("a row picks the one time its song is played, and not both", async () => {
+    const { items } = await call<{ items: { trackId: string }[] }>("get", setPath);
+    await call("post", `${setPath}/items`, { trackId: items[0]!.trackId });
+    await page.reload();
+    const clip = (position: number) =>
+      page
+        .getByRole("list", { name: "Running order" })
+        .getByRole("button", { name: new RegExp(`^Position ${position} of 3, Low Road`) });
+    const thisClip = () =>
+      inspector()
+        .locator("section")
+        .filter({ has: page.getByRole("button", { name: "This clip" }) });
+
+    await view("List").click();
+    await rowAt(3).getByRole("rowheader").click();
+    await expect(rowAt(3)).toHaveAttribute("aria-selected", "true");
+    await expect(rowAt(1)).toHaveAttribute("aria-selected", "false");
+    await expect(thisClip()).toContainText("Position 3");
+    await view("Timeline").click();
+    await expect(clip(3)).toHaveAttribute("aria-current", "true");
+    await expect(clip(1)).not.toHaveAttribute("aria-current");
+
+    // And back: the list shows the one that was picked there.
+    await clip(1).click();
+    await view("List").click();
+    await expect(rowAt(1)).toHaveAttribute("aria-selected", "true");
+
+    // Picked on the graph it is the track, and its first row is shown for it.
+    // Pressing that very row still picks it.
+    await view("Graph").click();
+    await node(LOW.title).click({ position: { x: 60, y: 20 } });
+    await expect(thisClip()).toHaveCount(0);
+    await view("List").click();
+    await expect(rowAt(1)).toHaveAttribute("aria-selected", "true");
+    await rowAt(1).getByRole("rowheader").click();
+    await expect(thisClip()).toBeVisible();
+    await view("Timeline").click();
+    await expect(clip(1)).toHaveAttribute("aria-current", "true");
+    await expect(clip(3)).not.toHaveAttribute("aria-current");
   });
 
   test("nothing went wrong in the console on the way", () => {

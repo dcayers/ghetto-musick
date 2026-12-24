@@ -1,14 +1,13 @@
 import { Button } from "react-aria-components";
 
-import { effectCountText } from "../lib/set-effect-text.js";
-import type { SetEffect } from "../lib/set-effects-api.js";
-import { effectName } from "../lib/song-effects.js";
+import { effectName, effectsCount, type SongEffect } from "../lib/song-effects.js";
 import type { WorkspaceTrack } from "../lib/workspace-data.js";
 import { usePlayback } from "../state/playback.js";
 import { useIsItemPlaying } from "../state/playing-now.js";
 import { useSetEffects } from "../state/set-effects.js";
 import { cx } from "./primitives.js";
-import { EFFECT_COLOR, EffectMark } from "./timeline/effect-mark.js";
+import { SongEffectMark } from "./song-effect-mark.js";
+import { EFFECT_COLOR } from "./timeline/effect-mark.js";
 import { Hint } from "./ui.js";
 
 /**
@@ -24,12 +23,12 @@ export function EffectsCell({
   track,
   plannedOnly,
 }: {
-  effects: readonly SetEffect[];
+  effects: readonly SongEffect[];
   track: Pick<WorkspaceTrack, "title" | "bpm">;
   /** Why none of them will be heard, or null when they will be. */
   plannedOnly: string | null;
 }) {
-  const count = effectCountText(effects.length);
+  const count = effectsCount(effects);
   if (count === null) return null;
   return (
     <span className="flex items-center gap-1">
@@ -42,12 +41,13 @@ export function EffectsCell({
           table gives a column no more than its narrowest line needs, and
           that would be one mark. */}
       <span className="flex w-max max-w-24 flex-wrap">
-        {effects.map((effect) => (
+        {effects.map((laid) => (
           <EffectButton
-            key={effect.id}
-            effect={effect}
+            key={laid.effect.id}
+            laid={laid}
             name={[
-              effectName(effect, track.title, track.bpm),
+              effectName(laid.effect, track.title, track.bpm),
+              ...laid.notes,
               ...(plannedOnly === null ? [] : [plannedOnly]),
             ].join(". ")}
             isPlannedOnly={plannedOnly !== null}
@@ -59,11 +59,11 @@ export function EffectsCell({
 }
 
 function EffectButton({
-  effect,
+  laid: { effect, isPlayed },
   name,
   isPlannedOnly,
 }: {
-  effect: SetEffect;
+  laid: SongEffect;
   name: string;
   isPlannedOnly: boolean;
 }) {
@@ -88,13 +88,12 @@ function EffectButton({
         // on the timeline at that moment.
         style={isSounding ? { background: EFFECT_COLOR[effect.kind] } : {}}
       >
-        <EffectMark
+        <SongEffectMark
           kind={effect.kind}
-          {...(isSounding
-            ? { color: "black" }
-            : isPlannedOnly
-              ? { color: "var(--color-ink-subtle)" }
-              : {})}
+          isPlayed={isPlayed}
+          color={
+            isSounding ? "black" : isPlannedOnly ? "var(--color-ink-subtle)" : undefined
+          }
         />
       </Button>
     </Hint>
