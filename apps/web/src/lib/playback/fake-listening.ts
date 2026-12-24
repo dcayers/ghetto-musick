@@ -153,9 +153,16 @@ export class FakeSpotify {
    */
   readonly needless: string[] = [];
   landsMs = 200;
+  /**
+   * How long after a start the music begins, on a slow speaker or connection.
+   * It says that it is playing all the while, and that it has not moved.
+   */
+  beginsMs = 0;
   answersMs = 300;
   /** How long after a question what it is doing is looked at. As it answers, without one. */
   seesMs: number | null = null;
+  /** How long a command takes to fail. As long as an answer, without one. */
+  failsMs: number | null = null;
   /**
    * What it says of its place in a song that has run out. Spotify does not
    * document it, so whatever goes by it has to be right for each of these.
@@ -179,6 +186,7 @@ export class FakeSpotify {
   private hasRunOut = false;
   private unanswered = 0;
   private landing = 0;
+  private answering = 0;
 
   /** True when nothing has been asked of it that it has yet to answer. */
   get isSettled(): boolean {
@@ -188,6 +196,14 @@ export class FakeSpotify {
   /** True while a start is on its way that will replace whatever is on when it lands. */
   get isBeingStarted(): boolean {
     return this.landing > 0;
+  }
+
+  /**
+   * True while what it was doing is on its way back as an answer. What the
+   * listener does now is not in that.
+   */
+  get isAnswering(): boolean {
+    return this.answering > 0;
   }
 
   private lengthOf(spotifyId: string): number {
@@ -201,7 +217,7 @@ export class FakeSpotify {
     if (!this.isPlaying) {
       return { spotifyId: sound.spotifyId, seconds: this.pausedAt, isPlaying: false };
     }
-    const seconds = sound.fromSeconds + (performance.now() - sound.since) / 1000;
+    const seconds = sound.fromSeconds + Math.max(0, performance.now() - sound.since) / 1000;
     if (seconds < this.lengthOf(sound.spotifyId)) {
       return { spotifyId: sound.spotifyId, seconds, isPlaying: true };
     }
@@ -236,6 +252,7 @@ export class FakeSpotify {
     const refusal = this.refuses[kind];
     const lost = this.loses[kind];
     this.unanswered += 1;
+    const isFailing = lost !== undefined || refusal !== undefined;
     return new Promise<T>((resolve, reject) => {
       if (refusal === undefined && lost !== "before it landed") setTimeout(land, this.landsMs);
       setTimeout(() => {
@@ -244,7 +261,7 @@ export class FakeSpotify {
         if (lost !== undefined) reject(new TypeError("Failed to fetch"));
         else if (refusal !== undefined) reject(new ApiError(refusal, 409));
         else resolve(answer());
-      }, this.answersMs);
+      }, isFailing ? (this.failsMs ?? this.answersMs) : this.answersMs);
     });
   }
 
@@ -260,7 +277,7 @@ export class FakeSpotify {
         this.sound = {
           spotifyId,
           fromSeconds: positionMs / 1000,
-          since: performance.now(),
+          since: performance.now() + this.beginsMs,
           isOurs: true,
         };
         this.isPlaying = true;
@@ -297,7 +314,13 @@ export class FakeSpotify {
   readonly look = () => {
     this.looks += 1;
     let seen: ReturnType<FakeSpotify["seen"]> | null = null;
-    if (this.seesMs !== null) setTimeout(() => (seen = this.seen()), this.seesMs);
+    if (this.seesMs !== null) {
+      setTimeout(() => {
+        seen = this.seen();
+        this.answering += 1;
+      }, this.seesMs);
+      setTimeout(() => (this.answering -= 1), this.answersMs);
+    }
     return this.send(
       "look",
       () => undefined,

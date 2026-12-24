@@ -8,6 +8,8 @@
  * taps, and closer the longer they go on.
  */
 
+import { TEMPO_MAX, TEMPO_MIN, isTempo, tempoText } from "./tempo-entry.js";
+
 export interface Tap {
   /** In milliseconds, on a clock that only goes forward. */
   readonly atMs: number;
@@ -70,6 +72,25 @@ export function readTaps(taps: readonly Tap[]): TapReading | null {
     bpm: Math.round(600_000 / line.beatMs) / 10,
     firstBeatSeconds: songSecondsAt(taps, line.firstMs),
   };
+}
+
+/**
+ * Whether taps come to something a song can have. A key that bounces, or taps
+ * on every other beat of a slow song, come to a number that no field takes.
+ */
+export const isUsable = (reading: TapReading | null): reading is TapReading =>
+  reading !== null && isTempo(reading.bpm);
+
+/** What so many taps come to, in words, or what is still wanted. */
+export function tapText(count: number, reading: TapReading | null): string {
+  if (count === 0) return "on every beat";
+  if (reading === null) {
+    const more = Math.max(TAPS_NEEDED - count, 1);
+    return `${more} more ${more === 1 ? "tap" : "taps"}`;
+  }
+  if (reading.bpm > TEMPO_MAX) return "too fast for a tempo, tap once on every beat";
+  if (reading.bpm < TEMPO_MIN) return "too slow for a tempo, tap on every beat";
+  return `${tempoText(reading.bpm)} BPM from ${count} taps`;
 }
 
 /* ------------------------------------------------------ the arithmetic -- */

@@ -47,7 +47,9 @@ export interface HttpFailure {
   readonly message: string;
   /** Which device problem it was, for the web app to act on. */
   readonly code?: SpotifyDeviceProblemCode;
-  readonly details?: { readonly devices: readonly SpotifyOpenDeviceDto[] };
+  readonly details?:
+    | { readonly devices: readonly SpotifyOpenDeviceDto[] }
+    | { readonly retryAfterSeconds: number };
 }
 
 /**
@@ -73,11 +75,18 @@ export const DEVICE_PROBLEM_MESSAGE: Readonly<Record<SpotifyDeviceProblemCode, s
   "no-active-device":
     "Spotify says it has no active device to play on. Play any song in the Spotify app for a " +
     "moment, then press Play here again.",
+  "device-not-chosen":
+    "It is not clear on which device Spotify should play, so nothing was started. Choose a " +
+    "device for it.",
+  "in-use":
+    "Spotify is playing something already, and the song was not started over it. Press Play to " +
+    "play the set.",
 };
 
-const CHOSEN_UNUSABLE_MESSAGE =
-  "Spotify does not let other apps control the device you chose. Choose another device, then " +
-  "press Play again.";
+/** For a Play that named its device, which the DJ may have chosen or only been shown. */
+const NAMED_UNUSABLE_MESSAGE =
+  "Spotify does not let other apps control the device it was going to play on. Choose another " +
+  "device, then press Play again.";
 
 export const PREMIUM_REQUIRED_MESSAGE =
   "Spotify only lets Premium accounts be controlled by other apps, and the " +
@@ -96,8 +105,8 @@ export function spotifyHttpFailure(error: unknown): HttpFailure | null {
     return {
       status: 409,
       message:
-        error.code === "device-unusable" && error.wasChosen
-          ? CHOSEN_UNUSABLE_MESSAGE
+        error.code === "device-unusable" && error.wasNamed
+          ? NAMED_UNUSABLE_MESSAGE
           : DEVICE_PROBLEM_MESSAGE[error.code],
       code: error.code,
       ...(error.devices === null ? {} : { details: { devices: error.devices } }),
@@ -121,7 +130,14 @@ export function spotifyHttpFailure(error: unknown): HttpFailure | null {
   }
   if (error instanceof SpotifyForbiddenError) return { status: 409, message: error.message };
   if (error instanceof SpotifyNotFoundError) return { status: 404, message: error.message };
-  if (error instanceof SpotifyRateLimitedError) return { status: 503, message: error.message };
+  if (error instanceof SpotifyRateLimitedError) {
+    const { message, retryAfterSeconds } = error;
+    return {
+      status: 503,
+      message,
+      ...(retryAfterSeconds === null ? {} : { details: { retryAfterSeconds } }),
+    };
+  }
   if (error instanceof SpotifyUpstreamError) {
     return { status: 502, message: "Spotify did not answer as expected. Try again shortly." };
   }

@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SpotifyConnectionDto } from "@flowgraph/contracts";
 
 import { HttpSpotifyApi } from "./http-spotify-api.js";
 import {
   SpotifyForbiddenError,
   SpotifyPremiumRequiredError,
+  SpotifyNotFoundError,
   SpotifyRateLimitedError,
   SpotifyUnauthorizedError,
   SpotifyUpstreamError,
@@ -24,9 +25,11 @@ import {
   SpotifyTrackUnavailableError,
   type StreamingIdentityLookup,
 } from "./spotify-playback.service.js";
-import { deviceRef, pickDevice } from "./spotify-devices.js";
+import { deviceRef, pickDevice, pickUnasked } from "./spotify-devices.js";
 import { spotifyHttpFailure } from "./spotify-http-errors.js";
 import { FakeSpotifyApi, READ_ONLY_SCOPES, device } from "./testing/fake-spotify-api.js";
+import { SpotifyKnownDevices } from "./spotify-known-devices.js";
+import { SpotifyRateLimits } from "./spotify-rate-limits.js";
 
 /**
  * Four guarantees, and the tests are arranged around them.
@@ -96,9 +99,20 @@ function setup(over: Partial<SpotifyConnectionDto> = {}, api?: SpotifyApi) {
   };
 
   const log: string[] = [];
-  const service = new SpotifyPlaybackService(connection, api ?? spotify, tracks, (line) => {
-    log.push(line);
-  });
+  let now = 0;
+  const service = new SpotifyPlaybackService(
+    connection,
+    api ?? spotify,
+    tracks,
+    (line) => {
+      log.push(line);
+    },
+    new SpotifyRateLimits(() => now),
+    new SpotifyKnownDevices(() => now),
+  );
+  const pass = (seconds: number) => {
+    now += seconds * 1000;
+  };
   const play = (trackId = TRACK, positionMs = 0, workspaceId = WORKSPACE) =>
     service.play(workspaceId, { trackId, positionMs });
   /** Play on the device with this Spotify id, chosen the way the web app does. */
@@ -109,7 +123,7 @@ function setup(over: Partial<SpotifyConnectionDto> = {}, api?: SpotifyApi) {
       deviceRef: deviceRef(WORKSPACE, deviceId),
     });
 
-  return { service, spotify, library, play, playOn, log };
+  return { service, spotify, library, play, playOn, log, pass };
 }
 
 /** Closes what `closing` names as soon as the devices have been listed once. */
@@ -147,10 +161,15 @@ describe("playing a track", () => {
     expect(started).toEqual({
       spotifyId: SPOTIFY_ID,
       url: `https://open.spotify.com/track/${SPOTIFY_ID}`,
-      device: { name: "Device mac", type: "Computer", isActive: true },
+      device: {
+        ref: deviceRef(WORKSPACE, "mac"),
+        name: "Device mac",
+        type: "Computer",
+        isActive: true,
+      },
     });
-    // One command, then one read to name the device. No device was aimed at.
-    expect(spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@90500`, "devices"]);
+    // One read to see where that is, then one command, aimed at it.
+    expect(spotify.playerCalls).toEqual(["devices", `play:${SPOTIFY_ID}@90500→mac`]);
   });
 
   it("wakes a computer that has Spotify open but idle", async () => {
@@ -164,14 +183,10 @@ describe("playing a track", () => {
 
     const started = await play();
 
-    expect(spotify.playerCalls).toEqual([
-      `play:${SPOTIFY_ID}@0`,
-      "devices",
-      `play:${SPOTIFY_ID}@0→mac`,
-    ]);
+    expect(spotify.playerCalls).toEqual(["devices", `play:${SPOTIFY_ID}@0→mac`]);
     expect(spotify.playing?.isPlaying).toBe(true);
     // Reported as active: playing on it is what made it so.
-    expect(started.device).toEqual({ name: "Device mac", type: "Computer", isActive: true });
+    expect(started.device).toMatchObject({ name: "Device mac", isActive: true });
   });
 
   it("never hands the device id to the caller", async () => {
@@ -186,7 +201,7 @@ describe("playing a track", () => {
     expect(JSON.stringify([started, state, devices])).not.toContain("secret-device-id");
   });
 
-  it("does not fail a track that is playing because the device could not be named", async () => {
+  it("plays where Spotify is active when it cannot be seen what is open", async () => {
     const { spotify, play } = setup();
     spotify.devices = [device("mac", { isActive: true })];
     spotify.listDevices = async () => {
@@ -196,7 +211,7 @@ describe("playing a track", () => {
     const started = await play();
 
     expect(spotify.playing?.isPlaying).toBe(true);
-    expect(started.device).toEqual({ name: "Spotify", type: null, isActive: true });
+    expect(started.device).toEqual({ ref: null, name: "Spotify", type: null, isActive: true });
   });
 
   it("reports a free account in words the listener can act on", async () => {
@@ -249,10 +264,28 @@ describe("a Play with no device to go to", () => {
     expect(facts(log[0])).toEqual({
       command: "play",
       case: "no-device",
-      refused: [REFUSED_NO_ACTIVE],
+      // It was pressed for, so Spotify had the last word.
+      refused: [
+        {
+          request: "play",
+          device: "active",
+          status: 404,
+          reason: "NO_ACTIVE_DEVICE",
+          wording: "no active device",
+        },
+      ],
       deviceCount: 0,
       devices: [],
     });
+  });
+
+  it("plays when Spotify is active on a device that it does not list", async () => {
+    const { spotify, play } = setup();
+    spotify.devices = [device("receiver", { type: "AVR", isActive: true })];
+    spotify.listDevices = async () => [];
+
+    expect((await play()).device).toMatchObject({ ref: null });
+    expect(spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@0`]);
   });
 
   it("names the devices that are open when none of them takes commands", async () => {
@@ -312,7 +345,6 @@ describe("a Play with no device to go to", () => {
     expect(facts(log[0])).toMatchObject({
       case: "device-gone",
       refused: [
-        REFUSED_NO_ACTIVE,
         {
           request: "play",
           device: "Computer",
@@ -327,19 +359,24 @@ describe("a Play with no device to go to", () => {
 
   it("goes by the list, not the wording, for whether the device has gone", async () => {
     // How Spotify refuses a device that has left is not in the reference.
-    const { spotify, play } = setup();
-    spotify.devices = [device("mac")];
-    spotify.refusesIdleDevices = true;
-    const startPlayback = spotify.startPlayback.bind(spotify);
-    spotify.startPlayback = async (token, input) => {
-      try {
-        await startPlayback(token, input);
-      } finally {
-        if (input.deviceId !== null) spotify.devices = [];
-      }
-    };
+    for (const [others, code] of [
+      [[device("phone", { type: "Smartphone" })], "device-gone"],
+      [[], "no-device"],
+    ] as const) {
+      const { spotify, play } = setup();
+      spotify.devices = [device("mac"), ...others];
+      spotify.refusesIdleDevices = true;
+      const startPlayback = spotify.startPlayback.bind(spotify);
+      spotify.startPlayback = async (token, input) => {
+        try {
+          await startPlayback(token, input);
+        } finally {
+          if (input.deviceId !== null) spotify.devices = [...others];
+        }
+      };
 
-    await expect(play()).rejects.toMatchObject({ code: "device-gone" });
+      await expect(play()).rejects.toMatchObject({ code });
+    }
   });
 
   it("says no more than Spotify did when an open device is refused all the same", async () => {
@@ -359,7 +396,7 @@ describe("a Play with no device to go to", () => {
     });
     expect(facts(log[0])).toMatchObject({
       case: "no-active-device",
-      refused: [REFUSED_NO_ACTIVE, { ...REFUSED_NO_ACTIVE, device: "Computer" }],
+      refused: [{ ...REFUSED_NO_ACTIVE, device: "Computer" }],
       deviceCount: 1,
       devices: [{ type: "Computer", active: false, restricted: false }],
     });
@@ -376,24 +413,41 @@ describe("a Play with no device to go to", () => {
     expect(failure).toMatchObject({ code: "no-active-device", devices: null });
     expect(spotifyHttpFailure(failure)).not.toHaveProperty("details");
     expect(facts(log[0])).toMatchObject({
-      refused: [REFUSED_NO_ACTIVE, { request: "devices", status: 429, reason: null }],
+      refused: [{ request: "devices", status: 429, reason: null }, REFUSED_NO_ACTIVE],
       deviceCount: null,
     });
   });
 
-  it("plays elsewhere when the active device is one that takes no commands", async () => {
-    // The reference: a restricted device accepts none. Spotify answers such a
-    // command with a 403, which says nothing about devices.
+  it("plays on a computer when the active device is one that takes no commands", async () => {
     const { spotify, play } = setup();
     spotify.devices = [
       device("car", { type: "Automobile", isActive: true, isRestricted: true }),
       device("phone", { type: "Smartphone" }),
+      device("mac"),
     ];
 
     const started = await play();
 
     expect(spotify.playing?.isPlaying).toBe(true);
-    expect(started.device.name).toBe("Device phone");
+    expect(started.device.name).toBe("Device mac");
+  });
+
+  it("asks where, and starts nothing, when all that is open is idle and no computer", async () => {
+    const { spotify, play, log } = setup();
+    spotify.devices = [device("speaker", { name: "Kitchen speaker", type: "Speaker" })];
+
+    const failure = await play().catch((error: unknown) => error);
+
+    expect(spotifyHttpFailure(failure)).toMatchObject({
+      status: 409,
+      code: "device-not-chosen",
+      message:
+        "It is not clear on which device Spotify should play, so nothing was started. Choose " +
+        "a device for it.",
+      details: { devices: [{ name: "Kitchen speaker", isControllable: true }] },
+    });
+    expect(spotify.playerCalls).toEqual(["devices"]);
+    expect(facts(log[0])).toMatchObject({ case: "device-not-chosen", refused: [] });
   });
 
   it("leaves a refusal that is not about the device as it was", async () => {
@@ -421,6 +475,202 @@ describe("a Play with no device to go to", () => {
   });
 });
 
+describe("a 404 in words nobody has seen before", () => {
+  /** The reference does not list a 404 for Play, so what one says is anybody's guess. */
+  const answerNotFound = (spotify: FakeSpotifyApi, whenAimedAt: string | null) => {
+    const startPlayback = spotify.startPlayback.bind(spotify);
+    spotify.startPlayback = async (token, input) => {
+      if (input.deviceId !== whenAimedAt) return startPlayback(token, input);
+      spotify.playerCalls.push("play: not found");
+      throw new SpotifyNotFoundError({ status: 404, reason: null, wording: null });
+    };
+  };
+
+  it("is about the device when none is listed any more", async () => {
+    const { spotify, play, log } = setup();
+    answerNotFound(spotify, "mac");
+    spotify.devices = [device("mac")];
+    closeAfterListing(spotify, "mac");
+
+    await expect(play()).rejects.toMatchObject({ code: "no-device", devices: [] });
+    expect(facts(log[0])).toMatchObject({
+      case: "no-device",
+      refused: [{ status: 404, reason: null, wording: null }],
+      deviceCount: 0,
+    });
+  });
+
+  it("is about the device when the one it was aimed at is not listed any more", async () => {
+    const { spotify, playOn } = setup();
+    answerNotFound(spotify, "speaker");
+    spotify.devices = [device("mac"), device("speaker")];
+    closeAfterListing(spotify, "speaker");
+
+    await expect(playOn("speaker")).rejects.toMatchObject({ code: "device-gone" });
+  });
+
+  it("is about the track when the device is there", async () => {
+    const { spotify, play, playOn } = setup();
+    spotify.devices = [device("mac", { isActive: true })];
+    answerNotFound(spotify, "mac");
+    await expect(play()).rejects.toBeInstanceOf(SpotifyTrackUnavailableError);
+    await expect(playOn("mac")).rejects.toBeInstanceOf(SpotifyTrackUnavailableError);
+  });
+
+  it("is about the device when that is listed and nothing is active", async () => {
+    const { spotify, playOn } = setup();
+    spotify.devices = [device("mac")];
+    answerNotFound(spotify, "mac");
+
+    await expect(playOn("mac")).rejects.toMatchObject({
+      code: "no-active-device",
+      devices: [{ name: "Device mac" }],
+    });
+  });
+
+  it("is about the track, as far as anyone can tell, when the list cannot be read", async () => {
+    const { spotify, play } = setup();
+    answerNotFound(spotify, null);
+    spotify.listDevices = async () => {
+      throw new SpotifyUpstreamError("Spotify answered 500");
+    };
+
+    await expect(play()).rejects.toBeInstanceOf(SpotifyTrackUnavailableError);
+  });
+});
+
+describe("a Spotify that says not to ask for a while", () => {
+  /** Spotify's limit runs for this long from now. */
+  function limit(spotify: FakeSpotifyApi, seconds: number | null, isQuota = false) {
+    const listDevices = spotify.listDevices.bind(spotify);
+    spotify.listDevices = async () => {
+      spotify.playerCalls.push("devices: 429");
+      throw new SpotifyRateLimitedError(seconds, isQuota, {
+        status: 429,
+        reason: null,
+        wording: null,
+      });
+    };
+    return () => {
+      spotify.listDevices = listDevices;
+    };
+  }
+
+  it("is not asked again until then, by any read of the workspace", async () => {
+    const { service, spotify, pass } = setup();
+    spotify.devices = [device("mac", { isActive: true })];
+    const lift = limit(spotify, 120);
+
+    const failure = await service.devices(WORKSPACE).catch((error: unknown) => error);
+    expect(spotifyHttpFailure(failure)).toEqual({
+      status: 503,
+      message: "Spotify is limiting requests right now",
+      details: { retryAfterSeconds: 120 },
+    });
+    lift();
+
+    pass(20);
+    // Ten windows that get the focus, and a look at what is playing.
+    for (let read = 0; read < 10; read += 1) {
+      const again = await service.devices(WORKSPACE).catch((error: unknown) => error);
+      expect(spotifyHttpFailure(again)).toMatchObject({ details: { retryAfterSeconds: 100 } });
+    }
+    await expect(service.state(WORKSPACE)).rejects.toBeInstanceOf(SpotifyRateLimitedError);
+    expect(spotify.playerCalls).toEqual(["devices: 429"]);
+
+    pass(100);
+    expect((await service.devices(WORKSPACE)).devices).toHaveLength(1);
+    expect((await service.state(WORKSPACE)).device?.name).toBe("Device mac");
+  });
+
+  it("is still told to play and to pause, which only the DJ asks for", async () => {
+    const { service, spotify, play } = setup();
+    spotify.devices = [device("mac", { isActive: true })];
+    const lift = limit(spotify, 120);
+    await service.devices(WORKSPACE).catch(() => undefined);
+    lift();
+
+    await play();
+    await service.pause(WORKSPACE);
+
+    expect(spotify.playerCalls).toEqual(["devices: 429", `play:${SPOTIFY_ID}@0`, "pause"]);
+  });
+
+  it("is heard when it says so to a Play, and to the reads a Play makes", async () => {
+    for (const isOnDevice of [true, false]) {
+      const { service, spotify, play, playOn } = setup();
+      spotify.devices = [device("mac", { isActive: true })];
+      limit(spotify, 60);
+
+      // Where Spotify is active it plays, and only where that is is not known.
+      if (isOnDevice) await expect(playOn("mac")).rejects.toBeInstanceOf(SpotifyRateLimitedError);
+      else await play();
+      await expect(service.state(WORKSPACE)).rejects.toMatchObject({ retryAfterSeconds: 60 });
+      expect(spotify.playerCalls).not.toContain("state");
+    }
+  });
+
+  it("is left alone for as long as it counts when it does not say how long", async () => {
+    for (const [isQuota, seconds] of [
+      [false, 30],
+      [true, 300],
+    ] as const) {
+      const { service, spotify, pass } = setup();
+      const lift = limit(spotify, null, isQuota);
+      await expect(service.devices(WORKSPACE)).rejects.toMatchObject({
+        retryAfterSeconds: seconds,
+        quotaExceeded: isQuota,
+      });
+      lift();
+      pass(seconds - 1);
+      await expect(service.devices(WORKSPACE)).rejects.toBeInstanceOf(SpotifyRateLimitedError);
+      pass(1);
+      expect(await service.devices(WORKSPACE)).toEqual({ devices: [], defaultRef: null });
+    }
+  });
+
+  it("is left alone for no longer than it said, when the server's clock is set back", async () => {
+    const { service, spotify, pass } = setup();
+    const lift = limit(spotify, 30);
+    await service.devices(WORKSPACE).catch(() => undefined);
+    lift();
+
+    pass(-3_600);
+    await expect(service.devices(WORKSPACE)).rejects.toMatchObject({ retryAfterSeconds: 30 });
+    pass(29);
+    await expect(service.devices(WORKSPACE)).rejects.toMatchObject({ retryAfterSeconds: 1 });
+    pass(1);
+    expect(await service.devices(WORKSPACE)).toEqual({ devices: [], defaultRef: null });
+  });
+
+  it("is left alone for as long as it said, also when it says no again without a time", async () => {
+    const { service, spotify, pass } = setup();
+    const lift = limit(spotify, 3_600);
+    await service.devices(WORKSPACE).catch(() => undefined);
+    lift();
+
+    pass(100);
+    spotify.failNextWith = new SpotifyRateLimitedError(null, false);
+    await expect(service.pause(WORKSPACE)).rejects.toMatchObject({ retryAfterSeconds: 3_500 });
+    await expect(service.state(WORKSPACE)).rejects.toMatchObject({ retryAfterSeconds: 3_500 });
+
+    // With a time it is the newer word, whichever way it goes.
+    spotify.failNextWith = new SpotifyRateLimitedError(5, false);
+    await expect(service.pause(WORKSPACE)).rejects.toMatchObject({ retryAfterSeconds: 5 });
+    pass(5);
+    expect(await service.devices(WORKSPACE)).toEqual({ devices: [], defaultRef: null });
+  });
+
+  it("is asked for another workspace, which is another account", async () => {
+    const { service, spotify } = setup();
+    const lift = limit(spotify, 120);
+    await service.devices(WORKSPACE).catch(() => undefined);
+    lift();
+
+    expect(await service.devices("workspace-2")).toEqual({ devices: [], defaultRef: null });
+  });
+});
+
 describe("a device the DJ chose", () => {
   it("is played on, wherever Spotify is active, with one read and one command", async () => {
     const { spotify, playOn, log } = setup();
@@ -431,7 +681,12 @@ describe("a device the DJ chose", () => {
 
     const started = await playOn("speaker");
 
-    expect(started.device).toEqual({ name: "Booth", type: "Speaker", isActive: true });
+    expect(started.device).toEqual({
+      ref: deviceRef(WORKSPACE, "speaker"),
+      name: "Booth",
+      type: "Speaker",
+      isActive: true,
+    });
     expect(spotify.playerCalls).toEqual(["devices", `play:${SPOTIFY_ID}@0→speaker`]);
     expect(log).toEqual([]);
   });
@@ -452,10 +707,10 @@ describe("a device the DJ chose", () => {
     expect(facts(log[0])).toMatchObject({ case: "device-gone", refused: [], deviceCount: 1 });
   });
 
-  it("has gone, too, when nothing at all is listed", async () => {
+  it("is not all there is to say when nothing at all is listed", async () => {
     const { playOn } = setup();
 
-    await expect(playOn("speaker")).rejects.toMatchObject({ code: "device-gone", devices: [] });
+    await expect(playOn("speaker")).rejects.toMatchObject({ code: "no-device", devices: [] });
   });
 
   it("can go between the read and the command", async () => {
@@ -477,8 +732,8 @@ describe("a device the DJ chose", () => {
       status: 409,
       code: "device-unusable",
       message:
-        "Spotify does not let other apps control the device you chose. Choose another device, " +
-        "then press Play again.",
+        "Spotify does not let other apps control the device it was going to play on. Choose " +
+        "another device, then press Play again.",
     });
     expect(spotify.playerCalls).toEqual(["devices"]);
   });
@@ -493,6 +748,258 @@ describe("a device the DJ chose", () => {
       ).rejects.toBeInstanceOf(SpotifyDeviceProblemError);
     }
     expect(spotify.playing).toBeNull();
+  });
+});
+
+describe("a set that plays on", () => {
+  /** Playing on the MacBook, with the note of it as old as this. */
+  async function playing(ageSeconds: number) {
+    const world = setup();
+    const { spotify, service, pass } = world;
+    spotify.devices = [device("mac", { isActive: true }), device("phone", { type: "Smartphone" })];
+    await service.devices(WORKSPACE);
+    pass(ageSeconds);
+    spotify.playerCalls.length = 0;
+    return world;
+  }
+  /** The list fails, or never comes. */
+  function breakList(spotify: FakeSpotifyApi, how: Error | "silence") {
+    spotify.listDevices = async () => {
+      spotify.playerCalls.push("devices: nothing");
+      if (how === "silence") return new Promise(() => undefined);
+      throw how;
+    };
+  }
+  const RATE_LIMITED = new SpotifyRateLimitedError(60, false, {
+    status: 429,
+    reason: null,
+    wording: null,
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks for no list when the device was there a moment ago", async () => {
+    const { spotify, playOn } = await playing(59);
+
+    expect((await playOn("mac")).device).toMatchObject({ name: "Device mac", isActive: true });
+    expect(spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@0→mac`]);
+  });
+
+  it("goes by the player's answers too, which a playing set asks for anyway", async () => {
+    const { spotify, service, playOn, pass } = await playing(0);
+    spotify.devices = [device("mac"), device("booth", { name: "Booth", isActive: true })];
+    pass(300);
+    const { device: on } = await service.state(WORKSPACE);
+    expect(on?.ref).toBe(deviceRef(WORKSPACE, "booth"));
+
+    expect((await playOn("booth")).device.name).toBe("Booth");
+    expect(spotify.playerCalls).toEqual(["state", `play:${SPOTIFY_ID}@0→booth`]);
+  });
+
+  it("asks again after a while, in case the device has changed", async () => {
+    const { spotify, playOn } = await playing(60);
+
+    await playOn("mac");
+    expect(spotify.playerCalls).toEqual(["devices", `play:${SPOTIFY_ID}@0→mac`]);
+  });
+
+  it.each([
+    ["Spotify failed", new SpotifyUpstreamError("Spotify answered 502")],
+    ["there is a limit on requests", RATE_LIMITED],
+  ])("does not stop because %s when it was asked for the list", async (_why, error) => {
+    const { spotify, playOn, log } = await playing(300);
+    breakList(spotify, error);
+
+    expect((await playOn("mac")).device.name).toBe("Device mac");
+    expect(spotify.playerCalls).toEqual(["devices: nothing", `play:${SPOTIFY_ID}@0→mac`]);
+    // There to be found, although the DJ noticed nothing.
+    expect(facts(log[0])).toMatchObject({ case: "playing", refused: [{ request: "devices" }] });
+  });
+
+  it("does not wait long for a list that does not come", async () => {
+    vi.useFakeTimers();
+    const { spotify, playOn } = await playing(300);
+    breakList(spotify, "silence");
+    const started = playOn("mac");
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(spotify.playing).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await started).device.name).toBe("Device mac");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not ask for the list while Spotify is to be left alone", async () => {
+    const { spotify, service, playOn } = await playing(300);
+    const { listDevices } = spotify;
+    breakList(spotify, RATE_LIMITED);
+    await service.devices(WORKSPACE).catch(() => undefined);
+    spotify.listDevices = listDevices;
+
+    await playOn("mac");
+    expect(spotify.playerCalls).toEqual(["devices: nothing", `play:${SPOTIFY_ID}@0→mac`]);
+  });
+
+  it("is still told when the device has left, whichever way that comes out", async () => {
+    const { spotify, playOn } = await playing(5);
+    spotify.devices = [device("phone", { type: "Smartphone" })];
+
+    // Spotify is told to play on it, says no, and is asked what there is.
+    const failure = await playOn("mac").catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: "device-gone", devices: [{ name: "Device phone" }] });
+    expect(spotify.playing).toBeNull();
+    expect(spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@0→mac`, "devices"]);
+
+    // And it is not known any more.
+    await expect(playOn("mac")).rejects.toMatchObject({ code: "device-gone" });
+    expect(spotify.playerCalls.slice(2)).toEqual(["devices"]);
+  });
+
+  it("is still told when the device takes no commands any more", async () => {
+    const { spotify, playOn } = await playing(5);
+    spotify.devices = [device("mac", { isActive: true, isRestricted: true })];
+
+    await expect(playOn("mac")).rejects.toMatchObject({ code: "device-unusable" });
+  });
+
+  it("knows nothing about the devices of another workspace", async () => {
+    const { spotify, service, library } = await playing(5);
+    library.set(`workspace-2/${TRACK}`, {
+      sourceProvider: "spotify",
+      sourceExternalId: SPOTIFY_ID,
+    });
+    breakList(spotify, new SpotifyUpstreamError("Spotify answered 502"));
+
+    await expect(
+      service.play("workspace-2", {
+        trackId: TRACK,
+        positionMs: 0,
+        deviceRef: deviceRef(WORKSPACE, "mac"),
+      }),
+    ).rejects.toBeInstanceOf(SpotifyUpstreamError);
+    expect(spotify.playing).toBeNull();
+  });
+});
+
+describe("a start that nobody pressed", () => {
+  const start = (
+    { service }: ReturnType<typeof setup>,
+    startedBy: "set" | "wait",
+    deviceId?: string,
+  ) =>
+    service.play(WORKSPACE, {
+      trackId: TRACK,
+      positionMs: 0,
+      startedBy,
+      ...(deviceId === undefined ? {} : { deviceRef: deviceRef(WORKSPACE, deviceId) }),
+    });
+
+  it("goes to the only computer when none was named", async () => {
+    const world = setup();
+    world.spotify.devices = [device("mac"), device("tv", { type: "TV" })];
+
+    expect((await start(world, "set")).device.name).toBe("Device mac");
+  });
+
+  it("is not made on a speaker, or a phone with somebody's music on it", async () => {
+    for (const open of [
+      device("speaker", { type: "Speaker" }),
+      device("phone", { type: "Smartphone", isActive: true }),
+    ]) {
+      const world = setup();
+      world.spotify.devices = [open];
+
+      await expect(start(world, "set")).rejects.toMatchObject({
+        code: "device-not-chosen",
+        devices: [{ name: open.name }],
+      });
+      expect(world.spotify.playerCalls).toEqual(["devices"]);
+    }
+  });
+
+  it("is not made anywhere when it cannot be seen what is open", async () => {
+    const world = setup();
+    world.spotify.devices = [device("speaker", { type: "Speaker", isActive: true })];
+    world.spotify.listDevices = async () => {
+      throw new SpotifyRateLimitedError(30, false);
+    };
+
+    await expect(start(world, "set")).rejects.toMatchObject({
+      code: "device-not-chosen",
+      devices: null,
+    });
+    // Nor is it asked again for while Spotify is to be left alone.
+    await expect(start(world, "set")).rejects.toMatchObject({ code: "device-not-chosen" });
+    expect(world.spotify.playerCalls).toEqual([]);
+  });
+
+  it("goes on where the song before it went, for as long as nothing says where that is", async () => {
+    const world = setup();
+    const { spotify, service } = world;
+    const listDevices = spotify.listDevices.bind(spotify);
+    spotify.devices = [device("speaker", { type: "Speaker", isActive: true })];
+    spotify.listDevices = async () => {
+      throw new SpotifyUpstreamError("Spotify answered 502");
+    };
+    const command = `play:${SPOTIFY_ID}@0`;
+    await world.play();
+    await start(world, "set");
+    expect(spotify.playerCalls).toEqual([command, command]);
+
+    // Once Spotify has said what is open it is for the DJ to say which.
+    spotify.devices = [device("speaker", { type: "Speaker" })];
+    spotify.listDevices = listDevices;
+    await service.devices(WORKSPACE);
+    spotify.listDevices = async () => {
+      throw new SpotifyUpstreamError("Spotify answered 502");
+    };
+    await expect(start(world, "set")).rejects.toMatchObject({ code: "device-not-chosen" });
+  });
+
+  it("goes over no music that is on by then, when the song has waited", async () => {
+    const world = setup();
+    const { spotify, log } = world;
+    spotify.devices = [device("mac", { isActive: true })];
+    // The listener is quicker: it begins while the devices are being listed.
+    const listDevices = spotify.listDevices.bind(spotify);
+    spotify.listDevices = async (token) => {
+      spotify.playing = { trackId: "their-own", positionMs: 0, isPlaying: true };
+      return listDevices(token);
+    };
+
+    const failure = await start(world, "wait", "mac").catch((error: unknown) => error);
+
+    // With the device that it is on, which need not be the one that was named.
+    expect(spotifyHttpFailure(failure)).toMatchObject({
+      status: 409,
+      code: "in-use",
+      details: { devices: [{ ref: deviceRef(WORKSPACE, "mac"), isActive: true }] },
+    });
+    expect(spotify.playing?.trackId).toBe("their-own");
+    expect(spotify.playerCalls).toEqual(["devices", "state"]);
+    expect(facts(log[0])).toMatchObject({ case: "in-use", refused: [] });
+  });
+
+  it("is made when it has waited and nothing is on, straight after the look", async () => {
+    const world = setup();
+    world.spotify.devices = [device("mac", { isActive: true })];
+    world.spotify.playing = { trackId: "their-own", positionMs: 9_000, isPlaying: false };
+
+    await start(world, "wait", "mac");
+    expect(world.spotify.playerCalls).toEqual(["devices", "state", `play:${SPOTIFY_ID}@0→mac`]);
+  });
+
+  it("is not made when it has waited and Spotify does not say what is on", async () => {
+    const world = setup();
+    world.spotify.devices = [device("mac")];
+    world.spotify.getPlayback = async () => {
+      throw new SpotifyUpstreamError("Spotify answered 502");
+    };
+
+    await expect(start(world, "wait", "mac")).rejects.toBeInstanceOf(SpotifyUpstreamError);
+    expect(world.spotify.playing).toBeNull();
   });
 });
 
@@ -535,6 +1042,84 @@ describe("the device list", () => {
     expect(spotify.playerCalls).toEqual(["devices"]);
   });
 
+  it("points at no device that is neither active nor a computer", async () => {
+    const { service, spotify } = setup();
+    spotify.devices = [device("speaker", { type: "Speaker" })];
+
+    expect((await service.devices(WORKSPACE)).defaultRef).toBeNull();
+  });
+
+  it("is asked for once, however many tabs look for a device", async () => {
+    const { service, spotify, pass } = setup();
+    spotify.devices = [device("mac")];
+    // Three tabs, each of them every five seconds for a minute, out of step.
+    for (let second = 0; second < 60; second += 1) {
+      if (second % 5 === 0) {
+        await Promise.all([service.devices(WORKSPACE), service.devices(WORKSPACE)]);
+      }
+      if (second % 5 === 2) expect((await service.devices(WORKSPACE)).devices).toHaveLength(1);
+      pass(1);
+    }
+    expect(spotify.playerCalls).toHaveLength(12);
+  });
+
+  it("is asked for anew by a DJ who has just opened Spotify", async () => {
+    const { service, spotify } = setup();
+    spotify.devices = [device("mac")];
+    await service.devices(WORKSPACE);
+    spotify.devices = [device("mac"), device("phone", { type: "Smartphone" })];
+
+    expect((await service.devices(WORKSPACE)).devices).toHaveLength(1);
+    expect((await service.devices(WORKSPACE, true)).devices).toHaveLength(2);
+    // Which is the answer that the others get.
+    expect((await service.devices(WORKSPACE)).devices).toHaveLength(2);
+    expect(spotify.playerCalls).toHaveLength(2);
+  });
+
+  it("is asked for again when the last answer was a no", async () => {
+    const { service, spotify } = setup();
+    spotify.failNextWith = new SpotifyUpstreamError("Spotify answered 502");
+    const both = await Promise.allSettled([
+      service.devices(WORKSPACE),
+      service.devices(WORKSPACE),
+    ]);
+
+    expect(both.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    expect(await service.devices(WORKSPACE)).toEqual({ devices: [], defaultRef: null });
+  });
+
+  it("is not the one from before a song was played on another device, or moved to it", async () => {
+    const { service, spotify, playOn } = setup();
+    spotify.devices = [device("mac", { isActive: true }), device("phone", { type: "Smartphone" })];
+    const active = async () =>
+      (await service.devices(WORKSPACE)).devices.find((each) => each.isActive)?.name;
+    expect(await active()).toBe("Device mac");
+
+    await playOn("phone");
+    expect(await active()).toBe("Device phone");
+
+    spotify.devices = [device("mac", { isActive: true }), device("phone", { type: "Smartphone" })];
+    await service.state(WORKSPACE);
+    expect(await active()).toBe("Device mac");
+  });
+
+  it("is read anew for a Play, which must not miss a Spotify that has just been opened", async () => {
+    const { service, spotify, play } = setup();
+    expect((await service.devices(WORKSPACE)).devices).toEqual([]);
+
+    spotify.devices = [device("mac")];
+    expect((await play()).device.name).toBe("Device mac");
+  });
+
+  it("is not given to an account that was connected in the meantime", async () => {
+    const devices = new SpotifyKnownDevices(() => 0);
+    const ask = (id: string) => () => Promise.resolve([device(id)]);
+    await devices.look(WORKSPACE, "token", ask("mac"));
+
+    expect(await devices.look(WORKSPACE, "token", ask("new"))).toMatchObject([{ id: "mac" }]);
+    expect(await devices.look(WORKSPACE, "other", ask("theirs"))).toMatchObject([{ id: "theirs" }]);
+  });
+
   it("is empty, with nowhere to play, when Spotify lists none", async () => {
     const { service } = setup();
 
@@ -560,20 +1145,6 @@ describe("the log", () => {
     expect(log).toEqual([]);
   });
 
-  it("records that an idle device was woken, which was only assumed to work", async () => {
-    const { spotify, play, log } = setup();
-    spotify.devices = [device("mac")];
-
-    await play();
-
-    expect(log[0]).toContain("recovered");
-    expect(facts(log[0])).toMatchObject({
-      case: "playing",
-      refused: [REFUSED_NO_ACTIVE],
-      deviceCount: 1,
-    });
-  });
-
   it("records a pause Spotify refused, though the DJ has the silence they wanted", async () => {
     const { service, log } = setup();
 
@@ -595,7 +1166,9 @@ describe("the log", () => {
     await play().catch(() => undefined);
     spotify.premium = false;
     await play().catch(() => undefined);
-    spotify.failNextWith = new SpotifyUpstreamError("Spotify could not be reached");
+    spotify.startPlayback = async () => {
+      throw new SpotifyUpstreamError("Spotify could not be reached");
+    };
     await play().catch(() => undefined);
 
     expect(log.map((line) => [facts(line).case, facts(line).refused])).toMatchObject([
@@ -615,7 +1188,7 @@ describe("the log", () => {
       reason: `leaked ${email}`,
     };
     const devices = [
-      { id: deviceId, name: `${email}'s Mac`, type: `Computer ${email}`, is_restricted: true },
+      { id: deviceId, name: `${email}'s Mac`, type: `Computer ${email}`, is_active: true },
     ];
     const http = new HttpSpotifyApi({
       fetch: (async (url: string) =>
@@ -630,18 +1203,18 @@ describe("the log", () => {
     expect(log).toHaveLength(1);
     expect(facts(log[0])).toEqual({
       command: "play",
-      case: "device-unusable",
+      case: "no-active-device",
       refused: [
         {
           request: "play",
-          device: "active",
+          device: "unknown",
           status: 404,
           reason: null,
           wording: "no active device",
         },
       ],
       deviceCount: 1,
-      devices: [{ type: "unknown", active: false, restricted: true }],
+      devices: [{ type: "unknown", active: true, restricted: false }],
     });
     // The message goes to the log as well: the error handler writes it there.
     const written = `${log[0]} ${spotifyHttpFailure(failure)?.message}`;
@@ -794,7 +1367,12 @@ describe("player state", () => {
     await play(TRACK, 12_000);
 
     expect(await service.state(WORKSPACE)).toEqual({
-      device: { name: "Studio Mac", type: "Computer", isActive: true },
+      device: {
+        ref: deviceRef(WORKSPACE, "mac"),
+        name: "Studio Mac",
+        type: "Computer",
+        isActive: true,
+      },
       isPlaying: true,
       progressMs: 12_000,
       item: {
@@ -821,6 +1399,31 @@ describe("player state", () => {
   });
 });
 
+describe("pickUnasked", () => {
+  const phone = device("phone", { type: "Smartphone" });
+
+  it("takes the only computer, whatever else is open", () => {
+    expect(pickUnasked([phone, device("mac")])?.id).toBe("mac");
+    expect(pickUnasked([device("mac", { isActive: true })])?.id).toBe("mac");
+  });
+
+  it("takes none of two computers, even when one of them is active", () => {
+    expect(pickUnasked([device("mac", { isActive: true }), device("office")])).toBeNull();
+  });
+
+  it("takes no computer while another device is the active one", () => {
+    expect(pickUnasked([device("mac"), { ...phone, isActive: true }])).toBeNull();
+    const car = device("car", { type: "Automobile", isActive: true, isRestricted: true });
+    expect(pickUnasked([device("mac"), car])).toBeNull();
+  });
+
+  it("takes nothing that is not a computer, or that takes no commands", () => {
+    expect(pickUnasked([{ ...phone, isActive: true }])).toBeNull();
+    expect(pickUnasked([device("mac", { isRestricted: true })])).toBeNull();
+    expect(pickUnasked([])).toBeNull();
+  });
+});
+
 describe("pickDevice", () => {
   it("takes the active device first", () => {
     const picked = pickDevice([device("mac"), device("phone", { type: "Smartphone", isActive: true })]);
@@ -837,31 +1440,18 @@ describe("pickDevice", () => {
     expect(picked?.id).toBe("mac");
   });
 
-  it("then anything that will take a command", () => {
-    const picked = pickDevice([
-      device("car", { type: "Automobile", isRestricted: true }),
-      device("speaker", { type: "Speaker" }),
-    ]);
-
-    expect(picked?.id).toBe("speaker");
+  it("then none: anything else is for the DJ to say", () => {
+    expect(pickDevice([device("speaker", { type: "Speaker" })])).toBeNull();
   });
 
-  it("passes over a computer that takes no commands", () => {
+  it("passes over a computer that takes no commands, and an active device that takes none", () => {
     const picked = pickDevice([
+      device("car", { type: "Automobile", isActive: true, isRestricted: true }),
       device("locked", { isRestricted: true }),
-      device("phone", { type: "Smartphone" }),
+      device("mac"),
     ]);
 
-    expect(picked?.id).toBe("phone");
-  });
-
-  it("passes over an active device that takes no commands", () => {
-    const picked = pickDevice([
-      device("car", { isActive: true, isRestricted: true }),
-      device("phone", { type: "Smartphone" }),
-    ]);
-
-    expect(picked?.id).toBe("phone");
+    expect(picked?.id).toBe("mac");
   });
 
   it("cannot aim at a device with no id", () => {

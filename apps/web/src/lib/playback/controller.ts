@@ -57,9 +57,13 @@ import {
   hasSpotify,
   isInLoop,
   isLoopHeard,
+  isSameSet,
+  lengthOf,
   loopRefusal,
   loopedPlan,
+  mixRefusal,
   restoredLoop,
+  shortMixMessage,
   shortPassMessage,
   shortestLoop,
   type LoopRegion,
@@ -166,14 +170,14 @@ const PASS_TOLERANCE_SECONDS = 0.05;
 /** Two places closer than this are the same one: points are kept to the millisecond. */
 const SAME_SECONDS = 0.0015;
 
-/** The loop before an edit took some of its music out of the set. */
-interface LostLoop {
-  readonly loop: LoopNow;
-  /** The set it was in, by which its music is known when it is back. */
+/** The loop as it was before an edit. */
+interface LoopBefore {
+  readonly loop: LoopNow | null;
+  /** The set it was in, by which it is known when that is back. */
   readonly plan: PlaybackPlan;
 }
 /** As many of them as are kept: more steps than anybody undoes by ear. */
-const LOST_LOOPS = 50;
+const LOOPS_BEFORE = 50;
 
 /** The playhead as it was in a loop that is gone, while it is on another song for it. */
 interface Away {
@@ -210,12 +214,14 @@ export class TransportController {
   private looped: { of: PlaybackPlan; loop: LoopNow; plan: PlaybackPlan } | null = null;
   /** What was last said to be passed over in the loop, which is said once and not at every pass. */
   private saidInLoop: string | null = null;
+  /** Why the mix being heard is not repeated, as it was last said. */
+  private saidOnce: string | null = null;
   /** Passes in a row in which a song was over before anything of it was heard. */
   private silentPasses = 0;
   /** When this pass began, in seconds. Null when it was not played from the loop's start. */
   private passSince: number | null = null;
-  /** What edits have taken of the loop, the first of them first. */
-  private lost: readonly LostLoop[] = [];
+  /** The loop before each edit since the DJ set it, the first of them first. */
+  private before: readonly LoopBefore[] = [];
   private away: Away | null = null;
   /** Another set is being opened, whose songs are not where the last one's went. */
   private isOpening = false;
@@ -250,9 +256,19 @@ export class TransportController {
   private heard(): PlaybackPlan {
     const { audition } = this;
     if (audition === null) return this.heardFrom(this.position);
-    return this.looping
+    return this.isRepeated(audition)
       ? { ...audition.plan, repeatFromSeconds: audition.startSeconds }
       : audition.plan;
+  }
+
+  /** Whether the mix starts over at its end. One that is too short for that plays once. */
+  private isRepeated(audition: Audition): boolean {
+    return this.looping && this.refusalOf(audition) === null;
+  }
+
+  /** Why it is not, when the DJ has asked for that; null when it is. */
+  private refusalOf(audition: Audition): string | null {
+    return this.looping ? mixRefusal(audition.plan, audition) : null;
   }
 
   /** The loop, when it is on and can be played. */
@@ -311,7 +327,7 @@ export class TransportController {
     // The rest of the loop is silent, so it comes round sooner.
     if (settled.positionSeconds === null && plan.repeatFromSeconds !== undefined) {
       const loop = this.loopNow();
-      if (loop !== null && this.hasComeRoundTooSoon(loop, 0)) return false;
+      if (loop !== null && this.hasLoopedTooSoon(loop, 0)) return false;
       settled = settle(plan, plan.repeatFromSeconds);
     }
     let skipped = skippedMessage(settled.skipped);
@@ -342,10 +358,20 @@ export class TransportController {
   private settleInMix(audition: Audition, position: number): boolean {
     const { plan, startSeconds, endSeconds, into } = audition;
     const at = (seconds: number) => settle(plan, seconds).positionSeconds;
-    const next =
-      (position < endSeconds ? at(position) : null) ?? (this.looping ? at(startSeconds) : null);
+    let next = position < endSeconds ? at(position) : null;
+    if (next === null && this.isRepeated(audition)) {
+      if (this.shortPassSeconds(plan, audition) !== null) {
+        this.leaveMix(shortMixMessage(plan, audition), true);
+        return false;
+      }
+      next = at(startSeconds);
+    }
     if (next === null) {
-      this.leaveMix(`End of the mix into ${into}.`);
+      // Said as it started, unless an edit has made it too short since.
+      const refusal = this.refusalOf(audition);
+      const once =
+        refusal === null || refusal === this.saidOnce ? "" : ` It plays once now: ${refusal}`;
+      this.leaveMix(`End of the mix into ${into}.${once}`);
       return false;
     }
     this.position = next;
@@ -353,16 +379,18 @@ export class TransportController {
   }
 
   /** Quiet, with the set where it was before the mix was heard. */
-  private leaveMix(message: string): void {
+  private leaveMix(message: string, isFailure = false): void {
     const { place } = this;
+    const say = isFailure ? this.deps.announceFailure : this.deps.announce;
     this.audition = null;
+    this.passSince = null;
     const back =
       place.status === "stopped" || playBlocker(this.plan) !== null
         ? null
         : settle(this.plan, place.positionSeconds).positionSeconds;
     if (back === null) {
       this.halt();
-      this.deps.announce(message);
+      say(message);
       return;
     }
     this.setTicking(false);
@@ -371,7 +399,7 @@ export class TransportController {
     // The decks are let go of, not moved back: Play loads what it needs.
     this.deps.engine.reset();
     this.publish();
-    this.deps.announce(`${message} Back at ${formatDuration(back)}.`);
+    say(`${message} Back at ${formatDuration(back)}.`);
   }
 
   private finish(lead: string): void {
@@ -391,7 +419,11 @@ export class TransportController {
     this.status = "stopped";
     this.position = this.origin;
     this.audition = null;
-    this.forgetPlace();
+    this.passSince = null;
+    // The cursor is where Play started, or where an edit has put that. An undo
+    // gives back that place, and not where the playhead was.
+    const { away } = this;
+    if (away !== null) this.away = { ...away, positionSeconds: away.originSeconds };
     this.deps.engine.reset();
     this.publish();
   }
@@ -489,43 +521,30 @@ export class TransportController {
 
   /* --------------------------------------------------------- the loop -- */
 
-  /** Takes the loop along with the music it is on, and the playhead that is in it. */
+  /**
+   * Takes the loop along with the music it is on, and the playhead that is in
+   * it. While a mix is heard on its own that is the place the set goes back to.
+   */
   private carry(plan: PlaybackPlan, isEdit: boolean): void {
-    const { loop, lost, away, plan: before, position, origin } = this;
-    if (this.isOpening || plan === before) return;
-    const isInside =
-      isEdit &&
-      this.status !== "stopped" &&
-      this.loopNow() !== null &&
-      isInLoop(loop!, position);
-
-    // An edit that is undone gives back what it took, and with it what the
-    // ones after it did.
-    const step = isEdit
-      ? lost.findIndex((was) => restoredLoop(was.plan, plan, was.loop) !== null)
-      : -1;
-    if (step !== -1) {
-      const was = lost[step]!;
-      // Turned off or on since, it is still the same loop.
-      const isOn = loop?.isOn ?? was.loop.isOn;
-      this.loop = { ...was.loop, ...restoredLoop(was.plan, plan, was.loop)!, isOn };
-      this.lost = lost.slice(0, step);
-    } else if (loop !== null) {
-      const moved = carriedLoop(before, plan, loop, isEdit);
-      if (isEdit && restoredLoop(before, plan, loop) === null) {
-        this.lost = [...lost, { loop, plan: before }].slice(-LOST_LOOPS);
-      }
-      this.loop = moved === null ? null : { ...loop, ...moved };
-    }
+    const { loop, away, plan: before, origin, audition, place } = this;
+    if (this.isOpening || isSameSet(before, plan)) return;
+    const isStopped = (audition === null ? this.status : place.status) === "stopped";
+    const position = audition === null ? this.position : place.positionSeconds;
+    const putAt = (positionSeconds: number) => {
+      if (audition === null) this.position = positionSeconds;
+      else this.place = { ...place, positionSeconds };
+    };
+    const isPlayed = loop?.isOn === true && loop.refusal === null;
+    const isInside = isEdit && !isStopped && isPlayed && isInLoop(loop, position);
+    this.loop = isEdit ? this.loopAfterEdit(plan) : this.loopOn(plan, false);
 
     if (isInside) {
-      if (isInLoop(loop!, origin)) this.origin = carriedPlace(before, plan, origin);
-      this.position = carriedPlace(before, plan, position);
+      if (isInLoop(loop, origin)) this.origin = carriedPlace(before, plan, origin);
+      let to = carriedPlace(before, plan, position);
       // What was playing has been trimmed off, or taken out.
-      if (this.loop !== null && !isInLoop(this.loop, this.position)) {
-        this.position = this.loop.startSeconds;
-      }
-      const now = soundingAt(plan, this.position).at(-1)?.entry;
+      if (this.loop !== null && !isInLoop(this.loop, to)) to = this.loop.startSeconds;
+      putAt(to);
+      const now = soundingAt(plan, to).at(-1)?.entry;
       if (this.loop === null && now !== undefined) {
         this.away = {
           plan: before,
@@ -534,13 +553,48 @@ export class TransportController {
           setItemId: now.setItemId,
         };
       }
-    } else if (step !== -1 && away !== null && this.audition === null) {
+    } else if (loop === null && this.loop !== null && away !== null) {
       this.away = null;
       // The song it was put on is being played for want of the one that is back.
       if (soundingAt(before, position).at(-1)?.entry.setItemId !== away.setItemId) return;
       this.origin = carriedPlace(away.plan, plan, away.originSeconds);
-      this.position = carriedPlace(away.plan, plan, away.positionSeconds);
+      putAt(carriedPlace(away.plan, plan, away.positionSeconds));
     }
+  }
+
+  /** The loop with its music, or what is left of it, on another plan of the set. */
+  private loopOn(plan: PlaybackPlan, isEdit: boolean): LoopNow | null {
+    const { loop } = this;
+    const region = loop && carriedLoop(this.plan, plan, loop, isEdit);
+    return region && { ...loop!, ...region };
+  }
+
+  /**
+   * Where the loop is after an edit, or null when it is gone.
+   *
+   * An undo leads back to a set that there has been, and the loop is what it
+   * was in that. After any other edit it is the loop as the DJ made it, when all
+   * the music of that is in the set, and else what is left of the last one.
+   */
+  private loopAfterEdit(plan: PlaybackPlan): LoopNow | null {
+    const { loop } = this;
+    // Turned off or on since, it is still the same loop.
+    const isAsNow = (was: LoopNow | null): LoopNow | null =>
+      was && { ...was, isOn: loop?.isOn ?? was.isOn };
+
+    const undone = this.before.findIndex((was) => isSameSet(was.plan, plan));
+    if (undone !== -1) {
+      const was = this.before[undone]!;
+      this.before = this.before.slice(0, undone);
+      return isAsNow(was.loop);
+    }
+    if (loop === null && this.before.length === 0) return null;
+    this.before = [...this.before, { loop, plan: this.plan }].slice(-LOOPS_BEFORE);
+    for (const was of this.before) {
+      const region = was.loop && restoredLoop(was.plan, plan, was.loop);
+      if (region !== null) return isAsNow({ ...was.loop!, ...region });
+    }
+    return this.loopOn(plan, true);
   }
 
   /** The same object when nothing in it is different. */
@@ -568,7 +622,7 @@ export class TransportController {
     const cut = cutToSet(this.plan, region);
     const refusal = loopRefusal(this.plan, cut);
     if (refusal !== null) return refusal;
-    this.lost = [];
+    this.before = [];
     this.changeLoop(this.loopOf(cut, isOn));
     return null;
   }
@@ -578,7 +632,7 @@ export class TransportController {
   }
 
   clearLoop(): void {
-    this.lost = [];
+    this.before = [];
     this.changeLoop(null);
   }
 
@@ -590,7 +644,7 @@ export class TransportController {
   private changeLoop(loop: LoopNow | null): void {
     if (loop === this.loop) return;
     const isPlaying = this.status === "playing" && this.audition === null;
-    if (isPlaying) this.advance();
+    if (isPlaying) this.catchUp();
     const before = this.loopNow();
     this.loop = loop;
     this.saidInLoop = null;
@@ -615,19 +669,24 @@ export class TransportController {
   }
 
   /**
-   * Counts a pass that ended `pastSeconds` ago, and stops the loop when it was
-   * too short for the songs on Spotify in it. Each pass tells Spotify to play
-   * them again, and going on would tell it that many times a minute. True when
-   * it has been stopped.
+   * Counts a pass that ended `pastSeconds` ago. When it was too short for the
+   * songs on Spotify in it, says how long it was. Each pass tells Spotify to
+   * play them again, and going on would tell it that many times a minute.
    */
-  private hasComeRoundTooSoon(loop: LoopNow, pastSeconds: number): boolean {
+  private shortPassSeconds(plan: PlaybackPlan, region: LoopRegion, pastSeconds = 0): number | null {
     const endedAt = this.nowSeconds() - pastSeconds;
     const { passSince } = this;
     // A page that was held up can have missed whole passes.
-    this.passSince = endedAt + pastSeconds - (pastSeconds % (loop.endSeconds - loop.startSeconds));
-    if (passSince === null || !loop.isApproximate) return false;
+    this.passSince = endedAt + pastSeconds - (pastSeconds % lengthOf(region));
+    if (passSince === null) return null;
     const lasted = endedAt - passSince;
-    if (lasted >= shortestLoop(this.plan, loop) - PASS_TOLERANCE_SECONDS) return false;
+    return lasted < shortestLoop(plan, region) - PASS_TOLERANCE_SECONDS ? lasted : null;
+  }
+
+  /** Stops the loop, and says why, when the pass that is over was too short. */
+  private hasLoopedTooSoon(loop: LoopNow, pastSeconds: number): boolean {
+    const lasted = this.shortPassSeconds(this.plan, loop, pastSeconds);
+    if (lasted === null) return false;
     this.halt();
     this.deps.announceFailure(
       lasted < SILENT_PASS_SECONDS ? NOTHING_IN_LOOP : shortPassMessage(this.plan, loop),
@@ -644,6 +703,7 @@ export class TransportController {
    * new beginning.
    */
   private replan(before: Audition, after: Audition | null): void {
+    this.passSince = null;
     if (after === null || after.blocker !== null) {
       this.leaveMix(
         after === null
@@ -671,7 +731,7 @@ export class TransportController {
       return;
     }
     if (this.audition === null) {
-      if (this.status === "playing") this.advance();
+      if (this.status === "playing") this.catchUp();
       // From a stop, the cursor is what there is to go back to.
       if (this.status === "stopped") this.origin = this.position;
       this.place = {
@@ -681,9 +741,18 @@ export class TransportController {
     }
     this.audition = audition;
     this.status = "playing";
+    const refusal = this.refusalOf(audition);
+    this.saidOnce = refusal;
     this.deps.announce(
-      [`Hearing the mix into ${audition.into}.`, audition.note].filter(Boolean).join(" "),
+      [
+        `Hearing the mix into ${audition.into}.`,
+        audition.note,
+        refusal === null ? null : `It plays once: ${refusal}`,
+      ]
+        .filter(Boolean)
+        .join(" "),
     );
+    this.passSince = this.nowSeconds();
     this.setTicking(true);
     this.moveTo(audition.startSeconds);
   }
@@ -693,10 +762,17 @@ export class TransportController {
     if (looping === this.looping) return;
     this.looping = looping;
     this.publish();
+    if (!looping) {
+      this.deps.announce("Loop off. A mix you hear plays once.");
+      return;
+    }
+    const { audition } = this;
+    const refusal = audition === null ? null : this.refusalOf(audition);
+    this.saidOnce = refusal;
     this.deps.announce(
-      looping
-        ? "Loop on. A mix you hear repeats until you stop it."
-        : "Loop off. A mix you hear plays once.",
+      `Loop on. A mix you hear repeats until you stop it.${
+        refusal === null ? "" : ` This one plays once: ${refusal}`
+      }`,
     );
   }
 
@@ -788,7 +864,7 @@ export class TransportController {
 
   pause(): void {
     if (this.status !== "playing") return;
-    this.advance();
+    this.catchUp();
     this.setTicking(false);
     this.passSince = null;
     this.status = "paused";
@@ -835,7 +911,8 @@ export class TransportController {
   open(cursorSeconds: number, loop: LoopNow | null = null): void {
     this.abandon();
     this.loop = loop;
-    this.lost = [];
+    this.before = [];
+    this.forgetPlace();
     this.isOpening = true;
     this.origin = cursorSeconds;
     this.position = cursorSeconds;
@@ -843,6 +920,7 @@ export class TransportController {
 
   /** Moves the cursor while stopped: no sound, and nothing to settle for. */
   private put(positionSeconds: number): void {
+    this.forgetPlace();
     this.position = positionSeconds;
     this.publish();
   }
@@ -860,7 +938,7 @@ export class TransportController {
   /** Paused where it is, without the word `pause` says. */
   private suspend(): void {
     if (this.status !== "playing") return;
-    this.advance();
+    this.catchUp();
     this.setTicking(false);
     this.passSince = null;
     this.status = "paused";
@@ -940,6 +1018,7 @@ export class TransportController {
   seekInMix(positionSeconds: number): void {
     const { audition } = this;
     if (audition === null) return;
+    this.passSince = null;
     this.moveTo(
       Math.min(Math.max(audition.startSeconds, positionSeconds), audition.endSeconds),
     );
@@ -956,7 +1035,7 @@ export class TransportController {
     const isRound =
       loop !== null && this.position < loop.endSeconds && positionSeconds >= loop.endSeconds;
     if (isRound) {
-      if (this.hasComeRoundTooSoon(loop, 0)) return;
+      if (this.hasLoopedTooSoon(loop, 0)) return;
       // The loop is past the end of the audio that the song really has. Going
       // round it again would be silence for good, with Pause on the button.
       const isSilent = this.position - loop.startSeconds < SILENT_PASS_SECONDS;
@@ -1001,6 +1080,20 @@ export class TransportController {
     this.lastTickAt = now;
   }
 
+  /**
+   * `advance` at any other moment than a tick. A pass that has ended since the
+   * last one has come round here too, or what is done next would be done past
+   * the loop.
+   */
+  private catchUp(): void {
+    const before = this.position;
+    this.advance();
+    const loop = this.loopNow();
+    if (loop !== null && before < loop.endSeconds && this.position >= loop.endSeconds) {
+      this.position = this.roundLoop(loop, this.position);
+    }
+  }
+
   tick(): void {
     if (this.status !== "playing") return;
     const before = this.position;
@@ -1008,7 +1101,7 @@ export class TransportController {
     const advanced = this.position;
     const loop = this.loopNow();
     if (loop !== null && before < loop.endSeconds && advanced >= loop.endSeconds) {
-      if (this.hasComeRoundTooSoon(loop, advanced - loop.endSeconds)) return;
+      if (this.hasLoopedTooSoon(loop, advanced - loop.endSeconds)) return;
       this.position = this.roundLoop(loop, advanced);
     } else if (this.audition === null && advanced >= this.plan.totalSeconds) {
       this.finish("");

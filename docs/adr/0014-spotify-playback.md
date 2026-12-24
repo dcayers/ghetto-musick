@@ -146,7 +146,7 @@ A review ran the real transport against stand-ins for Spotify and for the audio 
 
 - When the pause fails, or 8 seconds pass without an answer, the file is not started. The transport holds and says: "Spotify did not pause. {reason} Pause it there, then press Play."
 - The next Play asks Spotify what it is doing before it sends anything. Our song still playing: it is paused, and the file follows. Quiet: the file starts. Something else playing: it is not ours to stop, and the file is not started over it either; the transport holds and says so.
-- If Spotify cannot be asked, the press of Play is taken as the DJ's word that it is quiet. Otherwise a lost connection would take the files with it, in a room where the files are all that is left.
+- If Spotify cannot be asked, the press of Play is taken as the DJ's word that it is quiet. Otherwise a lost connection would take the files with it, in a room where the files are all that is left. It is their word only after a message that ended in "Pause it there, then press Play." No other message asked them to see to Spotify, so after any other the file is held once more, with that message.
 
 **A song has run out only near the end of Spotify's copy of it (§5).** Whether a song that stopped had ended by itself was judged by where the plan stops it. With an out point, a cut or a mix heard on its own, that is somewhere in the middle of the song, and there a pause made in Spotify was read as the end: the set jumped on, and music the listener had put on was paused. It is now judged by the length Spotify gives, or the library's until Spotify has said. With neither, a song that stopped was stopped by the listener. (The clock alone was not enough either: see "What is taken for the end of a song" below.)
 
@@ -178,7 +178,8 @@ A second review found four faults in how the above was carried out. The first br
 
 - *Refused* means FlowGraph's API answered that nothing came of it: a 4xx, or a 503 for a limit on requests. Anything else (a lost connection, a timeout, a 502) leaves open whether the start arrived.
 - The answer to a start is what carries Spotify's id for the song. Without the answer, the song is recognised by the id from an earlier start in this page, or else by the library's title and artist. When it is not recognised it is left on: a song too many can be stopped by hand, and music that was stopped without being asked for is what the rule is about.
-- When Spotify cannot be asked either, nothing is sent. A file that is due then is not started: the transport holds and says "Spotify may still be playing, and could not be asked." with what to do. The next Play goes by the rule for a pause that failed, above.
+- When Spotify cannot be asked either, nothing is sent. A file that is due then is not started: the transport holds and says "Spotify may still be playing, and could not be asked." with what to do. The next Play goes by the rule for a pause that failed, above. That Play is the DJ's word that Spotify is quiet, so it counts only once they have been told to pause it there: however often a question fails before that, no file is started over a song that may be ours. "Press Play to go on.", as a loop says when it pauses, is not that. When Spotify has said since that our song is on, they have to be told again.
+- A pause for a file can fail before the file is due. It is said once, and it names the press: "Spotify did not pause. {reason} Pause it there, then press Play."
 - Pause or Stop pressed while the start is on its way changes nothing in this. The failure is judged when it arrives.
 
 **A pause that fails late is not held against anything.** The twin of the start above. When the DJ has pressed Play again before the failure arrives, on the same Spotify song or another, the transport goes on and the start that is due is sent. It replaces what did not stop. With a file due instead, the transport still holds, as before.
@@ -196,7 +197,7 @@ A second review found four faults in how the above was carried out. The first br
 
 ## Amendment (2026-12-24): a loop on the Timeline
 
-A DJ can mark a stretch of the set on the Timeline's ruler and have Play go round it. A Spotify song can be in that stretch. No command, scope or route was added. Two reviews found faults in the first version, which undid at every pass what the listener had done in Spotify. This is how it works since 2026-12-25.
+A DJ can mark a stretch of the set on the Timeline's ruler and have Play go round it. A Spotify song can be in that stretch. No command, scope or route was added. Two reviews found faults in the first version, which undid at every pass what the listener had done in Spotify. A third found nine more, among them a file that started over a Spotify song, and a fourth ten, among them one more way to that. This is how it works since 2026-12-25.
 
 **A jump is one "play this track at this position".** It is what a press on the ruler sends, sent when the clock reaches the loop's end and Spotify has said that the music is still ours. What each pass sends depends on what the loop goes from and to:
 
@@ -212,27 +213,70 @@ Inside the loop the set sends what it always sends there. Setting, moving, turni
 **Spotify is asked before each jump.** A look every 5 seconds is good enough for a set. In a loop it is not: whatever the listener did since the last one was undone by the next jump. So every command that a loop comes to by itself, a play or a pause, waits for one more look, and is sent in the same moment as the answer arrives.
 
 - The answer is that our song is playing: the command goes. Paused, something else on, or closed: nothing is sent, and the transport pauses and says so, as at any other look.
-- It is one question a pass for a loop inside one song, and one for every other command in the pass. The look that would have come in the second before it is left out.
-- The question is sent as long before the jump as the quickest of the last five answers took, so the answer is there just after the clock reaches the loop's end. Until it is, the clock stands still at the loop's start and Spotify plays on a little past the end. An answer from before that, or one that took over a second longer than usual, is not gone by, and Spotify is asked again.
-- When Spotify cannot be asked, it is asked once more. When that fails too, or 8 seconds pass, nothing is sent and the transport holds: "The loop is paused, because Spotify could not be asked whether it is still playing the set. Press Play to go on."
+- It is one question a pass for a loop inside one song, and one for every other command in the pass. Only one question is ever on its way, so a regular look that would still be out when it is time for this one is left out. It is taken to need as long as the slowest of the last five answers, and a second at the least.
+- The question is sent as long before the jump as the quickest of the last five answers took, so the answer is there just after the clock reaches the loop's end. Until it is, the clock stands still at the loop's start and Spotify plays on a little past the end. An answer from before that is not gone by, and Spotify is asked again. The same goes for one that took over a second longer than the last, but only once: the second answer after the jump was due counts however long it took. How late that makes a pass is in the table below.
+- When Spotify cannot be asked, it is asked once more, a second later: a connection that goes for a moment is back by then. When that fails too, nothing is sent and the transport holds: "The loop is paused, because Spotify could not be asked whether it is still playing the set. It may still be playing there. Press Play to go on." The same happens when there is no answer at all for 8 seconds, and then it says that Spotify "has not said". It may still be playing, because no pause was sent either, for the music could be the listener's.
+- When the loop comes round before Spotify has answered for a pause just before its end, the play waits for that answer instead, and the pause is not needed any more.
 - What the DJ presses in FlowGraph is sent at once, as before. So is every command of a set that does not repeat. A mix heard on its own with its loop on does repeat, and asks.
 - In a loop, Spotify is not put back in its place (§5) in the 10 seconds before a jump. The jump does that.
 
-What is left is the time a command takes to get there. Spotify is told to play a few tenths of a second after it has said what it is doing, and what the listener does in between is lost, as it is when they press at the same moment as the DJ.
+**How late the loop comes round.** Measured on the real transport against a stand-in for Spotify, for loops of 10 to 30 seconds. "Late" is by how much a pass was longer than the loop.
+
+| Answers take | Late |
+|---|---|
+| the same every time, up to half the loop | Under 0.2 s, at every pass |
+| the same every time, longer than that | By what two answers take beyond the loop: with 7.5 s in a loop of ten seconds, 5 s. The play and the question of a pass come one after the other. |
+| 0.2 to 0.6 s, uneven | 0.25 s on average, 0.6 s at most |
+| 0.2 to 1.2 s, uneven | 0.5 s on average, 1.2 s at most |
+| 0.2 to 3 s, uneven | 1.7 s on average, 5.3 s at most |
+| 0.2 to 7.5 s, uneven | 5 s on average, 14.6 s at most |
+| 0.3 s, and from some moment on much longer | Up to two answers at the first pass, then up to one, for four passes at most. Then as in the first two rows. |
+
+Uneven answers are not made up for. The question goes out by the quickest of the last five, so a slower one is waited for. Asking earlier would have the answer in hand sooner and would make it older, and what the listener did since would be undone (next paragraph). Late is preferred to that. While it waits Spotify plays on past the loop's end, so nothing falls silent, unless the song is over there too.
+
+**What is left is 0.3 to 1.4 seconds of each pass, and more when Spotify is slow.** Spotify looks at its player, the answer comes back, the play is sent, and it gets there. What the listener does in Spotify between the first and the last of these is undone, once, by that play. If they pause again it stays paused. The tests hold it to these numbers (`playback-spotify-loop.test.ts`):
+
+| An answer takes | Spotify looks after | A play gets there in | A pause is undone during |
+|---|---|---|---|
+| 0.3 s | 0.15 s | 0.2 s | 0.35 s |
+| 0.6 s | 0.3 s | 0.4 s | 0.7 s |
+| 1.0 s | 0.5 s | 0.5 s | 1.0 s |
+| 1.0 s | 0.1 s | 0.5 s | 1.4 s |
+| 3.0 s | 1.5 s | 0.5 s | 2.0 s |
+| 5.0 s | 2.5 s | 0.5 s | 3.0 s |
+
+It is the way back of the answer and the way there of the play, to the nearest tick. No question closes it, because each has the same way back. In a loop of ten seconds it is 3 to 14 % of the time with answers of up to a second, and up to 30 % with the slowest here. In one of a minute it is under 3 %, and 5 %. It is not capped: with a cap a loop would never come round at all while Spotify is that slow. A pause that a loop comes to has the same gap, and there it can stop music the listener has just put on.
 
 **What is taken for the end of a song.** Spotify's reference does not say what the player answers when a track that was started this way is over: whether its place is back at 0, at the track's length, or missing. By the clock alone, a pause in the last seconds of a song was taken for its end, and a loop there started it again. Now a song that is not playing is over only when both agree: the clock is within 4 seconds of its end, and Spotify gives a place under half a second or at the track's length. Any other place, or none, is a pause by the listener. When another song is on, it is the listener's, always. If Spotify turns out to answer something else at a song's end, a loop up to that end stops and says "Paused in Spotify." It does not play over anybody.
 
-**At least ten seconds of it heard, for each song on Spotify in it.** Spotify takes up to a second to do what it is told, so in a short loop most of what is heard is the wait, and every pass is a command. Ten seconds is at most six commands to play a minute.
+**At most six plays a minute that nobody pressed for, so at least ten seconds of it heard.** Spotify takes up to a second to do what it is told, so in a short loop most of what is heard is the wait, and every pass is a command. Six a minute is a budget for everything that is sent without a press: going round, the next song in the loop, and putting a song back in its place (§5).
 
 - It is counted in what is heard. A song with no audio to play is passed over, so a loop of 32 seconds with 2 of a Spotify song in it came round every 2 seconds.
-- It is counted once for each song on Spotify that a pass starts: 20 seconds for a loop over a change between two of them, because both are played at every pass.
+- It goes up with the songs on Spotify that a pass starts, because each is played at every pass: ten seconds for each of them, so 20 with two, 30 with three and 70 with seven.
+- That is six a minute on average. Where the songs start close together it can still be more in one minute, the end of one pass and the start of the next: three songs of a second each and a long one, in a loop of 40 seconds, came to eight. Such a loop has to be as long as it takes to be six, here 58 seconds. When more than six start within a minute of one pass, no length is enough and it is refused: "More than 6 of the 7 Spotify songs in this loop start within one minute, and Spotify is not told to play more often than that. Loop fewer of them."
+- Putting a song back in its place is what gives way. Before it is sent, the plays of the last minute and those that the clock comes to in the next are counted. When that would be more than six in any minute it is left out, and the song stays as far behind as it is until the next play. With a Spotify that begins every song 3.5 seconds late, a loop over three songs sent eight or nine a minute, and sends six.
+- Spotify's copies can be shorter than the library says, so that a loop comes round sooner than it was allowed to. After six plays in a minute it waits for the next one, with the clock at its start.
+- In a set that does not repeat, the songs' own starts are not held back. A set with seven short songs in a minute sends seven. The corrections are left out there by the same count.
 - A shorter one is refused with the reason and what to do. When an edit makes a loop too short, or a file in it can no longer be played, the loop is kept and not played round, and the transport says why.
 
-**A pass that is too short stops the loop.** Spotify's copy of a song can be shorter than the library says, and then the loop comes round sooner than was allowed, at every pass. When a whole pass with Spotify in it lasted under the shortest allowed, the transport stops: "The loop has stopped. A song in it is over sooner than your library says, and what is left is under 10 seconds, which is too short with a Spotify song in it. Move the loop, or turn it off." A pass that was started in the middle, paused in, moved in or edited is not counted. The stop goes by the same rule as a jump: Spotify is asked before it is paused.
+**A mix heard on its own goes by the same rules (ADR-0016 §7).** With its loop on, it repeats when it is long enough. One bar of a mix at 174 BPM with four on either side is 12.4 seconds, and with two songs on Spotify in it that was ten plays a minute. It is now played once, and the transport says why: "It plays once: with 2 Spotify songs in it, it has to be at least 20 seconds long to repeat." It is not refused, because it can be heard. When an edit makes a repeating mix too short, that is said as it ends: "End of the mix into Night Drive. It plays once now: with 2 Spotify songs in it, it has to be at least 20 seconds long to repeat." With Spotify at both ends the jump is one play and no pause, as in the table above.
 
-**Pause and Play.** From a pause, Play goes on where it was, in the loop or out of it. Only from a stop does Play go to the loop's start, unless the cursor is in the loop. Either is one play.
+**A pass that is too short stops the loop.** Spotify's copy of a song can be shorter than the library says, and then the loop comes round sooner than was allowed, at every pass. When a whole pass with Spotify in it lasted under the shortest allowed, the transport stops: "The loop has stopped. A song in it is over sooner than your library says, and what is left is under 10 seconds, which is too short with a Spotify song in it. Move the loop, or turn it off." A pass that was started in the middle, paused in, moved in or edited is not counted. The stop goes by the same rule as a jump: Spotify is asked before it is paused. A mix heard on its own ends there as well, and the set is back where it was: "The mix does not repeat. A song in it is over sooner than your library says", with the rest as above.
 
-**When the music in it is taken out of the set.** The loop is round what is left of it. When nothing is left it is gone, and does not move on to the next song, which nobody looped and Spotify would be told to play. An undo that puts the songs back puts the loop back too, and the playhead with it when nobody has moved it since.
+**Pause and Play.** From a pause, Play goes on where it was, in the loop or out of it. A pause that comes just after the end of a pass, before the clock has been seen to go round, is a place at the start of the loop and not past its end. Only from a stop does Play go to the loop's start, unless the cursor is in the loop. Either is one play.
+
+**An edit never brings music into a loop that was not in it.** The loop is on a stretch of music, and after an edit it is where that music is now heard. It starts where the song it started in is heard, and goes on for as long as its own music does without a break.
+
+- Another song put between two that it runs over, or one of the two moved away: it is round the song it starts in, up to where that goes out. By its two ends alone, a loop of 22 seconds had become one of 222, over songs nobody had looped.
+- The song it starts in taken out, as with the outgoing one of a mix: it is round what is left, which is the next song's part of it.
+- Nothing left: it is gone, and does not move on to the next song, which nobody looped and Spotify would be told to play.
+- While a mix is heard on its own, the place that the set goes back to is taken along in the same way, so that Play is in the loop then as it was before.
+
+The tests make 1,500 runs of random edits over files, and as many while a set with Spotify songs plays, and hold each edit to this.
+
+**Undo gives the old loop back.** It leads back to a set that there has been, and the loop is what it was in that one, whatever has been done to it in between: a mix, a trim, a move, or a song taken out. The playhead is put back with it when nobody has moved it since, and after a Stop the cursor is.
+
+**Its end belongs to the song heard just before it.** A loop up to the end of a song ended where the next one began, and went with the next one: moved to the end of the set, that stretched a loop of 16 seconds to minutes. Now it ends with its own song, whatever comes after that. When it ends in a mix, it goes with the song it started in for as long as that one is heard. A loop in the second part of a split song stays where it is when the two are joined, because the first part has that music now.
 
 **It is approximate, and says so.** The clock goes back at the right moment and the music follows when Spotify gets there, so a loop set on bar lines does not stay in time with the bars. The transport says "Approximate: Spotify takes a moment to jump back." beside the loop. The clock goes round by the time that has passed, so the delay does not add up from pass to pass.
 
@@ -242,7 +286,9 @@ A loop of files alone is on the audio clock and is exact (ADR-0016 §8). A loop 
 
 - A set that does not repeat goes by the look every 5 seconds, as above, so its planned pause can still stop music the listener has just put on.
 - With Autoplay on, Spotify goes on to a song of its own choosing when ours is over. In a loop up to the very end of a song, an answer that is later than usual by more than Spotify's own delay finds that song on. It cannot be told from the listener's, so the transport pauses, and says that Spotify is playing something else. A loop that ends a second before the song does is not affected.
-- Six a minute is what a loop sends by itself. Every press of Play or on the ruler is one more.
+- Six a minute is what is sent without a press. Every press of Play or on the ruler is one more.
+- A pause that is undone, for as long in each pass as the table above says.
+- With answers now quick and now slow, a loop is late by about as much as they differ.
 
 ## Amendment (2026-12-24): devices, and a Play that has none
 
@@ -256,8 +302,8 @@ This is all of it. Nothing else goes to Spotify for playback.
 |---|---|---|
 | Sent | play this track from this position, optionally on a named device | Play, and every jump, change of song or pass of a loop that lands on a Spotify song |
 | Sent | pause | Pause, Stop, the end of a set, a file that is due |
-| Read | the player's state | §5 |
-| Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play on a chosen device; after a Play with none chosen, to name where it went |
+| Read | the player's state | §5; and before a song starts by itself on a device that has been waited for, by the app and again by the server (the last amendment) |
+| Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play that names a device Spotify has not spoken of for a minute; before a Play that names none, to decide where it goes |
 
 Nothing moves playback from one device to another, changes the volume, or touches the queue. No scope was added.
 
@@ -282,11 +328,15 @@ Still a 409 with a sentence. Beside it, `code` says which case it is, and `detai
 | `code` | When |
 |---|---|
 | `no-device` | Spotify lists nothing for the account. Closed, open under another account, or idle and not listed: Spotify does not say which, so the sentence covers all three. |
-| `device-unusable` | The chosen device, or every device when none was chosen, takes no commands from other apps. |
-| `device-gone` | The device this Play was going to is not there any more. |
-| `no-active-device` | Spotify says it has no active device, and the list does not explain it or could not be read. |
+| `device-unusable` | The device this Play named, or every device when it named none, takes no commands from other apps. |
+| `device-gone` | The device this Play was going to is not there any more, and another one is. With none there at all it is `no-device`. |
+| `no-active-device` | Spotify says it has no active device, and the list does not explain it or could not be read. Also when it turns down a named device that is listed and idle, in words we do not know. |
+| `device-not-chosen` | The Play named no device, and none that is open is one to start on without asking (the last amendment). Or nobody pressed Play and the list could not be read. |
+| `in-use` | A song that has waited was about to start by itself, and Spotify is playing something (the last amendment). |
 
-The other refusals (no connection, no permission, no Premium, a track Spotify does not have) are as they were and carry no code. Device names are in `details` and not in the sentence, because the sentence is also written to the log.
+A 404 that is in none of the words we know is not taken to be about the track until the list has been read. With no active device in it, or with the named one gone or idle, it is one of the cases above. Otherwise, or when the list cannot be read either, the track is what is missing.
+
+The other refusals (no connection, no permission, no Premium, a track Spotify does not have) are as they were and carry no code. A 503 has `details.retryAfterSeconds` when Spotify is to be left alone for a while. Device names are in `details` and not in the sentence, because the sentence is also written to the log.
 
 ### What Spotify said is written down
 
@@ -303,17 +353,15 @@ One line in the API log for every Play or pause in which Spotify turned somethin
 
 ### The DJ can choose a device, by a name of ours for it
 
-`GET /v1/integrations/spotify/player/devices` lists the open devices: name, type, whether it is active, whether it takes commands, and a `ref`. `defaultRef` is where Play goes with none chosen: the active device, else a computer, else any that takes commands. Play takes an optional `deviceRef`.
+`GET /v1/integrations/spotify/player/devices` lists the open devices: name, type, whether it is active, whether it takes commands, and a `ref`. `defaultRef` is where a press of Play goes with none chosen: the active device, else a computer. Without either it is null, and the DJ is asked. Play takes an optional `deviceRef`.
 
 `ref` is a digest of the workspace and Spotify's id for the device. It is not the id itself, although the id is no secret of the kind the token is:
 
 - The rule so far, that Spotify's identifiers for the listener's hardware stay on the server, holds without an exception to remember.
 - Nothing that comes from the browser is put in a request to Spotify. A `ref` is only compared with the devices Spotify has just listed for this account.
-- Nothing has to be stored. The same id gives the same `ref`, after a restart as well.
+- Nothing has to be stored for it to hold. The same id gives the same `ref`, after a restart as well. What each `ref` last stood for is kept in memory, so that the list is not read before every Play (the last amendment).
 
-It costs a read of the list before a Play on a chosen device, where a Play with none chosen has one after it. The number of requests is the same, and the start is later by the length of one. The delay the transport measures (§4) includes it.
-
-A chosen device is used or the Play fails. It is never swapped for another: sound from a speaker nobody asked for is worse than a sentence. For the same reason nothing is sent when the device is not in the list.
+A device that is named is used or the Play fails. It is never swapped for another: sound from a speaker nobody asked for is worse than a sentence. For the same reason nothing is sent when the device is not in the list.
 
 This replaces "Choosing the device in FlowGraph" under Deferred, and the last point under Consequences that the refusals carry no code, as far as devices go. The API has it here, and the transport in the amendment after this one.
 
@@ -347,37 +395,205 @@ When Play began at the song, the transport goes back to where it began, and not 
 
 ### Waiting for a device
 
-After such a failure the app looks for a device, and starts the song when one appears: "Spotify opened on Ada's MacBook. Playing."
+After such a failure the app looks for a device, and starts the song when one appears: "Spotify opened on Ada's MacBook. Playing." On which device it may do that, and what it asks first, is in the amendment after this one.
 
 | | |
 |---|---|
 | Pace | One read of the device list every 5 seconds |
 | Limit | 3 minutes from the press of Play, so 35 reads at the most |
-| When a read is turned away | The gap doubles, up to 40 seconds, until one is answered |
+| When a read is turned away | The gap doubles, up to 40 seconds, until one is answered. When Spotify said how long to wait, it is at least that. |
 
 Spotify counts an app's requests over the last 30 seconds and does not publish how many are too many. Five seconds is what the transport already asks at while a song is on (§5), and nothing is on while this waits, so waiting is never heavier than playing. Three minutes is enough to find a phone and sign in on it.
 
-A device counts as having appeared when it was not in the list at the time of the failure, or was in it idle and is active now. One that was listed and still is, the same way, is not tried again: it would fail as it did before, every five seconds. When the DJ had chosen a device that is still there, only that one counts.
+A device counts as having appeared when it was not in the list at the time of the failure, or was in it idle and is active now. One that was listed and still is, the same way, is not tried again: it would fail as it did before, every five seconds.
 
 The song starts by itself, so it has to be a song somebody asked for. The wait is over when:
 
 - its message leaves the screen, or the DJ presses **Stop waiting**;
 - Stop is pressed, the cursor or the set is changed, or another song is under the cursor;
-- anything else is played.
+- anything else is played;
+- Spotify access was withdrawn, or the DJ is signed out.
 
-If the app's own start fails, it goes on waiting for what is left of the three minutes and no longer. A loop is no exception: the pass that finds no device holds the transport, so there is one message and one wait and no next pass.
+If the app's own start fails, it goes on waiting for what is left of the three minutes and no longer. Not waited for: Spotify closing while a song is on. That is something the listener did (§5), and opening it again an hour later is not a wish to hear the set. The transport is held with "Spotify is no longer open on any device. Open it, then press Play."
 
-Not waited for: Spotify closing while a song is on. That is something the listener did (§5), and opening it again an hour later is not a wish to hear the set.
+A loop is no exception. Spotify is asked before each jump, so one that was closed during a pass is found then: there is that message, no wait and no next pass. Only when it closes between that answer and the jump does the pass's own play find no device. Then it is as after any other Play, with one message and one wait.
 
 ### Where Spotify will play
 
 For a set with Spotify songs the transport says "Spotify: Ada's MacBook" or "Spotify is not open" before Play is pressed. While Spotify is playing, the credit with its link says it instead (§7).
 
-The list behind it is read when the workspace opens, when the window gets the focus again, when the DJ opens the choice of devices, and after a Play that failed. There is no timer. A set that is played from files alone shows none of this and asks nothing.
+The list behind it is read when the workspace opens, when the window gets the focus again, when the DJ opens the choice of devices, after a Play that failed, and after one that started on another device than the one shown. There is no timer. A set that is played from files alone shows none of this and asks nothing.
 
-The DJ's choice holds until that device is gone from the list. Then Play is back to the server's rule, and the DJ is told where it will play now. The choice lives as long as the page does.
+The DJ's choice holds until they make another, also while that device is gone from the list. It lives as long as the page does, and is not carried over to another account.
 
 ### Left as it is
 
 - The transport is on screen over the Timeline, and in the other views once something plays. In the Graph and the List a stopped set does not show where Spotify will play.
 - The store of messages still holds three, and a fourth pushes the oldest out before the region sees it. With three different failures up, one that repeats can cost the DJ another. The place to change that is `pushMessage` in `state/workspace.ts`.
+
+## Amendment (2026-12-25): the app starts nothing that was not asked for
+
+An independent review of the two amendments before this one found ten faults, two of them serious: the wait could start the set over music the DJ had just put on, and it could start it on a device they had not chosen. All ten were reproduced or confirmed before they were changed. What follows are decisions, made where the review left a choice, and the owner may change them.
+
+### The wait never starts over other music
+
+A device that was idle and is active now counts as having appeared. Playing something on it is how that happens, and "Play any song in the Spotify app for a moment" is what the DJ had just been told to do. So before the wait starts anything it reads the player:
+
+| The player | What happens |
+|---|---|
+| Nothing is playing, on any device | The song starts |
+| Something is playing on the device | "Spotify is ready on Ada's MacBook and is playing something else. Press Try again to play the set." |
+| Something is playing on another device of the account, which would fall silent | The same, and it names that device |
+| The read failed | The same: it did not say whether it is playing something else |
+
+In the last three the wait is over. There is one press to go on, and what is pressed is not asked about: Try again and Play replace what is on, as they always have. The sentence takes the place of the one about the device that was missing, which is not true any more.
+
+The transport, the choice of device and the time are looked at again after the answer. A Stop, another song, another device or the end of the three minutes in the meantime means that nothing starts.
+
+**Two tabs do not start one over the other.** Both see the device appear, and for a moment after the first one's start Spotify does not say yet that anything is on. A start that nobody pressed is therefore made only by the tab that has the turn, a lock that the browser keeps for all tabs of the app (Web Locks), until ten seconds after the song was sent. The other rests, and says so. A press takes the turn from whoever has it. Two browsers, or two computers, do not know of each other: there the read of the player is all there is.
+
+### The wait starts only where the DJ would expect it
+
+| | Starts by itself on | Offers, with a button |
+|---|---|---|
+| A device was chosen | that device | another one, when the chosen one is gone or takes no commands |
+| None was chosen | the device the set was on or was shown to go to; when there was none, the only computer that is open | a phone, a speaker, a TV, another computer, or anything else that appears |
+
+The second row is as the last amendment has it.
+
+"Kitchen speaker is open. Play there?" Saying yes makes it the choice. The wait goes on beside the offer, and the offer goes when its device does. What was chosen is read when a list arrives, not when the wait starts, so choosing a device during the wait works.
+
+**The choice holds until the DJ makes another.** Moving the song in the Spotify app is making another (the next amendment). Until now the choice was dropped when the device was gone from the list, and the next Play went to whatever Spotify had. Now the transport says "Spotify is not open on Ada's phone", Play names the phone and is refused with `device-gone`, and the devices that are open are offered. A device that takes no commands any more is said to be that, and not closed; it stays the choice as well.
+
+Spotify does not promise that a device keeps its id. One that comes back with a new one is another device to us, and costs the DJ one press.
+
+### It plays where the screen says
+
+The transport showed the device from its last look, and a Play with no choice made went to whichever was active by then. Now every Play names the device that is shown. If that one has gone the server refuses, and the DJ is asked.
+
+- It cost one read of the device list before each start. The next amendment does without it nearly always.
+- When nothing was known to be open nothing can be named. The server decides then, by the rules of the last amendment. Wherever the song starts that the screen did not say, the DJ is told: "Playing on Ada's phone."
+- A song that the DJ moves to another device in Spotify is followed there, for the songs after it as well. The transport's look at the player (§5) sees it, and `device` in that answer has a `ref` for it. The next amendment has the rule.
+
+**Only a choice has a tick.** The device that Play goes to without one says "Default". It could not be chosen before: it was ticked already, and pressing it did nothing.
+
+### Spotify is left alone for as long as it says
+
+- `Retry-After` is kept on the server for each workspace. Until it is over, reads of the player and of the devices are answered from it, with a 503 and the seconds that are left, and nothing is sent. That covers every tab. When Spotify does not say how long, it is 30 seconds, and 5 minutes for a quota that is used up.
+- Play and Pause are still sent, and so is the read of the devices that a Play needs. A press is worth that, and a Pause that is held back would leave music on. A 429 to one of them counts for the reads after it.
+- The browser has the seconds too. The wait looks again when they are over, and not before.
+- A window that gets the focus reads the list only when the last read was five seconds ago or more, and not while Spotify is to be left alone. After other failures the gap doubles, as in the wait.
+
+Spotify counts requests for the app and not for a listener, so a limit met in one workspace holds for all. It is kept for each workspace for now: with one owner that is the same thing.
+
+### Three minutes are three minutes
+
+The limit was measured with a clock that may stand still while the machine sleeps, and was looked at only by a timer. A laptop opened in the morning could start last night's song. The time that has passed is now what the time of day or the page's own clock says, whichever is more, and it is looked at when a list arrives and again when the player has answered.
+
+### When waiting ends, it says so
+
+- Spotify access that was withdrawn, or a DJ who is signed out, ends the wait with the reason. So does any other 4xx except 408 and 429: asking again changes nothing. A 408, a 429, a 5xx and no answer at all are waited out.
+- "Not waiting for Spotify." is on the card and is read aloud, whichever way the wait ended, and also when the message was dismissed. The last that was heard is that the song would start by itself.
+- **Stop waiting** and **Play there** disappear when they are pressed. The keyboard is then on **Try again**. Left on nothing, the next press of Space was Play.
+
+### Still not known
+
+Nothing here was tried on a real account. In particular: how long after a start Spotify says that it is playing, for which the ten seconds are a guess on the safe side; and whether the page's clock stands still in sleep on the owner's machine, which no longer matters.
+
+## Amendment (2026-12-25): a set plays on, and follows the DJ
+
+A second review found that naming the device in every Play had broken two things that worked before it. Both are decisions the owner may change.
+
+### A set does not stop because the device list cannot be read
+
+A Play names its device by `ref`, and the server read the list to find the id behind it. One failed read at a change of song stopped the set.
+
+The server now keeps, for each workspace and in memory only, which device each `ref` last stood for. It learns that from every device list and from every answer about the player, which a set that plays asks for every five seconds anyway.
+
+| Spotify last spoke of the device | A Play that names it |
+|---|---|
+| less than a minute ago | goes to it, and the list is not read |
+| longer ago | reads the list first. When that fails or takes over 2 seconds, or Spotify is to be left alone for a while, it goes to the device as it was known |
+| never, or it was not in the last list | reads the list, and fails when that does |
+
+- What is on screen is still where it plays. If the device has gone or takes no commands any more, Spotify refuses the Play, the list is read then, and the DJ is told which it is.
+- The id still goes to Spotify and to nobody else. It is not in an answer, not in the log and not in the database. A restart of the API forgets it.
+- A loop of ten seconds with a Spotify song in it took 30 requests a minute, 6 of them lists. It takes 24, and none of them is a list.
+
+### Moving the song in Spotify is the DJ's newest word
+
+A song that was moved to the phone in the Spotify app was pulled back to the MacBook: by a loop's jump, by a correction of its place, and by the next song after one failed read. The next Play went by the device list, and that was older than what the player had just said.
+
+- The device that the player's answer names for our song is the one the next Play names. It counts from the moment the answer is there, without a request more.
+- It counts over a device that was chosen in FlowGraph as well. The move is newer than the choice, so the choice follows it. A device chosen here after that is newer again.
+- It is said once: "Playing on Ada's phone." So is a song that Spotify put elsewhere than it was sent, at the first look after the start.
+- Only our own song counts. Where the listener's own music is on says nothing about where the set goes.
+- When the set is not playing, nothing of ours can be moved. Then a device list that has another active device is the newest there is, and the transport shows that one.
+
+## Amendment (2026-12-25): a start that nobody pressed
+
+The same review found that sound could still start on a device the DJ had neither chosen nor been shown. A set that came to its first Spotify song by itself played on whatever was open: a speaker in the kitchen, or the phone that somebody was listening to. The rules below are decisions the owner may change.
+
+### Every Play says what it comes from
+
+`startedBy` goes with it. The browser knows it, and the server decides by it where the song may go.
+
+| `startedBy` | What it is | With no device named it goes to |
+|---|---|---|
+| `press` | The DJ pressed Play, a place on the ruler, Next, Try again or Play there | the active device, else a computer |
+| `set` | A set that is playing comes to the song: from a file, from another song, at a loop's jump | the only computer that is open, while no other device is the active one |
+| `wait` | A song that found no device, now that there is one | (always names one) |
+
+Left out, it is `press`.
+
+A named device is used or refused, as before. What changed is what gets named:
+
+- A press names the device on screen.
+- A set that goes on names the chosen device, or else the one it was last on while that is open. A device that was on screen when the DJ pressed Play counts as that, also when the first Spotify song is an hour away. The DJ saw it and pressed. When the app was still looking for a device at the press, the one it then shows counts.
+- A press with no device on screen forgets where an earlier set was. That device was not what the DJ saw.
+- When there was none of those, nothing is named and the table decides.
+- A press counts for the song that it was for, and for ten seconds. After that the same song in the set is a start that nobody pressed. Starts that the app makes by itself are never a press.
+
+**Nothing else is started on.** The server answers `device-not-chosen` and the set is held: "The set is paused here. It is not clear on which device Spotify should play, so nothing was started. Choose a device for it." The device that is open is offered below it. **Play there**, or a choice where the transport says "Spotify: no device chosen", goes on from there with one press.
+
+The only computer is started on because it is the common case: the DJ opens Spotify on the machine they sit at. Not while another device is the active one, because a start on the computer would silence what is on there.
+
+**When nothing is listed, or the list cannot be read, a press still plays.** It goes to Spotify with no device, which is the one that is active, and the DJ hears of it at the first look at the player. Spotify leaves some models out of its list and may be playing on one, so an empty list is not the last word for a press. When Spotify then says that nothing is active, the answer is `no-device` or `no-active-device`, as before.
+
+A start that nobody pressed is held in both cases, with one exception. When the song before it was started that way, and neither the list nor the player could be read since, the next one goes the same way. The DJ hears the set on that device, and a set that plays is never stopped because the list could not be read.
+
+### The wait goes to a device that was known, and asks about any other
+
+- Another computer than the one that was on screen is offered, not started on. So is either of two that are open.
+- After a Play that failed, choosing a device that is open and was not tried starts the song on it. Nobody has to press twice. When nobody can say which one was tried, the chosen one is.
+- After `device-not-chosen` the wait says "The song starts on the device you choose, or by itself when it is ready on a computer." Once the wait is over it says that it is, and a choice starts nothing.
+- The app's own try on the device that came back is not a press. What is on screen at that moment, such as a phone that is the active one, does not become the set's device.
+- "Spotify is ready on Ada's MacBook … Press Try again to play the set." means that device. **Try again** goes there, also when the phone is the active one by then, unless the DJ has chosen another since.
+- An offer keeps its device for as long as it is listed. The question does not change under the DJ's finger when the list has another order.
+- A device with music on it "is in use" and not "is open".
+- A choice made while Spotify is being asked does not end the wait. The song goes on waiting for that device.
+
+### Three looks before the song that waited
+
+The listener can put something on between the app's look at the player and the song. The gap was as long as a read of the device list, and Spotify may be late to say that something plays.
+
+1. The app reads the player when the device has appeared.
+2. When the device was already the active one, somebody has just used it. The app reads the player again a second and a half later.
+3. The server reads it once more, after the device list and right before the song. When something is on it answers `in-use` with the device it is on, and the DJ is told as after the first look.
+
+When one of them fails, nothing is started. The gap that is left is one request to Spotify, and it cannot be closed from outside. This is for the wait only. A set that goes on from one song on Spotify to the next has its own look (§5). One that comes from a file has none: music that the listener has put on by then can be replaced by the song. That is still open.
+
+### Many tabs ask Spotify once
+
+Two tabs that waited sent 24 reads of the device list a minute. The server now gives a read that is on its way to everyone who asks, and its answer for four seconds after that, so two tabs send 12. It is kept for each workspace and account. A Play does not go by such an answer: it reads the list itself, or knows its device (the amendment before this one). The answer is dropped as soon as Spotify is heard to be active on another device than it says.
+
+A DJ who opens the choice of devices, presses **Look again** or comes back to the window has just opened Spotify somewhere, and an answer from four seconds ago would not show it. Those three ask with `fresh=true`, and Spotify is asked each time, except while it has said to be left alone.
+
+### Smaller corrections
+
+- The time to leave Spotify alone never lasts longer than Spotify said, also when the server's clock is set back. A refusal that gives no time does not cut short one that did.
+- A tab that waits long for an answer keeps its turn until the song was sent. The turn ran out after ten seconds before, and another tab was blamed for it. When Spotify does not say within 20 seconds what is on, nothing is started. A read of the device list that is not answered in that time has failed, and the wait goes on with the next.
+
+### Still not known
+
+Nothing here was tried on a real account either. How late Spotify is to say that something plays is not documented, so the second and a half is a guess.

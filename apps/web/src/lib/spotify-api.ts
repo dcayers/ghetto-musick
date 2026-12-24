@@ -27,6 +27,9 @@ export type SpotifyImportResult =
 export type SpotifyPlayerState =
   paths["/v1/integrations/spotify/player"]["get"]["responses"][200]["content"]["application/json"];
 
+/** The device it is playing on, by the same `ref` as in the device list. */
+export type SpotifyPlayerDevice = NonNullable<SpotifyPlayerState["device"]>;
+
 export type SpotifyPlaybackStarted =
   paths["/v1/integrations/spotify/player/play"]["put"]["responses"][200]["content"]["application/json"];
 
@@ -41,16 +44,36 @@ type SpotifyPlayConflict =
 /** Why a Play had no device to go to. The contract says what each one means. */
 export type SpotifyDeviceProblem = NonNullable<SpotifyPlayConflict["code"]>;
 
+/** What a start comes from. The contract says where each of them may go. */
+export type SpotifyStartReason = NonNullable<
+  paths["/v1/integrations/spotify/player/play"]["put"]["requestBody"]["content"]["application/json"]["startedBy"]
+>;
+
 /** Shared by the status query and everything that invalidates it. */
 export const spotifyConnectionQueryKey = ["spotify", "connection"] as const;
 export const spotifyPlaylistsQueryKey = ["spotify", "playlists"] as const;
 
+/** Spotify is taking no more requests, and said for how long. */
+export class SpotifyLimitError extends ApiError {
+  constructor(
+    message: string,
+    status: number,
+    readonly retryAfterSeconds: number,
+  ) {
+    super(message, status);
+    this.name = "SpotifyLimitError";
+  }
+}
+
 function fail(status: number, fallback: string, error: unknown): never {
-  const message =
-    typeof error === "object" && error && "message" in error
-      ? String((error as { message: unknown }).message)
-      : fallback;
-  throw new ApiError(message, status);
+  const { message, details } = (typeof error === "object" && error !== null ? error : {}) as {
+    message?: unknown;
+    details?: { retryAfterSeconds?: unknown };
+  };
+  const sentence = message === undefined ? fallback : String(message);
+  const seconds = details?.retryAfterSeconds;
+  if (typeof seconds === "number") throw new SpotifyLimitError(sentence, status, seconds);
+  throw new ApiError(sentence, status);
 }
 
 export async function getSpotifyConnection(): Promise<SpotifyConnection> {
@@ -147,15 +170,18 @@ export async function getSpotifyPlayer(): Promise<SpotifyPlayerState> {
 
 /**
  * Where the account has Spotify open. Asks Spotify, so for when the answer is
- * about to be used, and not for a steady poll.
+ * about to be used, and not for a steady poll. It can be the one that another
+ * tab was given a few seconds ago, unless it has to be fresh.
  */
-export async function listSpotifyDevices(): Promise<SpotifyDeviceList> {
-  const { data, error, response } = await api.GET("/v1/integrations/spotify/player/devices", {});
+export async function listSpotifyDevices(isFresh = false): Promise<SpotifyDeviceList> {
+  const { data, error, response } = await api.GET("/v1/integrations/spotify/player/devices", {
+    params: { query: isFresh ? { fresh: true } : {} },
+  });
   if (error || !data) fail(response.status, "Could not ask Spotify where it is open", error);
   return data;
 }
 
-/** A Play that found no device: the server's sentence, with what it is about. */
+/** A Play that was sent to no device: the server's sentence, with what it is about. */
 export class SpotifyDeviceError extends ApiError {
   constructor(
     message: string,
@@ -171,15 +197,16 @@ export class SpotifyDeviceError extends ApiError {
 
 /**
  * Has the listener's Spotify play one of the library's tracks from a position,
- * on the device with this `ref` when one is chosen.
+ * on the device with this `ref` when it is known which.
  */
 export async function playOnSpotify(
   trackId: string,
   positionMs: number,
   deviceRef: string | null = null,
+  startedBy: SpotifyStartReason = "press",
 ): Promise<SpotifyPlaybackStarted> {
   const { data, error, response } = await api.PUT("/v1/integrations/spotify/player/play", {
-    body: { trackId, positionMs, ...(deviceRef === null ? {} : { deviceRef }) },
+    body: { trackId, positionMs, startedBy, ...(deviceRef === null ? {} : { deviceRef }) },
   });
   if (error && "code" in error && error.code !== undefined) {
     throw new SpotifyDeviceError(
@@ -211,6 +238,26 @@ export function spotifyFailureMessage(error: unknown): string {
     return error.message;
   }
   return "FlowGraph's server could not be reached, so Spotify was not told.";
+}
+
+/** How long Spotify said to leave it alone. Null when it did not. */
+export function spotifyRetryAfterMs(error: unknown): number | null {
+  return error instanceof SpotifyLimitError ? error.retryAfterSeconds * 1000 : null;
+}
+
+/**
+ * Why asking Spotify the same thing again comes to nothing, for the DJ. Null
+ * when it may work in a moment: a limit on requests, a server that failed, or
+ * no answer at all.
+ */
+export function whySpotifyIsNoUse(error: unknown): string | null {
+  const isFinal =
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429;
+  return isFinal ? spotifyFailureMessage(error) : null;
 }
 
 /**

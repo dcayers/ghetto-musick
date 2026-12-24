@@ -41,16 +41,17 @@
  * what the listener has done since would be undone, every time round. So
  * Spotify is asked just before each of them, and the command goes when the
  * answer is that the music is still ours (`mayGo`). The question is sent as long
- * ahead as an answer takes. When it is later than that, the clock waits for it.
- * What the DJ presses here is sent at once.
+ * ahead as an answer takes. When it is later than that, the clock waits for it,
+ * for as long as Spotify answers at all. What the DJ presses here is sent at once.
  */
 
-import { firstInLoop } from "./loop.js";
+import { MOST_PLAYS_A_MINUTE, firstInLoop, mostInAMinute, playsAhead } from "./loop.js";
 import {
   MOVE_ON_SECONDS,
   goOf,
   heardSeconds,
   isAudible,
+  nextAudible,
   nextThrough,
   runOf,
   settle,
@@ -160,11 +161,17 @@ const SHORT_COPY_SECONDS = 0.2;
 const DUE_TOLERANCE_SECONDS = 0.1;
 /** How long after a command is due its answer is aimed at. One from before that is not gone by. */
 const ANSWER_MARGIN_SECONDS = 0.05;
-/** A question that took this much longer than most was answered from too long ago. */
-const SLOW_ANSWER_SECONDS = 1;
 /**
- * How long a file waits for Spotify to say it has stopped. Longer than a rate
- * limit that the server waits out, and a start that was already on its way.
+ * A question that took this much longer than the last one may have been answered
+ * from too long ago, and is asked once more. That one counts however long it
+ * takes: Spotify has become slow, and a third would be no newer.
+ */
+const SLOW_ANSWER_SECONDS = 1;
+/** How long after a question that failed it is asked again. A blip is over by then. */
+const ASK_AGAIN_SECONDS = 1;
+/**
+ * How long a file, or a loop, waits without a word from Spotify. Longer than a
+ * rate limit that the server waits out, and a start that was already on its way.
  */
 export const STOP_PATIENCE_SECONDS = 8;
 /** How far Spotify may drift from the clock before it is put back. */
@@ -244,16 +251,26 @@ interface Held {
   untilSeconds: number;
   /** The latency has been measured from this start. */
   measured: boolean;
+  /**
+   * The DJ has been told to pause this in Spotify and then to press Play
+   * (`sayNotStopped`). The next Play is their word that it is quiet. After any
+   * other message a Play says nothing of Spotify, and Spotify is asked.
+   */
+  isTold: boolean;
 }
 
 /** A command that the clock of a loop has come to, until Spotify has been asked. */
 interface Due {
-  /** Clock time it was due. */
-  readonly since: number;
   /** Where it plays from. Null for a pause. */
   readonly offset: number | null;
-  /** Asked already, and there was no answer. */
+  /** Clock time from which there has been no answer: when it was due, or the last one. */
+  silentSince: number;
+  /** Clock time from which to ask. */
+  askFrom: number;
+  /** The last question could not be asked. */
   hasFailed: boolean;
+  /** Spotify has said that the music is ours, and took longer over it than it did before. */
+  hasAnswered: boolean;
 }
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -291,6 +308,12 @@ export class SpotifyRemote {
   /** Spotify has been asked ahead of that one. */
   private isAskedAhead = false;
   private due: Due | null = null;
+  /** Clock times of the plays of the last minute, since the transport was last stopped. */
+  private plays: readonly number[] = [];
+  /** How long until each play of the next minute that the clock will come to by itself. */
+  private ahead: () => readonly number[] = () => [];
+  /** Where the loop goes round, and since when it has gone round there without a press. */
+  private round: { from: number | undefined; until: number; since: number } | null = null;
   private now = 0;
   private latency = ASSUMED_LATENCY_SECONDS;
   /**
@@ -305,6 +328,8 @@ export class SpotifyRemote {
   private endedAt = Number.NEGATIVE_INFINITY;
   /** The clock is where a file should be heard. */
   private fileDue = false;
+  /** That, or one is what comes next, and Spotify is stopped or being stopped for it. */
+  private isForFile = false;
   /** Clock time from which a file has waited for Spotify to stop. */
   private blockedSince: number | null = null;
   /** The DJ has been told that Spotify did not stop for the file that is due. */
@@ -347,7 +372,12 @@ export class SpotifyRemote {
 
     let want = playing ? wantedAt(plan, positionSeconds) : null;
     const held = this.held;
-    this.isRepeating = playing && plan.repeatFromSeconds !== undefined;
+    const { repeatFromSeconds: from, totalSeconds: until } = plan;
+    this.isRepeating = playing && from !== undefined;
+    if (this.round?.from !== from || this.round?.until !== until) {
+      this.round = { from, until, since: nowSeconds };
+    }
+    this.ahead = () => playsAhead(plan, positionSeconds);
     const { isComeTo } = this;
     let isShort = false;
 
@@ -380,10 +410,23 @@ export class SpotifyRemote {
     }
 
     const offset = want?.offset ?? null;
-    if (isComeTo) this.due ??= { since: nowSeconds, offset, hasFailed: false };
+    if (isComeTo) {
+      // When the last one still has no answer, this one goes on that instead: a
+      // stop that the loop has come round from is not needed any more.
+      this.due = {
+        silentSince: nowSeconds,
+        askFrom: nowSeconds,
+        hasFailed: false,
+        hasAnswered: false,
+        ...this.due,
+        offset,
+      };
+    }
     // Stopped, or the DJ has gone somewhere else since. That is sent at once.
     else if (!this.isRepeating || this.due?.offset !== offset) this.due = null;
     this.want = want;
+    this.isForFile =
+      this.fileDue || (playing && want === null && nextHeard(plan, positionSeconds) === "file");
     this.dueAt = nowSeconds + this.untilNext(plan, positionSeconds, want, isShort);
     this.reconcile();
     this.waitForAnswer();
@@ -397,6 +440,7 @@ export class SpotifyRemote {
     this.refused = null;
     this.endedAt = Number.NEGATIVE_INFINITY;
     this.fileDue = false;
+    this.isForFile = false;
     this.gaveUp = false;
     this.blockedSince = null;
     // The loop was stopped at its end and not by a press, so this stop is one
@@ -405,6 +449,8 @@ export class SpotifyRemote {
     this.isRepeating = false;
     this.due = null;
     this.dueAt = Number.POSITIVE_INFINITY;
+    this.plays = [];
+    this.round = null;
     this.publish(null);
     this.reconcile();
   }
@@ -432,7 +478,8 @@ export class SpotifyRemote {
     return held.offsetAtStart + (this.now - held.startedAt);
   }
 
-  private reconcile(): void {
+  /** `isPressed` is false for what a loop has come to, and has asked Spotify about. */
+  private reconcile(isPressed = true): void {
     if (this.busy) return;
     const { want, held } = this;
 
@@ -451,7 +498,10 @@ export class SpotifyRemote {
       held.state === "playing" &&
       Math.abs(this.expected(held) - want.offset) <= RESTART_TOLERANCE_SECONDS;
     if (isInStep || want.key === this.refused) this.due = null;
-    else if (this.mayGo()) this.sendPlay(want);
+    else if (this.mayGo()) {
+      if (isPressed && this.round !== null) this.round.since = this.now;
+      this.sendPlay(want);
+    }
   }
 
   /**
@@ -466,6 +516,7 @@ export class SpotifyRemote {
   }
 
   private sendPlay(want: Want): void {
+    this.plays = [...this.plays.filter((at) => at > this.now - 60), this.now];
     const previous = this.held?.state === "paused" ? null : this.held;
     const held: Held = {
       key: want.key,
@@ -479,6 +530,7 @@ export class SpotifyRemote {
       wholeSeconds: want.wholeSeconds,
       untilSeconds: want.untilSeconds,
       measured: false,
+      isTold: false,
     };
     this.held = held;
 
@@ -558,8 +610,12 @@ export class SpotifyRemote {
         // The DJ has pressed Play since. The start that follows replaces what
         // did not stop, and holding the transport now would lose it.
         if (this.want !== null) return;
+        // It took so long that it was said before it failed (`waitForQuiet`).
+        // After a Play since then Spotify is asked, in the `reconcile` that follows.
+        if (held.isTold) return;
         const why = `Spotify did not pause. ${message}`;
-        if (this.fileDue) this.sayNotStopped(why);
+        // Sent ahead of the file, a pause mostly fails before the file is due.
+        if (this.fileDue || (this.isForFile && !tidying)) this.sayNotStopped(why);
         else if (!tidying) this.options.onFailure(why);
       },
     );
@@ -567,24 +623,39 @@ export class SpotifyRemote {
 
   /** A loop has waited too long to be left waiting without a word. */
   private waitForAnswer(): void {
-    if (this.due !== null && this.now - this.due.since >= STOP_PATIENCE_SECONDS) this.notAnswered();
+    const { due } = this;
+    if (due !== null && this.now - due.silentSince >= STOP_PATIENCE_SECONDS) {
+      this.notAnswered("has not said");
+    }
+  }
+
+  /** Spotify has answered. What has to wait for it waits for the next answer from now. */
+  private hasSpoken(): void {
+    if (this.due !== null) this.due.silentSince = this.now;
+    if (this.blockedSince !== null) this.blockedSince = this.now;
   }
 
   /**
    * Spotify could not say whether the music is still ours. It may be playing
    * the listener's own, so it is not told anything, and the loop is not gone on
-   * with. For a stop there is one more question (`askBeforeStopping`), or a file
-   * would come in over a song that is still sounding.
+   * with. That leaves our song on when it is ours after all, so the DJ is told
+   * that too. For a stop there is one more question (`askBeforeStopping`), or a
+   * file would come in over a song that is still sounding.
    */
-  private notAnswered(): void {
+  private notAnswered(why: "has not said" | "could not be asked"): void {
+    const { held } = this;
     const isPlay = this.due?.offset !== null;
+    const isOn = held !== null && held.state !== "paused";
     this.due = null;
     this.asking = null;
-    if (this.held !== null && this.held.state !== "paused") this.held.state = "unsure";
+    if (isOn) held.state = "unsure";
     if (isPlay) {
+      const what = isOn
+        ? "whether it is still playing the set. It may still be playing there."
+        : "what it is playing.";
       this.defer(() =>
         this.options.onFailure(
-          "The loop is paused, because Spotify could not be asked whether it is still playing the set. Press Play to go on.",
+          `The loop is paused, because Spotify ${why} ${what} Press Play to go on.`,
         ),
       );
     } else this.reconcile();
@@ -599,50 +670,58 @@ export class SpotifyRemote {
     this.blockedSince ??= this.now;
     if (this.gaveUp || this.now - this.blockedSince < STOP_PATIENCE_SECONDS) return;
     this.gaveUp = true;
-    this.defer(() => this.sayNotStopped("Spotify did not pause. It has not answered."));
+    // Asked whether it is still ours, it has not been told to pause at all.
+    const why =
+      this.held?.state === "pausing"
+        ? "Spotify did not pause. It has not answered."
+        : "Spotify may still be playing. It has not answered.";
+    this.defer(() => this.sayNotStopped(why));
   }
 
   private sayNotStopped(why: string): void {
     this.gaveUp = true;
+    if (this.held !== null) this.held.isTold = true;
     this.options.onFailure(`${why} Pause it there, then press Play.`);
   }
 
   /**
-   * What is on may be ours, and may be the listener's. Either a start failed
-   * without a word on whether it arrived, or a pause failed earlier, the DJ
-   * was told, and now a file is due again.
+   * What is on may be ours, and may be the listener's. A start failed without a
+   * word on whether it arrived, or a pause failed earlier, or a loop came to a
+   * stop and Spotify could not say what is on.
    *
    * Spotify is asked before it is told anything: the listener may have paused
    * it, or have something of their own on. That is not ours to stop, and a
    * file is not started over it either. When Spotify cannot even be asked,
-   * nothing is sent. A file that is due then waits for the DJ to see to it,
-   * and the next press of Play is taken as their word that it is quiet, or a
-   * lost connection would take the files with it.
+   * nothing is sent. A file that is due then waits for the DJ to see to it, who
+   * is told (`isTold`). The next press of Play is taken as their word that it
+   * is quiet, or a lost connection would take the files with it.
    */
   private askBeforeStopping(held: Held): void {
-    const isSecondTry = held.state === "unstopped";
     held.state = "unstopped";
     const letGo = () => {
       if (this.held === held) this.held = null;
     };
     this.run(
       this.options.commands.observe().then((seen) => {
+        this.hasSpoken();
         if (seen.deviceName === null || !seen.isPlaying) {
           // Quiet now, which is all a file needs. Without one due it is kept
           // in mind: a start that was lost on the way may be late, not gone.
           if (this.fileDue) letGo();
         } else if (seen.item !== null && isAmong(held.ours, seen.item)) {
-          // Stopped by the `reconcile` that follows.
+          // Stopped by the `reconcile` that follows. It was not quiet, so what
+          // the DJ was told before this is said again when it does not stop.
           held.state = "unknown";
+          held.isTold = false;
         } else if (this.fileDue) {
           this.sayNotStopped("Spotify is playing something else.");
         }
       }),
       (message) => {
-        if (isSecondTry) letGo();
-        else if (this.fileDue) {
-          this.sayNotStopped(`Spotify may still be playing, and could not be asked. ${message}`);
-        }
+        // Asked again when a file is due.
+        if (!this.fileDue) return;
+        if (held.isTold) letGo();
+        else this.sayNotStopped(`Spotify may still be playing, and could not be asked. ${message}`);
       },
     );
   }
@@ -683,14 +762,16 @@ export class SpotifyRemote {
 
   /** Whether it is time to ask Spotify what it is doing. */
   private isLookDue(): boolean {
-    if (this.due !== null) return true;
+    if (this.due !== null) return this.now >= this.due.askFrom;
     const until = this.dueAt - this.now;
     if (until <= this.answerTime && !this.isAskedAhead) {
       this.isAskedAhead = true;
       return true;
     }
-    // The one just before the command is near enough.
-    if (until <= this.answerTime + SLOW_ANSWER_SECONDS) return false;
+    // Not one that is still on its way when it is time for that: only one ever
+    // is, and the loop would wait for both.
+    const longest = Math.max(SLOW_ANSWER_SECONDS, ...this.answerSeconds);
+    if (until <= this.answerTime + longest) return false;
     this.isAskedAhead = false;
     return this.held?.state === "playing" && this.now >= this.nextLookAt;
   }
@@ -710,27 +791,61 @@ export class SpotifyRemote {
     this.options.commands.observe().then(
       (seen) => {
         if (!isAwaited()) return;
+        this.hasSpoken();
         const took = this.now - asking.since;
+        const last = this.answerSeconds.at(-1) ?? 0;
         this.answerSeconds = [...this.answerSeconds, took].slice(-5);
-        const isFresh = took <= this.answerTime + SLOW_ANSWER_SECONDS;
-        if (held?.state === "playing") this.observed(held, seen, isFresh);
-        else this.observedOther(seen, isFresh);
+        const counts = this.due?.hasAnswered === true || took <= last + SLOW_ANSWER_SECONDS;
+        if (held?.state === "playing") this.observed(held, seen, counts);
+        else this.observedOther(seen, counts);
       },
       // A look that failed says nothing about the music. The next one may work,
       // and a command that fails will say so itself.
       () => {
         if (!isAwaited() || this.due === null) return;
-        if (this.due.hasFailed) this.notAnswered();
-        else this.due.hasFailed = true;
+        if (this.due.hasFailed) this.notAnswered("could not be asked");
+        else {
+          this.due.hasFailed = true;
+          this.due.askFrom = this.now + ASK_AGAIN_SECONDS;
+        }
       },
     );
   }
 
-  /** The music is still ours: what a loop has been waiting to send may go. */
-  private clear(isFresh: boolean): void {
-    if (!isFresh || this.due === null) return;
+  /** The music is still ours: what a loop has been waiting to send may go, if the answer counts. */
+  private clear(counts: boolean): void {
+    const { due } = this;
+    if (due === null) return;
+    if (!counts) {
+      due.hasAnswered = true;
+      due.hasFailed = false;
+      return;
+    }
+    if (due.offset !== null && this.freeAt > this.now + DUE_TOLERANCE_SECONDS) {
+      due.silentSince = this.freeAt;
+      due.askFrom = this.freeAt - this.answerTime;
+      return;
+    }
     this.due = null;
-    this.reconcile();
+    this.reconcile(false);
+  }
+
+  /**
+   * When a loop may next tell Spotify to play. It is long enough for that
+   * (`shortestLoop`) by what the library says of its songs, and Spotify's copy
+   * of one can be over sooner.
+   */
+  private get freeAt(): number {
+    const since = this.round?.since ?? 0;
+    const sixth = this.plays.filter((at) => at >= since).at(-MOST_PLAYS_A_MINUTE);
+    return sixth === undefined ? Number.NEGATIVE_INFINITY : sixth + 60;
+  }
+
+  /** Whether a play that nobody asked for leaves every minute with no more than there may be. */
+  private hasRoom(): boolean {
+    const { now, plays } = this;
+    const ahead = this.ahead().map((seconds) => now + seconds);
+    return mostInAMinute([...plays, now, ...ahead]) <= MOST_PLAYS_A_MINUTE;
   }
 
   /**
@@ -738,16 +853,16 @@ export class SpotifyRemote {
    * loop with a file in it. A song of ours is the one that was just stopped, or
    * that would not stop.
    */
-  private observedOther(seen: SpotifyObserved, isFresh: boolean): void {
+  private observedOther(seen: SpotifyObserved, counts: boolean): void {
     const ours = [...(this.held?.ours ?? []), ...this.copies.values()];
     if (seen.isPlaying && (seen.item === null || !isAmong(ours, seen.item))) {
       this.due = null;
       this.publish(null);
       this.options.onInterrupted("replaced");
-    } else this.clear(isFresh);
+    } else this.clear(counts);
   }
 
-  private observed(held: Held, seen: SpotifyObserved, isFresh: boolean): void {
+  private observed(held: Held, seen: SpotifyObserved, counts: boolean): void {
     if (seen.deviceName === null) {
       this.held = null;
       this.publish(null);
@@ -795,7 +910,7 @@ export class SpotifyRemote {
     if (!seen.isPlaying) {
       held.state = "paused";
       if (hasRunOut(seen, expected, length)) {
-        this.ranOut(held, isFresh);
+        this.ranOut(held, counts);
       } else {
         this.due = null;
         this.options.onInterrupted("paused");
@@ -824,18 +939,19 @@ export class SpotifyRemote {
       Math.abs(drift) > DRIFT_TOLERANCE_SECONDS &&
       this.now - held.correctedAt >= CORRECTION_INTERVAL_SECONDS &&
       // In a loop the next command puts it right, and is not far off.
-      !(this.isRepeating && this.dueAt - this.now < CORRECTION_INTERVAL_SECONDS)
+      !(this.isRepeating && this.dueAt - this.now < CORRECTION_INTERVAL_SECONDS) &&
+      this.hasRoom()
     ) {
       this.sendPlay(want);
       return;
     }
-    this.clear(isFresh);
+    this.clear(counts);
   }
 
   /** The song is over. A loop that has come to its next command goes on with that. */
-  private ranOut(held: Held, isFresh: boolean): void {
+  private ranOut(held: Held, counts: boolean): void {
     if (this.due === null) this.end(held);
-    this.clear(isFresh);
+    this.clear(counts);
   }
 }
 
@@ -870,6 +986,10 @@ function untilStart(plan: PlaybackPlan, positionSeconds: number): number {
     ? heardSeconds(plan, positionSeconds, plan.totalSeconds)
     : Number.POSITIVE_INFINITY;
 }
+
+/** What plays the next song to start, after the one that is on. */
+const nextHeard = (plan: PlaybackPlan, positionSeconds: number) =>
+  (nextAudible(plan, positionSeconds) ?? firstInLoop(plan))?.medium;
 
 /** The Spotify track the plan has sounding at a moment, if there is one. */
 function wantedAt(plan: PlaybackPlan, positionSeconds: number): Want | null {

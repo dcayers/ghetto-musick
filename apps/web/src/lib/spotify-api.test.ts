@@ -224,15 +224,20 @@ describe("playOnSpotify", () => {
       .mockResolvedValue({ ...reply, response: new Response(null, { status }) } as never);
   }
 
-  it("names a device only when one is chosen", async () => {
+  it("names a device only when it is known which, and says what the start comes from", async () => {
     const put = answer(200, { spotifyId: "s1" });
 
     await playOnSpotify("t1", 500);
-    await playOnSpotify("t1", 500, "abcdefghijklmnopqrstuv");
+    await playOnSpotify("t1", 500, "abcdefghijklmnopqrstuv", "set");
 
     expect(put.mock.calls.map(([, init]) => (init as { body: unknown }).body)).toEqual([
-      { trackId: "t1", positionMs: 500 },
-      { trackId: "t1", positionMs: 500, deviceRef: "abcdefghijklmnopqrstuv" },
+      { trackId: "t1", positionMs: 500, startedBy: "press" },
+      {
+        trackId: "t1",
+        positionMs: 500,
+        startedBy: "set",
+        deviceRef: "abcdefghijklmnopqrstuv",
+      },
     ]);
   });
 

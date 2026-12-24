@@ -1,17 +1,22 @@
-import type { SpotifyDeviceList } from "./spotify-api.js";
+import {
+  whySpotifyIsNoUse,
+  type SpotifyDeviceList,
+  type SpotifyPlayerState,
+} from "./spotify-api.js";
 import {
   DeviceWait,
   LOOK_FOR_DEVICE_MS,
   type FoundDevice,
   type NoDevice,
 } from "./device-wait.js";
+import type { Turn } from "./spotify-turn.js";
 
 /**
  * What happens after a Play that found nowhere to play.
  *
  * The transport is held where the song was to start, and one message says what
  * is missing. While that message is up, the app looks for a device
- * (`device-wait.ts`), and when one appears it starts the song.
+ * (`device-wait.ts`), and when the right one appears it starts the song.
  *
  * Music that starts by itself has to be music somebody asked for, so the wait
  * belongs to one Play and to nothing else. It is over as soon as any of these
@@ -22,6 +27,12 @@ import {
  *    no longer what it was when Play failed;
  *  - something is playing.
  *
+ * And it has to replace nothing. A device mostly appears because somebody has
+ * put music on there, so Spotify is asked what it is playing before the song is
+ * started on it, twice when the device is one that somebody has just used, and
+ * the server asks once more right before the song. When that is anything at all,
+ * or it cannot say, nothing is started: the DJ is told, and it takes a press.
+ *
  * There is one such message at a time, whoever pressed Play and however often: a
  * start takes the last one's message down when it works, and when it fails too.
  */
@@ -30,20 +41,49 @@ export interface SpotifyTrouble {
   /** The sentence on screen, which is how the region knows the card to add to. */
   readonly message: string;
   /**
-   *  - `waiting` — looked for a device every few seconds; the song starts when one appears.
+   *  - `waiting` — looked for a device every few seconds; the song starts when the right one appears.
    *  - `trying`  — the song is being started again.
    *  - `resting` — nothing happens until the DJ presses something.
    */
   readonly phase: "waiting" | "trying" | "resting";
-  /** Resting because the time to wait was up. */
-  readonly ranOut: boolean;
+  /**
+   * What has become true since. It is shown in place of the message, which it
+   * makes untrue: Spotify is open now.
+   */
+  readonly update: string | null;
+  /** What is being done about it, for the DJ. Null when the update says it. */
+  readonly note: string | null;
+  /** A device that is open, for the DJ to say yes to. */
+  readonly offer: FoundDevice | null;
 }
 
-/** What is being done about it, for the DJ. Null when nothing is. */
-export function recoveryNote({ phase, ranOut }: SpotifyTrouble): string | null {
-  if (phase === "waiting") return "Waiting for Spotify. The song starts by itself when it is ready.";
-  if (phase === "trying") return "Trying again.";
-  return ranOut ? `Stopped waiting for Spotify after ${LOOK_FOR_DEVICE_MS / 60_000} minutes.` : null;
+/** The question that goes with an offer. */
+export function offerText({ name, isActive }: FoundDevice): string {
+  return `${name} is ${isActive ? "in use" : "open"}. Play there?`;
+}
+
+const isSameOffer = (a: FoundDevice | null | undefined, b: FoundDevice | null | undefined) =>
+  a?.ref === b?.ref && a?.isActive === b?.isActive;
+
+/** Said when the wait is over and nothing took its place. */
+export const NOT_WAITING = "Not waiting for Spotify.";
+
+/**
+ * What to say out loud when one became the other. That music will start by
+ * itself is the one thing nobody should find out by hearing it, and that it
+ * will not any more is the next.
+ */
+export function troubleNews(
+  before: SpotifyTrouble | null,
+  now: SpotifyTrouble | null,
+): readonly string[] {
+  if (now === null) return before?.phase === "waiting" ? [NOT_WAITING] : [];
+  const { update, offer, note } = now;
+  return [
+    ...(update !== null && update !== before?.update ? [update] : []),
+    ...(offer !== null && !isSameOffer(offer, before?.offer) ? [offerText(offer)] : []),
+    ...(note !== null && note !== before?.note ? [note] : []),
+  ];
 }
 
 /** As much of the transport as says whether it is still where Play failed. */
@@ -58,18 +98,74 @@ export interface HeldAt {
 }
 
 export interface SpotifyRecoveryDeps {
+  /** Milliseconds that have gone by, those the machine was asleep included. */
   readonly now: () => number;
   readonly after: (ms: number, callback: () => void) => () => void;
   /** Reads the list of devices, which comes back through `sawDevices`. */
   readonly look: () => Promise<unknown>;
+  /** The device the DJ has chosen, as of now. */
+  readonly chosen: () => { readonly ref: string; readonly name: string } | null;
+  /** What Spotify is playing, on any device. */
+  readonly player: () => Promise<Playing>;
+  /** For the turn to start something nobody pressed. Null when another tab has it. */
+  readonly askForTurn: () => Promise<Turn | null>;
   readonly transport: () => HeldAt;
-  /** Starts what is held, without a word. */
-  readonly playAgain: () => void;
+  /**
+   * Starts what is held, without a word: on this device, or where the screen
+   * says when it is null. Whether somebody pressed for it is `deviceRef`.
+   */
+  readonly playAgain: (on: NamedDevice | null) => void;
   readonly pause: () => void;
   readonly announce: (message: string) => void;
   readonly isUp: (message: string) => boolean;
   readonly takeDown: (message: string) => void;
   readonly onChange: (trouble: SpotifyTrouble | null) => void;
+}
+
+/** A device by the name the DJ knows it by. */
+export interface NamedDevice {
+  readonly ref: string;
+  readonly name: string;
+}
+
+/**
+ * How long after the first look at a device that is in use there is a second.
+ * Spotify can be a moment late to say that something is on.
+ */
+export const SECOND_LOOK_MS = 1_500;
+/** How long Spotify gets to say what is on. Its own time is up before that. */
+export const ANSWER_PATIENCE_MS = 20_000;
+
+/** What the message says once nothing is waited for. */
+interface Resting extends Partial<Pick<SpotifyTrouble, "update" | "note">> {
+  /** The device that `update` tells the DJ to press for. */
+  readonly ready?: NamedDevice;
+}
+
+const RAN_OUT: Resting = {
+  note: `Stopped waiting for Spotify after ${LOOK_FOR_DEVICE_MS / 60_000} minutes.`,
+};
+
+type Playing = Pick<SpotifyPlayerState, "device" | "isPlaying">;
+
+/** The device is there, and the DJ is told why the song was not started on it. */
+const readyOn = (device: FoundDevice, but: string): Resting => ({
+  update: `Spotify is ready on ${device.name}${but}. Press Try again to play the set.`,
+  ready: { ref: device.ref, name: device.name },
+});
+
+/** Something is on that is not ours, on this device or on another one. */
+function playingElse(
+  device: FoundDevice,
+  on: Readonly<{ ref: string | null; name: string }> | null,
+): Resting {
+  const isElsewhere = on !== null && on.ref !== null && on.ref !== device.ref;
+  return readyOn(
+    device,
+    isElsewhere
+      ? `, but is playing something else on ${on.name}`
+      : " and is playing something else",
+  );
 }
 
 /** Closer than this the transport has not been moved: it is kept to the millisecond. */
@@ -80,6 +176,14 @@ export class SpotifyRecovery {
   private heldAt: HeldAt | null = null;
   /** The device that has just appeared, for the one start that is made because of it. */
   private found: FoundDevice | null = null;
+  /** The question whether that start may be made, while it is on its way. */
+  private asking: { turn: Turn | null } | null = null;
+  /** Where the set was going when Play failed, without the DJ having chosen it. */
+  private known: NamedDevice | null = null;
+  /** No device was tried, because it is for the DJ to say which. */
+  private isForDjToSay = false;
+  /** The device that the message now says to press for. */
+  private ready: NamedDevice | null = null;
   /** When waiting for this Play is over, whatever the app has tried by then. */
   private until: number | null = null;
   /** The last message about a device, which may have been dismissed since. */
@@ -91,8 +195,14 @@ export class SpotifyRecovery {
       now: deps.now,
       after: deps.after,
       look: deps.look,
-      onFound: (device) => this.startOn(device),
-      onRanOut: () => this.rest(true),
+      wanted: () => {
+        const device = this.wanted;
+        return device === null ? null : { ref: device.ref, isChosen: deps.chosen() !== null };
+      },
+      onFound: (device) => void this.startOn(device),
+      onOffer: (offer) => this.offer(offer),
+      onRanOut: () => this.rest(RAN_OUT),
+      onNoUse: (why) => this.rest({ note: `${NOT_WAITING} ${why}` }),
     });
   }
 
@@ -101,21 +211,48 @@ export class SpotifyRecovery {
     return this.found?.ref ?? null;
   }
 
+  /** The device the song waits for, if there is one. */
+  private get wanted(): NamedDevice | null {
+    return this.deps.chosen() ?? this.known;
+  }
+
   /**
    * A start failed. `hold` puts the transport on hold and says the message.
-   * `noDevice` is left out when the failure was about something else.
+   * `noDevice` is left out when the failure was about something else. `known` is
+   * the device the set was going to, when there was one.
    */
-  failed(message: string, hold: () => void, noDevice?: NoDevice): void {
+  failed(
+    message: string,
+    hold: () => void,
+    noDevice?: NoDevice,
+    known: NamedDevice | null = null,
+  ): void {
     // The app's own start used up some of the time. It does not buy more.
     const until = this.found === null ? null : this.until;
+    // Another try of the same song does not make its device an unknown one.
+    const before =
+      this.trouble !== null && this.isSameSong(this.deps.transport()) ? this.known : null;
     this.over();
     hold();
     if (noDevice === undefined) return;
     this.said = message;
+    this.known = known ?? before;
+    this.isForDjToSay = noDevice.problem === "device-not-chosen";
     this.heldAt = this.deps.transport();
-    this.set({ message, phase: "waiting", ranOut: false });
+    this.set({ message, phase: "waiting", update: null, note: this.waitingNote(), offer: null });
     this.wait.start(noDevice, until);
     this.until = this.wait.until;
+  }
+
+  /**
+   * The server looked again right before the song that waited, and something is
+   * on by now, on the device `on` when that is known. `hold` puts the transport
+   * on hold without a word.
+   */
+  isInUse(hold: () => void, on: Parameters<typeof playingElse>[1]): void {
+    const { found } = this;
+    if (found !== null) this.rest(playingElse(found, on));
+    hold();
   }
 
   /** Spotify is playing what it was asked to. */
@@ -129,6 +266,7 @@ export class SpotifyRecovery {
     );
   }
 
+  /** Called with every list that is read, and again when the DJ makes a choice from it. */
   sawDevices(list: SpotifyDeviceList): void {
     this.wait.saw(list);
   }
@@ -164,35 +302,154 @@ export class SpotifyRecovery {
   /** "Try again": the same as Play, from where the transport is. */
   tryAgain(): void {
     if (this.trouble === null || this.trouble.phase === "trying") return;
+    // A choice made since is newer than what the message says.
+    const on = this.found ?? (this.deps.chosen() === null ? this.ready : null);
     this.trying();
-    this.deps.playAgain();
+    this.deps.playAgain(on);
     if (this.deps.transport().status !== "playing") this.rest();
   }
 
-  private startOn(device: FoundDevice): void {
-    if (!this.isAsLeft(this.deps.transport())) {
-      this.rest();
+  /**
+   * The device the song was waiting for is there. It is started if nothing else
+   * is on, in this account or in another tab of this browser.
+   *
+   * The message says "waiting" until that is known, and all that ends the wait
+   * ends this too.
+   */
+  private async startOn(device: FoundDevice): Promise<void> {
+    const asking: { turn: Turn | null } = { turn: null };
+    this.asking = asking;
+    const isOver = () => this.asking !== asking;
+    const turn = await this.deps.askForTurn();
+    if (isOver()) {
+      turn?.end();
       return;
     }
+    asking.turn = turn;
+    let player = turn === null ? null : await this.whatIsOn();
+    if (isOver()) return;
+    // Somebody has just used it, and may have put something on that instant.
+    if (device.isActive && player !== null && !("error" in player) && !player.isPlaying) {
+      await new Promise<void>((resolve) => void this.deps.after(SECOND_LOOK_MS, resolve));
+      if (isOver()) return;
+      player = await this.whatIsOn();
+      if (isOver()) return;
+    }
+
+    if (this.isAsLeft(this.deps.transport()) && !this.isOutOfTime && !this.isFor(device)) {
+      // Only the choice has changed, and the song goes on waiting for that one.
+      this.stopAsking();
+      this.wait.resume();
+      return;
+    }
+    const why = this.whyNotOn(device, player, turn);
+    if (why !== null) {
+      this.rest(why);
+      return;
+    }
+    this.asking = null;
     this.found = device;
     this.tryAgain();
+    // Nothing was sent, so there is nothing to keep another tab from.
+    if (this.deps.transport().status !== "playing") turn?.end();
+  }
+
+  /** What Spotify is playing, or that it did not say. */
+  private whatIsOn(): Promise<Playing | { error: unknown }> {
+    return new Promise((resolve) => {
+      const cancel = this.deps.after(ANSWER_PATIENCE_MS, () =>
+        resolve({ error: new Error("No answer") }),
+      );
+      this.deps
+        .player()
+        .catch((error: unknown) => ({ error }))
+        .then((answer) => {
+          cancel();
+          resolve(answer);
+        });
+    });
+  }
+
+  private isFor({ ref }: FoundDevice): boolean {
+    return (this.deps.chosen()?.ref ?? ref) === ref;
+  }
+
+  /** An answer can take as long as the machine was asleep. */
+  private get isOutOfTime(): boolean {
+    return this.until !== null && this.deps.now() >= this.until;
+  }
+
+  /** What to say in place of starting on this device, or null when it may be started. */
+  private whyNotOn(
+    device: FoundDevice,
+    /** What Spotify is playing. Null when it was not asked, because another tab had the turn. */
+    player: Playing | { error: unknown } | null,
+    turn: Turn | null,
+  ): Resting | null {
+    if (!this.isAsLeft(this.deps.transport())) return {};
+    if (this.isOutOfTime) return RAN_OUT;
+
+    if (player === null || turn?.isMine() !== true) {
+      return readyOn(device, ", and FlowGraph is starting a song from another tab");
+    }
+    if ("error" in player) {
+      const noUse = whySpotifyIsNoUse(player.error);
+      return noUse === null
+        ? readyOn(device, ", but did not say whether it is playing something else")
+        : { note: `${NOT_WAITING} ${noUse}` };
+    }
+    return player.isPlaying ? playingElse(device, player.device) : null;
+  }
+
+  private offer(offer: FoundDevice | null): void {
+    if (this.trouble?.phase !== "waiting") return;
+    const note = this.waitingNote();
+    if (isSameOffer(offer, this.trouble.offer) && note === this.trouble.note) return;
+    this.set({ ...this.trouble, note, offer });
+  }
+
+  private waitingNote(): string {
+    const { wanted } = this;
+    if (wanted !== null) {
+      return `Waiting for ${wanted.name}. The song starts by itself when it is ready.`;
+    }
+    return this.isForDjToSay
+      ? "Waiting for Spotify. The song starts on the device you choose, or by itself when it is ready on a computer."
+      : "Waiting for Spotify. The song starts by itself when it is ready on a computer.";
   }
 
   private trying(): void {
     this.wait.stop();
-    this.set({ ...this.trouble!, phase: "trying", ranOut: false });
+    // Not `stopAsking`: a press in this tab has the turn.
+    this.asking = null;
+    this.ready = null;
+    this.set({ ...this.trouble!, phase: "trying", update: null, note: "Trying again.", offer: null });
   }
 
-  private rest(ranOut = false): void {
+  /** Nothing is waited for any more, and the message says why. */
+  private rest({
+    update = null,
+    note = update === null ? NOT_WAITING : null,
+    ready,
+  }: Resting = {}): void {
     this.wait.stop();
+    this.stopAsking();
     this.found = null;
     if (this.trouble === null || this.trouble.phase === "resting") return;
-    this.set({ ...this.trouble, phase: "resting", ranOut });
+    this.ready = ready ?? null;
+    this.set({ ...this.trouble, phase: "resting", update, note, offer: null });
+  }
+
+  private stopAsking(): void {
+    const { asking } = this;
+    this.asking = null;
+    asking?.turn?.end();
   }
 
   /** The message is only a message now: nothing is waited for or offered. */
   private leave(): void {
     this.wait.stop();
+    this.stopAsking();
     this.found = null;
     this.set(null);
   }

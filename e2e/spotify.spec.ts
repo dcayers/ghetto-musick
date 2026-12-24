@@ -412,7 +412,11 @@ test.describe("importing from Spotify", () => {
     await expect.poll(() => commands.length).toBe(1);
     expect(commands[0]).toEqual({
       what: "play",
-      body: { trackId: expect.stringMatching(/^[0-9a-f-]{36}$/), positionMs: 0 },
+      body: {
+        trackId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        positionMs: 0,
+        startedBy: "press",
+      },
     });
 
     const strip = page.getByRole("region", { name: "Playback" });

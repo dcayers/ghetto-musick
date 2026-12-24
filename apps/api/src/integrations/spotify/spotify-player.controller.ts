@@ -3,6 +3,7 @@ import {
   Get,
   Put,
   Body,
+  Query,
   Req,
   Autowired,
   HttpCode,
@@ -24,15 +25,19 @@ import {
   ApiResponse,
   ApiSecurity,
   ApiBody,
+  ApiQuery,
 } from "@riktajs/swagger";
 import {
+  listSpotifyDevicesQuerySchema,
   spotifyDeviceListSchema,
   spotifyPlayerConflictSchema,
+  spotifyPlayerUnavailableSchema,
   spotifyPlayerStateSchema,
   startSpotifyPlaybackSchema,
   spotifyPlaybackStartedSchema,
   errorResponseSchema,
   validator,
+  type ListSpotifyDevicesQuery,
   type StartSpotifyPlaybackInput,
 } from "@flowgraph/contracts";
 import type { SpotifyPlaybackService } from "./spotify-playback.service.js";
@@ -47,10 +52,16 @@ import { SPOTIFY_PLAYBACK_SERVICE, WORKSPACE_CONTEXT } from "../../tokens.js";
 
 // Pre-widened so the decorator positions stay shallow (TS2589 with Zod 4).
 const playBody = validator(startSpotifyPlaybackSchema);
+const devicesQuery = validator(listSpotifyDevicesQuerySchema);
 
 const CONNECTION_CONFLICT =
   "Spotify is not connected, has to be connected again, or was connected " +
   "without permission to control playback.";
+
+const UNAVAILABLE =
+  "Not configured, or Spotify is limiting requests. Then " +
+  "`details.retryAfterSeconds` is how long it said to wait, and until then " +
+  "reads are answered with this and Spotify is not asked.";
 
 /**
  * Spotify playback HTTP surface — ADR-0014.
@@ -89,8 +100,8 @@ export class SpotifyPlayerController {
   @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
   @ApiResponse({
     status: 503,
-    description: "Not configured, or Spotify is limiting requests.",
-    schema: errorResponseSchema,
+    description: UNAVAILABLE,
+    schema: spotifyPlayerUnavailableSchema,
   })
   async state(@Req() request: FastifyRequest) {
     const { workspaceId } = await this.requireWorkspace(request);
@@ -105,24 +116,30 @@ export class SpotifyPlayerController {
       "whether it is active and whether it takes commands from other apps. " +
       "`ref` is what to send with Play to choose one; it is FlowGraph's own " +
       "name for the device, not Spotify's id. `defaultRef` is where Play " +
-      "goes when none is chosen. Read live; nothing is stored. An empty " +
+      "goes when none is chosen. Read live, or a few seconds ago for " +
+      "somebody else in the workspace; nothing is stored. An empty " +
       "list does not prove that no Spotify is open: it is also what an app " +
       "signed in to another account looks like, and Spotify leaves some " +
       "device models out.",
   })
+  @ApiQuery({ name: "fresh", required: false, type: "boolean", description: "Ask Spotify in any case. Defaults to false." })
   @ApiOkResponse({ description: "The open devices.", schema: spotifyDeviceListSchema })
+  @ApiBadRequestResponse({ description: "Invalid query.", schema: errorResponseSchema })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   @ApiConflictResponse({ description: CONNECTION_CONFLICT, schema: spotifyPlayerConflictSchema })
   @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
   @ApiResponse({
     status: 503,
-    description: "Not configured, or Spotify is limiting requests.",
-    schema: errorResponseSchema,
+    description: UNAVAILABLE,
+    schema: spotifyPlayerUnavailableSchema,
   })
-  async devices(@Req() request: FastifyRequest) {
+  async devices(
+    @Query(devicesQuery) { fresh }: ListSpotifyDevicesQuery,
+    @Req() request: FastifyRequest,
+  ) {
     const { workspaceId } = await this.requireWorkspace(request);
-    return this.translate(() => this.playback.devices(workspaceId));
+    return this.translate(() => this.playback.devices(workspaceId, fresh));
   }
 
   @Put("/play")
@@ -161,8 +178,8 @@ export class SpotifyPlayerController {
   @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
   @ApiResponse({
     status: 503,
-    description: "Not configured, or Spotify is limiting requests.",
-    schema: errorResponseSchema,
+    description: UNAVAILABLE,
+    schema: spotifyPlayerUnavailableSchema,
   })
   async play(
     @Body(playBody) body: StartSpotifyPlaybackInput,
@@ -190,8 +207,8 @@ export class SpotifyPlayerController {
   @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
   @ApiResponse({
     status: 503,
-    description: "Not configured, or Spotify is limiting requests.",
-    schema: errorResponseSchema,
+    description: UNAVAILABLE,
+    schema: spotifyPlayerUnavailableSchema,
   })
   async pause(@Req() request: FastifyRequest) {
     const { workspaceId } = await this.requireWorkspace(request);

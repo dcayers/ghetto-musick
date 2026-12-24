@@ -57,25 +57,38 @@ import {
 } from "../lib/playback/spotify-remote.js";
 import { Ticker } from "../lib/playback/ticker.js";
 import { ApiError } from "../lib/api.js";
+import { elapsedMs } from "../lib/elapsed.js";
 import { SongClocks } from "../lib/song-clocks.js";
-import { SpotifyRecovery } from "../lib/spotify-recovery.js";
+import { SpotifyRecovery, type HeldAt } from "../lib/spotify-recovery.js";
 import {
   SpotifyDeviceError,
+  type SpotifyDeviceProblem,
   getSpotifyPlayer,
   pauseSpotify,
   playOnSpotify,
   spotifyFailureMessage,
+  type SpotifyPlayerDevice,
+  type SpotifyStartReason,
 } from "../lib/spotify-api.js";
+import { askForTurn, songRefused, songSent, takeTurn } from "../lib/spotify-turn.js";
 import { NO_LOOP, loopTimes } from "../lib/timeline-loop.js";
 import type { WorkspaceTransition } from "../lib/workspace-data.js";
 import { learnLength } from "./learned-lengths.js";
 import {
+  chooseSpotifyDevice,
+  forgetPlayedOn,
+  goWithDevice,
+  goWithShownDevice,
+  heardOnDevice,
   learnSpotifyDevices,
   onSpotifyDevices,
   readSpotifyDevices,
+  refToPlayOn,
   refreshSpotifyDevices,
   usableDevices,
   useSpotifyDevices,
+  type ChosenDevice,
+  type SpotifyDevicesState,
 } from "./spotify-devices.js";
 import { useWorkspace } from "./workspace.js";
 
@@ -260,22 +273,28 @@ const spotify = new SpotifyRemote({
   commands: {
     play: async (trackId, positionMs) => {
       failedStart = null;
-      const asked = { fromSeconds: controller.snapshot().positionSeconds, atMs: performance.now() };
+      const startedBy = whatStarts(trackId);
+      const deviceRef = refFor(startedBy);
+      const asked = {
+        fromSeconds: controller.snapshot().positionSeconds,
+        atMs: performance.now(),
+        startedBy,
+        deviceRef,
+      };
+      // The app's own start has the turn already.
+      if (startedBy === "wait") songSent();
+      else takeTurn();
+      const start: SentStart = { spotifyId: null, ref: null };
+      lastStart = start;
       const started = await songClocks
-        .playing(
-          trackId,
-          forSpotify(
-            playOnSpotify(
-              trackId,
-              positionMs,
-              recovery.deviceRef ?? useSpotifyDevices.getState().chosenRef,
-            ),
-          ),
-        )
+        .playing(trackId, forSpotify(playOnSpotify(trackId, positionMs, deviceRef, startedBy)))
         .catch((error: unknown) => {
           failedStart = { ...asked, error };
+          if (error instanceof SpotifyRefusal) songRefused();
           throw error;
         });
+      start.spotifyId = started.spotifyId;
+      soundsOn(start, started.device);
       return {
         spotifyId: started.spotifyId,
         url: started.url,
@@ -287,7 +306,15 @@ const spotify = new SpotifyRemote({
       return forSpotify(pauseSpotify());
     },
     observe: async () => {
+      const start = lastStart;
       const seen = await songClocks.looking(() => forSpotify(getSpotifyPlayer()));
+      // An answer from before the last start says nothing about where that went.
+      const isOurs =
+        start !== null &&
+        start === lastStart &&
+        start.spotifyId !== null &&
+        start.spotifyId === seen.item?.spotifyId;
+      if (isOurs && seen.device !== null) soundsOn(start, seen.device);
       return {
         deviceName: seen.device?.name ?? null,
         isPlaying: seen.isPlaying,
@@ -334,6 +361,103 @@ const spotify = new SpotifyRemote({
   },
 });
 
+/* ------------------------------------------------ who asked for it -- */
+
+/** True while something the DJ pressed is being done. */
+let isPressing = false;
+/** For how long after a press a start is what was pressed. Spotify may be busy with another. */
+const PRESS_MS = 10_000;
+/** The song on Spotify that the last press plays, when that was still to be sent. */
+let pressedFor: { readonly trackId: string | null; readonly atMs: number } | null = null;
+
+/**
+ * Does what the DJ pressed. When that has a song on Spotify start, now or once
+ * Spotify has done what it was told before, the song is one that was asked for.
+ */
+function press(action: () => void): void {
+  const isWithin = isPressing;
+  isPressing = true;
+  pressedFor = null;
+  const before = lastStart;
+  try {
+    action();
+  } finally {
+    isPressing = isWithin;
+  }
+  const at = heldAt();
+  if (at.status !== "playing") return;
+  if (lastStart === before) pressedFor = { trackId: at.trackId, atMs: performance.now() };
+  goWithShownDevice();
+}
+
+/** What this start comes from. Asked once for each. */
+function whatStarts(trackId: string): SpotifyStartReason {
+  if (recovery.deviceRef !== null) return "wait";
+  const isPressed =
+    isPressing ||
+    (pressedFor?.trackId === trackId && performance.now() - pressedFor.atMs < PRESS_MS);
+  pressedFor = null;
+  return isPressed ? "press" : "set";
+}
+
+/**
+ * The device to name for it. For a press that is the one on screen. A set that
+ * goes on by itself goes on where it was, or where the last press was shown to
+ * send it, while that is open. Null leaves it to the server, which is careful
+ * with the second kind.
+ */
+function refFor(startedBy: SpotifyStartReason): string | null {
+  if (startedBy === "wait") return recovery.deviceRef;
+  const state = useSpotifyDevices.getState();
+  if (startedBy === "press") return refToPlayOn(state);
+  const { chosen, playedOn } = state;
+  return chosen?.ref ?? (playedOn?.isOpen === true ? playedOn.ref : null);
+}
+
+/** The device the DJ chose, or else the one the set was on or was shown to go to, open or not. */
+function goingTo({ chosen, playedOn }: SpotifyDevicesState): ChosenDevice | null {
+  return chosen ?? playedOn;
+}
+
+/** A song that Spotify was told to play. */
+interface SentStart {
+  /** Spotify's id for it. Null until there is an answer. */
+  spotifyId: string | null;
+  /** The device it is on, by the last answer that said. */
+  ref: string | null;
+}
+
+let lastStart: SentStart | null = null;
+
+/**
+ * Spotify has said which device our song is on. When that is not the one it was
+ * on, the DJ has moved it in Spotify, or Spotify has put it elsewhere than it
+ * was told to. Either way the next song follows it, and does so at once: this
+ * is in hand before the engine has the answer that it came with.
+ *
+ * Said when it is not the device on screen, and once: the screen names it then.
+ */
+function soundsOn(start: SentStart, { ref, name }: SpotifyPlayerDevice): void {
+  // Null when Spotify would not say. Then this is not known to be another one.
+  if (ref == null) return;
+  if (ref === start.ref) {
+    // A list without it is wrong, or older than this answer.
+    if (useSpotifyDevices.getState().playedOn?.isOpen === false) {
+      heardOnDevice({ ref, name }, false);
+    }
+    return;
+  }
+  const isMoved = start.ref !== null;
+  start.ref = ref;
+  const shown = refToPlayOn(useSpotifyDevices.getState());
+  heardOnDevice({ ref, name }, isMoved);
+  if (ref === shown) return;
+  if (controller.snapshot().status === "playing") {
+    useWorkspace.getState().announce(`Playing on ${name}.`);
+  }
+  refreshSpotifyDevices();
+}
+
 /* ------------------------------------- a Play that found no device -- */
 
 /** A start that came to nothing. */
@@ -342,6 +466,9 @@ interface FailedStart {
   /** Where in the set the transport was when it was asked for, and when that was. */
   readonly fromSeconds: number;
   readonly atMs: number;
+  readonly startedBy: SpotifyStartReason;
+  /** The device it named. */
+  readonly deviceRef: string | null;
 }
 
 /** Kept from the moment a start fails until the remote has said so. */
@@ -361,9 +488,12 @@ let isQuiet = false;
  * moves the place Stop goes back to, and a set that got as far as this song
  * has to keep its own. Not when the DJ has moved it meanwhile either, or when
  * the start may have arrived and some of the song been heard.
+ *
+ * Without a message the DJ is told by other means.
  */
-function holdAtStart(message: string, { error, fromSeconds, atMs }: FailedStart): void {
-  controller.hold(message);
+function holdAtStart(message: string | null, { error, fromSeconds, atMs }: FailedStart): void {
+  if (message === null) quietly(() => controller.pause());
+  else controller.hold(message);
   const { status, audition, positionSeconds } = controller.snapshot();
   const isWhereItRanTo =
     Math.abs(positionSeconds - fromSeconds - (performance.now() - atMs) / 1000) < 0.5;
@@ -378,6 +508,31 @@ function holdAtStart(message: string, { error, fromSeconds, atMs }: FailedStart)
   }
 }
 
+function quietly(action: () => void): void {
+  isQuiet = true;
+  try {
+    action();
+  } finally {
+    isQuiet = false;
+  }
+}
+
+/** As much of the transport as says what it is at. */
+function heldAt(): HeldAt {
+  const { status, plan, positionSeconds, audition } = controller.snapshot();
+  const heard = audition ?? { plan, positionSeconds };
+  const due = soundingAt(heard.plan, heard.positionSeconds).find(
+    ({ entry }) => entry.medium === "spotify",
+  );
+  return {
+    status,
+    setId: useWorkspace.getState().setId,
+    transitionId: audition?.transitionId ?? null,
+    positionSeconds: heard.positionSeconds,
+    trackId: due?.entry.trackId ?? null,
+  };
+}
+
 /** Takes a message off the screen, whichever copy of it is up. */
 function takeDown(isIt: (message: { id: number; message: string }) => boolean): void {
   const { messages, dismissMessage } = useWorkspace.getState();
@@ -386,33 +541,23 @@ function takeDown(isIt: (message: { id: number; message: string }) => boolean): 
 
 /** What happens next, when there was nowhere for Spotify to play. */
 const recovery: SpotifyRecovery = new SpotifyRecovery({
-  now: () => performance.now(),
+  now: elapsedMs,
   after: (ms, callback) => {
     const timer = setTimeout(callback, ms);
     return () => clearTimeout(timer);
   },
   look: readSpotifyDevices,
-  transport: () => {
-    const { status, plan, positionSeconds, audition } = controller.snapshot();
-    const heard = audition ?? { plan, positionSeconds };
-    const due = soundingAt(heard.plan, heard.positionSeconds).find(
-      ({ entry }) => entry.medium === "spotify",
-    );
-    return {
-      status,
-      setId: useWorkspace.getState().setId,
-      transitionId: audition?.transitionId ?? null,
-      positionSeconds: heard.positionSeconds,
-      trackId: due?.entry.trackId ?? null,
-    };
-  },
-  playAgain: () => {
-    isQuiet = controller.snapshot().status === "paused";
-    try {
-      controller.play();
-    } finally {
-      isQuiet = false;
-    }
+  chosen: () => useSpotifyDevices.getState().chosen,
+  player: getSpotifyPlayer,
+  askForTurn,
+  transport: heldAt,
+  playAgain: (on) => {
+    // The app's own start is not a press, and says nothing about what is on screen.
+    const isPressed = recovery.deviceRef === null;
+    if (isPressed && on !== null) goWithDevice(on);
+    const play = () => (isPressed ? press(() => controller.play()) : controller.play());
+    if (controller.snapshot().status === "paused") quietly(play);
+    else play();
   },
   pause: () => controller.pause(),
   announce: (message) => useWorkspace.getState().announce(message),
@@ -421,7 +566,19 @@ const recovery: SpotifyRecovery = new SpotifyRecovery({
   onChange: (trouble) => useSpotifyDevices.setState({ trouble }),
 });
 
-onSpotifyDevices((list) => recovery.sawDevices(list));
+onSpotifyDevices((list) => {
+  const { playedOn } = useSpotifyDevices.getState();
+  const active = usableDevices(list).find((device) => device.isActive);
+  // While the set plays it stays where it is, whatever else is used meanwhile.
+  if (
+    active !== undefined &&
+    active.ref !== playedOn?.ref &&
+    controller.snapshot().status !== "playing"
+  ) {
+    forgetPlayedOn();
+  }
+  recovery.sawDevices(list);
+});
 
 /** The transport's last word, which a failure can make untrue. */
 let lastSaid: number | null = null;
@@ -437,18 +594,38 @@ function notStarted(message: string, start: FailedStart): void {
     return;
   }
   const { devices, problem } = cause;
-  // A choice holds until its device is gone. This is that.
-  if (problem === "device-gone") useSpotifyDevices.setState({ chosenRef: null });
-  const { accountName, chosenRef } = useSpotifyDevices.getState();
-  const said =
-    accountName === null ? message : `${message} FlowGraph is connected as ${accountName}.`;
-  recovery.failed(said, () => holdAtStart(said, start), { devices, chosenRef });
+  if (problem === "in-use") {
+    recovery.isInUse(() => holdAtStart(null, start), devices?.[0] ?? null);
+    return;
+  }
+  const state = useSpotifyDevices.getState();
+  const said = whyNowhere(message, problem, start.startedBy, state.accountName);
+  recovery.failed(
+    said,
+    () => holdAtStart(said, start),
+    { devices, problem, triedRef: start.deviceRef },
+    goingTo(state),
+  );
 
   // Nothing to play on is all there is to know. With something there, only
   // the server can say which of it Play would use.
   const nowhere = devices !== null && usableDevices({ devices }).length === 0;
   if (nowhere) learnSpotifyDevices({ devices: [...devices], defaultRef: null }, false);
   else refreshSpotifyDevices();
+}
+
+/** The server's sentence, with what only the browser knows. */
+function whyNowhere(
+  message: string,
+  problem: SpotifyDeviceProblem,
+  startedBy: SpotifyStartReason,
+  accountName: string | null,
+): string {
+  if (problem === "device-not-chosen") {
+    // Nobody pressed anything, so that the set has stopped is news as well.
+    return startedBy === "set" ? `The set is paused here. ${message}` : message;
+  }
+  return accountName === null ? message : `${message} FlowGraph is connected as ${accountName}.`;
 }
 
 /** "Try again", under the message of a Play that found no device. */
@@ -458,6 +635,14 @@ export function trySpotifyAgain(): void {
 
 export function stopWaitingForSpotify(): void {
   recovery.cancel();
+}
+
+/** Yes to the device that is offered: it is the choice from now on, and the song starts there. */
+export function playOnOfferedDevice(): void {
+  const offer = useSpotifyDevices.getState().trouble?.offer;
+  if (offer == null) return;
+  chooseSpotifyDevice(offer.ref);
+  recovery.tryAgain();
 }
 
 /** True when Spotify has to play some of this. */
@@ -628,22 +813,22 @@ export const usePlayback = create<PlaybackState>(() => ({
   soundingNow: NOTHING_SOUNDING,
   toggle: () => {
     if (controller.snapshot().status === "stopped") usePlayback.getState().play();
-    else controller.toggle();
+    else press(() => controller.toggle());
   },
   play: () => {
     tryFilesAgain();
-    controller.play();
+    press(() => controller.play());
   },
   pause: () => controller.pause(),
   stop: () => controller.stop(),
-  seek: (positionSeconds) => controller.seek(positionSeconds),
+  seek: (positionSeconds) => press(() => controller.seek(positionSeconds)),
   playFrom: (positionSeconds) => {
     tryFilesAgain();
-    controller.playFrom(positionSeconds);
+    press(() => controller.playFrom(positionSeconds));
     // Also when it was playing or paused already.
     beganAt = controller.snapshot().positionSeconds;
   },
-  step: (direction) => controller.step(direction),
+  step: (direction) => press(() => controller.step(direction)),
   hearMix: (transitionId) => {
     tryFilesAgain();
     const { transitions } = useWorkspace.getState();
@@ -653,10 +838,10 @@ export const usePlayback = create<PlaybackState>(() => ({
     if (audition === null) return;
     // One that cannot be heard is refused, and another may still be playing.
     if (audition.blocker === null) hearing = transition;
-    controller.hear(audition);
+    press(() => controller.hear(audition));
   },
   setLooping: (looping) => controller.setLooping(looping),
-  seekInMix: (positionSeconds) => controller.seekInMix(positionSeconds),
+  seekInMix: (positionSeconds) => press(() => controller.seekInMix(positionSeconds)),
   setLoop: (region, isOn) => controller.setLoop(region, isOn),
   turnLoop: (isOn) => controller.turnLoop(isOn),
   clearLoop: () => controller.clearLoop(),

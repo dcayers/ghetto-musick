@@ -1,4 +1,12 @@
-import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
+import {
+  StrictMode,
+  Suspense,
+  lazy,
+  useEffect,
+  useReducer,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   QueryClient,
@@ -6,6 +14,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryFunctionContext,
 } from "@tanstack/react-query";
 import "@xyflow/react/dist/style.css";
 import "./styles/theme.css";
@@ -14,7 +23,6 @@ import {
   listTracks,
   listAllTracks,
   isUnauthenticated,
-  isUnreachable,
   ApiError,
 } from "./lib/api.js";
 import { createGraph, getGraph, listGraphs } from "./lib/graph-api.js";
@@ -33,6 +41,13 @@ import { TimelineView } from "./components/timeline-view.js";
 import { InspectorPanel } from "./components/inspector/inspector-panel.js";
 import { EmptyState } from "./components/primitives.js";
 import { timedRead, useWorkspace } from "./state/workspace.js";
+import {
+  createApiWait,
+  isWaiting,
+  nextTryText,
+  spokenFor,
+  type ApiWaitState,
+} from "./api-wait.js";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -44,6 +59,24 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+/** One for the page, so that its reads wait together and ask one at a time. */
+const apiWait = createApiWait(() => document.visibilityState === "hidden");
+const useApiWait = () => useSyncExternalStore(apiWait.subscribe, apiWait.getState);
+
+/**
+ * A read that the page can show nothing without: the first one waits for an
+ * API that is away. A later one has what was read before to fall back on, so
+ * it fails like any other. So does every one made under an open workspace,
+ * which is as good as it was. `LiveWorkspace` says that it could not be
+ * refreshed.
+ */
+const firstReadWaits =
+  <T,>(ask: () => Promise<T>) =>
+  ({ client, queryKey }: QueryFunctionContext) =>
+    client.getQueryData(queryKey) === undefined && useWorkspace.getState().source !== "live"
+      ? apiWait.until(ask)
+      : ask();
 
 /**
  * Session gate.
@@ -60,9 +93,15 @@ function App() {
   // screen renders before `Workspace` ever mounts.
   const [useDemo, setUseDemo] = useState(false);
 
-  const { data: probed, error, isPending } = useQuery({
+  const waiting = useApiWait();
+  useEffect(() => {
+    document.addEventListener("visibilitychange", apiWait.visibilityChanged);
+    return () => document.removeEventListener("visibilitychange", apiWait.visibilityChanged);
+  }, []);
+
+  const { error, isPending } = useQuery({
     queryKey: ["session-probe", sessionKey],
-    queryFn: () => listTracks({ limit: 1 }),
+    queryFn: firstReadWaits(() => listTracks({ limit: 1 })),
     retry: false,
   });
 
@@ -77,7 +116,16 @@ function App() {
     setSessionKey((key) => key + 1);
   };
 
+  // The demo needs no API, and there is no way back from it but a reload.
+  const openDemo = () => {
+    apiWait.stop();
+    setUseDemo(true);
+  };
+
   if (useDemo) return <WorkspaceShell />;
+
+  // Before `isPending`: a read that waits for the API is one that is pending.
+  if (isWaiting(waiting)) return <ApiAway waiting={waiting} onOpenDemo={openDemo} />;
 
   if (isPending) {
     return (
@@ -89,53 +137,80 @@ function App() {
 
   if (isUnauthenticated(error)) return <SignIn onSignedIn={startOver} />;
 
-  /*
-   * The API is not answering.
-   *
-   * Without this branch the probe falls through on any non-401 and the next
-   * screen blames the graphs — "Could not load your graphs" — for a server
-   * that is not running. The status code was being discarded, so the one fact
-   * that explains the failure never reached the person reading it.
-   *
-   * Only while it has never answered. The probe is made again when the DJ comes
-   * back to this browser tab, and one that fails then says nothing about the
-   * workspace that is open, which is as good as it was. `LiveWorkspace` says
-   * that it could not be refreshed.
-   */
-  if (isUnreachable(error) && probed === undefined) {
+  return <Workspace onSessionExpired={startOver} />;
+}
+
+/**
+ * The API is not answering, and never has since the page needed it.
+ *
+ * It says that it is connecting for as long as a restart may take, and only
+ * then that the server cannot be reached. Naming the server rather than the
+ * data: "could not load your graphs" sends the DJ looking for a problem with
+ * their graphs, which is the one place the problem is not.
+ */
+function ApiAway({ waiting, onOpenDemo }: { waiting: ApiWaitState; onOpenDemo: () => void }) {
+  if (waiting.stage === "connecting") {
     return (
       <div className="grid h-screen place-items-center">
-        <EmptyState
-          title="Can't reach the FlowGraph API."
-          hint={
-            error instanceof ApiError
-              ? `The server answered ${error.status}. Check that it is running, then try again.`
-              : "No response from the server. Check that it is running, then try again."
-          }
-          actions={
-            <>
-              <button
-                type="button"
-                className={ACTION_CLASS}
-                onClick={() => void queryClient.invalidateQueries({ queryKey: ["session-probe"] })}
-              >
-                Try again
-              </button>
-              <button
-                type="button"
-                className={QUIET_ACTION_CLASS}
-                onClick={() => setUseDemo(true)}
-              >
-                Open the demo
-              </button>
-            </>
-          }
-        />
+        <EmptyState title="Connecting to the FlowGraph API…" />
       </div>
     );
   }
 
-  return <Workspace onSessionExpired={startOver} />;
+  return (
+    <div className="grid h-screen place-items-center">
+      <EmptyState
+        title="Can't reach the FlowGraph API."
+        hint={
+          waiting.error instanceof ApiError
+            ? `The server answered ${waiting.error.status}. Check that it is running, then try again.`
+            : "No response from the server. Check that it is running, then try again."
+        }
+        actions={
+          <>
+            <NextTry at={waiting.nextAt} />
+            <button type="button" className={ACTION_CLASS} onClick={apiWait.tryNow}>
+              Try again
+            </button>
+            {/* The demo needs no API, so it stays reachable exactly when
+                everything else is not. */}
+            <button type="button" className={QUIET_ACTION_CLASS} onClick={onOpenDemo}>
+              Open the demo
+            </button>
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+/** Counts down to the next try. Not a live region: it would never be quiet. */
+function NextTry({ at }: { at: number | null }) {
+  const [, tick] = useReducer((ticks: number) => ticks + 1, 0);
+  useEffect(() => {
+    const timer = setInterval(tick, 1_000);
+    return () => clearInterval(timer);
+  }, [at]);
+
+  return (
+    <p className="text-ink-subtle basis-full text-body tabular-nums">
+      {nextTryText(at, Date.now())}
+    </p>
+  );
+}
+
+/**
+ * Tells a screen reader that the app is waiting for the API, and that it is
+ * back. Mounted beside the screens rather than in them, because a live region
+ * that arrives with its words already in it is not read out.
+ */
+function ApiWaitStatus() {
+  const { stage } = useApiWait();
+  return (
+    <span role="status" aria-live="polite" className="sr-only">
+      {spokenFor(stage)}
+    </span>
+  );
 }
 
 const ACTION_CLASS =
@@ -156,7 +231,7 @@ function Workspace({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [useDemo, setUseDemo] = useState(false);
   const queryClient = useQueryClient();
 
-  const graphs = useQuery({ queryKey: ["graphs"], queryFn: listGraphs });
+  const graphs = useQuery({ queryKey: ["graphs"], queryFn: firstReadWaits(listGraphs) });
 
   /**
    * Creating a workspace creates both halves of it.
@@ -210,30 +285,18 @@ function Workspace({ onSessionExpired }: { onSessionExpired: () => void }) {
       );
     }
 
-    const unreachable = isUnreachable(graphs.error);
+    // The API answered, and this is what it said. One that cannot be reached
+    // is waited for, on the screen that `App` shows.
     return (
       <div className="grid h-screen place-items-center">
         <EmptyState
-          // Naming the server rather than the data: with the API down, "could
-          // not load your graphs" sends the DJ looking for a problem with their
-          // graphs, which is the one place the problem is not.
-          title={unreachable ? "Can't reach the FlowGraph API." : "Could not load your graphs."}
-          hint={
-            unreachable
-              ? graphs.error instanceof ApiError
-                ? `The server answered ${graphs.error.status}. Check that it is running, then try again.`
-                : "No response from the server. Check that it is running, then try again."
-              : graphs.error instanceof Error
-                ? graphs.error.message
-                : undefined
-          }
+          title="Could not load your graphs."
+          hint={graphs.error instanceof Error ? graphs.error.message : undefined}
           actions={
             <>
               <button type="button" className={ACTION_CLASS} onClick={() => void graphs.refetch()}>
                 Try again
               </button>
-              {/* The demo needs no API, so it stays reachable exactly when
-                  everything else is not. */}
               <button type="button" className={QUIET_ACTION_CLASS} onClick={() => setUseDemo(true)}>
                 Open the demo
               </button>
@@ -301,11 +364,11 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
   // here is the store's to decide: see "reading again" in `state/workspace.ts`.
   const graph = useQuery({
     queryKey: ["graph", graphId],
-    queryFn: () => timedRead(() => getGraph(graphId)),
+    queryFn: firstReadWaits(() => timedRead(() => getGraph(graphId))),
   });
   const tracks = useQuery({
     queryKey: ["tracks", "all"],
-    queryFn: () => timedRead(listAllTracks),
+    queryFn: firstReadWaits(() => timedRead(listAllTracks)),
   });
 
   /**
@@ -319,7 +382,7 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
    */
   const setQuery = useQuery({
     queryKey: ["set", "active"],
-    queryFn: loadInitialSet,
+    queryFn: firstReadWaits(loadInitialSet),
     staleTime: Infinity,
   });
 
@@ -474,6 +537,7 @@ host.__flowgraphRoot.render(
       </Suspense>
     ) : (
       <QueryClientProvider client={queryClient}>
+        <ApiWaitStatus />
         <App />
       </QueryClientProvider>
     )}

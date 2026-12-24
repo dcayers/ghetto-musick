@@ -24760,11 +24760,16 @@
                     "device": {
                       "type": "object",
                       "required": [
+                        "ref",
                         "name",
                         "type",
                         "isActive"
                       ],
                       "properties": {
+                        "ref": {
+                          "type": "string",
+                          "nullable": true
+                        },
                         "name": {
                           "type": "string"
                         },
@@ -25067,7 +25072,9 @@
                         "no-device",
                         "device-unusable",
                         "device-gone",
-                        "no-active-device"
+                        "no-active-device",
+                        "device-not-chosen",
+                        "in-use"
                       ]
                     },
                     "details": {
@@ -25213,7 +25220,135 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "retryAfterSeconds"
+                      ],
+                      "properties": {
+                        "retryAfterSeconds": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Spotify"
+        ],
+        "summary": "Get what Spotify is playing",
+        "description": "The connected account's playback as Spotify reports it now: the device, whether it is playing, how far in, and the track with its cover art and a link to it on Spotify. Read live; nothing is stored. `device` is null when the account has no Spotify open anywhere.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/integrations/spotify/player/devices": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "The open devices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "devices",
+                    "defaultRef"
+                  ],
+                  "properties": {
+                    "devices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "ref",
+                          "name",
+                          "type",
+                          "isActive",
+                          "isControllable"
+                        ],
+                        "properties": {
+                          "ref": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "isActive": {
+                            "type": "boolean"
+                          },
+                          "isControllable": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "defaultRef": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25299,76 +25434,6 @@
                         }
                       },
                       "additionalProperties": false
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          }
-        },
-        "tags": [
-          "Spotify"
-        ],
-        "summary": "Get what Spotify is playing",
-        "description": "The connected account's playback as Spotify reports it now: the device, whether it is playing, how far in, and the track with its cover art and a link to it on Spotify. Read live; nothing is stored. `device` is null when the account has no Spotify open anywhere.",
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ]
-      }
-    },
-    "/v1/integrations/spotify/player/devices": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "The open devices.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "devices",
-                    "defaultRef"
-                  ],
-                  "properties": {
-                    "devices": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "required": [
-                          "ref",
-                          "name",
-                          "type",
-                          "isActive",
-                          "isControllable"
-                        ],
-                        "properties": {
-                          "ref": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "name": {
-                            "type": "string"
-                          },
-                          "type": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "isActive": {
-                            "type": "boolean"
-                          },
-                          "isControllable": {
-                            "type": "boolean"
-                          }
-                        },
-                        "additionalProperties": false
-                      }
-                    },
-                    "defaultRef": {
-                      "type": "string",
-                      "nullable": true
                     }
                   },
                   "additionalProperties": false
@@ -25607,7 +25672,9 @@
                         "no-device",
                         "device-unusable",
                         "device-gone",
-                        "no-active-device"
+                        "no-active-device",
+                        "device-not-chosen",
+                        "in-use"
                       ]
                     },
                     "details": {
@@ -25753,7 +25820,7 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25792,50 +25859,14 @@
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "retryAfterSeconds"
                       ],
                       "properties": {
-                        "errors": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "path",
-                              "message",
-                              "code"
-                            ],
-                            "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
-                              },
-                              "message": {
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": "string"
-                              },
-                              "expected": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "errorCount": {
+                        "retryAfterSeconds": {
                           "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
                         }
                       },
                       "additionalProperties": false
@@ -25851,7 +25882,18 @@
           "Spotify"
         ],
         "summary": "List the devices Spotify is open on",
-        "description": "Every device Spotify lists for the connected account now, with whether it is active and whether it takes commands from other apps. `ref` is what to send with Play to choose one; it is FlowGraph's own name for the device, not Spotify's id. `defaultRef` is where Play goes when none is chosen. Read live; nothing is stored. An empty list does not prove that no Spotify is open: it is also what an app signed in to another account looks like, and Spotify leaves some device models out.",
+        "description": "Every device Spotify lists for the connected account now, with whether it is active and whether it takes commands from other apps. `ref` is what to send with Play to choose one; it is FlowGraph's own name for the device, not Spotify's id. `defaultRef` is where Play goes when none is chosen. Read live, or a few seconds ago for somebody else in the workspace; nothing is stored. An empty list does not prove that no Spotify is open: it is also what an app signed in to another account looks like, and Spotify leaves some device models out.",
+        "parameters": [
+          {
+            "name": "fresh",
+            "in": "query",
+            "required": false,
+            "description": "Ask Spotify in any case. Defaults to false.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "security": [
           {
             "sessionCookie": []
@@ -25883,11 +25925,16 @@
                     "device": {
                       "type": "object",
                       "required": [
+                        "ref",
                         "name",
                         "type",
                         "isActive"
                       ],
                       "properties": {
+                        "ref": {
+                          "type": "string",
+                          "nullable": true
+                        },
                         "name": {
                           "type": "string"
                         },
@@ -26326,7 +26373,9 @@
                         "no-device",
                         "device-unusable",
                         "device-gone",
-                        "no-active-device"
+                        "no-active-device",
+                        "device-not-chosen",
+                        "in-use"
                       ]
                     },
                     "details": {
@@ -26472,7 +26521,7 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26511,50 +26560,14 @@
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "retryAfterSeconds"
                       ],
                       "properties": {
-                        "errors": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "path",
-                              "message",
-                              "code"
-                            ],
-                            "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
-                              },
-                              "message": {
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": "string"
-                              },
-                              "expected": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "errorCount": {
+                        "retryAfterSeconds": {
                           "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
                         }
                       },
                       "additionalProperties": false
@@ -26597,6 +26610,14 @@
                   "deviceRef": {
                     "type": "string",
                     "pattern": "^[0-9A-Za-z_-]{22}$"
+                  },
+                  "startedBy": {
+                    "type": "string",
+                    "enum": [
+                      "press",
+                      "set",
+                      "wait"
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -26994,7 +27015,7 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27033,50 +27054,14 @@
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "retryAfterSeconds"
                       ],
                       "properties": {
-                        "errors": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "path",
-                              "message",
-                              "code"
-                            ],
-                            "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
-                              },
-                              "message": {
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": "string"
-                              },
-                              "expected": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "errorCount": {
+                        "retryAfterSeconds": {
                           "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
                         }
                       },
                       "additionalProperties": false

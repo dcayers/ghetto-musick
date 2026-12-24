@@ -159,6 +159,8 @@ export function grantsSpotifyPlayback(scopes: readonly string[]): boolean {
  * server; a device the DJ can choose is named by `spotifyDeviceRefSchema`.
  */
 export const spotifyPlayerDeviceSchema = z.object({
+  /** The same device in the device list. Null when Spotify gave no id for it. */
+  ref: z.string().nullable(),
   name: z.string(),
   /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
   type: z.string().nullable(),
@@ -198,12 +200,15 @@ export const spotifyOpenDeviceSchema = z.object({
  */
 export const spotifyDeviceListSchema = z.object({
   devices: z.array(spotifyOpenDeviceSchema),
-  /** Where Play goes when no device is chosen. Null when there is nowhere. */
+  /**
+   * Where a press of Play goes when no device is chosen: the active one, or a
+   * computer. Null when there is neither, and the DJ has to say.
+   */
   defaultRef: z.string().nullable(),
 });
 
 /**
- * Why a Play had no device to go to.
+ * Why a Play had no device to go to, or was not sent to the one it had.
  *
  *  - `no-device`: Spotify lists no device for the account.
  *  - `device-unusable`: the chosen device, or every device when none
@@ -212,14 +217,36 @@ export const spotifyDeviceListSchema = z.object({
  *    going to is not there any more.
  *  - `no-active-device`: Spotify said it had no active device and the
  *    device list does not explain it.
+ *  - `device-not-chosen`: none was named, and none of those that are open is
+ *    one to start on without asking. Or it is not known what is open.
+ *  - `in-use`: something is playing, and the start was one that nobody pressed.
  */
 export const spotifyDeviceProblemCodes = [
   "no-device",
   "device-unusable",
   "device-gone",
   "no-active-device",
+  "device-not-chosen",
+  "in-use",
 ] as const;
+
+/**
+ * What a start comes from. Sound that nobody pressed for has to come out of
+ * something the DJ expects it from, so it may go to fewer devices.
+ *
+ *  - `press`: the DJ pressed something, and the song is what it plays.
+ *  - `set`: a set that is playing has come to the song.
+ *  - `wait`: a song that found no device, now that there is one. It starts over
+ *    nothing, not even over music that began a moment ago.
+ */
+export const spotifyStartReasons = ["press", "set", "wait"] as const;
+export type SpotifyStartReason = (typeof spotifyStartReasons)[number];
 export type SpotifyDeviceProblemCode = (typeof spotifyDeviceProblemCodes)[number];
+
+export const listSpotifyDevicesQuerySchema = z.object({
+  /** For somebody who has just opened one: not an answer from a few seconds ago. */
+  fresh: z.stringbool().default(false),
+});
 
 /**
  * A 409 from a player route.
@@ -230,8 +257,24 @@ export type SpotifyDeviceProblemCode = (typeof spotifyDeviceProblemCodes)[number
  */
 export const spotifyPlayerConflictSchema = errorResponseSchema.omit({ details: true }).extend({
   code: z.enum(spotifyDeviceProblemCodes).optional(),
-  /** What Spotify listed when the Play failed. Absent when it was not asked, or did not say. */
+  /**
+   * What Spotify listed when the Play failed. Absent when it was not asked, or
+   * did not say. With `in-use` it is the device that something is playing on.
+   */
   details: z.object({ devices: z.array(spotifyOpenDeviceSchema) }).optional(),
+});
+
+/**
+ * A 503 from a player route: Spotify is taking no more requests for now, or
+ * this install has no Spotify app of its own.
+ */
+export const spotifyPlayerUnavailableSchema = errorResponseSchema.omit({ details: true }).extend({
+  /**
+   * How long Spotify said to wait. Until then the server answers every read
+   * of the player and the devices with this, and asks Spotify nothing. Absent
+   * when waiting is not what helps.
+   */
+  details: z.object({ retryAfterSeconds: z.number().int().positive() }).optional(),
 });
 
 /**
@@ -279,10 +322,13 @@ export const startSpotifyPlaybackSchema = z.object({
   /** Where in the track to start. A track is at most a few hours long. */
   positionMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).default(0),
   /**
-   * The device to play on, by its `ref` in the device list. Left out, Spotify
-   * plays where it is active, or failing that where `defaultRef` points.
+   * The device to play on, by its `ref` in the device list. Left out, a press
+   * goes where `defaultRef` points, and any other start to the only computer
+   * that is open, when no other device is active.
    */
   deviceRef: spotifyDeviceRefSchema.optional(),
+  /** Left out, it was a press. */
+  startedBy: z.enum(spotifyStartReasons).optional(),
 });
 
 /** What was started, and where it is sounding. */
@@ -297,6 +343,7 @@ export type SpotifyConnectionDto = z.infer<typeof spotifyConnectionSchema>;
 export type SpotifyAuthorizationDto = z.infer<typeof spotifyAuthorizationSchema>;
 export type SpotifyCallbackQuery = z.infer<typeof spotifyCallbackQuerySchema>;
 export type ListSpotifyPlaylistsQuery = z.infer<typeof listSpotifyPlaylistsQuerySchema>;
+export type ListSpotifyDevicesQuery = z.infer<typeof listSpotifyDevicesQuerySchema>;
 export type SpotifyPlaylistDto = z.infer<typeof spotifyPlaylistSchema>;
 export type SpotifyPlaylistPageDto = z.infer<typeof spotifyPlaylistPageSchema>;
 export type StartSpotifyPlaylistImportInput = z.infer<typeof startSpotifyPlaylistImportSchema>;

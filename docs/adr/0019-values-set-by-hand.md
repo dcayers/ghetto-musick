@@ -69,6 +69,7 @@ A tempo here is one the DJ typed or tapped along to. FlowGraph does not work it 
 - A first beat set by hand gives the song its bars as well, because the DJ said that a bar starts there. Snapping, loops and the bar a readout names work as they do over a read grid. Any bar may have been the one they set, so bar 1 is the first that starts in the song's audio.
 - It draws the bar lines of such a song dashed, and those of a read grid solid. A tapped tempo is approximate, and over a whole song a small error in it adds up.
 - When the DJ taps along to a song FlowGraph plays, the first tap is taken as the first beat of a bar. Where the song was is read from the audio element for a file. For a song on Spotify it is worked out from the last answer about the player state that playback asked for anyway (ADR-0014), and not offered when that answer was slow or is old. Tapping sends Spotify nothing.
+- When the DJ goes on to the next song with no tempo, the dialog pauses what was started from it, with the transport's own Pause. That goes by ADR-0014: it is sent only when something FlowGraph started may be sounding. A set the DJ had on before is left on. No song starts by itself.
 - An edit is saved by a request of its own that the dialog waits for, and not through the workspace's save queue. There is no undo for it: the dialog that set a value is where it is changed or cleared.
 
 ## Consequences

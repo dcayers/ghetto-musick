@@ -1,0 +1,133 @@
+import type { SpotifyDevice } from "./spotify-api.js";
+import { deviceRef, isControllable, type TargetDevice } from "./spotify-devices.js";
+
+/**
+ * Which device a `ref` stood for when Spotify last spoke of it — ADR-0014,
+ * amendment on a set that plays on.
+ *
+ * A Play names its device by `ref`, and Spotify only knows its own id. Asking
+ * for the list each time to translate one into the other would let a list that
+ * cannot be read stop a set that is playing. So what Spotify said is kept, for
+ * each workspace and in memory only. Nothing of it is written anywhere, and the
+ * id goes to Spotify and to nobody else.
+ *
+ * That a device is known does not say that it is still there. Spotify is told
+ * to play on it, and says so if it is not.
+ */
+
+/** For how long there is no need to ask again before playing on a device. */
+const FRESH_MS = 60_000;
+/**
+ * For how long the list is given out again to whoever asks what is open. A
+ * little less than the gap between two looks of one tab that waits, so that each
+ * of its looks is a new one and those of the other tabs are not.
+ */
+const SHARED_MS = 4_000;
+
+interface Known {
+  readonly device: SpotifyDevice;
+  readonly saidAt: number;
+}
+
+interface Listing {
+  /** Whose list it is: another account, connected since, has another token. */
+  readonly token: string;
+  readonly devices: Promise<readonly SpotifyDevice[]>;
+  /** Null while it is on its way. */
+  saidAt: number | null;
+}
+
+export class SpotifyKnownDevices {
+  /** The last list of each workspace, for as long as nothing has been heard that is not in it. */
+  private readonly listings = new Map<string, Listing>();
+  /** By workspace, and in there by `ref`. */
+  private readonly workspaces = new Map<string, Map<string, Known>>();
+
+  /** Where a song was last started without knowing on which device, and nothing was heard since. */
+  private readonly unseen = new Set<string>();
+
+  constructor(private readonly now: () => number = () => Date.now()) {}
+
+  /** A song was started wherever Spotify is active, and nothing says where that is. */
+  playedUnseen(workspaceId: string): void {
+    this.unseen.add(workspaceId);
+  }
+
+  /** The last song went to the active device, and that is all there is to go by. */
+  isUnseen(workspaceId: string): boolean {
+    return this.unseen.has(workspaceId);
+  }
+
+  /** Asks Spotify for its whole list. What is not in it is not known any more. */
+  async read(
+    workspaceId: string,
+    token: string,
+    ask: () => Promise<readonly SpotifyDevice[]>,
+  ): Promise<readonly SpotifyDevice[]> {
+    const listing: Listing = { token, devices: ask(), saidAt: null };
+    this.listings.set(workspaceId, listing);
+    try {
+      const devices = await listing.devices;
+      listing.saidAt = this.now();
+      this.unseen.delete(workspaceId);
+      this.workspaces.set(workspaceId, new Map());
+      for (const device of devices) this.note(workspaceId, device);
+      return devices;
+    } catch (error) {
+      if (this.listings.get(workspaceId) === listing) this.listings.delete(workspaceId);
+      throw error;
+    }
+  }
+
+  /**
+   * The same for somebody who only looks. However many tabs do, Spotify is asked
+   * once: they get the answer that is on its way, or one from a moment ago.
+   */
+  look(
+    workspaceId: string,
+    token: string,
+    ask: () => Promise<readonly SpotifyDevice[]>,
+  ): Promise<readonly SpotifyDevice[]> {
+    const last = this.listings.get(workspaceId);
+    if (last !== undefined && last.token === token) {
+      const age = last.saidAt === null ? 0 : this.now() - last.saidAt;
+      if (age >= 0 && age < SHARED_MS) return last.devices;
+    }
+    return this.read(workspaceId, token, ask);
+  }
+
+  /** The device that Spotify is active on, by its own word or because we have just played on it. */
+  heardOf(workspaceId: string, device: SpotifyDevice): void {
+    this.unseen.delete(workspaceId);
+    this.note(workspaceId, device);
+    const last = this.listings.get(workspaceId);
+    void last?.devices.then(
+      (devices) => {
+        const listed = devices.find((each) => each.id === device.id);
+        if (listed?.isActive !== true && this.listings.get(workspaceId) === last) {
+          this.listings.delete(workspaceId);
+        }
+      },
+      () => undefined,
+    );
+  }
+
+  private note(workspaceId: string, device: SpotifyDevice): void {
+    if (device.id === null) return;
+    const known = this.workspaces.get(workspaceId) ?? new Map<string, Known>();
+    known.set(deviceRef(workspaceId, device.id), { device, saidAt: this.now() });
+    this.workspaces.set(workspaceId, known);
+  }
+
+  /** The device behind a `ref`, when it is known and takes commands. */
+  find(
+    workspaceId: string,
+    ref: string,
+  ): { readonly device: TargetDevice; readonly isFresh: boolean } | null {
+    const known = this.workspaces.get(workspaceId)?.get(ref);
+    if (known === undefined || !isControllable(known.device)) return null;
+    const age = this.now() - known.saidAt;
+    // Less than nothing is a clock that has been set back.
+    return { device: known.device, isFresh: age >= 0 && age < FRESH_MS };
+  }
+}
