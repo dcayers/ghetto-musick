@@ -4,7 +4,13 @@ import { adaptTransition } from "../lib/adapt.js";
 import { ApiError } from "../lib/api.js";
 import * as graphApi from "../lib/graph-api.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
-import { hasOpenWork, historySettled, timedRead, useWorkspace } from "./workspace.js";
+import {
+  WRITE_LIMIT_MS,
+  hasOpenWork,
+  historySettled,
+  timedRead,
+  useWorkspace,
+} from "./workspace.js";
 
 vi.mock("../lib/graph-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof graphApi>()),
@@ -1094,11 +1100,20 @@ describe("any run of changes", () => {
       .sort()
       .join(", ");
 
-  async function work(seed: number, refusals: number): Promise<string[]> {
+  async function work(seed: number, refusals: number, losses = 0): Promise<string[]> {
     const { chance, below } = dice(seed);
     openMix("bc cut");
     const held: (() => Promise<void>)[] = [];
+    /** Those that are answered after all, when they have been given up on. */
+    const late: (() => Promise<void>)[] = [];
     fate = (request) => {
+      if (losses > 0 && chance(losses)) {
+        // Half of them have been done all the same.
+        const answer = hold(request, chance(0.5) ? REFUSED : null);
+        if (chance(0.3)) late.push(answer);
+        did.push(`${arrived.at(-1)} is not answered`);
+        return;
+      }
       const isRefused = chance(refusals);
       if (isRefused || chance(0.5)) held.push(hold(request, isRefused ? REFUSED : null));
     };
@@ -1130,13 +1145,27 @@ describe("any run of changes", () => {
         await answer!();
         did.push("answered");
       }
+      if (losses > 0 && chance(0.15)) await minutes(1);
     }
 
     fate = null;
     for (const answer of held.splice(0)) await answer();
+    if (losses > 0) {
+      await minutes(5);
+      for (const answer of late) await answer();
+      await minutes(2);
+    }
     await settled();
     await settled();
     return did;
+  }
+
+  /** Long enough for what is not answered to be given up on, and for the next thing to be. */
+  async function minutes(count: number): Promise<void> {
+    for (let minute = 0; minute < count; minute += 1) {
+      await vi.advanceTimersByTimeAsync(WRITE_LIMIT_MS);
+      await flush();
+    }
   }
 
   /** What went wrong, leaving out what a DJ is told about a press that could do nothing. */
@@ -1199,4 +1228,26 @@ describe("any run of changes", () => {
       }
     });
   }
+
+  it("does so when some are never answered, or a minute too late", async () => {
+    for (let seed = 1; seed <= SEEDS; seed += 1) {
+      const did = await work(seed, 0.1, 0.25);
+      const agree = () => {
+        try {
+          expectAgreement();
+          expect([hasOpenWork(), state().saveState]).toEqual([false, "saved"]);
+        } catch (error) {
+          const run = `seed ${seed}\n${did.join("\n")}\n${failures().join("\n")}`;
+          throw new Error(`${run}\n${String((error as Error).message)}`, { cause: error });
+        }
+      };
+      agree();
+      for (let steps = state().past.length; steps > 0; steps -= 1) {
+        did.push(`undo ${labels().at(-1)}`);
+        await undo();
+        agree();
+      }
+      useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+    }
+  });
 });
