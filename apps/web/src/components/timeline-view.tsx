@@ -379,9 +379,9 @@ export function TimelineView() {
             <span id={reorderHintId} className="sr-only">
               Left or Right arrow moves where this track comes in by a beat. With Shift, it moves
               where it goes out. Alt+Left or Alt+Right moves the track in the set. Delete takes the
-              selected track out of it. S splits the track the cursor is in. Comma and full stop
-              take the cursor to the hot cue before or after it. Shift+F10 opens a menu with all of
-              these, the hot cues and the effects.
+              selected track out of it. S splits the track the cursor is in, and J joins two parts
+              of it again. Comma and full stop take the cursor to the hot cue before or after it.
+              Shift+F10 opens a menu with all of these, the hot cues and the effects.
             </span>
             <span id={lengthHintId} className="sr-only">
               Left or Right arrow makes the mix one bar shorter or longer. With Shift, it goes to

@@ -96,6 +96,33 @@ export function useEditorKeys(
   }, [isEnabled, scrollerRef]);
 }
 
+/** A letter that does one thing to the song under the cursor, with the focus in the editor or nowhere. */
+export function useLetterKey({
+  letter,
+  onPress,
+  scrollerRef,
+  isEnabled,
+  isBusy,
+}: {
+  letter: string;
+  onPress: () => void;
+  scrollerRef: RefObject<HTMLElement | null>;
+  /** False for a lone pair, which has no set to edit. */
+  isEnabled: boolean;
+  /** True while something is in hand, which the song under it is part of. */
+  isBusy: () => boolean;
+}): void {
+  useEditorKeys(
+    (event) => {
+      if (event.metaKey || event.ctrlKey || event.key.toLowerCase() !== letter) return;
+      if (!isInEditor() || isBusy()) return;
+      event.preventDefault();
+      if (!event.repeat) onPress();
+    },
+    { scrollerRef, isEnabled },
+  );
+}
+
 /**
  * The keys that are about the selected effects, or the one with the focus.
  *
