@@ -539,15 +539,30 @@ test.describe("a Play that finds no Spotify device", () => {
     await strip().getByRole("button", { name: "Stop playback" }).click();
   });
 
-  test("a set does not go on over music on a phone, or on one of two computers", async () => {
+  test("a set does not go on over the listener's own music, until Play is pressed", async () => {
     await comeToTheSong();
     open = [active(PHONE)];
     on = { song: "theirs", since: Date.now() - 60_000 };
     replaced.length = 0;
+    const says = `Spotify is playing something else. Press Play to play ${STREAMED.title} there.`;
+    await expect(page.getByText(says).last()).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(3_000);
+    expect(plays).toEqual([]);
+    expect(replaced).toEqual([]);
+
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(strip().getByRole("link", { name: /Ada's phone/ })).toBeVisible();
+    expect(plays).toMatchObject([{ startedBy: "press" }]);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+  });
+
+  test("a set does not go on on a phone, or on one of two computers", async () => {
+    await comeToTheSong();
+    // In use, with nothing playing: what is playing there stops the set before this.
+    open = [active(PHONE)];
     const offer = page.getByText("Ada's phone is in use. Play there?").last();
     await expect(offer).toBeVisible({ timeout: 15_000 });
 
-    on = null;
     open = [OFFICE, MACBOOK, PHONE];
     asked.length = 0;
     await openChooser();
@@ -557,7 +572,6 @@ test.describe("a Play that finds no Spotify device", () => {
     await expect(page.getByText("Ada's phone is open. Play there?").last()).toBeVisible();
     await page.waitForTimeout(6_000);
     expect(plays).toHaveLength(1);
-    expect(replaced).toEqual([]);
 
     // And any of them can be picked where Spotify is chosen to play.
     await openChooser(false);

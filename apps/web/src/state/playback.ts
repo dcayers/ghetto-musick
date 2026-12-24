@@ -370,7 +370,7 @@ const spotify = new SpotifyRemote({
     if (start?.error instanceof Error && start.error.message === message) {
       notStarted(message, start);
     } else {
-      controller.hold(message);
+      hold(message);
     }
   },
   onInterrupted: (why) => {
@@ -379,7 +379,7 @@ const spotify = new SpotifyRemote({
       learnSpotifyDevices({ devices: [], defaultRef: null }, false);
       // None that plays. There may be others.
       refreshSpotifyDevices(true);
-      controller.hold("Spotify is no longer active on any device. Open it, then press Play.");
+      hold("Spotify is no longer active on any device. Open it, then press Play.");
     } else {
       controller.interrupted(INTERRUPTED[why]);
     }
@@ -390,6 +390,14 @@ const spotify = new SpotifyRemote({
     if (now !== null) recovery.started(now.deviceName);
   },
 });
+
+/** What the set is held for. Each asks for Play, and is out of date once it plays. */
+const heldFor = new Set<string>();
+
+function hold(message: string): void {
+  controller.hold(message);
+  heldFor.add(message);
+}
 
 /* ------------------------------------------------ who asked for it -- */
 
@@ -792,7 +800,7 @@ const ticker = new Ticker();
 
 const controller: TransportController = new TransportController({
   engine: {
-    sync: (plan, positionSeconds, playing, nowSeconds, jumped) => {
+    sync: (plan, positionSeconds, playing, nowSeconds, jumped, isBySet) => {
       // First: a deck is made on the context, and the context can only be
       // made while the press of Play is still being handled. A set that only
       // Spotify plays makes no sound here, and has no use for one.
@@ -801,7 +809,7 @@ const controller: TransportController = new TransportController({
       clockIsAt(plan, positionSeconds);
       // Spotify before the files: a file that is due while Spotify may still
       // be sounding is loaded and held, and the clock waits with it.
-      spotify.sync(plan, positionSeconds, playing, nowSeconds);
+      spotify.sync(plan, positionSeconds, playing, nowSeconds, isBySet);
       files.sync(plan, positionSeconds, playing && !spotify.blocking, nowSeconds, jumped);
     },
     get waiting() {
@@ -833,7 +841,11 @@ const controller: TransportController = new TransportController({
       soundingNow: unlessSame(state.soundingNow, whatSounds(snapshot)),
     }));
     if (snapshot.loop?.isOn !== true) files.forgetLoop();
-    if (snapshot.status === "playing") sayWhatCannotBeHeard(snapshot);
+    if (snapshot.status === "playing") {
+      if (heldFor.size > 0) takeDown(({ message }) => heldFor.has(message));
+      heldFor.clear();
+      sayWhatCannotBeHeard(snapshot);
+    }
     recovery.transportChanged();
   },
 });

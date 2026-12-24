@@ -133,6 +133,8 @@ export interface TransportEngine {
     playing: boolean,
     nowSeconds: number,
     jumped?: boolean,
+    /** It jumped, and nobody pressed for that: a song ran out or failed, or the set was edited. */
+    isBySet?: boolean,
   ): void;
   reset(): void;
   /**
@@ -305,13 +307,14 @@ export class TransportController {
     }
   }
 
-  private syncEngine(jumped = false): void {
+  private syncEngine(jumped = false, isBySet = false): void {
     this.deps.engine.sync(
       this.heard(),
       this.position,
       this.status === "playing",
       this.nowSeconds(),
       jumped,
+      isBySet,
     );
     this.isWaiting = this.deps.engine.waiting === true;
   }
@@ -487,7 +490,7 @@ export class TransportController {
       return;
     }
     if (this.settleAt(Math.min(this.position, plan.totalSeconds))) {
-      this.syncEngine(true);
+      this.syncEngine(true, true);
       this.publish();
     }
   }
@@ -715,7 +718,7 @@ export class TransportController {
     this.audition = after;
     const place = this.position - before.outgoingZeroSeconds + after.outgoingZeroSeconds;
     if (this.settleAt(Math.max(place, after.startSeconds))) {
-      this.syncEngine(true);
+      this.syncEngine(true, true);
       this.publish();
     }
   }
@@ -968,10 +971,10 @@ export class TransportController {
   }
 
   /** To a place on the clock of what is being played. */
-  private moveTo(position: number, lead = ""): void {
+  private moveTo(position: number, lead = "", isBySet = false): void {
     this.lastTickAt = this.deps.now();
     if (!this.settleAt(position, lead)) return;
-    this.syncEngine(true);
+    this.syncEngine(true, isBySet);
     this.publish();
   }
 
@@ -1047,7 +1050,7 @@ export class TransportController {
         return;
       }
     }
-    this.moveTo(isRound ? loop.startSeconds : positionSeconds);
+    this.moveTo(isRound ? loop.startSeconds : positionSeconds, "", true);
   }
 
   /**
