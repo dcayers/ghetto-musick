@@ -1088,8 +1088,16 @@ describe("any run of edits", () => {
     return did;
   }
 
-  /** What went wrong, leaving out an undo pressed with nothing to undo. */
-  const problems = () => failures().filter((message) => !message.startsWith("There is nothing to"));
+  /**
+   * What went wrong, leaving out an undo pressed with nothing to undo, and one
+   * that had to wait while the DJ went on to change the same thing again.
+   */
+  const problems = () =>
+    failures().filter(
+      (message) =>
+        !message.startsWith("There is nothing to") &&
+        !message.endsWith("was not undone: a newer edit builds on it."),
+    );
 
   const stepBack = async () => {
     for (let steps = state().past.length; steps > 0; steps -= 1) await undo();

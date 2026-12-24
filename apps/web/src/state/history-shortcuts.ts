@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { useBooth } from "./booth.js";
-import { historySettled, onHistoryStep, useWorkspace } from "./workspace.js";
+import { historySettled, isStepOpen, onHistoryStep, useWorkspace } from "./workspace.js";
 
 /**
  * Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, everywhere in the workspace.
@@ -87,7 +87,7 @@ let stopListening: (() => void) | null = null;
  * says so itself, in the store.
  *
  * Steps go to the server one at a time. One that has to wait for the last is
- * said when it happens, because until then which edit it will be is not known.
+ * said when it happens, because until then it may still not.
  */
 export function stepPlan(direction: HistoryDirection): void {
   awaited += 1;
@@ -129,6 +129,39 @@ export function runHistoryShortcut(direction: HistoryDirection): void {
 }
 
 /**
+ * Whether a repeat of a key that is being held takes another step.
+ *
+ * Only once the server has answered for the last one, so that nothing is left
+ * to undo when the key is let go. Presses wait their turn: each of those was
+ * meant. And holding it past the end of the stack says nothing, over and over.
+ */
+function isRepeatTaken(direction: HistoryDirection): boolean {
+  const { boothOpen, past, future } = useWorkspace.getState();
+  return boothOpen || (!isStepOpen() && (direction === "undo" ? past : future).length > 0);
+}
+
+/** What a key does. The event as the window hears it, and what has the focus. */
+export function onHistoryKey(
+  event: ChordLike &
+    Pick<KeyboardEvent, "defaultPrevented" | "preventDefault" | "repeat" | "target">,
+  focused: Element | null,
+): void {
+  // Only an earlier capture listener can have claimed it by now; none
+  // does today, but one that did would mean it.
+  if (event.defaultPrevented) return;
+  const direction = historyShortcut(event);
+  if (direction === null) return;
+  if (isTextEntryTarget(event.target) || isTextEntryTarget(focused)) return;
+
+  // Prevented even when the stack turns out to be empty: the browser's
+  // own Cmd-Z on a page with no field focused does nothing useful, and
+  // the store says "nothing to undo" in words.
+  event.preventDefault();
+  if (event.repeat && !isRepeatTaken(direction)) return;
+  runHistoryShortcut(direction);
+}
+
+/**
  * Binds the chords once for the app's lifetime.
  *
  * Mount it exactly once: two listeners would step the history twice per
@@ -136,20 +169,7 @@ export function runHistoryShortcut(direction: HistoryDirection): void {
  */
 export function useHistoryShortcuts(): void {
   useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      // Only an earlier capture listener can have claimed it by now; none
-      // does today, but one that did would mean it.
-      if (event.defaultPrevented) return;
-      const direction = historyShortcut(event);
-      if (direction === null) return;
-      if (isTextEntryTarget(event.target) || isTextEntryTarget(document.activeElement)) return;
-
-      // Prevented even when the stack turns out to be empty: the browser's
-      // own Cmd-Z on a page with no field focused does nothing useful, and
-      // the store says "nothing to undo" in words.
-      event.preventDefault();
-      runHistoryShortcut(direction);
-    }
+    const handleKeyDown = (event: KeyboardEvent) => onHistoryKey(event, document.activeElement);
 
     // Capture phase, so no component between the focus and the window can
     // swallow the chord. React Aria stops propagation of *every* key on any

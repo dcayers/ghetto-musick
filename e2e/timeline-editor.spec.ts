@@ -184,16 +184,12 @@ test.describe("the Timeline as an editor", () => {
 
     await page.keyboard.press("ArrowLeft");
     await expect(blend).toHaveAccessibleName(/, 15 bars$/);
-    // The save waits for the keys to rest too, so wait for the last of them:
-    // the drag below counts the saves it makes.
-    const settled = page.waitForResponse(
-      (response) =>
-        isTo(response.request(), "PATCH", TRANSITION) &&
-        (response.request().postDataJSON() as { bars?: number }).bars === 16,
-    );
     await page.keyboard.press("ArrowRight");
-    await settled;
     await expect(blend).toHaveAccessibleName(/, 16 bars$/);
+    // The save waits for the keys to rest too, so wait until there is none to
+    // come: the drag below counts the saves it makes. There may be none for
+    // these two, because 16 is what the server has.
+    await expect(page.getByRole("banner").getByText("Saved", { exact: true })).toBeVisible();
     await expect(blend).toBeFocused();
   });
 
