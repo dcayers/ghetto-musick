@@ -414,7 +414,7 @@ The song starts by itself, so it has to be a song somebody asked for. The wait i
 - anything else is played;
 - Spotify access was withdrawn, or the DJ is signed out.
 
-If the app's own start fails, it goes on waiting for what is left of the three minutes and no longer. Not waited for: Spotify closing while a song is on. That is something the listener did (§5), and opening it again an hour later is not a wish to hear the set. The transport is held with "Spotify is no longer open on any device. Open it, then press Play."
+If the app's own start fails, it goes on waiting for what is left of the three minutes and no longer. Not waited for: Spotify closing while a song is on. That is something the listener did (§5), and opening it again an hour later is not a wish to hear the set. The transport is held with "Spotify is no longer active on any device. Open it, then press Play."
 
 A loop is no exception. Spotify is asked before each jump, so one that was closed during a pass is found then: there is that message, no wait and no next pass. Only when it closes between that answer and the jump does the pass's own play find no device. Then it is as after any other Play, with one message and one wait.
 
