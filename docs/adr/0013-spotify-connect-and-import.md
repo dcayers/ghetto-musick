@@ -128,3 +128,7 @@ Everything above was built from the documentation and tested against a fake. No 
 ## Deferred
 
 Search (§8.6), matching to local files by ISRC, saving a playlist's order as a collection or draft set, background sync, a queue for long imports (§17), and a Spotify link in the track inspector.
+
+## Amendment (2026-12-24)
+
+**A connection is no longer read-only.** Decision 1 lists three scopes and calls them all read-only. Playing a set through the listener's Spotify app (ADR-0014) adds `user-modify-playback-state` and `user-read-playback-state`. They let FlowGraph start, pause and read playback on the account. They do not let it change the library, playlists or follows, and the import still reads and never writes. A connection made under the original three scopes keeps working for imports and has to be made again before it can play.

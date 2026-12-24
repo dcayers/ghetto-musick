@@ -67,6 +67,7 @@ export function adaptTrack(dto: TrackDto): WorkspaceTrack {
     // `local` / `streaming` / `missing`, or null for a track with neither a
     // file nor a provider — one typed in by hand.
     source: dto.source,
+    streamingProvider: dto.streamingProvider,
     tags: dto.tags,
     addedAt: dto.createdAt,
     // Everything that arrives through this function is a row from the user's

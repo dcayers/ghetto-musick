@@ -12,9 +12,12 @@
  * can never be needed. When only one is sounding the other cues up the next
  * track a few seconds early, which is what makes a handover start on time
  * instead of after a fetch.
+ *
+ * Only tracks played from a file are this module's. One that Spotify plays is
+ * `spotify-remote.ts`'s, and is passed over here as if it were not in the set.
  */
 
-import { nextAudible, soundingAt, type PlaybackEntry, type PlaybackPlan } from "./plan.js";
+import { nextThrough, soundingAt, type PlaybackEntry, type PlaybackPlan } from "./plan.js";
 
 /** One audio file at a time. `createAudioDeck` is the real one. */
 export interface Deck {
@@ -145,20 +148,24 @@ export class PlaybackEngine {
     jumped = false,
   ): void {
     const slots = this.decks();
-    const sounding = soundingAt(plan, positionSeconds).slice(-slots.length);
+    const sounding = soundingAt(plan, positionSeconds)
+      .filter(({ entry }) => entry.medium === "file")
+      .slice(-slots.length);
 
     const wanted = new Map<string, { entry: PlaybackEntry; offset: number; gain: number; cue: boolean }>();
     for (const { entry, offsetSeconds, gain } of sounding) {
       wanted.set(keyOf(entry), { entry, offset: offsetSeconds, gain, cue: false });
     }
     if (playing && wanted.size < slots.length) {
-      const upcoming = nextAudible(plan, positionSeconds);
+      const upcoming = nextThrough(plan, positionSeconds, "file");
       if (
         upcoming &&
-        upcoming.startSeconds - positionSeconds <= CUE_AHEAD_SECONDS &&
+        upcoming.soundFromSeconds - positionSeconds <= CUE_AHEAD_SECONDS &&
         !wanted.has(keyOf(upcoming))
       ) {
-        wanted.set(keyOf(upcoming), { entry: upcoming, offset: 0, gain: 0, cue: true });
+        // Cued where it will come in, which after a cut is not its first second.
+        const offset = upcoming.soundFromSeconds - upcoming.startSeconds;
+        wanted.set(keyOf(upcoming), { entry: upcoming, offset, gain: 0, cue: true });
       }
     }
 

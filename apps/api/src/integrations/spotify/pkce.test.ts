@@ -40,7 +40,7 @@ describe("PKCE", () => {
     expect(url).not.toContain(verifier);
   });
 
-  it("asks Spotify for a code, with S256 and read-only scopes", () => {
+  it("asks Spotify for a code, with S256, for the library and for playback", () => {
     const challenge = createHash("sha256").update("verifier").digest("base64url");
 
     const url = new URL(
@@ -58,16 +58,24 @@ describe("PKCE", () => {
       client_id: "client-id",
       redirect_uri: "http://127.0.0.1:4000/v1/integrations/spotify/callback",
       state: "state-value",
-      scope: "playlist-read-private playlist-read-collaborative user-library-read",
+      scope:
+        "playlist-read-private playlist-read-collaborative user-library-read " +
+        "user-modify-playback-state user-read-playback-state",
       code_challenge_method: "S256",
       code_challenge: challenge,
     });
   });
 
-  it("requests nothing that can change the user's Spotify account", () => {
-    // Plan §13.1: no modification scope until a feature needs one.
+  it("requests playback control and nothing that can change the user's library", () => {
+    // Plan §13.1: no modification scope until a feature needs one. Playing a
+    // set needs exactly these two (ADR-0014).
+    expect(SPOTIFY_SCOPES.filter((scope) => /modify|write/.test(scope))).toEqual([
+      "user-modify-playback-state",
+    ]);
     for (const scope of SPOTIFY_SCOPES) {
-      expect(scope).not.toMatch(/modify|write|playback|streaming/);
+      // No playlist or library edits, no follows, no uploads, and no
+      // `streaming`: the browser is never handed Spotify's audio.
+      expect(scope).not.toMatch(/playlist-modify|library-modify|follow|ugc|streaming/);
     }
   });
 });

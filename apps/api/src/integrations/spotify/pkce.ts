@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { SPOTIFY_PLAYBACK_SCOPES } from "@flowgraph/contracts";
 
 /**
  * Authorization Code with PKCE — RFC 7636, as Spotify implements it.
@@ -13,14 +14,27 @@ import { createHash, randomBytes } from "node:crypto";
 export const SPOTIFY_AUTHORIZE_URL = "https://accounts.spotify.com/authorize";
 
 /**
- * Read-only, and only what the import reads: the user's playlists and their
- * saved tracks. Plan §13.1 — no modification scope until a feature needs one.
+ * What the import reads: the user's playlists and their saved tracks.
+ * Read-only.
  */
-export const SPOTIFY_SCOPES = [
+export const SPOTIFY_LIBRARY_SCOPES = [
   "playlist-read-private",
   "playlist-read-collaborative",
   "user-library-read",
 ] as const;
+
+/**
+ * Everything a connection asks for.
+ *
+ * Plan §13.1 said no modification scope until a feature needs one. Playing a
+ * set is that feature (ADR-0014): it takes control of the account's playback
+ * and the right to read its state. Nothing here can change the user's
+ * library, playlists or follows.
+ *
+ * A connection made before these were added keeps the scopes it was granted.
+ * The playback service checks for them and asks for a reconnect.
+ */
+export const SPOTIFY_SCOPES = [...SPOTIFY_LIBRARY_SCOPES, ...SPOTIFY_PLAYBACK_SCOPES] as const;
 
 /**
  * 64 random bytes as base64url: 86 characters from `A-Z a-z 0-9 - _`, inside

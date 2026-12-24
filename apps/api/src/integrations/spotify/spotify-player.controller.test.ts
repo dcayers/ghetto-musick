@@ -1,0 +1,153 @@
+import "reflect-metadata";
+import { describe, expect, it } from "vitest";
+
+import { NoWorkspaceError, UnauthenticatedError } from "../../auth/workspace-context.js";
+import { SpotifyNoDeviceError, SpotifyRateLimitedError } from "./spotify-api.js";
+import { SpotifyNotConnectedError } from "./spotify-connection.service.js";
+import {
+  PlaybackTrackNotFoundError,
+  SpotifyPlaybackPermissionError,
+} from "./spotify-playback.service.js";
+import { SpotifyPlayerController } from "./spotify-player.controller.js";
+
+/**
+ * The player routes' HTTP binding: who may call, and what each failure
+ * becomes.
+ *
+ * The controller is a class, so it is called as one, with the two things it
+ * is normally injected with handed to it directly. That is enough to pin the
+ * two things only this file decides: that nothing reaches the service without
+ * a session and a workspace, and that a failure leaves as the status
+ * `spotify-http-errors.ts` chose and with nothing else attached.
+ */
+
+type Request = Parameters<SpotifyPlayerController["state"]>[0];
+
+const TRACK = "0190a0a0-0000-7000-8000-000000000001";
+
+function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in") {
+  const calls: string[] = [];
+  let failure: Error | null = null;
+
+  const playback = {
+    state: async (workspaceId: string) => {
+      calls.push(`state:${workspaceId}`);
+      if (failure) throw failure;
+      return { device: null, isPlaying: false, progressMs: null, item: null };
+    },
+    play: async (workspaceId: string, input: { trackId: string; positionMs: number }) => {
+      calls.push(`play:${workspaceId}:${input.trackId}@${input.positionMs}`);
+      if (failure) throw failure;
+      return {
+        spotifyId: "56GaYWGPrKJt6e6SGKKiUD",
+        url: "https://open.spotify.com/track/56GaYWGPrKJt6e6SGKKiUD",
+        device: { name: "Studio Mac", type: "Computer", isActive: true },
+      };
+    },
+    pause: async (workspaceId: string) => {
+      calls.push(`pause:${workspaceId}`);
+      if (failure) throw failure;
+    },
+  };
+
+  const workspaces = {
+    resolve: async () => {
+      if (session === "signed-out") throw new UnauthenticatedError();
+      if (session === "no-workspace") throw new NoWorkspaceError("user-1");
+      return { userId: "user-1", workspaceId: "workspace-1", role: "OWNER" };
+    },
+  };
+
+  const controller = new SpotifyPlayerController();
+  Object.assign(controller, { playback, workspaces });
+
+  const request = { headers: {} } as unknown as Request;
+  const every = [
+    () => controller.state(request),
+    () => controller.play({ trackId: TRACK, positionMs: 0 }, request),
+    () => controller.pause(request),
+  ];
+
+  return {
+    controller,
+    request,
+    calls,
+    every,
+    failWith: (error: Error) => {
+      failure = error;
+    },
+  };
+}
+
+/** The status and body an exception would be sent as. */
+const sent = (error: unknown) => {
+  const exception = error as { getStatus(): number; getResponse(): unknown };
+  return { status: exception.getStatus(), body: exception.getResponse() };
+};
+
+describe("Spotify player routes", () => {
+  it("answers 401 without a session, and does nothing", async () => {
+    const { every, calls } = setup("signed-out");
+
+    for (const call of every) {
+      const failure = await call().catch((error: unknown) => error);
+
+      expect(sent(failure).status).toBe(401);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("answers 403 for an account with no workspace, and does nothing", async () => {
+    const { every, calls } = setup("no-workspace");
+
+    for (const call of every) {
+      const failure = await call().catch((error: unknown) => error);
+
+      expect(sent(failure).status).toBe(403);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("acts in the session's workspace, which the caller does not choose", async () => {
+    const { controller, request, calls } = setup();
+
+    await controller.state(request);
+    const started = await controller.play({ trackId: TRACK, positionMs: 42_000 }, request);
+    const paused = await controller.pause(request);
+
+    expect(calls).toEqual([
+      "state:workspace-1",
+      `play:workspace-1:${TRACK}@42000`,
+      "pause:workspace-1",
+    ]);
+    expect(started.device.name).toBe("Studio Mac");
+    // 204: there is nothing to say.
+    expect(paused).toBeUndefined();
+  });
+
+  it.each<[string, Error, number]>([
+    ["a track that is not in the workspace", new PlaybackTrackNotFoundError(), 404],
+    ["no Spotify connection", new SpotifyNotConnectedError(), 409],
+    ["no permission to control playback", new SpotifyPlaybackPermissionError(), 409],
+    ["no Spotify open", new SpotifyNoDeviceError(), 409],
+    ["a rate limit", new SpotifyRateLimitedError(30, false), 503],
+  ])("answers %s with the agreed status", async (_name, error, status) => {
+    const { controller, request, failWith } = setup();
+    failWith(error);
+
+    const failure = await controller
+      .play({ trackId: TRACK, positionMs: 0 }, request)
+      .catch((thrown: unknown) => thrown);
+
+    expect(sent(failure).status).toBe(status);
+  });
+
+  it("does not dress up a failure it has no status for", async () => {
+    // A bug is a 500 from the error handler, not a 409 with a stack in it.
+    const { controller, request, failWith } = setup();
+    const bug = new TypeError("undefined is not a function");
+    failWith(bug);
+
+    await expect(controller.state(request)).rejects.toBe(bug);
+  });
+});

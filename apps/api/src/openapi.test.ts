@@ -53,6 +53,7 @@ const isPublic = (path: string) => path.startsWith("/health");
 const TAKES_NO_BODY: ReadonlySet<string> = new Set([
   "POST /v1/integrations/spotify/authorize",
   "POST /v1/imports/spotify-saved-tracks",
+  "PUT /v1/integrations/spotify/player/pause",
 ]);
 
 describe("OpenAPI document", () => {

@@ -29,3 +29,4 @@ export const IMPORT_SERVICE = Symbol.for("flowgraph.ImportService");
 export const EXPORT_SERVICE = Symbol.for("flowgraph.ExportService");
 export const SPOTIFY_CONNECTION_SERVICE = Symbol.for("flowgraph.SpotifyConnectionService");
 export const SPOTIFY_IMPORT_SERVICE = Symbol.for("flowgraph.SpotifyImportService");
+export const SPOTIFY_PLAYBACK_SERVICE = Symbol.for("flowgraph.SpotifyPlaybackService");

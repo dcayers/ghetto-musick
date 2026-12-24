@@ -47,7 +47,8 @@ import {
 import { useHistoryShortcuts } from "../state/history-shortcuts.js";
 import { useRegisterCommands } from "../state/commands.js";
 import { usePlayback } from "../state/playback.js";
-import { playBlocker } from "../lib/playback/plan.js";
+import { useSpotifyAccess } from "../state/use-spotify-access.js";
+import { playBlocker, playBlockerFix } from "../lib/playback/plan.js";
 
 /**
  * Application top navigation.
@@ -110,17 +111,24 @@ export function TopNav() {
   // mounted exactly once for the life of the workspace.
   useHistoryShortcuts();
   useRegisterCommands("tutorials", TUTORIAL_COMMANDS);
+  // Play has to know whether Spotify can be used before it is pressed.
+  useSpotifyAccess();
 
   // The transport lives in its own store (`state/playback.ts`); the bar only
   // starts and pauses it. Everything else — the position, skipping, stop — is
   // on the strip that appears under the bar while something is playing.
   const isPlaying = usePlayback((state) => state.status === "playing");
   const isStopped = usePlayback((state) => state.status === "stopped");
-  // Why Play cannot start: an empty set, or one with no local file in it. A
+  // Why Play cannot start: an empty set, or one with nothing that can be
+  // played — no local file, and no Spotify track Spotify can be told to play. A
   // string or null, so the selector is stable across the transport's ticks.
   const playBlockedBy = usePlayback((state) => playBlocker(state.plan));
   const togglePlayback = usePlayback((state) => state.toggle);
-  const cannotPlay = isStopped && playBlockedBy !== null;
+  // A set that only the Spotify connection is stopping stays pressable: the
+  // press says what to do, which a disabled button can only tell a screen
+  // reader. Anything else that cannot play is disabled.
+  const playFixable = usePlayback((state) => playBlockerFix(state.plan) !== null);
+  const cannotPlay = isStopped && playBlockedBy !== null && !playFixable;
   const playbackCommands = useMemo(
     () => [
       {
@@ -314,7 +322,11 @@ export function TopNav() {
           // ("click Play") still targets it — WCAG 2.5.3. When it cannot
           // start, the name says why, as Publish does.
           aria-label={
-            isPlaying ? "Pause playback" : cannotPlay ? `Play — ${playBlockedBy}` : "Play set"
+            isPlaying
+              ? "Pause playback"
+              : isStopped && playBlockedBy !== null
+                ? `Play — ${playBlockedBy}`
+                : "Play set"
           }
           /*
            * The same outline treatment Export uses, not a filled accent.

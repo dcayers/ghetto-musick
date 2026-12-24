@@ -3,16 +3,21 @@ import {
   buildPlan,
   comingSkips,
   comingSkipsMessage,
+  cutNotice,
   gainAt,
   hasAudio,
   nextAudible,
+  nextThrough,
   playBlocker,
+  playBlockerFix,
+  playability,
   settle,
   silentReason,
   skippedMessage,
   soundingAt,
   stepTarget,
   type PlaybackPlan,
+  type SpotifyAccess,
 } from "./plan.js";
 import { setClock } from "../set-clock.js";
 import {
@@ -412,5 +417,289 @@ describe("skippedMessage", () => {
     expect(skippedMessage(plan.entries.slice(0, 2))).toBe(
       "Skipped 2 tracks with no audio to play.",
     );
+  });
+});
+
+/* ------------------------------------------------------------- Spotify -- */
+
+/** A track the library knows by its Spotify id, with no file here. */
+function onSpotify(id: string, over: { source?: TrackSource | null } = {}): WorkspaceTrack {
+  return {
+    ...track(id, { source: over.source === undefined ? "streaming" : over.source }),
+    streamingProvider: "spotify",
+  };
+}
+
+const NOTHING_LEARNED = new Map<string, string>();
+
+describe("playability", () => {
+  it("has Spotify play a Spotify track once the connection allows it", () => {
+    expect(playability(onSpotify("a"), NOTHING_LEARNED, "ready")).toEqual({
+      medium: "spotify",
+      silentBecause: null,
+    });
+  });
+
+  it("says what is wrong with the connection when it does not", () => {
+    const reasons = (["checking", "disconnected", "reconnect", "permission"] as const).map(
+      (access) => playability(onSpotify("a"), NOTHING_LEARNED, access),
+    );
+    expect(reasons.map((reason) => reason.medium)).toEqual([null, null, null, null]);
+    expect(reasons.map((reason) => reason.silentBecause)).toEqual([
+      "FlowGraph is still checking the Spotify connection",
+      "Spotify is not connected",
+      "Spotify has to be connected again",
+      "Spotify has to be connected again to allow playback",
+    ]);
+  });
+
+  it("treats a Spotify track as a plain streaming entry where there is no Spotify to use", () => {
+    expect(silentReason(onSpotify("a"), NOTHING_LEARNED, "unconfigured")).toBe(
+      "streaming only, so there is no file to play",
+    );
+    // The default, so everything written before Spotify playback still holds.
+    expect(silentReason(onSpotify("a"), NOTHING_LEARNED)).toBe(
+      "streaming only, so there is no file to play",
+    );
+  });
+
+  it("plays the file when a track has both a file and a Spotify id", () => {
+    expect(playability(onSpotify("a", { source: "local" }), NOTHING_LEARNED, "ready").medium).toBe(
+      "file",
+    );
+  });
+
+  it("falls back to Spotify when the file has gone missing", () => {
+    expect(playability(onSpotify("a", { source: "missing" }), NOTHING_LEARNED, "ready").medium).toBe(
+      "spotify",
+    );
+  });
+
+  it("does not send a streaming entry from another service to Spotify", () => {
+    const tidal = { ...track("a", { source: "streaming" }), streamingProvider: "tidal" };
+    expect(playability(tidal, NOTHING_LEARNED, "ready")).toEqual({
+      medium: null,
+      silentBecause: "streaming only, so there is no file to play",
+    });
+  });
+
+  it("keeps what was learned by trying ahead of everything but the demo", () => {
+    const learned = new Map([["a", "Spotify could not find this track"]]);
+    expect(silentReason(onSpotify("a"), learned, "ready")).toBe("Spotify could not find this track");
+  });
+});
+
+/** a (file), b (Spotify), c (file): 100 s each, a 10 s mix planned out of each. */
+function fileSpotifyFile(spotify: SpotifyAccess = "ready"): PlaybackPlan {
+  const tracks = [track("a"), onSpotify("b"), track("c")];
+  return buildPlan(
+    setOf("a", "b", "c"),
+    tracks,
+    [mix("a", "b", 5), mix("b", "c", 5)],
+    NOTHING_LEARNED,
+    spotify,
+  );
+}
+
+describe("buildPlan with a Spotify track", () => {
+  it("leaves the set clock exactly as it was", () => {
+    const withSpotify = fileSpotifyFile();
+    const allLocal = threeLocal();
+    expect(withSpotify.totalSeconds).toBe(allLocal.totalSeconds);
+    expect(withSpotify.entries.map((entry) => [entry.startSeconds, entry.endSeconds])).toEqual(
+      allLocal.entries.map((entry) => [entry.startSeconds, entry.endSeconds]),
+    );
+  });
+
+  it("cuts at the middle of each planned mix instead of blending", () => {
+    const [a, b, c] = fileSpotifyFile().entries;
+    // a ends at 100 and b comes in at 90: the mix is 90–100, its middle 95.
+    expect([a!.soundFromSeconds, a!.soundUntilSeconds]).toEqual([0, 95]);
+    expect([b!.soundFromSeconds, b!.soundUntilSeconds]).toEqual([95, 185]);
+    expect([c!.soundFromSeconds, c!.soundUntilSeconds]).toEqual([185, 280]);
+    expect([a!.medium, b!.medium, c!.medium]).toEqual(["file", "spotify", "file"]);
+  });
+
+  it("fades nothing on either side of a cut", () => {
+    const [a, b, c] = fileSpotifyFile().entries;
+    expect([a!.fadeInSeconds, a!.fadeOutSeconds]).toEqual([0, 0]);
+    expect([b!.fadeInSeconds, b!.fadeOutSeconds]).toEqual([0, 0]);
+    expect([c!.fadeInSeconds, c!.fadeOutSeconds]).toEqual([0, 0]);
+  });
+
+  it("never has two tracks sounding at once, and no gap between them", () => {
+    const plan = fileSpotifyFile();
+    for (let position = 0; position < plan.totalSeconds; position += 0.5) {
+      expect(soundingAt(plan, position)).toHaveLength(1);
+    }
+  });
+
+  it("brings the incoming track in that far into itself, at full level", () => {
+    const plan = fileSpotifyFile();
+    const [before] = soundingAt(plan, 94.9);
+    expect(before!.entry.trackId).toBe("a");
+    expect(before!.gain).toBe(1);
+
+    const [after] = soundingAt(plan, 95);
+    expect(after!.entry.trackId).toBe("b");
+    // b came in at 90 on the set clock, so at 95 it is five seconds in.
+    expect(after!.offsetSeconds).toBe(5);
+    expect(after!.gain).toBe(1);
+  });
+
+  it("cuts between two Spotify tracks too", () => {
+    const tracks = [onSpotify("a"), onSpotify("b")];
+    const plan = buildPlan(setOf("a", "b"), tracks, [mix("a", "b", 5)], NOTHING_LEARNED, "ready");
+    const [a, b] = plan.entries;
+    expect(a!.soundUntilSeconds).toBe(95);
+    expect(b!.soundFromSeconds).toBe(95);
+  });
+
+  it("still blends two files that sit beside a Spotify track", () => {
+    const tracks = [track("a"), track("b"), onSpotify("c")];
+    const plan = buildPlan(
+      setOf("a", "b", "c"),
+      tracks,
+      [mix("a", "b", 5), mix("b", "c", 5)],
+      NOTHING_LEARNED,
+      "ready",
+    );
+    const [a, b] = plan.entries;
+    expect(a!.fadeOutSeconds).toBe(10);
+    expect(b!.fadeInSeconds).toBe(10);
+    // And b's other side, into Spotify, is a cut.
+    expect(b!.fadeOutSeconds).toBe(0);
+    expect(b!.soundUntilSeconds).toBe(185);
+  });
+
+  it("plays a Spotify track whole, unfaded, beside a track that makes no sound", () => {
+    const tracks = [onSpotify("a"), track("b", { source: "streaming" })];
+    const plan = buildPlan(setOf("a", "b"), tracks, [mix("a", "b", 5)], NOTHING_LEARNED, "ready");
+    const [a] = plan.entries;
+    expect([a!.soundFromSeconds, a!.soundUntilSeconds]).toEqual([0, 100]);
+    expect(a!.fadeOutSeconds).toBe(0);
+  });
+
+  it("lets a file fade alone beside a Spotify track that cannot be played", () => {
+    const [a, b] = fileSpotifyFile("disconnected").entries;
+    expect(b!.medium).toBeNull();
+    expect(b!.silentBecause).toBe("Spotify is not connected");
+    // As beside any silent track: the plan's fade, on the side that is heard.
+    expect(a!.fadeOutSeconds).toBe(10);
+    expect(a!.soundUntilSeconds).toBe(100);
+  });
+
+  it("joins tracks with no planned mix end to start, as it does for files", () => {
+    const tracks = [onSpotify("a"), onSpotify("b")];
+    const plan = buildPlan(setOf("a", "b"), tracks, [], NOTHING_LEARNED, "ready");
+    const [a, b] = plan.entries;
+    expect(a!.soundUntilSeconds).toBe(100);
+    expect(b!.soundFromSeconds).toBe(100);
+  });
+});
+
+describe("moving around a plan with a cut", () => {
+  it("sends Next to where the next track is heard, not to where it comes in", () => {
+    const plan = fileSpotifyFile();
+    // At 90 the Spotify track has come in on the clock and a is still on.
+    expect(stepTarget(plan, 50, 1)).toBe(95);
+    expect(stepTarget(plan, 92, 1)).toBe(95);
+    expect(stepTarget(plan, 95, 1)).toBe(185);
+  });
+
+  it("sends Previous to the start of what is heard", () => {
+    const plan = fileSpotifyFile();
+    expect(stepTarget(plan, 120, -1)).toBe(95);
+    // Just into b: back to a.
+    expect(stepTarget(plan, 96, -1)).toBe(0);
+  });
+
+  it("finds the next track by where it is heard", () => {
+    const plan = fileSpotifyFile();
+    expect(nextAudible(plan, 92)!.trackId).toBe("b");
+    expect(nextThrough(plan, 0.1, "file")!.trackId).toBe("c");
+    expect(nextThrough(plan, 0, "spotify")!.trackId).toBe("b");
+    expect(nextThrough(plan, 186, "file")).toBeNull();
+  });
+
+  it("stays put anywhere in a plan with no silence in it", () => {
+    const plan = fileSpotifyFile();
+    for (const position of [0, 94.9, 95, 184.9, 185, 279]) {
+      expect(settle(plan, position)).toEqual({ positionSeconds: position, skipped: [] });
+    }
+  });
+});
+
+describe("playBlocker with Spotify tracks", () => {
+  const allSpotify = (access: SpotifyAccess) =>
+    buildPlan(setOf("a", "b"), [onSpotify("a"), onSpotify("b")], [], NOTHING_LEARNED, access);
+
+  it("lets a set of Spotify tracks play", () => {
+    expect(playBlocker(allSpotify("ready"))).toBeNull();
+    expect(hasAudio(allSpotify("ready"))).toBe(true);
+  });
+
+  it("names the Spotify problem, which is the one thing to fix", () => {
+    expect(playBlocker(allSpotify("disconnected"))).toBe("Spotify is not connected");
+    expect(playBlocker(allSpotify("permission"))).toBe(
+      "Spotify has to be connected again to allow playback",
+    );
+    expect(playBlocker(allSpotify("checking"))).toBe(
+      "FlowGraph is still checking the Spotify connection",
+    );
+  });
+
+  it("says there is no file where there is no Spotify to use", () => {
+    expect(playBlocker(allSpotify("unconfigured"))).toBe(
+      "none of this set's tracks has a local file to play",
+    );
+  });
+});
+
+describe("cutNotice", () => {
+  it("says a planned mix will be a cut, and why", () => {
+    expect(cutNotice(fileSpotifyFile())).toBe(
+      "Mixes with a Spotify track play as a cut: Spotify does not allow its audio to be blended.",
+    );
+  });
+
+  it("says nothing for a set of files", () => {
+    expect(cutNotice(threeLocal())).toBeNull();
+  });
+
+  it("says nothing when no mix was planned beside the Spotify track", () => {
+    const tracks = [track("a"), onSpotify("b")];
+    expect(cutNotice(buildPlan(setOf("a", "b"), tracks, [], NOTHING_LEARNED, "ready"))).toBeNull();
+  });
+
+  it("says nothing when the Spotify track cannot be played", () => {
+    expect(cutNotice(fileSpotifyFile("disconnected"))).toBeNull();
+  });
+});
+
+describe("playBlockerFix", () => {
+  const allSpotify = (access: SpotifyAccess) =>
+    buildPlan(setOf("a", "b"), [onSpotify("a"), onSpotify("b")], [], NOTHING_LEARNED, access);
+
+  it("says where to connect when the connection is what stops the set", () => {
+    for (const access of ["disconnected", "reconnect", "permission"] as const) {
+      expect(playBlockerFix(allSpotify(access))).toBe(
+        "Open Import from Spotify, in the library, to connect it.",
+      );
+    }
+  });
+
+  it("says to wait while the connection is still being checked", () => {
+    expect(playBlockerFix(allSpotify("checking"))).toBe("Press Play again in a moment.");
+  });
+
+  it("has nothing to offer a set that can play", () => {
+    expect(playBlockerFix(allSpotify("ready"))).toBeNull();
+    expect(playBlockerFix(threeLocal())).toBeNull();
+  });
+
+  it("has nothing to offer a set that no step here would make play", () => {
+    expect(playBlockerFix(allSpotify("unconfigured"))).toBeNull();
+    expect(playBlockerFix(buildPlan(setOf(), [], []))).toBeNull();
   });
 });

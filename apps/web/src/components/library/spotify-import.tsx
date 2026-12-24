@@ -11,6 +11,7 @@ import {
   describeSpotifyImport,
   disconnectSpotify,
   getSpotifyConnection,
+  grantsSpotifyPlayback,
   importSpotifyPlaylist,
   importSpotifySavedTracks,
   isSpotifyConnectionProblem,
@@ -323,9 +324,10 @@ function ConnectStep({ status, onClose }: { status: SpotifyConnection; onClose: 
         </p>
       ) : (
         <p className="text-ink-muted mt-3 text-body">
-          Connecting opens Spotify so you can approve read access to your playlists and Liked
-          Songs, then brings you back here. FlowGraph cannot change anything in your Spotify
-          account, and it never sees your password.
+          Connecting opens Spotify so you can approve two things, then brings you back here:
+          reading your playlists and Liked Songs, and starting and pausing playback in your
+          Spotify app, which is how Play plays a Spotify track. FlowGraph cannot change your
+          playlists or your library, and it never sees your password.
         </p>
       )}
 
@@ -435,7 +437,25 @@ function PlaylistStep({ status, onClose }: { status: SpotifyConnection; onClose:
     }
   };
 
-  const busy = importing !== null || disconnecting;
+  // A connection made before Play could use Spotify was only asked to read.
+  const [upgrading, setUpgrading] = useState(false);
+  const allowPlayback = async () => {
+    setUpgrading(true);
+    setOutcome(null);
+    try {
+      // Authorizing again replaces the connection; nothing is disconnected
+      // first, so a refusal on Spotify's screen leaves imports working.
+      window.location.assign(await beginSpotifyAuthorization());
+    } catch (caught) {
+      setOutcome({
+        kind: "failed",
+        text: errorMessage(caught, "Could not start connecting to Spotify."),
+      });
+      setUpgrading(false);
+    }
+  };
+
+  const busy = importing !== null || disconnecting || upgrading;
   const items = playlists.data?.pages.flatMap((page) => page.items) ?? [];
   const total = playlists.data?.pages[0]?.total ?? 0;
 
@@ -449,6 +469,18 @@ function PlaylistStep({ status, onClose }: { status: SpotifyConnection; onClose:
           {disconnecting ? "Disconnecting…" : "Disconnect"}
         </Button>
       </div>
+      {!grantsSpotifyPlayback(status) && (
+        // A neutral notice: nothing is broken, and importing works as it is.
+        <div className="border-border-quiet mt-2 flex shrink-0 items-center justify-between gap-2 rounded border px-2 py-1.5">
+          <p className="text-ink-muted min-w-0 text-body">
+            This connection can import but not play. To let Play use your Spotify app, approve
+            playback control on Spotify.
+          </p>
+          <Button onPress={() => void allowPlayback()} isDisabled={busy} className={OUTLINE_BUTTON}>
+            {upgrading ? "Opening Spotify…" : "Allow playback"}
+          </Button>
+        </div>
+      )}
       <p className="text-ink-subtle mt-1 shrink-0 text-meta">
         Disconnecting deletes FlowGraph's access keys and keeps your imported tracks. To withdraw
         the permission on Spotify's side as well, remove FlowGraph under{" "}

@@ -3,17 +3,23 @@ import { z } from "zod";
 import {
   SpotifyForbiddenError,
   SpotifyGrantRejectedError,
+  SpotifyNoDeviceError,
   SpotifyNotFoundError,
+  SpotifyPremiumRequiredError,
   SpotifyRateLimitedError,
   SpotifyUnauthorizedError,
   SpotifyUpstreamError,
   type PageRequest,
   type SpotifyApi,
+  type SpotifyDevice,
   type SpotifyEntry,
   type SpotifyPage,
+  type SpotifyPlayback,
+  type SpotifyPlayingItem,
   type SpotifyPlaylist,
   type SpotifyProfile,
   type SpotifyTokenGrant,
+  type StartPlaybackInput,
 } from "./spotify-api.js";
 
 /**
@@ -33,6 +39,11 @@ import {
  * Everything Spotify returns is untrusted input (ADR-0007): it is validated,
  * length-capped, and never interpolated into a URL, and an entry that does
  * not parse becomes `unavailable` instead of an exception.
+ *
+ * The player endpoints (ADR-0014) were written from the same reading of the
+ * reference, and from Spotify's long-standing error bodies for them, without
+ * a Premium account to try them against. What that leaves assumed is named
+ * where it is relied on: see `playerFailure`.
  */
 
 const TOKEN_URL = "https://accounts.spotify.com/api/token";
@@ -48,8 +59,29 @@ const MAX_RATE_LIMIT_RETRIES = 3;
 const MAX_RETRY_AFTER_SECONDS = 30;
 const DEFAULT_TIMEOUT_MS = 15_000;
 
+/**
+ * A player request is somebody pressing Play, or the app asking what is
+ * playing so it can keep time. Either is worthless late, so a rate limit is
+ * waited out once and only if the wait is this short; otherwise it is
+ * reported at once and the person can press again.
+ */
+const PLAYER_MAX_RETRY_AFTER_SECONDS = 2;
+const PLAYER_MAX_RATE_LIMIT_RETRIES = 1;
+
+/** The width asked of cover art: what a transport strip shows, at 2x. */
+const ARTWORK_TARGET_WIDTH = 300;
+/** Where Spotify serves images from. Art from anywhere else is not shown. */
+const ARTWORK_HOSTS = ["scdn.co", "spotifycdn.com"];
+const MAX_URL = 2048;
+
 const MAX_TEXT = 500;
 const SPOTIFY_ID = /^[0-9A-Za-z]{1,64}$/;
+/**
+ * A device id is Spotify's, and comes back to Spotify as a query parameter.
+ * Loose on purpose (they have been 40 hex characters; that is not ours to
+ * promise) but closed to anything that is not plainly an identifier.
+ */
+const DEVICE_ID = /^[0-9A-Za-z_-]{1,128}$/;
 
 export interface HttpSpotifyApiOptions {
   /** Injected so tests can answer requests without a network. */
@@ -136,6 +168,77 @@ export class HttpSpotifyApi implements SpotifyApi {
     return { ...raw, items: raw.items.map(toEntry) };
   }
 
+  /* -------------------------------------------------------------- playback -- */
+
+  async getPlayback(accessToken: string): Promise<SpotifyPlayback> {
+    const payload = await this.send(accessToken, {
+      method: "GET",
+      path: "/me/player",
+      // Without it Spotify may leave `item` out for anything but a track,
+      // which reads the same as "nothing loaded".
+      query: { additional_types: "track" },
+      player: true,
+    });
+
+    // 204, or a 200 with nothing in it: no Spotify is open on this account.
+    if (payload === undefined) return NOTHING_PLAYING;
+
+    const parsed = playbackSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new SpotifyUpstreamError("Spotify returned an unreadable player state");
+    }
+
+    const state = parsed.data;
+    const kind = state.currently_playing_type;
+    return {
+      device: toDevice(state.device),
+      isPlaying: state.is_playing ?? false,
+      progressMs: wholeMilliseconds(state.progress_ms, true),
+      // An episode or an advert is not something FlowGraph asked for, and
+      // has no track to describe.
+      item: kind == null || kind === "track" ? toPlayingItem(state.item) : null,
+    };
+  }
+
+  async listDevices(accessToken: string): Promise<readonly SpotifyDevice[]> {
+    const payload = await this.send(accessToken, {
+      method: "GET",
+      path: "/me/player/devices",
+      query: {},
+      player: true,
+    });
+
+    const parsed = devicesSchema.safeParse(payload);
+    if (!parsed.success) return [];
+    return parsed.data.devices.flatMap((device) => toDevice(device) ?? []);
+  }
+
+  async startPlayback(accessToken: string, input: StartPlaybackInput): Promise<void> {
+    // The id is ours by now (it was stored by an import), but it becomes part
+    // of a URI, and an import is not the only thing that has ever written it.
+    if (!SPOTIFY_ID.test(input.spotifyTrackId)) throw new SpotifyNotFoundError();
+
+    await this.send(accessToken, {
+      method: "PUT",
+      path: "/me/player/play",
+      query: deviceQuery(input.deviceId),
+      body: {
+        uris: [`spotify:track:${input.spotifyTrackId}`],
+        position_ms: Math.max(0, Math.trunc(input.positionMs)),
+      },
+      player: true,
+    });
+  }
+
+  async pausePlayback(accessToken: string, deviceId?: string | null): Promise<void> {
+    await this.send(accessToken, {
+      method: "PUT",
+      path: "/me/player/pause",
+      query: deviceQuery(deviceId ?? null),
+      player: true,
+    });
+  }
+
   /* -------------------------------------------------------------- plumbing -- */
 
   private async requestToken(form: Record<string, string>): Promise<SpotifyTokenGrant> {
@@ -208,14 +311,36 @@ export class HttpSpotifyApi implements SpotifyApi {
     path: string,
     query: Record<string, string>,
   ): Promise<unknown> {
-    const search = new URLSearchParams(query).toString();
-    const url = `${API_BASE}${path}${search ? `?${search}` : ""}`;
+    const payload = await this.send(accessToken, { method: "GET", path, query });
+    if (payload === undefined) throw new SpotifyUpstreamError("Spotify returned an empty response");
+    return payload;
+  }
+
+  /**
+   * One Web API request, with the rate-limit and error handling every one of
+   * them shares.
+   *
+   * Resolves to the parsed body, or to `undefined` when the answer was a
+   * success with no JSON in it — which is every player command, and a player
+   * state read while nothing is open.
+   */
+  private async send(accessToken: string, request: ApiRequest): Promise<unknown> {
+    const search = new URLSearchParams(request.query).toString();
+    const url = `${API_BASE}${request.path}${search ? `?${search}` : ""}`;
+
+    const headers: Record<string, string> = { authorization: `Bearer ${accessToken}` };
+    if (request.body !== undefined) headers["content-type"] = "application/json";
+
+    const maxRetries = request.player ? PLAYER_MAX_RATE_LIMIT_RETRIES : MAX_RATE_LIMIT_RETRIES;
+    const maxWait = request.player ? PLAYER_MAX_RETRY_AFTER_SECONDS : MAX_RETRY_AFTER_SECONDS;
 
     for (let attempt = 0; ; attempt += 1) {
       let response: Response;
       try {
         response = await this.fetch(url, {
-          headers: { authorization: `Bearer ${accessToken}` },
+          method: request.method,
+          headers,
+          ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
       } catch {
@@ -231,7 +356,7 @@ export class HttpSpotifyApi implements SpotifyApi {
         }
 
         const wait = retryAfter ?? 1;
-        if (attempt >= MAX_RATE_LIMIT_RETRIES || wait > MAX_RETRY_AFTER_SECONDS) {
+        if (attempt >= maxRetries || wait > maxWait) {
           throw new SpotifyRateLimitedError(retryAfter, false);
         }
         await this.sleep(wait * 1000);
@@ -239,15 +364,28 @@ export class HttpSpotifyApi implements SpotifyApi {
       }
 
       if (response.status === 401) throw new SpotifyUnauthorizedError();
+
+      if (request.player && (response.status === 403 || response.status === 404)) {
+        throw playerFailure(response.status, await readJson(response));
+      }
+
       if (response.status === 403) throw new SpotifyForbiddenError();
       if (response.status === 404) throw new SpotifyNotFoundError();
       if (!response.ok) throw new SpotifyUpstreamError(`Spotify answered ${response.status}`);
 
-      const payload = await readJson(response);
-      if (payload === undefined) throw new SpotifyUpstreamError("Spotify returned an empty response");
-      return payload;
+      return readJson(response);
     }
   }
+}
+
+interface ApiRequest {
+  readonly method: "GET" | "PUT";
+  readonly path: string;
+  readonly query: Record<string, string>;
+  /** Sent as JSON. Left out entirely when there is none. */
+  readonly body?: unknown;
+  /** A player endpoint: short patience, and its own reading of 403 and 404. */
+  readonly player?: boolean;
 }
 
 /* ----------------------------------------------------------------- parsing -- */
@@ -358,6 +496,203 @@ function toEntry(raw: unknown): SpotifyEntry {
           : null,
     },
   };
+}
+
+/* ---------------------------------------------------------------- playback -- */
+
+const NOTHING_PLAYING: SpotifyPlayback = {
+  device: null,
+  isPlaying: false,
+  progressMs: null,
+  item: null,
+};
+
+const deviceSchema = z.object({
+  id: z.string().nullish(),
+  name: z.string().nullish(),
+  type: z.string().nullish(),
+  is_active: z.boolean().nullish(),
+  is_restricted: z.boolean().nullish(),
+});
+
+const devicesSchema = z.object({ devices: z.array(z.unknown()) });
+
+/**
+ * `device` and `item` are left as unknowns and read on their own, so a
+ * device Spotify describes oddly does not cost the position, and the reverse.
+ */
+const playbackSchema = z.object({
+  device: z.unknown().optional(),
+  is_playing: z.boolean().nullish(),
+  progress_ms: z.number().nullish(),
+  currently_playing_type: z.string().nullish(),
+  item: z.unknown().optional(),
+});
+
+const imageSchema = z.object({
+  url: z.string().nullish(),
+  width: z.number().nullish(),
+});
+
+const playingItemSchema = z.object({
+  id: z.string().nullish(),
+  type: z.string().nullish(),
+  name: z.string().nullish(),
+  duration_ms: z.number().nullish(),
+  is_local: z.boolean().nullish(),
+  artists: z.array(z.object({ name: z.string().nullish() }).nullish()).nullish(),
+  album: z
+    .object({
+      name: z.string().nullish(),
+      images: z.array(z.unknown()).nullish(),
+    })
+    .nullish(),
+});
+
+function toDevice(raw: unknown): SpotifyDevice | null {
+  const parsed = deviceSchema.safeParse(raw);
+  if (!parsed.success) return null;
+
+  const device = parsed.data;
+  return {
+    id: device.id != null && DEVICE_ID.test(device.id) ? device.id : null,
+    // The listener named it, and it is shown so they know where the sound
+    // is. One with no name is still a device.
+    name: text(device.name) ?? "Spotify",
+    type: text(device.type),
+    isActive: device.is_active ?? false,
+    isRestricted: device.is_restricted ?? false,
+  };
+}
+
+function toPlayingItem(raw: unknown): SpotifyPlayingItem | null {
+  const parsed = playingItemSchema.safeParse(raw);
+  if (!parsed.success) return null;
+
+  const item = parsed.data;
+  if (item.is_local) return null;
+  if (item.type != null && item.type !== "track") return null;
+
+  const title = text(item.name);
+  if (!item.id || !SPOTIFY_ID.test(item.id) || title === null) return null;
+
+  return {
+    id: item.id,
+    title,
+    artist:
+      text(
+        (item.artists ?? [])
+          .map((entry) => entry?.name?.trim() ?? "")
+          .filter((name) => name.length > 0)
+          .join(", "),
+      ) ?? "",
+    album: text(item.album?.name),
+    durationMs: wholeMilliseconds(item.duration_ms, false),
+    artworkUrl: pickArtwork(item.album?.images ?? []),
+    // Built from the id, like the playlist link: it is rendered as a link.
+    url: `https://open.spotify.com/track/${item.id}`,
+  };
+}
+
+/**
+ * The image nearest the size the app shows, from Spotify's own CDN.
+ *
+ * The URL is put in an `<img>` by the web app, so the browser will fetch it.
+ * One that is not HTTPS on a Spotify image host is dropped: a response is
+ * not allowed to point the listener's browser somewhere of its choosing.
+ */
+function pickArtwork(images: readonly unknown[]): string | null {
+  let best: { url: string; distance: number } | null = null;
+
+  for (const raw of images) {
+    const parsed = imageSchema.safeParse(raw);
+    if (!parsed.success) continue;
+
+    const url = spotifyImageUrl(parsed.data.url);
+    if (url === null) continue;
+
+    const width = parsed.data.width;
+    // An image with no stated size is usable, and ranks behind any with one.
+    const distance =
+      width != null && Number.isFinite(width)
+        ? Math.abs(width - ARTWORK_TARGET_WIDTH)
+        : Number.MAX_SAFE_INTEGER;
+
+    if (best === null || distance < best.distance) best = { url, distance };
+  }
+
+  return best?.url ?? null;
+}
+
+function spotifyImageUrl(value: string | null | undefined): string | null {
+  if (!value || value.length > MAX_URL) return null;
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+
+  if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return null;
+
+  const host = url.hostname.toLowerCase();
+  const allowed = ARTWORK_HOSTS.some((known) => host === known || host.endsWith(`.${known}`));
+  return allowed ? url.toString() : null;
+}
+
+/** A count of milliseconds as a whole number, or null when it is not one. */
+function wholeMilliseconds(value: number | null | undefined, zeroAllowed: boolean): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  if (value < 0 || (value === 0 && !zeroAllowed)) return null;
+  return Math.round(value);
+}
+
+function deviceQuery(deviceId: string | null): Record<string, string> {
+  // An id that is not shaped like one is left off, and Spotify then uses the
+  // active device or says there is none — both of which the caller handles.
+  return deviceId !== null && DEVICE_ID.test(deviceId) ? { device_id: deviceId } : {};
+}
+
+const playerErrorSchema = z.object({
+  error: z.object({
+    reason: z.string().nullish(),
+    message: z.string().nullish(),
+  }),
+});
+
+/**
+ * What a 403 or 404 from a player endpoint means.
+ *
+ * Assumed from the error bodies these endpoints have long returned, since
+ * the reference does not list them and there was no Premium account to
+ * provoke them with:
+ *
+ *  - 404 `reason: "NO_ACTIVE_DEVICE"` ("Player command failed: No active
+ *    device found"), and a plain 404 "Device not found" for a device id that
+ *    has gone. Both mean there is nowhere to play.
+ *  - 403 `reason: "PREMIUM_REQUIRED"` ("Player command failed: Premium
+ *    required").
+ *  - Any other 403 — "Restriction violated" is what a pause gets when
+ *    nothing is playing — and any other 404 keep the errors every other
+ *    endpoint throws, and the service decides what they mean for a command.
+ *
+ * Spotify's text is matched against, never passed on.
+ */
+function playerFailure(status: 403 | 404, payload: unknown): Error {
+  const parsed = playerErrorSchema.safeParse(payload);
+  const reason = parsed.success ? (parsed.data.error.reason ?? "") : "";
+  const message = parsed.success ? (parsed.data.error.message ?? "") : "";
+
+  if (status === 404) {
+    return reason === "NO_ACTIVE_DEVICE" || /device/i.test(message)
+      ? new SpotifyNoDeviceError()
+      : new SpotifyNotFoundError();
+  }
+
+  return reason === "PREMIUM_REQUIRED" || /premium/i.test(message)
+    ? new SpotifyPremiumRequiredError()
+    : new SpotifyForbiddenError();
 }
 
 /** Trimmed and length-capped, or null when there is nothing left. */

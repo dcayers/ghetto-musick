@@ -1,0 +1,192 @@
+import {
+  Controller,
+  Get,
+  Put,
+  Body,
+  Req,
+  Autowired,
+  HttpCode,
+  HttpException,
+  UnauthorizedException,
+  ForbiddenException,
+  type FastifyRequest,
+} from "@riktajs/core";
+import {
+  ApiTags,
+  ApiOperation,
+  ApiOkResponse,
+  ApiNoContentResponse,
+  ApiBadRequestResponse,
+  ApiUnauthorizedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiConflictResponse,
+  ApiResponse,
+  ApiSecurity,
+  ApiBody,
+} from "@riktajs/swagger";
+import {
+  spotifyPlayerStateSchema,
+  startSpotifyPlaybackSchema,
+  spotifyPlaybackStartedSchema,
+  errorResponseSchema,
+  validator,
+  type StartSpotifyPlaybackInput,
+} from "@flowgraph/contracts";
+import type { SpotifyPlaybackService } from "./spotify-playback.service.js";
+import { spotifyHttpFailure } from "./spotify-http-errors.js";
+import {
+  UnauthenticatedError,
+  NoWorkspaceError,
+  type WorkspaceContext,
+  type WorkspaceContextService,
+} from "../../auth/workspace-context.js";
+import { SPOTIFY_PLAYBACK_SERVICE, WORKSPACE_CONTEXT } from "../../tokens.js";
+
+// Pre-widened so the decorator positions stay shallow (TS2589 with Zod 4).
+const playBody = validator(startSpotifyPlaybackSchema);
+
+const CONNECTION_CONFLICT =
+  "Spotify is not connected, has to be connected again, or was connected " +
+  "without permission to control playback.";
+
+/**
+ * Spotify playback HTTP surface — ADR-0014.
+ *
+ * What is playing, play this track, pause. Each is passed to the connected
+ * account's own Spotify, which does the playing on whichever device it is
+ * open on. No audio and no Spotify token goes to the caller.
+ *
+ * PUT, as Spotify's own player endpoints are: playing the same track from
+ * the same position twice leaves the same thing playing, and so does pausing
+ * twice.
+ */
+@Controller("/v1/integrations/spotify/player")
+@ApiTags("Spotify")
+@ApiSecurity("sessionCookie")
+export class SpotifyPlayerController {
+  @Autowired(SPOTIFY_PLAYBACK_SERVICE)
+  private readonly playback!: SpotifyPlaybackService;
+
+  @Autowired(WORKSPACE_CONTEXT)
+  private readonly workspaces!: WorkspaceContextService;
+
+  @Get()
+  @ApiOperation({
+    summary: "Get what Spotify is playing",
+    description:
+      "The connected account's playback as Spotify reports it now: the " +
+      "device, whether it is playing, how far in, and the track with its " +
+      "cover art and a link to it on Spotify. Read live; nothing is stored. " +
+      "`device` is null when the account has no Spotify open anywhere.",
+  })
+  @ApiOkResponse({ description: "Playback state.", schema: spotifyPlayerStateSchema })
+  @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
+  @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
+  @ApiConflictResponse({ description: CONNECTION_CONFLICT, schema: errorResponseSchema })
+  @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
+  @ApiResponse({
+    status: 503,
+    description: "Not configured, or Spotify is limiting requests.",
+    schema: errorResponseSchema,
+  })
+  async state(@Req() request: FastifyRequest) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    return this.translate(() => this.playback.state(workspaceId));
+  }
+
+  @Put("/play")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Play a track on Spotify",
+    description:
+      "Plays one of the workspace's tracks, from a position, on the " +
+      "connected account's Spotify, replacing whatever it was playing. The " +
+      "track is named by its FlowGraph id and must be one Spotify has: a " +
+      "Spotify import, or a Serato streaming entry from Spotify. Plays on " +
+      "the account's active device, or failing that on a computer it has " +
+      "Spotify open on. Spotify allows this only for Premium accounts.",
+  })
+  @ApiBody({ description: "The track, and where in it to start.", schema: startSpotifyPlaybackSchema })
+  @ApiOkResponse({
+    description: "Started. Says which Spotify track, and on which device.",
+    schema: spotifyPlaybackStartedSchema,
+  })
+  @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
+  @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
+  @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
+  @ApiNotFoundResponse({
+    description: "No such track in this workspace.",
+    schema: errorResponseSchema,
+  })
+  @ApiConflictResponse({
+    description:
+      `${CONNECTION_CONFLICT} Also: the track is not a Spotify track, Spotify ` +
+      "no longer has it, no Spotify is open on the account, or the account " +
+      "is not on Premium. The message says which.",
+    schema: errorResponseSchema,
+  })
+  @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
+  @ApiResponse({
+    status: 503,
+    description: "Not configured, or Spotify is limiting requests.",
+    schema: errorResponseSchema,
+  })
+  async play(
+    @Body(playBody) body: StartSpotifyPlaybackInput,
+    @Req() request: FastifyRequest,
+  ) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    return this.translate(() => this.playback.play(workspaceId, body));
+  }
+
+  @Put("/pause")
+  @HttpCode(204)
+  @ApiOperation({
+    summary: "Pause Spotify",
+    description:
+      "Pauses the connected account's Spotify. Succeeds when there was " +
+      "nothing to pause: Spotify closed, or already paused.",
+  })
+  @ApiNoContentResponse({ description: "Paused, or was not playing." })
+  @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
+  @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
+  @ApiConflictResponse({
+    description: `${CONNECTION_CONFLICT} Also: the account is not on Premium.`,
+    schema: errorResponseSchema,
+  })
+  @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
+  @ApiResponse({
+    status: 503,
+    description: "Not configured, or Spotify is limiting requests.",
+    schema: errorResponseSchema,
+  })
+  async pause(@Req() request: FastifyRequest) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    await this.translate(() => this.playback.pause(workspaceId));
+  }
+
+  private async translate<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      const failure = spotifyHttpFailure(error);
+      if (failure !== null) throw new HttpException(failure.message, failure.status);
+      throw error;
+    }
+  }
+
+  private async requireWorkspace(request: FastifyRequest): Promise<WorkspaceContext> {
+    try {
+      return await this.workspaces.resolve(request.headers);
+    } catch (error) {
+      if (error instanceof UnauthenticatedError) {
+        throw new UnauthorizedException("Authentication required");
+      }
+      if (error instanceof NoWorkspaceError) {
+        throw new ForbiddenException("No workspace available for this account");
+      }
+      throw error;
+    }
+  }
+}

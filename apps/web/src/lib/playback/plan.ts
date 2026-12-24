@@ -15,12 +15,23 @@
  * are no cue points or beat-matching yet, so this is a way to hear the order
  * and roughly how two tracks sit together, not a rendering of the mix.
  *
+ * ## Tracks on Spotify
+ *
+ * A track the library knows by its Spotify id is played by the listener's own
+ * Spotify app, which FlowGraph only instructs (`spotify-remote.ts`, ADR-0014).
+ * Spotify's developer policy forbids blending its audio with anything else,
+ * its own tracks included, so a planned mix with a Spotify track on either
+ * side is played as a **cut** at the middle of the mix: the outgoing track
+ * stops there and the incoming one starts there, that far into itself. The
+ * middle is where an equal-power crossfade has the two tracks level, so the
+ * cut is the same mix with no width, and the set clock is left untouched.
+ *
  * ## Tracks with no audio
  *
- * Only a track with a local file can be played. Most of a real Serato library
- * is streaming entries, and minutes of silence in their place would tell the
- * DJ nothing, so the player **skips** them: when nothing is sounding it jumps
- * to the next track that has audio, and says which ones it passed.
+ * A track with neither a local file nor a Spotify id that can be used makes
+ * no sound. Minutes of silence in its place would tell the DJ nothing, so the
+ * player **skips** it: when nothing is sounding it jumps to the next track
+ * that has audio, and says which ones it passed.
  *
  * A planned mix is still played on the side that can be heard. The track
  * before a silent one fades out across the mix, and the track after one fades
@@ -36,6 +47,41 @@ import type {
   WorkspaceTransition,
 } from "../workspace-data.js";
 
+/** What makes a track's sound: an audio file here, or the Spotify app. */
+export type PlaybackMedium = "file" | "spotify";
+
+/**
+ * Whether Spotify can be told to play, as far as the connection says.
+ *
+ *  - `unconfigured` — this install has no Spotify app, or there is nobody
+ *    signed in to ask. A Spotify track is then just a streaming entry.
+ *  - `checking`     — the connection has not been read yet.
+ *  - `disconnected` — configured, and no account is connected.
+ *  - `reconnect`    — Spotify has stopped honouring the connection.
+ *  - `permission`   — connected before playback existed, so without the
+ *    permission to control it.
+ */
+export type SpotifyAccess =
+  | "ready"
+  | "unconfigured"
+  | "checking"
+  | "disconnected"
+  | "reconnect"
+  | "permission";
+
+/** The value of a track's `streamingProvider` for a Spotify track. */
+const SPOTIFY = "spotify";
+
+/** Why a Spotify track is silent, by what is wrong with the connection. */
+const SPOTIFY_BLOCKED: Readonly<Record<Exclude<SpotifyAccess, "ready" | "unconfigured">, string>> = {
+  checking: "FlowGraph is still checking the Spotify connection",
+  disconnected: "Spotify is not connected",
+  reconnect: "Spotify has to be connected again",
+  permission: "Spotify has to be connected again to allow playback",
+};
+
+const DEMO_SILENT = "the demo has no audio files";
+
 export interface PlaybackEntry {
   /** Position in the running order, which is also the layout slot. */
   readonly index: number;
@@ -46,6 +92,14 @@ export interface PlaybackEntry {
   readonly startSeconds: number;
   /** When the track itself ends — past the next one's start during a mix. */
   readonly endSeconds: number;
+  /**
+   * When the track starts and stops being heard. The same as its start and
+   * end, except at a cut, where both tracks give up their half of the mix.
+   */
+  readonly soundFromSeconds: number;
+  readonly soundUntilSeconds: number;
+  /** What plays it; null when nothing can. */
+  readonly medium: PlaybackMedium | null;
   /** Seconds of fade at the start, shared with the previous track's fade out. */
   readonly fadeInSeconds: number;
   /** Seconds of fade at the end, shared with the next track's fade in. */
@@ -65,23 +119,51 @@ export interface PlaybackPlan {
 
 export const EMPTY_PLAN: PlaybackPlan = { entries: [], totalSeconds: 0 };
 
+export interface Playability {
+  readonly medium: PlaybackMedium | null;
+  /** Why the track makes no sound; null exactly when `medium` is not. */
+  readonly silentBecause: string | null;
+}
+
+const silent = (silentBecause: string): Playability => ({ medium: null, silentBecause });
+
+type PlayableTrack = Pick<WorkspaceTrack, "id" | "source" | "isDemo" | "streamingProvider">;
+
 /**
- * Why a track cannot be played, or null when it can.
+ * What can play a track, or why nothing can.
  *
  * `unplayable` holds what was learned by trying: a file that has gone since
  * the import, or a format this browser will not decode.
+ *
+ * A file comes first. A track with both a file and a Spotify id is played
+ * from the file: that is the copy the DJ will play out, and the only one that
+ * can be blended.
  */
-export function silentReason(
-  track: Pick<WorkspaceTrack, "id" | "source" | "isDemo">,
+export function playability(
+  track: PlayableTrack,
   unplayable: ReadonlyMap<string, string>,
-): string | null {
-  if (track.isDemo) return "the demo has no audio files";
+  spotify: SpotifyAccess = "unconfigured",
+): Playability {
+  if (track.isDemo) return silent(DEMO_SILENT);
   const learned = unplayable.get(track.id);
-  if (learned !== undefined) return learned;
-  if (track.source === "local") return null;
-  if (track.source === "streaming") return "streaming only, so there is no file to play";
-  if (track.source === "missing") return "its file is missing";
-  return "it has no audio file";
+  if (learned !== undefined) return silent(learned);
+  if (track.source === "local") return { medium: "file", silentBecause: null };
+  if (track.streamingProvider === SPOTIFY && spotify !== "unconfigured") {
+    if (spotify === "ready") return { medium: "spotify", silentBecause: null };
+    return silent(SPOTIFY_BLOCKED[spotify]);
+  }
+  if (track.source === "streaming") return silent("streaming only, so there is no file to play");
+  if (track.source === "missing") return silent("its file is missing");
+  return silent("it has no audio file");
+}
+
+/** Why a track cannot be played, or null when it can. */
+export function silentReason(
+  track: PlayableTrack,
+  unplayable: ReadonlyMap<string, string>,
+  spotify: SpotifyAccess = "unconfigured",
+): string | null {
+  return playability(track, unplayable, spotify).silentBecause;
 }
 
 export function buildPlan(
@@ -89,29 +171,42 @@ export function buildPlan(
   tracks: readonly WorkspaceTrack[],
   transitions: readonly WorkspaceTransition[],
   unplayable: ReadonlyMap<string, string> = new Map(),
+  spotify: SpotifyAccess = "unconfigured",
 ): PlaybackPlan {
   const resolved = resolvedSetTracks(set, tracks);
   const { slots } = setClock(set, tracks, transitions);
-  const reasons = resolved.map((track) => silentReason(track, unplayable));
+  const kinds = resolved.map((track) => playability(track, unplayable, spotify));
+
+  /** True when the mix between two neighbours has to be a cut. */
+  const cutBetween = (a: PlaybackMedium | null, b: PlaybackMedium | null): boolean =>
+    a !== null && b !== null && (a === SPOTIFY || b === SPOTIFY);
 
   const entries = resolved.map((track, index): PlaybackEntry => {
     const slot = slots[index]!;
-    const audible = reasons[index] === null;
-    const previous = slots[index - 1];
-    // The fades are the plan's, whether or not the other side of the mix can
-    // be heard. A silent track has none: there is nothing to fade.
-    const fadeIn = audible && previous ? previous.overlapSeconds : 0;
-    const fadeOut = audible ? slot.overlapSeconds : 0;
+    const { medium, silentBecause } = kinds[index]!;
+    const start = slot.startSeconds;
+    const end = start + slot.durationSeconds;
+    const overlapIn = slots[index - 1]?.overlapSeconds ?? 0;
+    const overlapOut = slot.overlapSeconds;
+    const cutIn = cutBetween(kinds[index - 1]?.medium ?? null, medium);
+    const cutOut = cutBetween(medium, kinds[index + 1]?.medium ?? null);
+    // Only a file is faded: its level is ours to set, and Spotify's is not.
+    // The fades are the plan's whether or not the other side of the mix can
+    // be heard, so a file beside a silent track still fades alone.
+    const fades = medium === "file";
     return {
       index,
       trackId: track.id,
       title: track.title,
       artist: track.artist,
-      startSeconds: slot.startSeconds,
-      endSeconds: slot.startSeconds + slot.durationSeconds,
-      fadeInSeconds: fadeIn,
-      fadeOutSeconds: fadeOut,
-      silentBecause: reasons[index] ?? null,
+      startSeconds: start,
+      endSeconds: end,
+      soundFromSeconds: cutIn ? start + overlapIn / 2 : start,
+      soundUntilSeconds: cutOut ? end - overlapOut / 2 : end,
+      medium,
+      fadeInSeconds: fades && !cutIn ? overlapIn : 0,
+      fadeOutSeconds: fades && !cutOut ? overlapOut : 0,
+      silentBecause,
     };
   });
 
@@ -136,10 +231,63 @@ export function hasAudio(plan: PlaybackPlan): boolean {
 export function playBlocker(plan: PlaybackPlan): string | null {
   if (plan.entries.length === 0) return "add tracks first";
   if (hasAudio(plan)) return null;
-  if (plan.entries.every((entry) => entry.silentBecause === "the demo has no audio files")) {
-    return "the demo has no audio files";
-  }
+  if (plan.entries.every((entry) => entry.silentBecause === DEMO_SILENT)) return DEMO_SILENT;
+  // A set of Spotify tracks is one fix away from playing, and that fix is the
+  // thing to say: "no local file" would send the DJ looking for files.
+  const blocked = new Set<string>(Object.values(SPOTIFY_BLOCKED));
+  const spotify = plan.entries.find(
+    (entry) => entry.silentBecause !== null && blocked.has(entry.silentBecause),
+  );
+  if (spotify) return lowerFirst(spotify.silentBecause!);
   return "none of this set's tracks has a local file to play";
+}
+
+/**
+ * What the DJ can do about a set that only the Spotify connection is
+ * stopping; null when Play can start, and when nothing done here would let it.
+ *
+ * This is why Play stays pressable for such a set. A set with no audio at all
+ * is disabled, and its name says why. A set of Spotify tracks is one step
+ * from playing, and a greyed-out button cannot show a sighted DJ which step:
+ * pressing it says so.
+ */
+export function playBlockerFix(plan: PlaybackPlan): string | null {
+  const blocker = playBlocker(plan);
+  if (blocker === null) return null;
+  if (blocker === SPOTIFY_BLOCKED.checking) return "Press Play again in a moment.";
+  const connection: readonly string[] = [
+    SPOTIFY_BLOCKED.disconnected,
+    SPOTIFY_BLOCKED.reconnect,
+    SPOTIFY_BLOCKED.permission,
+  ];
+  return connection.includes(blocker)
+    ? "Open Import from Spotify, in the library, to connect it."
+    : null;
+}
+
+/** "Spotify is not connected" reads as a clause after "Play — " either way. */
+function lowerFirst(text: string): string {
+  return text.startsWith("Spotify") || text.startsWith("FlowGraph") ? text : text.toLowerCase();
+}
+
+/**
+ * Said once when Play starts, when the set has a mix that will be a cut.
+ *
+ * Without it a DJ who planned a 16-bar blend and hears a cut takes it for the
+ * transition being ignored.
+ */
+export function cutNotice(plan: PlaybackPlan): string | null {
+  const cuts = plan.entries.some((entry, index) => {
+    const next = plan.entries[index + 1];
+    return (
+      next !== undefined &&
+      entry.soundUntilSeconds < entry.endSeconds &&
+      next.soundFromSeconds > next.startSeconds
+    );
+  });
+  return cuts
+    ? "Mixes with a Spotify track play as a cut: Spotify does not allow its audio to be blended."
+    : null;
 }
 
 function clamp01(value: number): number {
@@ -179,8 +327,8 @@ export function soundingAt(plan: PlaybackPlan, positionSeconds: number): Soundin
     .filter(
       (entry) =>
         isAudible(entry) &&
-        positionSeconds >= entry.startSeconds &&
-        positionSeconds < entry.endSeconds,
+        positionSeconds >= entry.soundFromSeconds &&
+        positionSeconds < entry.soundUntilSeconds,
     )
     .map((entry) => ({
       entry,
@@ -189,10 +337,25 @@ export function soundingAt(plan: PlaybackPlan, positionSeconds: number): Soundin
     }));
 }
 
-/** The first audible track that comes in at or after a moment. */
+/** The first audible track that starts being heard at or after a moment. */
 export function nextAudible(plan: PlaybackPlan, positionSeconds: number): PlaybackEntry | null {
   return (
-    plan.entries.find((entry) => isAudible(entry) && entry.startSeconds >= positionSeconds) ?? null
+    plan.entries.find(
+      (entry) => isAudible(entry) && entry.soundFromSeconds >= positionSeconds,
+    ) ?? null
+  );
+}
+
+/** As `nextAudible`, over the tracks one medium plays. */
+export function nextThrough(
+  plan: PlaybackPlan,
+  positionSeconds: number,
+  medium: PlaybackMedium,
+): PlaybackEntry | null {
+  return (
+    plan.entries.find(
+      (entry) => entry.medium === medium && entry.soundFromSeconds >= positionSeconds,
+    ) ?? null
   );
 }
 
@@ -216,7 +379,7 @@ export function settle(plan: PlaybackPlan, positionSeconds: number): Settled {
     return { positionSeconds, skipped: [] };
   }
   const next = nextAudible(plan, positionSeconds);
-  const until = next ? next.startSeconds : Number.POSITIVE_INFINITY;
+  const until = next ? next.soundFromSeconds : Number.POSITIVE_INFINITY;
   const skipped = plan.entries.filter(
     (entry) =>
       !isAudible(entry) &&
@@ -225,7 +388,7 @@ export function settle(plan: PlaybackPlan, positionSeconds: number): Settled {
       entry.startSeconds < until &&
       entry.endSeconds > positionSeconds,
   );
-  return { positionSeconds: next ? next.startSeconds : null, skipped };
+  return { positionSeconds: next ? next.soundFromSeconds : null, skipped };
 }
 
 /** How far into a track "previous" still means "this track's start". */
@@ -243,17 +406,24 @@ export function stepTarget(
   positionSeconds: number,
   direction: -1 | 1,
 ): number | null {
+  // Where a track starts being heard, which at a cut is past where it comes
+  // in: "next" should land on the next track, not on the last of this one.
   const audible = plan.entries.filter(isAudible);
   if (direction === 1) {
-    return audible.find((entry) => entry.startSeconds > positionSeconds)?.startSeconds ?? null;
+    return (
+      audible.find((entry) => entry.soundFromSeconds > positionSeconds)?.soundFromSeconds ?? null
+    );
   }
-  const started = audible.filter((entry) => entry.startSeconds <= positionSeconds);
+  const started = audible.filter((entry) => entry.soundFromSeconds <= positionSeconds);
   const current = started[started.length - 1];
-  if (!current) return audible[0]?.startSeconds ?? null;
-  if (positionSeconds - current.startSeconds > RESTART_WINDOW_SECONDS || started.length === 1) {
-    return current.startSeconds;
+  if (!current) return audible[0]?.soundFromSeconds ?? null;
+  if (
+    positionSeconds - current.soundFromSeconds > RESTART_WINDOW_SECONDS ||
+    started.length === 1
+  ) {
+    return current.soundFromSeconds;
   }
-  return started[started.length - 2]!.startSeconds;
+  return started[started.length - 2]!.soundFromSeconds;
 }
 
 export interface ComingSkips {

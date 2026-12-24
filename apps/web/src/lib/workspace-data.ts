@@ -105,6 +105,12 @@ export interface WorkspaceTrack extends ScorableTrack {
   readonly tags: readonly string[];
   /** Null when the workspace has no file record for the track at all. */
   readonly source: TrackSource | null;
+  /**
+   * The streaming service that has this track, when the library knows its id
+   * there ("spotify"). Optional so a track built in a test or by the demo
+   * need not say: absent reads as none.
+   */
+  readonly streamingProvider?: string | null;
   readonly hasStems: boolean;
   /**
    * When the track entered the workspace (ISO 8601), or null when nothing

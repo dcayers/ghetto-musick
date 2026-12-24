@@ -19,7 +19,23 @@ import { test, expect, type BrowserContext, type Page, type Route } from "@playw
  *   The import logic behind those routes is covered against a fake Spotify
  *   and real Postgres in `spotify.integration.test.ts`; what these steps add
  *   is that the dialog shows a DJ the right thing in each state.
+ * - **Playback is real up to the edge of Spotify** (ADR-0014). The track is a
+ *   real row, read by the real Serato import from the fixture library, which
+ *   records its streaming entries by Spotify id as Serato does. Only the
+ *   three player routes are answered here, because behind them is a Spotify
+ *   app that this run does not have.
  */
+
+/** The fixture library's first streaming entry, and the id it is stored under. */
+const STREAMING = { title: "Innerbloom", spotifyId: "fixtureSpotifyId1" };
+const DEVICE = { name: "Ada's MacBook", type: "Computer", isActive: true };
+const PLAYBACK_SCOPES = ["user-modify-playback-state", "user-read-playback-state"];
+
+/** A one-pixel PNG, standing in for cover art so none is fetched from Spotify. */
+const ONE_PIXEL = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 const ACCOUNT = {
   name: "Spotify Planner",
@@ -78,6 +94,10 @@ test.describe("importing from Spotify", () => {
       }
       return route.abort();
     });
+    // Cover art is served from Spotify's image CDN, which is not spotify.com.
+    await context.route(/^https:\/\/[a-z0-9.-]*(scdn\.co|spotifycdn\.com)\//, (route) =>
+      route.fulfill({ status: 200, contentType: "image/png", body: ONE_PIXEL }),
+    );
 
     page = await context.newPage();
     page.on("console", (message) => {
@@ -121,10 +141,14 @@ test.describe("importing from Spotify", () => {
     expect(params.get("redirect_uri")).toBe(CALLBACK);
     expect(params.get("code_challenge_method")).toBe("S256");
     expect(params.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Reading for the import, and the two that let Play use the Spotify app.
+    // Nothing that can change a playlist or the library.
     expect(params.get("scope")?.split(" ").sort()).toEqual([
       "playlist-read-collaborative",
       "playlist-read-private",
       "user-library-read",
+      "user-modify-playback-state",
+      "user-read-playback-state",
     ]);
     expect(params.has("client_secret")).toBe(false);
 
@@ -293,6 +317,176 @@ test.describe("importing from Spotify", () => {
     await closeDialog();
   });
 
+  test("a connection made only for imports offers to allow playback", async () => {
+    // `CONNECTED` is what every connection made before Play could use Spotify
+    // looks like: the three read scopes and nothing else.
+    await openDialog();
+
+    await expect(dialog()).toContainText("This connection can import but not play");
+    await expect(dialog().getByRole("button", { name: "Allow playback" })).toBeVisible();
+    // Importing is untouched by it.
+    await expect(dialog().getByRole("button", { name: "Import Warm Up" })).toBeEnabled();
+    await closeDialog();
+  });
+
+  test("a Spotify track cannot be played until playback is allowed, and Play says why", async () => {
+    // Real tracks, from the fixture library through the real import.
+    await page.getByRole("button", { name: /^import from serato$/i }).first().click();
+    await page.getByText(STREAMING.title, { exact: false }).first().click();
+    await page
+      .getByRole("button", { name: new RegExp(`add ${STREAMING.title}.*to the set`, "i") })
+      .click();
+    await expect(page.getByText(/^1 track ·/)).toBeVisible();
+
+    // The connection is still the import-only one. Play's name says so, and
+    // it stays pressable: a greyed-out button could not show why.
+    await page.reload();
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      if (/\/v1\/integrations\/spotify\/player/.test(request.url())) sent.push(request.url());
+    });
+    await page
+      .getByRole("button", { name: "Play — Spotify has to be connected again to allow playback" })
+      .click();
+
+    await expect(
+      page
+        .getByText(
+          "Spotify has to be connected again to allow playback. Open Import from Spotify, in the library, to connect it.",
+        )
+        .first(),
+    ).toBeVisible();
+    // Nothing started, and Spotify was not asked to do anything.
+    await expect(page.getByRole("region", { name: "Playback" })).toBeHidden();
+    expect(sent).toEqual([]);
+  });
+
+  test("Play has the Spotify app play the track, and says the sound is Spotify's", async () => {
+    const commands: Array<{ what: string; body: unknown }> = [];
+    let startedAt = Date.now();
+    // Every request for a track's audio file, which is how a deck loads one.
+    const audioRequests: string[] = [];
+    page.on("request", (request) => {
+      if (/\/v1\/tracks\/[^/]+\/audio/.test(request.url())) audioRequests.push(request.url());
+    });
+
+    await page.unroute(/\/v1\/integrations\/spotify$/);
+    await page.route(/\/v1\/integrations\/spotify$/, (route) =>
+      json(route, 200, { ...CONNECTED, scopes: [...CONNECTED.scopes, ...PLAYBACK_SCOPES] }),
+    );
+    await page.route(/\/v1\/integrations\/spotify\/player\/play$/, (route) => {
+      commands.push({ what: "play", body: route.request().postDataJSON() });
+      startedAt = Date.now();
+      return json(route, 200, {
+        spotifyId: STREAMING.spotifyId,
+        url: `https://open.spotify.com/track/${STREAMING.spotifyId}`,
+        device: DEVICE,
+      });
+    });
+    await page.route(/\/v1\/integrations\/spotify\/player\/pause$/, (route) => {
+      commands.push({ what: "pause", body: null });
+      return route.fulfill({ status: 204 });
+    });
+    await page.route(/\/v1\/integrations\/spotify\/player$/, (route) =>
+      json(route, 200, {
+        device: DEVICE,
+        isPlaying: true,
+        // Keeping time with the wall clock, as a real player would.
+        progressMs: Date.now() - startedAt,
+        item: {
+          spotifyId: STREAMING.spotifyId,
+          title: "Innerbloom",
+          artist: "RÜFÜS DU SOL",
+          album: "Bloom",
+          durationMs: 308_000,
+          artworkUrl: "https://i.scdn.co/image/e2e-cover",
+          url: `https://open.spotify.com/track/${STREAMING.spotifyId}`,
+        },
+      }),
+    );
+
+    await page.reload();
+    await page.getByRole("button", { name: "Play set" }).click();
+
+    // One command, naming FlowGraph's own track, from the top.
+    await expect.poll(() => commands.length).toBe(1);
+    expect(commands[0]).toEqual({
+      what: "play",
+      body: { trackId: expect.stringMatching(/^[0-9a-f-]{36}$/), positionMs: 0 },
+    });
+
+    const strip = page.getByRole("region", { name: "Playback" });
+    await expect(strip).toContainText(STREAMING.title);
+
+    // Spotify's policy asks for these whenever its audio is on: that it is
+    // Spotify's, a link back to the track, and its cover art.
+    const credit = strip.getByRole("link", { name: /is playing on Spotify · Ada's MacBook/ });
+    await expect(credit).toHaveAttribute(
+      "href",
+      `https://open.spotify.com/track/${STREAMING.spotifyId}`,
+    );
+    await expect(credit).toHaveAttribute("target", "_blank");
+    // The art arrives with the first look at what Spotify is doing.
+    await expect(strip.locator('img[src="https://i.scdn.co/image/e2e-cover"]')).toBeVisible();
+
+    // A phone-width window has no room for all that beside the controls. It
+    // wraps onto a row of its own: nothing Spotify asks for is dropped, and
+    // Stop is not pushed off the screen.
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect(strip.getByText(STREAMING.title)).toBeInViewport({ ratio: 1 });
+    await expect(credit).toBeInViewport({ ratio: 1 });
+    await expect(strip.locator('img[src="https://i.scdn.co/image/e2e-cover"]')).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(strip.getByRole("button", { name: "Stop playback" })).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 1400, height: 900 });
+
+    // The browser makes no sound of its own for a Spotify track: no deck
+    // asked the API for audio.
+    expect(audioRequests).toEqual([]);
+
+    await strip.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect.poll(() => commands.map((command) => command.what)).toEqual(["play", "pause"]);
+
+    // Resuming tells Spotify where the set is, not just to carry on.
+    await strip.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(() => commands.length).toBe(3);
+    expect(commands[2]!.what).toBe("play");
+    expect((commands[2]!.body as { positionMs: number }).positionMs).toBeGreaterThan(0);
+
+    await strip.getByRole("button", { name: "Stop playback" }).click();
+    await expect(strip).toBeHidden();
+    await expect.poll(() => commands[commands.length - 1]!.what).toBe("pause");
+  });
+
+  test("when Spotify cannot play, the transport holds and passes on what to do", async () => {
+    await page.unroute(/\/v1\/integrations\/spotify\/player\/play$/);
+    await page.route(/\/v1\/integrations\/spotify\/player\/play$/, (route) =>
+      json(route, 409, {
+        statusCode: 409,
+        message:
+          "Spotify is not open anywhere on this account. Open Spotify on this computer or on a phone, then press Play again.",
+        error: "Conflict",
+        timestamp: "2026-12-24T12:00:00.000Z",
+        path: "/v1/integrations/spotify/player/play",
+        requestId: "e2e",
+      }),
+    );
+
+    await page.getByRole("button", { name: "Play set" }).click();
+
+    await expect(
+      page
+        .getByText("Spotify is not open anywhere on this account. Open Spotify on this computer")
+        .first(),
+    ).toBeVisible();
+    // Held, not stopped: Play resumes from here once Spotify is open.
+    const strip = page.getByRole("region", { name: "Playback" });
+    await expect(strip.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await strip.getByRole("button", { name: "Stop playback" }).click();
+    await expect(strip).toBeHidden();
+  });
+
   test("a connection that has ended offers to connect again", async () => {
     await page.unroute(/\/v1\/integrations\/spotify$/);
     await page.route(/\/v1\/integrations\/spotify$/, (route) =>
@@ -333,6 +527,9 @@ test.describe("importing from Spotify", () => {
   test("the journey produced no unexpected console errors", () => {
     // The 404 above is the browser's own line for a response this file sent
     // on purpose; that it was handled is asserted where it happened.
-    expect(consoleErrors.filter((text) => !/404 \(Not Found\)/.test(text))).toEqual([]);
+    // Likewise the 409 from the player, sent to show what a refusal looks like.
+    expect(
+      consoleErrors.filter((text) => !/40[49] \((Not Found|Conflict)\)/.test(text)),
+    ).toEqual([]);
   });
 });

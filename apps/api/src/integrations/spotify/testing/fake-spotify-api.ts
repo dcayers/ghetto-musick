@@ -1,16 +1,32 @@
+import { SPOTIFY_PLAYBACK_SCOPES } from "@flowgraph/contracts";
+
 import {
+  SpotifyForbiddenError,
   SpotifyGrantRejectedError,
+  SpotifyNoDeviceError,
   SpotifyNotFoundError,
+  SpotifyPremiumRequiredError,
   SpotifyUnauthorizedError,
   type PageRequest,
   type SpotifyApi,
+  type SpotifyDevice,
   type SpotifyEntry,
   type SpotifyPage,
+  type SpotifyPlayback,
+  type SpotifyPlayingItem,
   type SpotifyPlaylist,
   type SpotifyProfile,
   type SpotifyTokenGrant,
   type SpotifyTrack,
+  type StartPlaybackInput,
 } from "../spotify-api.js";
+
+/** What Spotify grants a connection made before playback existed. */
+export const READ_ONLY_SCOPES = [
+  "playlist-read-private",
+  "playlist-read-collaborative",
+  "user-library-read",
+] as const;
 
 /**
  * Spotify, in memory.
@@ -20,6 +36,10 @@ import {
  * pages through whatever playlists a test gives it. The services under test
  * then behave as they would against the real thing, and a test asserts on the
  * library that results instead of on which method was called with what.
+ *
+ * It is a player too (ADR-0014): give it `devices` and it plays on them, with
+ * the refusals the real one makes — no device, no Premium, a pause while
+ * nothing is playing.
  */
 export class FakeSpotifyApi implements SpotifyApi {
   profile: SpotifyProfile = { accountId: "spotify-account-1", displayName: "Test DJ" };
@@ -33,6 +53,22 @@ export class FakeSpotifyApi implements SpotifyApi {
   rotatesRefreshTokens = false;
   /** Set to make the next call of any kind fail with this, once. */
   failNextWith: Error | null = null;
+  /** The scopes the next authorization is granted. */
+  grantedScopes: string[] = [...READ_ONLY_SCOPES, ...SPOTIFY_PLAYBACK_SCOPES];
+
+  /** Where the account has Spotify open. Empty: nowhere. */
+  devices: SpotifyDevice[] = [];
+  /** What is loaded, playing or paused. Null: nothing has been played. */
+  playing: { trackId: string; positionMs: number; isPlaying: boolean } | null = null;
+  /** False for a free account, which Spotify lets nobody else control. */
+  premium = true;
+  /** Track ids Spotify no longer has. */
+  readonly withdrawn = new Set<string>();
+  /**
+   * Every player request, in order: "state", "devices", "pause",
+   * "pause→<device>", "play:<track>@<ms>" or "play:<track>@<ms>→<device>".
+   */
+  readonly playerCalls: string[] = [];
 
   readonly accessTokens = new Set<string>();
   readonly refreshTokens = new Set<string>();
@@ -116,6 +152,61 @@ export class FakeSpotifyApi implements SpotifyApi {
     return slice(this.saved, page);
   }
 
+  async getPlayback(accessToken: string): Promise<SpotifyPlayback> {
+    this.authorize(accessToken);
+    this.playerCalls.push("state");
+
+    const device = this.devices.find((entry) => entry.isActive) ?? null;
+    if (device === null) return { device: null, isPlaying: false, progressMs: null, item: null };
+
+    return {
+      device,
+      isPlaying: this.playing?.isPlaying ?? false,
+      progressMs: this.playing?.positionMs ?? null,
+      item: this.playing === null ? null : playingItem(this.playing.trackId),
+    };
+  }
+
+  async listDevices(accessToken: string): Promise<readonly SpotifyDevice[]> {
+    this.authorize(accessToken);
+    this.playerCalls.push("devices");
+    return this.devices;
+  }
+
+  async startPlayback(accessToken: string, input: StartPlaybackInput): Promise<void> {
+    this.authorize(accessToken);
+    this.playerCalls.push(
+      `play:${input.spotifyTrackId}@${input.positionMs}${input.deviceId === null ? "" : `→${input.deviceId}`}`,
+    );
+    if (!this.premium) throw new SpotifyPremiumRequiredError();
+
+    const target =
+      input.deviceId === null
+        ? this.devices.find((entry) => entry.isActive)
+        : this.devices.find((entry) => entry.id === input.deviceId);
+    if (target === undefined) throw new SpotifyNoDeviceError();
+    if (this.withdrawn.has(input.spotifyTrackId)) throw new SpotifyNotFoundError();
+
+    // Playing on a device is what makes it the active one.
+    this.devices = this.devices.map((entry) => ({ ...entry, isActive: entry === target }));
+    this.playing = {
+      trackId: input.spotifyTrackId,
+      positionMs: input.positionMs,
+      isPlaying: true,
+    };
+  }
+
+  async pausePlayback(accessToken: string, deviceId?: string | null): Promise<void> {
+    this.authorize(accessToken);
+    this.playerCalls.push(deviceId == null ? "pause" : `pause→${deviceId}`);
+    if (!this.premium) throw new SpotifyPremiumRequiredError();
+    if (!this.devices.some((entry) => entry.isActive)) throw new SpotifyNoDeviceError();
+    // Spotify refuses a pause when nothing is playing.
+    if (this.playing === null || !this.playing.isPlaying) throw new SpotifyForbiddenError();
+
+    this.playing = { ...this.playing, isPlaying: false };
+  }
+
   private authorize(accessToken: string): void {
     this.maybeFail();
     if (!this.accessTokens.has(accessToken)) throw new SpotifyUnauthorizedError();
@@ -143,7 +234,7 @@ export class FakeSpotifyApi implements SpotifyApi {
       accessToken,
       refreshToken,
       expiresInSeconds: 3600,
-      scopes: ["playlist-read-private", "playlist-read-collaborative", "user-library-read"],
+      scopes: [...this.grantedScopes],
     };
   }
 }
@@ -166,5 +257,30 @@ export function trackEntry(id: string, over: Partial<SpotifyTrack> = {}): Spotif
       durationSeconds: 300,
       ...over,
     },
+  };
+}
+
+/** A device as Spotify lists one. Inactive unless said otherwise. */
+export function device(id: string, over: Partial<SpotifyDevice> = {}): SpotifyDevice {
+  return {
+    id,
+    name: `Device ${id}`,
+    type: "Computer",
+    isActive: false,
+    isRestricted: false,
+    ...over,
+  };
+}
+
+/** What the fake says is loaded: the id doubles as the title, as with `trackEntry`. */
+export function playingItem(id: string): SpotifyPlayingItem {
+  return {
+    id,
+    title: `Title ${id}`,
+    artist: "Some Artist",
+    album: "Some Album",
+    durationMs: 300_000,
+    artworkUrl: `https://i.scdn.co/image/${id}`,
+    url: `https://open.spotify.com/track/${id}`,
   };
 }

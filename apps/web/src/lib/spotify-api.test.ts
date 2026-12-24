@@ -4,8 +4,12 @@ import { ApiError } from "./api.js";
 import {
   SPOTIFY_OUTCOME_MESSAGE,
   describeSpotifyImport,
+  grantsSpotifyPlayback,
   isSpotifyConnectionProblem,
   readSpotifyOutcome,
+  spotifyAccessOf,
+  spotifyFailureMessage,
+  type SpotifyConnection,
   type SpotifyImportResult,
 } from "./spotify-api.js";
 
@@ -125,5 +129,82 @@ describe("isSpotifyConnectionProblem", () => {
     expect(isSpotifyConnectionProblem(new ApiError("Playlist not found", 404))).toBe(false);
     expect(isSpotifyConnectionProblem(new ApiError("Slow down", 503))).toBe(false);
     expect(isSpotifyConnectionProblem(new TypeError("Failed to fetch"))).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------ playback -- */
+
+const IMPORT_SCOPES = ["playlist-read-private", "playlist-read-collaborative", "user-library-read"];
+const PLAYBACK_SCOPES = ["user-modify-playback-state", "user-read-playback-state"];
+
+function connection(over: Partial<SpotifyConnection> = {}): SpotifyConnection {
+  return {
+    configured: true,
+    connected: true,
+    needsReconnect: false,
+    displayName: "Dee",
+    scopes: [...IMPORT_SCOPES, ...PLAYBACK_SCOPES],
+    connectedAt: "2026-12-24T00:00:00.000Z",
+    expiresAt: "2027-06-22T00:00:00.000Z",
+    ...over,
+  };
+}
+
+describe("grantsSpotifyPlayback", () => {
+  it("needs both playback permissions", () => {
+    expect(grantsSpotifyPlayback(connection())).toBe(true);
+    expect(grantsSpotifyPlayback(connection({ scopes: IMPORT_SCOPES }))).toBe(false);
+    expect(
+      grantsSpotifyPlayback(
+        connection({ scopes: [...IMPORT_SCOPES, "user-modify-playback-state"] }),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("spotifyAccessOf", () => {
+  it("is ready only for a working connection that was given playback", () => {
+    expect(spotifyAccessOf(connection(), false)).toBe("ready");
+  });
+
+  it("tells a connection made for imports apart from one that is gone", () => {
+    expect(spotifyAccessOf(connection({ scopes: IMPORT_SCOPES }), false)).toBe("permission");
+    expect(spotifyAccessOf(connection({ needsReconnect: true }), false)).toBe("reconnect");
+    expect(spotifyAccessOf(connection({ connected: false, scopes: [] }), false)).toBe(
+      "disconnected",
+    );
+  });
+
+  it("is not there at all on an install with no Spotify app", () => {
+    expect(spotifyAccessOf(connection({ configured: false, connected: false }), false)).toBe(
+      "unconfigured",
+    );
+  });
+
+  it("is being checked until the status has been read", () => {
+    expect(spotifyAccessOf(undefined, false)).toBe("checking");
+  });
+
+  it("falls back to no Spotify when the status could not be read", () => {
+    expect(spotifyAccessOf(undefined, true)).toBe("unconfigured");
+  });
+});
+
+describe("spotifyFailureMessage", () => {
+  it("passes on the server's sentence, which is written to be acted on", () => {
+    const message = "Spotify is not open anywhere on this account. Open Spotify on this computer or on a phone, then press Play again.";
+    expect(spotifyFailureMessage(new ApiError(message, 409))).toBe(message);
+  });
+
+  it("says the session ended instead of the server's 'Authentication required'", () => {
+    expect(spotifyFailureMessage(new ApiError("Authentication required", 401))).toBe(
+      "You are signed out of FlowGraph. Sign in and press Play.",
+    );
+  });
+
+  it("says the server was not reached instead of the browser's own error", () => {
+    expect(spotifyFailureMessage(new TypeError("Failed to fetch"))).toBe(
+      "FlowGraph's server could not be reached, so Spotify was not told.",
+    );
   });
 });
