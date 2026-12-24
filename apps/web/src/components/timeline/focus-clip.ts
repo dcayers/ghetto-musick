@@ -7,6 +7,13 @@ const shown = (selector: string): HTMLElement | undefined =>
     (element) => element.closest("[inert]") === null,
   );
 
+/** Gives the focus to the timeline's ruler. False where the timeline is not on screen. */
+export function focusRuler(): boolean {
+  const ruler = shown('[data-testid="time-ruler"][role="slider"]');
+  ruler?.focus();
+  return ruler !== undefined;
+}
+
 /**
  * Gives the focus to a song of the set, wherever the set is shown: its clip on
  * the timeline or its row in the list. For null, to what there is of a set

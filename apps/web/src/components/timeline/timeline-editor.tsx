@@ -25,6 +25,7 @@ import { MenuAtPoint, SelectedMenu, type MenuTarget } from "./selected-menu.js";
 import { createHand } from "./hand.js";
 import { bothHandlers } from "./both-handlers.js";
 import { LoopBand } from "./loop-band.js";
+import { LoopMenu } from "./loop-menu.js";
 import { SnapControl, useSnapKey } from "./snap-control.js";
 import { snapSource } from "./snap-source.js";
 import { FollowToggle, TechniquePalette, ZoomControls } from "./technique-palette.js";
@@ -1118,7 +1119,9 @@ export function TimelineEditor({
     <div data-timeline-editor="" className="flex min-h-0 flex-1 flex-col">
       <div
         onClickCapture={letGoOfKeyboard}
-        className="border-border-quiet flex shrink-0 items-start gap-2 border-b px-3 py-1.5"
+        // On a phone the buttons have a row of their own. Beside the chips they
+        // would leave no room to see one.
+        className="border-border-quiet flex shrink-0 flex-col gap-1 border-b px-3 py-1.5 md:flex-row md:items-start md:gap-2"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-x-4 md:flex-row md:flex-wrap">
           <TechniquePalette
@@ -1134,20 +1137,23 @@ export function TimelineEditor({
             />
           )}
         </div>
-        {order !== null && (
-          <>
-            <SelectedMenu target={selectedMenu()} />
-            <FollowToggle onPress={following.toggleFollow} />
-          </>
-        )}
-        <SnapControl />
-        <ZoomControls
-          isFitted={pxPerSecond <= fit}
-          isWhole={isWholeSetShown}
-          canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
-          onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
-          onFit={fitSet}
-        />
+        <div className="flex shrink-0 items-start gap-2">
+          {order !== null && (
+            <>
+              <SelectedMenu target={selectedMenu()} />
+              <FollowToggle onPress={following.toggleFollow} />
+              <LoopMenu loop={loop} />
+            </>
+          )}
+          <SnapControl />
+          <ZoomControls
+            isFitted={pxPerSecond <= fit}
+            isWhole={isWholeSetShown}
+            canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
+            onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
+            onFit={fitSet}
+          />
+        </div>
       </div>
 
       <div role="status" aria-live="polite" data-testid="selection-status" className="sr-only">

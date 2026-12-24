@@ -3,7 +3,7 @@ import { Button, Keyboard, Menu, MenuItem, MenuTrigger, Popover } from "react-ar
 import { Check, ChevronDown, Magnet } from "lucide-react";
 
 import { Hint, IconButton } from "../ui.js";
-import { afterMenu } from "./after-menu.js";
+import { letGoAfterMenu } from "./after-menu.js";
 import { MENU_ITEM, MENU_POPOVER } from "./effect-menu.js";
 import { isInEditor, useEditorKeys } from "./use-effect-keys.js";
 import { SNAP_KEY } from "../../lib/shortcuts.js";
@@ -51,7 +51,7 @@ export function SnapControl() {
         onOpenChange={(isOpen) => {
           if (isOpen) isPointed.current = false;
           // Or Space would open it again, where it should play.
-          else if (isPointed.current) afterMenu(() => trigger.current?.blur());
+          else if (isPointed.current) letGoAfterMenu(trigger.current);
         }}
       >
         <Hint label="What to snap to">
