@@ -1610,7 +1610,7 @@ describe("an error that is not about a device", () => {
     expect(world.looks).toBe(looks);
   });
 
-  it("names the press when Spotify takes no more requests", async () => {
+  it("names the press when Spotify takes no more requests, until the set plays", async () => {
     world.devices = [MAC];
     world.playError = new SpotifyLimitError("Spotify is limiting requests right now.", 503, 100);
     open(onSpotify("s"));
@@ -1619,5 +1619,11 @@ describe("an error that is not about a device", () => {
     expect(failures()).toEqual([
       "Spotify is limiting requests right now. Wait 2 minutes, then press Play again.",
     ]);
+
+    world.playError = null;
+    state().play();
+    await pass(1);
+    expect(state().status).toBe("playing");
+    expect(failures()).toEqual([]);
   });
 });

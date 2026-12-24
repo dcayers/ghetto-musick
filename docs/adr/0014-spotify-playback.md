@@ -742,5 +742,4 @@ A chosen phone that one list left out was "no longer open", the DJ was told to o
 ### Left as it is
 
 - **A set can be held when the player is late to say that a closed computer has stopped.** The computer closes in the last seconds of a song. Spotify refuses it and does not list it, and still says that it plays there. That counts as somebody's music, so the set does not go to another computer, and the DJ is asked. To take that answer for our own song would let the set go on. But if it is right, starting elsewhere stops music that FlowGraph did not start. One press too many is the smaller fault.
-- **A song that was moved in Spotify can be pulled back by an edit** in the five seconds before the next look, when the edit moves the song. FlowGraph has not heard of the move yet.
 - A song that is moved in the Spotify app to a device without an id is not followed. The transport keeps naming the old device, and the next song goes there. To follow it, a start would have to name no device, and so could go to any. Spotify's reference does not say whether a song can be moved to such a device at all.
