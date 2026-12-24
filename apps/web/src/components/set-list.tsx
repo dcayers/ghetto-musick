@@ -21,7 +21,13 @@ import {
   Truncate,
   cx,
 } from "./primitives.js";
+import { HearMixButton } from "./hear-mix-button.js";
+import { EffectsCell, PlayingMark } from "./set-list-effects.js";
+import { usePlannedOnly } from "./timeline/use-planned-only.js";
 import { IconButton, Pill, type PillTone } from "./ui.js";
+import { EFFECT_LABEL } from "../lib/set-effects.js";
+import type { SetEffect } from "../lib/set-effects-api.js";
+import { effectsByItem } from "../lib/song-effects.js";
 import {
   setListRows,
   type SetListRow,
@@ -36,6 +42,7 @@ import {
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
 import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
+import { useSetEffects } from "../state/set-effects.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
 import { useWorkspace } from "../state/workspace.js";
 
@@ -79,6 +86,8 @@ const NUMERIC_HEADER = cx(HEADER, "text-right");
 const CELL = "px-2 py-1.5 align-middle whitespace-nowrap";
 const NUMERIC_CELL = cx(CELL, "text-right font-mono text-num tabular-nums");
 
+const NO_EFFECTS: readonly SetEffect[] = [];
+
 export function SetList() {
   const set = useWorkspace((state) => state.set);
   const tracks = useWorkspace((state) => state.tracks);
@@ -90,6 +99,9 @@ export function SetList() {
   const reorderSet = useWorkspace((state) => state.reorderSet);
   const removeSetItem = useWorkspace((state) => state.removeSetItem);
   const announce = useWorkspace((state) => state.announce);
+  const setEffects = useSetEffects((state) => state.effects);
+  const effects = useMemo(() => effectsByItem(setEffects), [setEffects]);
+  const plannedOnly = usePlannedOnly();
 
   /*
    * Narrow screens fold the artist under the title rather than give it a
@@ -171,6 +183,17 @@ export function SetList() {
     announce(`${row.track.title} removed from position ${row.position} of the set.`);
   }
 
+  function removeEffect(row: SetListRow, effect: SetEffect) {
+    // Before the mark goes and takes focus with it. The row stays where it is,
+    // so there is nothing to wait for.
+    tableRef.current
+      ?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(row.itemId)}"]`)
+      ?.focus();
+    useSetEffects.getState().remove(effect.id);
+    // The timeline's own sentence, as above.
+    announce(`${EFFECT_LABEL[effect.kind]} removed from ${row.track.title}.`);
+  }
+
   /*
    * Capture phase, on a wrapper: React Aria's row and cell handlers stop the
    * keydowns they own, and Row passes no `onKeyDown` through. Alt+Arrow is
@@ -197,6 +220,13 @@ export function SetList() {
       tableRef.current?.contains(event.target)
     ) {
       const store = useWorkspace.getState();
+      const { selectedEffectId, selectEffect } = useSetEffects.getState();
+      if (selectedEffectId !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        selectEffect(null);
+        return;
+      }
       if (
         store.selectedTrackId === null &&
         store.selectedTransitionId === null &&
@@ -225,7 +255,12 @@ export function SetList() {
     if (bare && (event.key === "Delete" || event.key === "Backspace")) {
       event.preventDefault();
       event.stopPropagation();
-      remove(row);
+      // On an effect's mark the key is about the effect, as it is on its clip
+      // in the timeline. The song would be a great deal more to lose.
+      const effectId = event.target.closest<HTMLElement>("[data-effect-id]")?.dataset.effectId;
+      const effect = effects.get(row.itemId)?.find((candidate) => candidate.id === effectId);
+      if (effect === undefined) remove(row);
+      else removeEffect(row, effect);
     }
   }
 
@@ -264,8 +299,8 @@ export function SetList() {
       ) : (
         <div className="min-h-0 flex-1 overflow-auto" onKeyDownCapture={onKeyDownCapture}>
           <span id={hintId} className="sr-only">
-            Alt+Up or Alt+Down moves the focused track in the set. Delete removes it.
-            Escape clears the selection.
+            Alt+Up or Alt+Down moves the focused track in the set. Delete removes it. On an effect,
+            Delete removes the effect. Escape clears the selection.
           </span>
           <Table
             ref={tableRef}
@@ -288,7 +323,7 @@ export function SetList() {
               // layout with widths that add up past a medium-width graph slot
               // gave the title column the remainder, which was one pixel.
               "w-full border-separate border-spacing-0 text-body",
-              compact ? "min-w-[40rem]" : "min-w-[52rem]",
+              compact ? "min-w-[46rem]" : "min-w-[56rem]",
             )}
           >
             <TableHeader>
@@ -305,6 +340,7 @@ export function SetList() {
               <Column className={HEADER}>Key</Column>
               <Column className={HEADER}>Energy</Column>
               <Column className={NUMERIC_HEADER}>Length</Column>
+              <Column className={HEADER}>Effects</Column>
               <Column className={HEADER}>Into next</Column>
               <Column className={HEADER}>Warnings</Column>
               <Column className={HEADER}>
@@ -332,7 +368,8 @@ export function SetList() {
                       isSelected ? "bg-surface-selected" : "data-[hovered]:bg-surface-hover",
                     )}
                   >
-                    <Cell className={cx(CELL, "border-border-quiet border-b text-center")}>
+                    <Cell className={cx(CELL, "border-border-quiet relative border-b text-center")}>
+                      <PlayingMark setItemId={row.itemId} />
                       <span
                         className={cx(
                           "inline-grid size-[19px] place-items-center rounded-full border text-meta font-semibold tabular-nums",
@@ -388,7 +425,14 @@ export function SetList() {
                         formatDuration(row.track.durationSeconds)
                       )}
                     </Cell>
-                    <Cell className={cx(CELL, "border-border-quiet border-b")}>
+                    <Cell className={cx(CELL, "border-border-quiet border-b py-0.5")}>
+                      <EffectsCell
+                        effects={effects.get(row.itemId) ?? NO_EFFECTS}
+                        track={row.track}
+                        plannedOnly={plannedOnly.get(row.itemId) ?? null}
+                      />
+                    </Cell>
+                    <Cell className={cx(CELL, "border-border-quiet border-b py-0.5")}>
                       <TransitionCell
                         row={row}
                         nextTitle={next?.track.title ?? null}
@@ -475,13 +519,19 @@ function TransitionCell({
   }
 
   return (
-    <PlannedTransition
-      transition={out.transition}
-      fromTitle={row.track.title}
-      toTitle={nextTitle}
-      isSelected={out.transition.id === selectedTransitionId}
-      onPress={() => onSelect(out.transition.id)}
-    />
+    <span className="flex items-center gap-1">
+      <PlannedTransition
+        transition={out.transition}
+        fromTitle={row.track.title}
+        toTitle={nextTitle}
+        isSelected={out.transition.id === selectedTransitionId}
+        onPress={() => onSelect(out.transition.id)}
+      />
+      <HearMixButton
+        transitionId={out.transition.id}
+        about={`${row.track.title} into ${nextTitle}`}
+      />
+    </span>
   );
 }
 
