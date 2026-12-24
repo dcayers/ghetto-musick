@@ -584,7 +584,13 @@ function useKeptFocus(
   const last = useRef<{ readonly control: Element; readonly isInDialog: boolean } | null>(null);
   /** On its way from one control to the next, with nothing focused in between. */
   const isMoving = useRef(false);
-  const isParked = useRef(false);
+  /**
+   * The dialog has it for want of a control. So it may from the start, when the
+   * song before this one was being saved. React Aria's `autoFocus` is not enough
+   * there: while the Enter that saved it is still down, it waits for whatever is
+   * fading to be done, and may then not move the focus at all.
+   */
+  const isParked = useRef(true);
 
   const keep = useEffectEvent((isLate: boolean) => {
     const dialog = dialogRef.current;

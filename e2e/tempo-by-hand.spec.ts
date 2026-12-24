@@ -760,9 +760,13 @@ test.describe("the songs with no tempo, one after another", () => {
     await expect(button("Save and next")).toBeFocused();
     await page.unrouteAll({ behavior: "wait" });
 
-    // Enter in a field goes on too, now that this is about all of them.
-    await tempo().press("Enter");
+    // Enter in a field goes on too, now that this is about all of them. Tap is
+    // ready even when the save is quicker than the finger on the key.
+    await tempo().focus();
+    await page.keyboard.down("Enter");
     await expectOn("Ebony", "4 of 4");
+    await page.keyboard.up("Enter");
+    await expect(page.getByTestId("tap-reading")).toHaveText("on every beat");
     await expect(dialog()).toContainText("Saved Denim: 90 BPM.");
     await expect(button("Save and next")).toHaveCount(0);
     await expect(button("Skip")).toHaveCount(0);
