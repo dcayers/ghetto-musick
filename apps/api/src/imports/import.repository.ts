@@ -181,6 +181,19 @@ export class ImportRepository {
    * overwrites these fields. It does not touch tags, graph placement, or set
    * membership — those are the user's own work, and an import that discarded
    * them would make re-importing something you avoid doing.
+   *
+   * **A field the import has no value for never erases one that is stored.**
+   * A null here means Serato said nothing, not that Serato said "empty": the
+   * album and length of a streaming track are often absent from its library
+   * and present from the Spotify import (ADR-0013), and the row matched on
+   * title and artist may hold a provider id this entry could not supply.
+   * Those columns are left out of the update, so what is stored stays. A
+   * value Serato does have is written as before, whatever it replaces.
+   *
+   * The same holds for the file row. A drive that is unplugged makes the
+   * file `missing`; its last known size and modified time are kept.
+   *
+   * The cost, accepted: clearing a field in Serato does not clear it here.
    */
   async updateTrackWithFile(
     workspaceId: string,
@@ -191,15 +204,17 @@ export class ImportRepository {
     await this.prisma.$transaction(async (tx) => {
       await tx.track.updateMany({
         where: { id: trackId, workspaceId },
-        data: { ...track, version: { increment: 1 } },
+        data: { ...withoutNulls(track), version: { increment: 1 } },
       });
 
       if (file === null) return;
 
       await tx.localFile.upsert({
         where: { trackId },
+        // A row being created has nothing stored to protect, and every
+        // column needs a value, so the nulls are written.
         create: { id: newId(), workspaceId, trackId, ...file },
-        update: { ...file, lastSeenAt: new Date() },
+        update: { ...withoutNulls(file), lastSeenAt: new Date() },
       });
     });
   }
@@ -302,9 +317,34 @@ export class ImportRepository {
   }
 }
 
-/** Case-folded so a re-import does not create a second "AWAKE". */
+/** A row's fields with every one that may be null made optional instead. */
+export type WithoutNulls<T> = { [K in keyof T]?: NonNullable<T[K]> };
+
+/**
+ * The fields of a row that have a value, for an update that must not erase.
+ *
+ * Prisma leaves a column alone when its key is absent and sets it to NULL
+ * when the key holds null. So the difference between "no value to write" and
+ * "write no value" is whether the key is there, and this takes it out.
+ *
+ * Only null is dropped. Zero, the empty string and `false` are values.
+ */
+export function withoutNulls<T extends object>(row: T): WithoutNulls<T> {
+  return Object.fromEntries(
+    Object.entries(row).filter(([, value]) => value !== null),
+  ) as WithoutNulls<T>;
+}
+
+/**
+ * Case-folded so a re-import does not create a second "AWAKE".
+ *
+ * Title and artist are joined on U+0000 so that "ab" + "c" and "a" + "bc"
+ * stay two keys; Postgres cannot store that character, so no stored title
+ * holds one. Written as an escape: the raw character made git and grep
+ * take this file for a binary one.
+ */
 export function streamingKey(title: string, artist: string): string {
-  return `${title.trim().toLowerCase()} ${artist.trim().toLowerCase()}`;
+  return `${title.trim().toLowerCase()}\u0000${artist.trim().toLowerCase()}`;
 }
 
 /**

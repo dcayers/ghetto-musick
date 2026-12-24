@@ -281,7 +281,13 @@ function redact(error: unknown): string {
   return message.replace(/\/[^\s]*/g, "[path]").slice(0, 500);
 }
 
-function toRunDto(run: ImportRun): ImportRunDto {
+/**
+ * An import run as the API returns it.
+ *
+ * Exported because a run is one table for every source: the Spotify import
+ * (ADR-0013) records its runs there and returns them in this shape too.
+ */
+export function toRunDto(run: ImportRun): ImportRunDto {
   return {
     id: run.id,
     workspaceId: run.workspaceId,
