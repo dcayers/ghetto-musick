@@ -1,7 +1,7 @@
 import { AudioLines, Funnel, SlidersVertical, Volume2, Waves, type LucideIcon } from "lucide-react";
 
 import type { EffectKind, SetEffect } from "../../lib/set-effects-api.js";
-import { EQ_KILL_DB } from "../../lib/set-effects.js";
+import { EQ_KILL_DB } from "../../lib/playback/effects.js";
 
 /**
  * One hue a kind. Written out whole, because a token whose name is put

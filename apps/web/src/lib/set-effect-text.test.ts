@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { effectCountText, effectText } from "./set-effect-text.js";
+import { effectCountText, effectDetail, effectText, type EffectSettings } from "./set-effect-text.js";
+import { DEFAULT_PARAMS } from "./set-effects.js";
 
 type Effect = Parameters<typeof effectText>[0];
 
@@ -85,6 +86,43 @@ describe("effectText", () => {
     [0.001, 120, null],
   ])("%s s at %s BPM is %s", (durationSeconds, bpm, expected) => {
     expect(effectText(filter({ durationSeconds }), bpm).bars).toBe(expected);
+  });
+});
+
+describe("effectDetail", () => {
+  const filter = (mode: "highpass" | "lowpass", from: number, to: number): EffectSettings => ({
+    kind: "filter",
+    params: { mode, from, to },
+  });
+  const eq = (lowDb: number, midDb: number, highDb: number): EffectSettings => ({
+    kind: "eq",
+    params: { lowDb, midDb, highDb },
+  });
+  const level = (from: number, to: number): EffectSettings => ({
+    kind: "gain",
+    params: { from, to },
+  });
+
+  // Read beside the kind's own name, so none of them repeats it.
+  it.each<[string, EffectSettings]>([
+    ["High-pass closing", filter("highpass", 0, 0.7)],
+    ["High-pass opening", filter("highpass", 1, 0)],
+    ["Low-pass at 40%", filter("lowpass", 0.4, 0.4)],
+    ["½ beat", { kind: "echo", params: DEFAULT_PARAMS.echo }],
+    ["1 beat", { kind: "echo", params: { beats: 1, feedback: 0, mix: 1 } }],
+    ["2.5 s tail", { kind: "reverb", params: DEFAULT_PARAMS.reverb }],
+    ["Bass out", { kind: "eq", params: DEFAULT_PARAMS.eq }],
+    ["Bass and mids out", eq(-26, -26, 0)],
+    ["Bass out, highs +3 dB", eq(-26, 0, 3)],
+    ["Mids −4.5 dB", eq(0, -4.5, 0)],
+    ["Flat", eq(0, 0, 0)],
+    ["Fade out", { kind: "gain", params: DEFAULT_PARAMS.gain }],
+    ["Fade in", level(0, 1)],
+    ["Down to 50%", level(1, 0.5)],
+    ["Up to 120%", level(1, 1.2)],
+    ["At 80%", level(0.8, 0.8)],
+  ])("%s", (expected, settings) => {
+    expect(effectDetail(settings)).toBe(expected);
   });
 });
 

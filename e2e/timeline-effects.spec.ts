@@ -101,6 +101,20 @@ test.describe("effects on the Timeline", () => {
     await page.mouse.move(from.x + by.x, from.y + (by.y ?? 0), { steps: 6 });
   };
 
+  /** The playhead stops with the last lane, and not at the bottom of the window. */
+  const expectPlayheadToEndWithTheLanes = async () => {
+    const bottomOf = async (target: Locator) => {
+      const box = (await target.boundingBox())!;
+      return box.y + box.height;
+    };
+    const playhead = page.getByTestId("timeline-playhead");
+    await expect(playhead).toBeVisible();
+    await expect(async () => {
+      const lanes = await bottomOf(page.locator('[data-lane="effects-b"]'));
+      expect(await bottomOf(playhead)).toBeCloseTo(lanes, 0);
+    }).toPass({ timeout: 5_000 });
+  };
+
   const addSong = async (title: string) => {
     const added = landed(page, "POST", SET_ITEMS);
     await libraryRow(title).click();
@@ -358,12 +372,16 @@ test.describe("effects on the Timeline", () => {
     await expect(clip).toHaveAttribute("data-sounding", "true");
     await expect(strip.getByText("Low-pass")).toBeVisible();
 
+    await expectPlayheadToEndWithTheLanes();
+
     // Added while it plays, at the playhead, and heard with the other.
     const added = landed(page, "POST", EFFECTS);
     await effect("Filter").click();
     await chip("EQ").click();
     await added;
     await expect(clipOf(effect("EQ"))).toHaveAttribute("data-sounding", "true");
+    // On a second row, so the lane has grown.
+    await expectPlayheadToEndWithTheLanes();
 
     await strip.getByRole("button", { name: "Stop playback" }).click();
     await expect(clip).not.toHaveAttribute("data-sounding");

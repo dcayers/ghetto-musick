@@ -12,7 +12,8 @@ import { EFFECT_COLOR, EffectMark, EffectShape } from "./effect-mark.js";
 import { EffectMenu, type EffectActions } from "./effect-menu.js";
 import type { SetEffect } from "../../lib/set-effects-api.js";
 import type { EffectGrab, PlacedEffect } from "../../lib/set-effects-layout.js";
-import { EFFECT_LABEL, effectDetail, spanText } from "../../lib/set-effects.js";
+import { effectDetail } from "../../lib/set-effect-text.js";
+import { EFFECT_LABEL, spanText } from "../../lib/set-effects.js";
 import { EFFECT_ROW_GAP, EFFECT_ROW_HEIGHT, type Lane } from "../../lib/timeline-lanes.js";
 
 /** An edge's grip. */

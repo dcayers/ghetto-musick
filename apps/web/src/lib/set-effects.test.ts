@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  DEFAULT_PARAMS,
   barsText,
   drawnSpan,
-  effectDetail,
-  effectLine,
   growSpan,
   isEffectKind,
   moveSpan,
@@ -19,7 +16,6 @@ import {
   spanText,
   stackRows,
   stretchSpan,
-  type EffectSettings,
 } from "./set-effects.js";
 
 /** 120 BPM: a beat is half a second and a bar is two. */
@@ -231,46 +227,7 @@ describe("rows", () => {
   });
 });
 
-describe("what a clip says", () => {
-  const filter = (mode: "highpass" | "lowpass", from: number, to: number): EffectSettings => ({
-    kind: "filter",
-    params: { mode, from, to },
-  });
-  const eq = (lowDb: number, midDb: number, highDb: number): EffectSettings => ({
-    kind: "eq",
-    params: { lowDb, midDb, highDb },
-  });
-  const level = (from: number, to: number): EffectSettings => ({
-    kind: "gain",
-    params: { from, to },
-  });
-
-  it.each<[EffectSettings, string]>([
-    [filter("highpass", 0, 0.7), "High-pass closing"],
-    [filter("highpass", 1, 0), "High-pass opening"],
-    [filter("lowpass", 0.4, 0.4), "Low-pass at 40%"],
-    [{ kind: "echo", params: DEFAULT_PARAMS.echo }, "Echo ½ beat"],
-    [{ kind: "echo", params: { beats: 1, feedback: 0, mix: 1 } }, "Echo 1 beat"],
-    [{ kind: "reverb", params: DEFAULT_PARAMS.reverb }, "Reverb 2.5 s tail"],
-    [{ kind: "eq", params: DEFAULT_PARAMS.eq }, "Bass out"],
-    [eq(-26, -26, 0), "Bass and mids out"],
-    [eq(-26, 0, 3), "Bass out, highs +3 dB"],
-    [eq(0, -4.5, 0), "Mids −4.5 dB"],
-    [eq(0, 0, 0), "EQ flat"],
-    [{ kind: "gain", params: DEFAULT_PARAMS.gain }, "Fade out"],
-    [level(0, 1), "Fade in"],
-    [level(1, 0.5), "Level down to 50%"],
-    [level(1, 1.2), "Level up to 120%"],
-    [level(0.8, 0.8), "Level at 80%"],
-  ])("%o is %s", (effect, line) => {
-    expect(effectLine(effect)).toBe(line);
-  });
-
-  it("does not repeat the kind beside the kind", () => {
-    expect(effectDetail({ kind: "echo", params: DEFAULT_PARAMS.echo })).toBe("½ beat");
-    expect(effectDetail(eq(0, 0, 0))).toBe("Flat");
-  });
-
+describe("what a clip says about its place", () => {
   it("gives its place in bars when it can count them", () => {
     expect(spanText(span(60, 16), 120)).toBe("1:00, 8 bars");
     expect(spanText(span(60, 15), null)).toBe("1:00, 0:15 long");

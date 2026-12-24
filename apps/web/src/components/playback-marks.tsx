@@ -24,23 +24,23 @@ function isInSet(state: PlaybackState): boolean {
   return state.status !== "stopped" && (state.audition === null || state.audition.inSet);
 }
 
-/** A hairline across the Timeline view's lane at the transport's position. */
-export function TimelinePlayhead({
-  pxPerSecond,
-  offsetX,
-}: {
-  pxPerSecond: number;
-  /** The lane's left padding: positions are measured from the ruler's zero. */
-  offsetX: number;
-}) {
+/**
+ * A hairline down the Timeline view at the transport's position.
+ *
+ * As tall as the box it is put in, and measured from that box's left edge, so
+ * the box is the ruler and the lanes: it starts at the ruler's zero and ends
+ * with the last lane.
+ */
+export function TimelinePlayhead({ pxPerSecond }: { pxPerSecond: number }) {
   const active = usePlayback(isInSet);
   const position = usePlayback((state) => state.positionSeconds);
   if (!active) return null;
   return (
     <div
       aria-hidden="true"
+      data-testid="timeline-playhead"
       className="bg-ink pointer-events-none absolute inset-y-0 z-10 w-px"
-      style={{ left: offsetX + Math.round(position * pxPerSecond) }}
+      style={{ left: Math.round(position * pxPerSecond) }}
     />
   );
 }

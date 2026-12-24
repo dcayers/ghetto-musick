@@ -702,230 +702,234 @@ export function TimelineEditor({
               transform: shift === 0 ? undefined : `translateX(${shift}px)`,
             }}
           >
-            <TimeRuler layout={layout} scale={scale} canSeek={order !== null} />
+            {/* As tall as what is in it. The column around it is as tall as the
+                window, and the playhead would run on down past the lanes. */}
+            <div className="relative">
+              <TimeRuler layout={layout} scale={scale} canSeek={order !== null} />
 
-            <MetricCurve
-              entries={clips.map((clip) => ({
-                itemId: clip.itemId,
-                track: slots[clip.position]!.track,
-                x: scale.toX(clip.startSeconds + clip.durationSeconds / 2),
-              }))}
-              width={width}
-              height={CHART_HEIGHT}
-              metric={overlayMetric}
-              domain={domain}
-              selectedTrackId={selectedTrackId}
-              guides={spans.map((span) => scale.toX(mixCentre(span)))}
-              label={curveLabel(overlayMetric, slots.length, "against elapsed time")}
-            />
+              <MetricCurve
+                entries={clips.map((clip) => ({
+                  itemId: clip.itemId,
+                  track: slots[clip.position]!.track,
+                  x: scale.toX(clip.startSeconds + clip.durationSeconds / 2),
+                }))}
+                width={width}
+                height={CHART_HEIGHT}
+                metric={overlayMetric}
+                domain={domain}
+                selectedTrackId={selectedTrackId}
+                guides={spans.map((span) => scale.toX(mixCentre(span)))}
+                label={curveLabel(overlayMetric, slots.length, "against elapsed time")}
+              />
 
-            <div
-              ref={lanesRef}
-              {...fx.lanesHandlers}
-              className={cx(
-                "relative",
-                fx.held !== null &&
-                  (fx.held.part === "body" ? "cursor-grabbing" : "cursor-ew-resize"),
-              )}
-              style={{ marginTop: LANES_MARGIN, height: stack.height, width }}
-            >
-              {stack.lanes.map((lane) => (
-                <div
-                  key={lane.id}
-                  aria-hidden="true"
-                  data-lane={lane.id}
-                  className={cx(
-                    "absolute inset-x-0 rounded-md",
-                    lane.kind !== "transitions" && "bg-canvas",
-                    // Dashed says provisional, and Ink where a drop would go.
-                    lane.kind === "effects" &&
-                      fx.isPlacing &&
-                      "outline-border-strong outline-1 -outline-offset-1 outline-dashed",
-                  )}
-                  style={{ top: lane.top, height: lane.height }}
-                >
-                  {lane.id === "effects-a" && order !== null && laneHint !== null && !fx.isPlacing && (
-                    <span
-                      className="text-ink-subtle sticky flex h-full w-fit items-center text-meta whitespace-nowrap"
-                      style={{ left: GUTTER_WIDTH + 8 - shift, paddingInline: 8 }}
-                    >
-                      {laneHint}
-                    </span>
-                  )}
-                </div>
-              ))}
-
-              {/* An ordered list because the order is the content: a screen
-                  reader announces "list, 6 items" and each clip's position,
-                  and Tab goes through it in the order it plays, back and forth
-                  between the decks. */}
-              <ol
-                aria-label={order === null ? "The pair being edited" : "Running order"}
-                className="absolute inset-0"
+              <div
+                ref={lanesRef}
+                {...fx.lanesHandlers}
+                className={cx(
+                  "relative",
+                  fx.held !== null &&
+                    (fx.held.part === "body" ? "cursor-grabbing" : "cursor-ew-resize"),
+                )}
+                style={{ marginTop: LANES_MARGIN, height: stack.height, width }}
               >
-                {slots.map((slot, position) => {
-                  const clip = clips[position];
-                  if (clip === undefined) return null;
-                  const next = slots[position + 1];
-                  const span = spans[position];
-                  const block = blocks[position];
-                  const control = controls[position];
-                  const link = links[position] ?? null;
-                  const isDropTarget = target?.kind === "mix" && target.at === position;
-                  return (
-                    <li key={slot.itemId} data-item={slot.itemId}>
-                      <TrackClip
-                        slot={slot}
-                        clip={clip}
-                        layout={layout}
-                        box={clipBox(clip, scale)}
-                        lane={deckLane(stack, clip.deck)}
-                        total={total}
-                        hintId={order === null ? undefined : describedBy.clip}
-                        isSelected={slot.track.id === selectedTrackId}
-                        // The shift moves what sticks along with the rest.
-                        stickyLeft={GUTTER_WIDTH + 8 - shift}
-                        editing={
-                          order === null
-                            ? null
-                            : {
-                                isDragging: dragFrom === slot.index,
-                                onMove: (delta) =>
-                                  order.move(slot.index, slot.index + delta, slot.track.title),
-                                onRemove: () => order.remove(slot),
-                                onAddEffect: (kind) =>
-                                  fx.addAtPlayhead(kind, effectSongs[position]!),
-                                dragProps: {
-                                  draggable: true,
-                                  onDragStart: (event) => {
-                                    event.dataTransfer.setData("text/plain", slot.track.title);
-                                    event.dataTransfer.effectAllowed = "move";
-                                    // The title alone: a clip can be wider
-                                    // than the window, and its picture would
-                                    // cover the mark it is being aimed at.
-                                    const title =
-                                      event.currentTarget.querySelector("[data-clip-title]");
-                                    if (title) event.dataTransfer.setDragImage(title, 8, 8);
-                                    setDragFrom(slot.index);
+                {stack.lanes.map((lane) => (
+                  <div
+                    key={lane.id}
+                    aria-hidden="true"
+                    data-lane={lane.id}
+                    className={cx(
+                      "absolute inset-x-0 rounded-md",
+                      lane.kind !== "transitions" && "bg-canvas",
+                      // Dashed says provisional, and Ink where a drop would go.
+                      lane.kind === "effects" &&
+                        fx.isPlacing &&
+                        "outline-border-strong outline-1 -outline-offset-1 outline-dashed",
+                    )}
+                    style={{ top: lane.top, height: lane.height }}
+                  >
+                    {lane.id === "effects-a" && order !== null && laneHint !== null && !fx.isPlacing && (
+                      <span
+                        className="text-ink-subtle sticky flex h-full w-fit items-center text-meta whitespace-nowrap"
+                        style={{ left: GUTTER_WIDTH + 8 - shift, paddingInline: 8 }}
+                      >
+                        {laneHint}
+                      </span>
+                    )}
+                  </div>
+                ))}
+
+                {/* An ordered list because the order is the content: a screen
+                    reader announces "list, 6 items" and each clip's position,
+                    and Tab goes through it in the order it plays, back and forth
+                    between the decks. */}
+                <ol
+                  aria-label={order === null ? "The pair being edited" : "Running order"}
+                  className="absolute inset-0"
+                >
+                  {slots.map((slot, position) => {
+                    const clip = clips[position];
+                    if (clip === undefined) return null;
+                    const next = slots[position + 1];
+                    const span = spans[position];
+                    const block = blocks[position];
+                    const control = controls[position];
+                    const link = links[position] ?? null;
+                    const isDropTarget = target?.kind === "mix" && target.at === position;
+                    return (
+                      <li key={slot.itemId} data-item={slot.itemId}>
+                        <TrackClip
+                          slot={slot}
+                          clip={clip}
+                          layout={layout}
+                          box={clipBox(clip, scale)}
+                          lane={deckLane(stack, clip.deck)}
+                          total={total}
+                          hintId={order === null ? undefined : describedBy.clip}
+                          isSelected={slot.track.id === selectedTrackId}
+                          // The shift moves what sticks along with the rest.
+                          stickyLeft={GUTTER_WIDTH + 8 - shift}
+                          editing={
+                            order === null
+                              ? null
+                              : {
+                                  isDragging: dragFrom === slot.index,
+                                  onMove: (delta) =>
+                                    order.move(slot.index, slot.index + delta, slot.track.title),
+                                  onRemove: () => order.remove(slot),
+                                  onAddEffect: (kind) =>
+                                    fx.addAtPlayhead(kind, effectSongs[position]!),
+                                  dragProps: {
+                                    draggable: true,
+                                    onDragStart: (event) => {
+                                      event.dataTransfer.setData("text/plain", slot.track.title);
+                                      event.dataTransfer.effectAllowed = "move";
+                                      // The title alone: a clip can be wider
+                                      // than the window, and its picture would
+                                      // cover the mark it is being aimed at.
+                                      const title =
+                                        event.currentTarget.querySelector("[data-clip-title]");
+                                      if (title) event.dataTransfer.setDragImage(title, 8, 8);
+                                      setDragFrom(slot.index);
+                                    },
+                                    onDragEnd: () => {
+                                      setDragFrom(null);
+                                      setTarget(null);
+                                    },
                                   },
-                                  onDragEnd: () => {
-                                    setDragFrom(null);
-                                    setTarget(null);
-                                  },
-                                },
-                              }
-                        }
-                        onSelect={() => selectTrack(slot.track.id)}
-                      />
-                      {placed
-                        .filter((entry) => entry.clip.itemId === slot.itemId)
-                        .map((entry) => {
-                          const { effect } = entry;
-                          const { bpm, title } = slot.track;
-                          const isHeld = fx.held?.id === effect.id;
-                          const isTrial = fx.isTrial(effect);
-                          return (
-                            <EffectClip
-                              key={effect.id}
-                              placed={entry}
-                              lane={effectsLane(stack, clip.deck)}
-                              songTitle={title}
-                              bpm={bpm}
-                              isSelected={effect.id === selectedEffectId && !isTrial}
-                              isSounding={sounding.includes(effect.id)}
-                              planned={fx.planned.get(slot.itemId) ?? null}
-                              isGhost={isTrial}
-                              held={isHeld ? fx.held!.part : isTrial ? "body" : null}
-                              readout={isHeld || isTrial ? spanReadout(effect, bpm) : null}
-                              step={stepText(bpm)}
-                              stickyLeft={GUTTER_WIDTH + 8 - shift}
-                              describedBy={describedBy.effect}
-                              onGrab={fx.grab}
-                              actions={fx.actionsFor(effect)}
-                              onSelect={() => fx.select(effect.id)}
-                              onKeyDown={(event) => fx.onClipKeyDown(event, effect)}
+                                }
+                          }
+                          onSelect={() => selectTrack(slot.track.id)}
+                        />
+                        {placed
+                          .filter((entry) => entry.clip.itemId === slot.itemId)
+                          .map((entry) => {
+                            const { effect } = entry;
+                            const { bpm, title } = slot.track;
+                            const isHeld = fx.held?.id === effect.id;
+                            const isTrial = fx.isTrial(effect);
+                            return (
+                              <EffectClip
+                                key={effect.id}
+                                placed={entry}
+                                lane={effectsLane(stack, clip.deck)}
+                                songTitle={title}
+                                bpm={bpm}
+                                isSelected={effect.id === selectedEffectId && !isTrial}
+                                isSounding={sounding.includes(effect.id)}
+                                planned={fx.planned.get(slot.itemId) ?? null}
+                                isGhost={isTrial}
+                                held={isHeld ? fx.held!.part : isTrial ? "body" : null}
+                                readout={isHeld || isTrial ? spanReadout(effect, bpm) : null}
+                                step={stepText(bpm)}
+                                stickyLeft={GUTTER_WIDTH + 8 - shift}
+                                describedBy={describedBy.effect}
+                                onGrab={fx.grab}
+                                actions={fx.actionsFor(effect)}
+                                onSelect={() => fx.select(effect.id)}
+                                onKeyDown={(event) => fx.onClipKeyDown(event, effect)}
+                              />
+                            );
+                          })}
+                        {next && span && block && control &&
+                          (link === null ? (
+                            <EmptyMixSlot
+                              from={slot}
+                              to={next}
+                              position={position}
+                              control={control}
+                              lane={mixLane}
+                              isDropTarget={isDropTarget}
+                              onChooseTechnique={(technique) => chooseTechnique(position, technique)}
                             />
-                          );
-                        })}
-                      {next && span && block && control &&
-                        (link === null ? (
-                          <EmptyMixSlot
-                            from={slot}
-                            to={next}
-                            position={position}
-                            control={control}
-                            lane={mixLane}
-                            isDropTarget={isDropTarget}
-                            onChooseTechnique={(technique) => chooseTechnique(position, technique)}
-                          />
-                        ) : (
-                          <TransitionBlock
-                            from={slot}
-                            to={next}
-                            transition={link}
-                            span={span}
-                            block={block}
-                            control={control}
-                            lane={mixLane}
-                            cut={cuts[position] ?? null}
-                            isSelected={link.id === selectedTransitionId}
-                            isDropTarget={isDropTarget}
-                            draggingEdge={draft?.position === position ? draft.edge : null}
-                            describedBy={describedBy.mix}
-                            drag={{
-                              onPointerDown: (event, edge) => startResize(event, position, edge),
-                              onPointerMove: moveResize,
-                              onPointerUp: () => endResize(true),
-                              onPointerCancel: () => endResize(false),
-                            }}
-                            onSelect={() => pressMix(link)}
-                            onChooseTechnique={(technique) => chooseTechnique(position, technique)}
-                            onStep={(direction, stride) => onStep(span, direction, stride)}
-                          />
-                        ))}
-                    </li>
+                          ) : (
+                            <TransitionBlock
+                              from={slot}
+                              to={next}
+                              transition={link}
+                              span={span}
+                              block={block}
+                              control={control}
+                              lane={mixLane}
+                              cut={cuts[position] ?? null}
+                              isSelected={link.id === selectedTransitionId}
+                              isDropTarget={isDropTarget}
+                              draggingEdge={draft?.position === position ? draft.edge : null}
+                              describedBy={describedBy.mix}
+                              drag={{
+                                onPointerDown: (event, edge) => startResize(event, position, edge),
+                                onPointerMove: moveResize,
+                                onPointerUp: () => endResize(true),
+                                onPointerCancel: () => endResize(false),
+                              }}
+                              onSelect={() => pressMix(link)}
+                              onChooseTechnique={(technique) => chooseTechnique(position, technique)}
+                              onStep={(direction, stride) => onStep(span, direction, stride)}
+                            />
+                          ))}
+                      </li>
+                    );
+                  })}
+                </ol>
+
+                {/* The overlap, laid over the tail of one clip and the head of
+                    the next: the stretch where both are playing. Under the
+                    blocks, which are lifted above it. */}
+                {spans.map((span) => {
+                  const link = links[span.position];
+                  const block = blocks[span.position];
+                  if (!link || !block || span.endSeconds <= span.startSeconds) return null;
+                  return (
+                    <div
+                      key={span.position}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0"
+                      style={{
+                        left: block.x,
+                        width: block.width,
+                        background: `color-mix(in srgb, ${TECHNIQUE_COLOR[techniqueSpec(link.technique).family]} 12%, transparent)`,
+                      }}
+                    />
                   );
                 })}
-              </ol>
 
-              {/* The overlap, laid over the tail of one clip and the head of
-                  the next: the stretch where both are playing. Under the
-                  blocks, which are lifted above it. */}
-              {spans.map((span) => {
-                const link = links[span.position];
-                const block = blocks[span.position];
-                if (!link || !block || span.endSeconds <= span.startSeconds) return null;
-                return (
+                {insertion !== null && (
                   <div
-                    key={span.position}
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-y-0"
-                    style={{
-                      left: block.x,
-                      width: block.width,
-                      background: `color-mix(in srgb, ${TECHNIQUE_COLOR[techniqueSpec(link.technique).family]} 12%, transparent)`,
-                    }}
-                  />
-                );
-              })}
+                    data-testid="insertion-mark"
+                    // Ink, not violet: this is where something would go, not a
+                    // selection.
+                    className="bg-ink pointer-events-none absolute -inset-y-1 z-20 w-0.5 rounded-full"
+                    style={{ left: insertion.x - 1 }}
+                  >
+                    <span className="border-border bg-surface-overlay text-ink rounded-control absolute bottom-full left-1/2 mb-0.5 -translate-x-1/2 border px-1.5 py-0.5 text-meta font-medium whitespace-nowrap shadow-lg">
+                      Position {insertion.place}
+                    </span>
+                  </div>
+                )}
+              </div>
 
-              {insertion !== null && (
-                <div
-                  aria-hidden="true"
-                  data-testid="insertion-mark"
-                  // Ink, not violet: this is where something would go, not a
-                  // selection.
-                  className="bg-ink pointer-events-none absolute -inset-y-1 z-20 w-0.5 rounded-full"
-                  style={{ left: insertion.x - 1 }}
-                >
-                  <span className="border-border bg-surface-overlay text-ink rounded-control absolute bottom-full left-1/2 mb-0.5 -translate-x-1/2 border px-1.5 py-0.5 text-meta font-medium whitespace-nowrap shadow-lg">
-                    Position {insertion.place}
-                  </span>
-                </div>
-              )}
+              {order !== null && <TimelinePlayhead pxPerSecond={pxPerSecond} />}
             </div>
-
-            {order !== null && <TimelinePlayhead pxPerSecond={pxPerSecond} offsetX={LANE_PAD} />}
           </div>
         </div>
       </div>
