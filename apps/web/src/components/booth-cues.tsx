@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button } from "react-aria-components";
 
 import { boothCues, type BoothCue } from "../lib/booth.js";
-import type { SetEffect } from "../lib/set-effects-api.js";
+import type { SongEffect } from "../lib/song-effects.js";
 import type { WorkspaceTrack } from "../lib/workspace-data.js";
 import { usePlayback } from "../state/playback.js";
 import { cx } from "./primitives.js";
@@ -30,7 +30,7 @@ export function BoothCues({
 }: {
   track: WorkspaceTrack;
   /** In the order they come. */
-  effects: readonly SetEffect[];
+  effects: readonly SongEffect[];
   /**
    * Whether a long list may push what is under it down the page. Not while
    * there is a button there to be hit without looking.

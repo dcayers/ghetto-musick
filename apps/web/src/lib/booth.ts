@@ -7,8 +7,8 @@
 
 import type { TransportSnapshot } from "./playback/controller.js";
 import { soundingAt } from "./playback/plan.js";
-import type { EffectKind, SetEffect } from "./set-effects-api.js";
-import { effectLine, startAndLength } from "./song-effects.js";
+import type { EffectKind } from "./set-effects-api.js";
+import { effectLine, startAndLength, type SongEffect } from "./song-effects.js";
 import type { WorkspaceSet } from "./workspace-data.js";
 
 /**
@@ -42,6 +42,7 @@ export function playedIndex(
 export interface BoothCue {
   readonly id: string;
   readonly kind: EffectKind;
+  /** On the song's own clock, which is what the deck it is playing on shows. */
   readonly at: string;
   readonly line: string;
   /** In bars, or in time when the song's tempo is not known. */
@@ -50,17 +51,24 @@ export interface BoothCue {
   readonly isSounding: boolean;
 }
 
-/** A song's effects as cues, in the order they come. */
+/**
+ * A song's effects as cues, in the order they come.
+ *
+ * Only those that will be heard, and only as much of each as will be: one the
+ * song comes in part of the way through is called as it comes in.
+ */
 export function boothCues(
-  effects: readonly SetEffect[],
+  effects: readonly SongEffect[],
   bpm: number | null,
   soundingIds: readonly string[],
 ): BoothCue[] {
-  return effects.map((effect) => ({
-    id: effect.id,
-    kind: effect.kind,
-    line: effectLine(effect),
-    ...startAndLength(effect, bpm),
-    isSounding: soundingIds.includes(effect.id),
-  }));
+  return effects
+    .filter(({ isPlayed }) => isPlayed)
+    .map(({ effect, heard }) => ({
+      id: effect.id,
+      kind: effect.kind,
+      line: effectLine(effect),
+      ...startAndLength(heard, bpm),
+      isSounding: soundingIds.includes(effect.id),
+    }));
 }

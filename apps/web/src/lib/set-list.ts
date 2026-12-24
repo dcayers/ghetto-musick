@@ -15,6 +15,9 @@
 import { validateSet, type SetValidationCode } from "@flowgraph/domain";
 
 import { isApproximate, setClock } from "./set-clock.js";
+import { clockTenths } from "./set-effect-text.js";
+import type { TimelineSlot } from "./timeline-layout.js";
+import { playsText } from "./timeline-trim.js";
 import {
   transitionBetween,
   type WorkspaceSet,
@@ -76,6 +79,10 @@ export interface SetListRow {
    * known length and was counted at the set's median. Printed with "≈".
    */
   readonly startApproximate: boolean;
+  /** How much of the track plays, or null when its length is not known. */
+  readonly playedSeconds: number | null;
+  /** "plays 0:50 of 1:49", or null when all of it plays. */
+  readonly playedNote: string | null;
   /** The transition into the next row. */
   readonly transitionOut: SetListTransition;
   readonly warnings: readonly SetListWarning[];
@@ -106,6 +113,23 @@ const SEVERITY_ORDER: Readonly<Record<SetListWarningSeverity, number>> = {
   warning: 1,
   notice: 2,
 };
+
+/** What a slot plays of its track, and in words when that is not the whole of it. */
+function played(
+  slot: TimelineSlot,
+  wholeSeconds: number | null,
+): Pick<SetListRow, "playedSeconds" | "playedNote"> {
+  if (slot.assumed) return { playedSeconds: null, playedNote: null };
+  const stretch = { inSeconds: slot.inSeconds, outSeconds: slot.inSeconds + slot.durationSeconds };
+  // Compared as they are printed: a point that takes off less than that is
+  // not worth "plays 1:49 of 1:49".
+  const isWhole =
+    wholeSeconds !== null && clockTenths(slot.durationSeconds) === clockTenths(wholeSeconds);
+  return {
+    playedSeconds: slot.durationSeconds,
+    playedNote: isWhole ? null : playsText(stretch, wholeSeconds),
+  };
+}
 
 export function setListRows(
   set: WorkspaceSet,
@@ -166,7 +190,8 @@ export function setListRows(
 
   return resolved.map((entry, index) => {
     const transitionOut = outgoing[index] ?? { kind: "end" };
-    const startSeconds = clock.slots[index]?.startSeconds ?? 0;
+    const slot = clock.slots[index]!;
+    const { startSeconds } = slot;
 
     return {
       itemId: entry.itemId,
@@ -175,6 +200,7 @@ export function setListRows(
       track: entry.track,
       startSeconds,
       startApproximate: isApproximate(startSeconds, clock),
+      ...played(slot, entry.track.durationSeconds),
       transitionOut,
       warnings: [...(warnings[index] ?? [])].sort(
         (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],

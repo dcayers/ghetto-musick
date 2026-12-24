@@ -13,8 +13,7 @@ import {
 import { BoothCues } from "./booth-cues.js";
 import { Pill } from "./ui.js";
 import { playedIndex } from "../lib/booth.js";
-import type { SetEffect } from "../lib/set-effects-api.js";
-import { effectsByItem } from "../lib/song-effects.js";
+import { effectsByItem, type SongEffect } from "../lib/song-effects.js";
 import { barsText, setTrackIds, techniqueSpec } from "../lib/workspace-data.js";
 import type { WorkspaceTrack, WorkspaceTransition } from "../lib/workspace-data.js";
 import { useBooth, useBoothUndoStep } from "../state/booth.js";
@@ -65,7 +64,7 @@ import { useWorkspace } from "../state/workspace.js";
  */
 const ALTERNATES_SHOWN = 3;
 
-const NO_EFFECTS: readonly SetEffect[] = [];
+const NO_EFFECTS: readonly SongEffect[] = [];
 
 export function BoothView({ onExit }: { onExit: () => void }) {
   const set = useWorkspace((state) => state.set);
@@ -84,7 +83,10 @@ export function BoothView({ onExit }: { onExit: () => void }) {
   const [showAllRoutes, setShowAllRoutes] = useState(false);
 
   const setEffects = useSetEffects((state) => state.effects);
-  const effects = useMemo(() => effectsByItem(setEffects), [setEffects]);
+  const effects = useMemo(
+    () => effectsByItem(setEffects, set, tracks, transitions),
+    [setEffects, set, tracks, transitions],
+  );
 
   /** Where Play is in the set, playing or paused there. An index, so not a render a tick. */
   const playedTo = usePlayback((state) => playedIndex(state, set));
@@ -445,7 +447,7 @@ function NowPlaying({
   isFollowing,
 }: {
   track: WorkspaceTrack;
-  effects: readonly SetEffect[];
+  effects: readonly SongEffect[];
   isFollowing: boolean;
 }) {
   return (
@@ -535,7 +537,7 @@ function UpNext({
 }: {
   track: WorkspaceTrack;
   isBranch: boolean;
-  effects: readonly SetEffect[];
+  effects: readonly SongEffect[];
   isFollowing: boolean;
 }) {
   return (

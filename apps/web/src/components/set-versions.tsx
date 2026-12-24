@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, History, Stamp, X } from "lucide-react";
+import { Download, History, Scissors, Stamp, X } from "lucide-react";
 
 import { Bpm, CamelotKey, SourceDot, TechniqueMark, Truncate, cx } from "./primitives.js";
 import { ExportCrateDialog } from "./export-crate.js";
@@ -20,6 +20,8 @@ import {
 } from "../lib/set-version-api.js";
 import { assumedLengthNote, clockText } from "../lib/set-clock.js";
 import { clockTenths, effectCountText, effectText } from "../lib/set-effect-text.js";
+import type { PlayedSong } from "../lib/set-effects-layout.js";
+import { playedEffect, playedSong } from "../lib/song-effects.js";
 import { layoutTimeline, type TimelineSlot } from "../lib/timeline-layout.js";
 import { isTrimmed, playsText } from "../lib/timeline-trim.js";
 import { barsText, formatDuration, isUnsetBars, techniqueSpec } from "../lib/workspace-data.js";
@@ -357,7 +359,8 @@ function SetVersionsDialog({
   );
 }
 
-function VersionDetail({
+/** One version, read whole. Exported to be drawn without the dialog and its queries. */
+export function VersionDetail({
   detail,
   onExport,
 }: {
@@ -450,6 +453,7 @@ function VersionDetail({
                 <TrackEffects
                   title={item.title}
                   bpm={item.bpm}
+                  song={playedSong(slot, item.durationSeconds)}
                   effects={
                     effects?.filter((effect) => effect.itemPosition === item.position) ?? []
                   }
@@ -483,14 +487,20 @@ function TrimLine({ slot, wholeSeconds }: { slot: TimelineSlot; wholeSeconds: nu
  *
  * Inside the track's own box. Between the boxes is where the transition to the
  * next track is written, and an effect belongs to one track alone.
+ *
+ * One the trim cuts into, or cuts out, says so under it in the Timeline's
+ * words. It was in the set when that was published, so it is still listed.
  */
 function TrackEffects({
   title,
   bpm,
+  song,
   effects,
 }: {
   title: string;
   bpm: number | null;
+  /** What of the track was played. */
+  song: PlayedSong;
   effects: readonly SetVersionEffect[];
 }) {
   if (effects.length === 0) return null;
@@ -502,12 +512,19 @@ function TrackEffects({
     >
       {effects.map((effect, index) => {
         const { what, when, bars, settings } = effectText(effect, bpm);
+        const { isPlayed, notes } = playedEffect(effect, title, song);
         return (
           // A version never changes, so a clip's place in the list is its name.
           <li key={index} className="text-ink-muted tabular-nums">
-            <span className="text-ink">{what}</span>
+            <span className={isPlayed ? "text-ink" : undefined}>{what}</span>
             {` · ${when}${bars === null ? "" : ` · ${bars}`}`}
             <span className="text-ink-subtle">{` · ${settings}`}</span>
+            {notes.map((note) => (
+              <span key={note} className="text-ink flex items-start gap-1">
+                <Scissors size={11} aria-hidden="true" className="mt-0.5 shrink-0" />
+                {note}
+              </span>
+            ))}
           </li>
         );
       })}

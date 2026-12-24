@@ -3,8 +3,7 @@ import { Handle, Position, useConnection, type Node, type NodeProps } from "@xyf
 import { Layers, Sparkles, TriangleAlert } from "lucide-react";
 import { useIsTrackPlaying } from "../../state/playing-now.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
-import type { SetEffect } from "../../lib/set-effects-api.js";
-import { effectsSentence } from "../../lib/song-effects.js";
+import { effectsSentence, type SongEffect } from "../../lib/song-effects.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
 import {
   Artwork,
@@ -39,7 +38,7 @@ export interface TrackNodeData extends Record<string, unknown> {
   readonly setPosition: number | null;
   readonly isAiSuggested: boolean;
   /** The effects the active set lays over it, in the order they are played. */
-  readonly effects: readonly SetEffect[];
+  readonly effects: readonly SongEffect[];
 }
 
 /**

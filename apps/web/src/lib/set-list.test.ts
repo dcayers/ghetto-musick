@@ -148,6 +148,41 @@ describe("setListRows", () => {
     });
   });
 
+  describe("how much of each track plays", () => {
+    const played = (
+      points: { inSeconds?: number; outSeconds?: number },
+      durationSeconds: number | null = 109,
+    ) => {
+      const whole = set("a", "b");
+      const [first, second] = whole.items;
+      const [row] = setListRows(
+        { ...whole, items: [{ ...first!, ...points }, second!] },
+        [track("a", { durationSeconds }), track("b")],
+        [],
+      );
+      return [row!.playedSeconds, row!.playedNote];
+    };
+
+    it("is all of it, with nothing to say, until it is trimmed", () => {
+      expect(played({})).toEqual([109, null]);
+    });
+
+    it("is the part between its points, over the whole", () => {
+      expect(played({ outSeconds: 50 })).toEqual([50, "plays 0:50 of 1:49"]);
+      expect(played({ inSeconds: 30, outSeconds: 50 })).toEqual([20, "plays 0:20 of 1:49"]);
+    });
+
+    it("says nothing of points that take nothing off", () => {
+      expect(played({ inSeconds: 0, outSeconds: 109 })).toEqual([109, null]);
+    });
+
+    it("is not known when the end of the song is not", () => {
+      expect(played({}, null)).toEqual([null, null]);
+      expect(played({ inSeconds: 30 }, null)).toEqual([null, null]);
+      expect(played({ inSeconds: 30, outSeconds: 50 }, null)).toEqual([20, "plays 0:20"]);
+    });
+  });
+
   describe("the transition into the next track", () => {
     it("is the planned transition between the two tracks, in that direction", () => {
       const planned = tx("a", "b", { technique: "filter-sweep", bars: 32 });

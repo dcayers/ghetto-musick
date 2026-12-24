@@ -73,9 +73,12 @@ import {
 import { EDIT_IN_TIMELINE_KEY } from "../../lib/shortcuts.js";
 import { suggestTechnique } from "../../lib/suggest-technique.js";
 import { registerCanvasViewport } from "../../lib/canvas-viewport.js";
-import { effectCountText } from "../../lib/set-effect-text.js";
-import type { SetEffect } from "../../lib/set-effects-api.js";
-import { effectsByTrack } from "../../lib/song-effects.js";
+import {
+  effectsByTrack,
+  effectsCount,
+  isSameSongEffect,
+  type SongEffect,
+} from "../../lib/song-effects.js";
 import {
   chromePadding,
   isVisible,
@@ -201,11 +204,11 @@ interface ProjectionInput {
   readonly multiSelectedTrackIds: readonly string[];
   readonly simplified: boolean;
   /** The effects laid over each track in the open set, by track id. */
-  readonly effects: ReadonlyMap<string, readonly SetEffect[]>;
+  readonly effects: ReadonlyMap<string, readonly SongEffect[]>;
 }
 
 /** One array for every node without effects, so that they stay equal to themselves. */
-const NO_EFFECTS: readonly SetEffect[] = [];
+const NO_EFFECTS: readonly SongEffect[] = [];
 
 /**
  * Builds the authoritative graph, then projects it into React Flow's arrays.
@@ -310,7 +313,7 @@ function project(input: ProjectionInput): {
 
   const nodes: CanvasNode[] = placed.map(({ node, track }) => {
     const laidOver = effects.get(track.id) ?? NO_EFFECTS;
-    const effectCount = effectCountText(laidOver.length);
+    const effectCount = effectsCount(laidOver);
     return {
       id: node.id,
       type: "track",
@@ -478,7 +481,7 @@ function sameProjectedShape(a: CanvasNode, b: CanvasNode): boolean {
     a.data.isAiSuggested === b.data.isAiSuggested &&
     // One by one: the lists are made afresh for every projection.
     a.data.effects.length === b.data.effects.length &&
-    a.data.effects.every((effect, index) => effect === b.data.effects[index])
+    a.data.effects.every((effect, index) => isSameSongEffect(effect, b.data.effects[index]!))
   );
 }
 
@@ -651,7 +654,10 @@ function Canvas() {
   // Not the clip being dragged or tried out, which changes at every step of a
   // drag: only what the set has.
   const setEffects = useSetEffects((state) => state.effects);
-  const effects = useMemo(() => effectsByTrack(activeSet, setEffects), [activeSet, setEffects]);
+  const effects = useMemo(
+    () => effectsByTrack(setEffects, activeSet, tracks, transitions),
+    [setEffects, activeSet, tracks, transitions],
+  );
 
   const setPath = useMemo(() => setPathLegs(activeSet, transitions), [activeSet, transitions]);
 

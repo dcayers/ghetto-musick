@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import {
   Button,
   Cell,
@@ -27,7 +27,7 @@ import { usePlannedOnly } from "./timeline/use-planned-only.js";
 import { IconButton, Pill, type PillTone } from "./ui.js";
 import { EFFECT_LABEL } from "../lib/set-effects.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
-import { effectsByItem } from "../lib/song-effects.js";
+import { effectsByItem, type SongEffect } from "../lib/song-effects.js";
 import {
   setListRows,
   type SetListRow,
@@ -44,7 +44,7 @@ import {
 import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
 import { useSetEffects } from "../state/set-effects.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
-import { useWorkspace } from "../state/workspace.js";
+import { selectedSetItem, useWorkspace } from "../state/workspace.js";
 
 /**
  * List view — the open set as a table.
@@ -86,7 +86,10 @@ const NUMERIC_HEADER = cx(HEADER, "text-right");
 const CELL = "px-2 py-1.5 align-middle whitespace-nowrap";
 const NUMERIC_CELL = cx(CELL, "text-right font-mono text-num tabular-nums");
 
-const NO_EFFECTS: readonly SetEffect[] = [];
+const NO_EFFECTS: readonly SongEffect[] = [];
+
+/** Beside the row of a track that was selected somewhere other than in the set. */
+const NOT_PICKED = "not-picked";
 
 export function SetList() {
   const set = useWorkspace((state) => state.set);
@@ -94,13 +97,18 @@ export function SetList() {
   const transitions = useWorkspace((state) => state.transitions);
   const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
   const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
+  const pickedItemId = useWorkspace((state) => selectedSetItem(state)?.id ?? null);
   const selectTrack = useWorkspace((state) => state.selectTrack);
+  const selectSetItem = useWorkspace((state) => state.selectSetItem);
   const selectTransition = useWorkspace((state) => state.selectTransition);
   const reorderSet = useWorkspace((state) => state.reorderSet);
   const removeSetItem = useWorkspace((state) => state.removeSetItem);
   const announce = useWorkspace((state) => state.announce);
   const setEffects = useSetEffects((state) => state.effects);
-  const effects = useMemo(() => effectsByItem(setEffects), [setEffects]);
+  const effects = useMemo(
+    () => effectsByItem(setEffects, set, tracks, transitions),
+    [setEffects, set, tracks, transitions],
+  );
   const plannedOnly = usePlannedOnly();
 
   /*
@@ -116,19 +124,14 @@ export function SetList() {
   const clock = useMemo(() => setClock(set, tracks, transitions), [set, tracks, transitions]);
 
   /**
-   * Which occurrence is selected, when the selected track plays more than once.
-   *
-   * The store selects a track, and the inspector describes a track; a row is
-   * an occurrence. Remembering the row the DJ actually chose keeps the
-   * highlight on it rather than jumping to the track's first appearance, and
-   * a selection made elsewhere (the canvas, the library) falls back to the
-   * first occurrence.
+   * The row that is selected: the place in the set that was picked, here or on
+   * the timeline. A track picked where there are no places to choose from, the
+   * canvas or the library, is shown at the first of its own.
    */
-  const [chosenItemId, setChosenItemId] = useState<string | null>(null);
   const selectedRow =
     selectedTrackId === null
       ? null
-      : (rows.find((row) => row.itemId === chosenItemId && row.track.id === selectedTrackId) ??
+      : (rows.find((row) => row.itemId === pickedItemId) ??
         rows.find((row) => row.track.id === selectedTrackId) ??
         null);
 
@@ -154,16 +157,11 @@ export function SetList() {
   }, [rows]);
 
   function select(keys: Selection) {
-    const store = useWorkspace.getState();
     const [key] = keys === "all" ? [] : [...keys];
     const row = key === undefined ? undefined : rows.find((entry) => entry.itemId === key);
     // `disallowEmptySelection` means this is never empty from the table
     // itself; a key with no row is a set edit racing the event.
-    if (!row) return;
-    setChosenItemId(row.itemId);
-    if (row.track.id !== store.selectedTrackId || store.multiSelectedTrackIds.length > 0) {
-      selectTrack(row.track.id);
-    }
+    if (row) selectSetItem(row.itemId);
   }
 
   function move(row: SetListRow, delta: -1 | 1) {
@@ -258,9 +256,9 @@ export function SetList() {
       // On an effect's mark the key is about the effect, as it is on its clip
       // in the timeline. The song would be a great deal more to lose.
       const effectId = event.target.closest<HTMLElement>("[data-effect-id]")?.dataset.effectId;
-      const effect = effects.get(row.itemId)?.find((candidate) => candidate.id === effectId);
-      if (effect === undefined) remove(row);
-      else removeEffect(row, effect);
+      const laid = effects.get(row.itemId)?.find(({ effect }) => effect.id === effectId);
+      if (laid === undefined) remove(row);
+      else removeEffect(row, laid.effect);
     }
   }
 
@@ -315,7 +313,16 @@ export function SetList() {
             // deselect it and empty the inspector. Selection moves, it is not
             // switched off; choosing a transition is what lets go of a row.
             disallowEmptySelection
-            selectedKeys={selectedRow ? [selectedRow.itemId] : []}
+            // A press on the row already shown as selected is not reported, and
+            // one shown for its track alone has yet to be picked. The key that
+            // is no row's makes that press a change.
+            selectedKeys={
+              selectedRow === null
+                ? []
+                : pickedItemId === null
+                  ? [selectedRow.itemId, NOT_PICKED]
+                  : [selectedRow.itemId]
+            }
             onSelectionChange={select}
             className={cx(
               // Auto layout: every column but the two text ones sizes to its
@@ -415,14 +422,14 @@ export function SetList() {
                       <EnergyDots value={row.track.energy} size="5px" />
                     </Cell>
                     <Cell className={cx(NUMERIC_CELL, "border-border-quiet text-ink-muted border-b")}>
-                      {row.track.durationSeconds === null && clock.assumedSeconds !== null ? (
+                      {row.playedSeconds === null && clock.assumedSeconds !== null ? (
                         <span
                           title={`Length unknown — counted at an assumed ${formatDuration(clock.assumedSeconds)}, so later start times are approximate`}
                         >
                           —
                         </span>
                       ) : (
-                        formatDuration(row.track.durationSeconds)
+                        <Length row={row} />
                       )}
                     </Cell>
                     <Cell className={cx(CELL, "border-border-quiet border-b py-0.5")}>
@@ -462,6 +469,23 @@ export function SetList() {
         </div>
       )}
     </Panel>
+  );
+}
+
+/** How much of its track a row plays, over how long the track is when that is more. */
+function Length({ row }: { row: SetListRow }) {
+  const plays = formatDuration(row.playedSeconds);
+  if (row.playedNote === null) return plays;
+  return (
+    <span title={row.playedNote} className="relative inline-flex flex-col items-end leading-tight">
+      <span className="sr-only">{row.playedNote}</span>
+      <span aria-hidden="true">{plays}</span>
+      {row.track.durationSeconds !== null && (
+        <span aria-hidden="true" className="text-ink-subtle text-meta">
+          of {formatDuration(row.track.durationSeconds)}
+        </span>
+      )}
+    </span>
   );
 }
 
