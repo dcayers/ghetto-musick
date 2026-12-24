@@ -303,6 +303,7 @@ const spotify = new SpotifyRemote({
         before: [activeRef, isLateFor(lastStart, elapsedMs()) ? lastStart.ref : null],
         isOver: false,
         spotifyId: null,
+        sentTo: deviceRef,
         ref: isOn?.ref ?? null,
         seenAt: isOn?.seenAt ?? elapsedMs(),
         takenAt: null,
@@ -393,6 +394,12 @@ const spotify = new SpotifyRemote({
     }
   },
   onEnded: (untilSeconds) => controller.songEnded(untilSeconds),
+  onBehind: (message) => useWorkspace.getState().announce(message),
+  // Chosen since the last start was sent. A press goes there, wherever the song is.
+  isToMove: () => {
+    const to = refToPlayOn(useSpotifyDevices.getState());
+    return to !== null && lastStart !== null && to !== (lastStart.ref ?? lastStart.sentTo);
+  },
   onNowPlaying: (now) => {
     usePlayback.setState({ spotify: now });
     if (now !== null) recovery.started(now.deviceName);
@@ -419,6 +426,9 @@ let isPressing: (() => boolean) | null = null;
 const PRESS_MS = 10_000;
 /** The song on Spotify that the last press plays, when that was still to be sent. */
 let pressedFor: { readonly trackId: string | null; readonly atMs: number } | null = null;
+
+/** The DJ has pressed since the last start was sent, and that is sent next. */
+const isPressWaiting = () => pressedFor !== null && performance.now() - pressedFor.atMs < PRESS_MS;
 
 /**
  * Does what the DJ pressed. When that has a song on Spotify start, now or once
@@ -493,6 +503,8 @@ interface SentStart {
   isOver: boolean;
   /** Spotify's id for it. Null until there is an answer. */
   spotifyId: string | null;
+  /** The device it was sent to. Null when that was left to the server. */
+  readonly sentTo: string | null;
   /** The device it is on, by the last answer that said. */
   ref: string | null;
   /** When the last look was that found it there, or when it was sent there. */
@@ -585,7 +597,9 @@ function soundsOn(
   const shown = refToPlayOn(useSpotifyDevices.getState());
   heardOnDevice({ ref, name }, movedSince);
   const { chosen } = useSpotifyDevices.getState();
-  const isChoiceNewer = movedSince !== null && chosen !== null && chosen.ref !== ref;
+  // Newer than where it was heard, or pressed for already and sent there next.
+  const isChoiceNewer =
+    chosen !== null && chosen.ref !== ref && (movedSince !== null || isPressWaiting());
   if (ref === shown || isChoiceNewer) return;
   if (controller.snapshot().status === "playing") {
     useWorkspace.getState().announce(`Playing on ${name}.`);
@@ -852,9 +866,9 @@ const controller: TransportController = new TransportController({
     get heardAt() {
       return files.heardAt;
     },
-    reset: () => {
+    reset: (by) => {
       files.reset();
-      spotify.reset();
+      spotify.reset(by);
       output.rest(RELEASE_MS * 2);
     },
   },

@@ -803,7 +803,7 @@ describe("a set that comes to its first song on Spotify by itself", () => {
     state().play();
     await pass(5);
     // So little that Spotify is not told of it.
-    state().seek(state().positionSeconds + 0.5);
+    state().seek(state().positionSeconds + 0.2);
     await pass(100);
     expect(world.aimed).toEqual(["mac"]);
 
@@ -1228,6 +1228,39 @@ describe("where the transport says Spotify plays", () => {
     chooseSpotifyDevice("phone");
     await pass(28);
     expect(world.aimed).toEqual(["mac", "phone"]);
+  });
+
+  it.each<[string, () => void]>([
+    ["Play from here, where the song is", () => state().playFrom(state().positionSeconds)],
+    ["Play from here, a second back", () => state().playFrom(state().positionSeconds - 1)],
+    ["the ruler, where the song is", () => state().seek(state().positionSeconds)],
+  ])("sends the song to the device that was chosen since it started: %s", async (_name, press) => {
+    await playingOnTheMac(10);
+    await pass(5);
+    chooseSpotifyDevice("phone");
+    press();
+    await pass(2);
+    expect(world.aimed).toEqual(["mac", "phone"]);
+    expect(world.soundsOn?.ref).toBe("phone");
+    // Only for the choice. The same press again has nothing to change.
+    state().playFrom(state().positionSeconds);
+    await pass(2);
+    expect(world.aimed).toEqual(["mac", "phone"]);
+  });
+
+  it("does not say last where the song was before the press that sent it elsewhere", async () => {
+    world.devices = [{ ...MAC, isActive: true }, PHONE];
+    open(onSpotify("s"));
+    state().play();
+    await pass(0.1);
+    // The first Play has not been answered, and nothing told of a device before it.
+    learnSpotifyDevices({ devices: world.devices, defaultRef: "mac" });
+    chooseSpotifyDevice("phone");
+    state().playFrom(0);
+    await pass(3);
+    expect(world.aimed).toEqual([null, "phone"]);
+    expect(messages()).not.toContain("Playing on Ada's MacBook.");
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's phone");
   });
 
   it("goes by the choice when the move was before it, and only seen after it", async () => {
