@@ -62,6 +62,17 @@ export interface PerfProbe {
    */
   zoomTo(scale: number): Promise<number>;
   scale(): number;
+  /**
+   * Plays part of the set, one tick of the transport at a time, and reports
+   * what each cost and how many times the canvas rendered for them. Added by
+   * the harness, which is what has a set to play.
+   */
+  play?(passage: "song" | "mix"): Promise<TickStats>;
+}
+
+export interface TickStats extends Omit<StepStats, "viewportMoved"> {
+  /** React commits inside the canvas while it played. */
+  readonly commits: number;
 }
 
 /** 60fps. The budget ADR-0011 is written against. */
@@ -72,9 +83,9 @@ function percentile(sorted: readonly number[], fraction: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))] ?? 0;
 }
 
-const round = (value: number) => Math.round(value * 100) / 100;
+export const round = (value: number) => Math.round(value * 100) / 100;
 
-function summarise(samples: readonly number[], viewportMoved: boolean): StepStats {
+export function summarise(samples: readonly number[], viewportMoved: boolean): StepStats {
   const sorted = [...samples].sort((a, b) => a - b);
   const over = samples.filter((value) => value > FRAME_BUDGET_MS).length;
   return {
@@ -94,14 +105,14 @@ function summarise(samples: readonly number[], viewportMoved: boolean): StepStat
  * Without this the browser is free to defer the expensive part past the
  * measurement, and every step reports a microsecond.
  */
-function flush(): void {
+export function flush(): void {
   const viewport = document.querySelector<HTMLElement>(".react-flow__viewport");
   void viewport?.getBoundingClientRect();
   void document.body.offsetHeight;
 }
 
 /** Yields to the task queue so React can commit between steps. */
-const yieldToTasks = () => new Promise((resolve) => setTimeout(resolve, 0));
+export const yieldToTasks = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function pane(): HTMLElement {
   const element = document.querySelector<HTMLElement>(".react-flow__pane");

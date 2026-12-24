@@ -18,6 +18,34 @@ const OUTLINE = "border-border bg-surface-raised hover:border-border-strong";
 /** The outline button of the inspector's header, which its controls share. */
 export const HEADER_BUTTON = `${SHAPE} ${OUTLINE}`;
 
+export interface HearMixState {
+  readonly label: "Hear this mix" | "Stop";
+  readonly isDisabled: boolean;
+  /** Why it cannot be heard, or what to expect of it. Null when there is nothing to say. */
+  readonly line: string | null;
+}
+
+/** What the button says and does, wherever it is drawn. */
+export function hearMixState(audition: Audition | null, isHearing: boolean): HearMixState {
+  const blocker =
+    audition === null ? "One of its songs is no longer in the library." : audition.blocker;
+  return {
+    label: isHearing ? "Stop" : "Hear this mix",
+    // Never while it is on: whatever happens to the songs, Stop has to work.
+    isDisabled: blocker !== null && !isHearing,
+    line: blocker ?? audition?.note ?? null,
+  };
+}
+
+/** Headphones to hear it, a solid square to stop. */
+export function HearMixIcon({ isHearing, size = 12 }: { isHearing: boolean; size?: number }) {
+  return isHearing ? (
+    <Square size={size} aria-hidden="true" className="text-ink-muted fill-current" />
+  ) : (
+    <Headphones size={size} aria-hidden="true" className="text-ink-muted" />
+  );
+}
+
 /**
  * Hears the selected mix without playing the set up to it.
  *
@@ -67,11 +95,7 @@ export function HearMixControls({
   beside?: ReactNode;
 }) {
   const lineId = useId();
-  const blocker =
-    audition === null ? "One of its songs is no longer in the library." : audition.blocker;
-  // Never while it is on: whatever happens to the songs, Stop has to work.
-  const isDisabled = blocker !== null && !isHearing;
-  const line = blocker ?? audition?.note ?? null;
+  const { label, isDisabled, line } = hearMixState(audition, isHearing);
 
   return (
     <>
@@ -82,12 +106,8 @@ export function HearMixControls({
           {...(line !== null ? { "aria-describedby": lineId } : {})}
           className={cx(HEADER_BUTTON, "text-ink")}
         >
-          {isHearing ? (
-            <Square size={12} aria-hidden="true" className="text-ink-muted fill-current" />
-          ) : (
-            <Headphones size={12} aria-hidden="true" className="text-ink-muted" />
-          )}
-          {isHearing ? "Stop" : "Hear this mix"}
+          <HearMixIcon isHearing={isHearing} />
+          {label}
         </Button>
         <ToggleButton
           isSelected={looping}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "react-aria-components";
 import { AlertTriangle, ArrowRight, Undo2, X } from "lucide-react";
 import {
@@ -10,10 +10,16 @@ import {
   Truncate,
   cx,
 } from "./primitives.js";
+import { BoothCues } from "./booth-cues.js";
 import { Pill } from "./ui.js";
+import { playedIndex } from "../lib/booth.js";
+import type { SetEffect } from "../lib/set-effects-api.js";
+import { effectsByItem } from "../lib/song-effects.js";
 import { barsText, setTrackIds, techniqueSpec } from "../lib/workspace-data.js";
 import type { WorkspaceTrack, WorkspaceTransition } from "../lib/workspace-data.js";
 import { useBooth, useBoothUndoStep } from "../state/booth.js";
+import { usePlayback } from "../state/playback.js";
+import { useSetEffects } from "../state/set-effects.js";
 import { useWorkspace } from "../state/workspace.js";
 
 /**
@@ -42,6 +48,10 @@ import { useWorkspace } from "../state/workspace.js";
  * lives in `state/booth.ts` rather than in this component so that "Played it"
  * is a step with an undo: a mis-tap in a dark room is exactly when the DJ
  * needs one. Leaving the booth resets it, as unmounting this component did.
+ *
+ * While FlowGraph itself is playing the set there is nothing to report:
+ * the transport knows which song is on, and the booth follows it. "Played it"
+ * is for the other case, the set being played on real decks.
  */
 
 /**
@@ -55,6 +65,8 @@ import { useWorkspace } from "../state/workspace.js";
  */
 const ALTERNATES_SHOWN = 3;
 
+const NO_EFFECTS: readonly SetEffect[] = [];
+
 export function BoothView({ onExit }: { onExit: () => void }) {
   const set = useWorkspace((state) => state.set);
   const tracks = useWorkspace((state) => state.tracks);
@@ -63,12 +75,21 @@ export function BoothView({ onExit }: { onExit: () => void }) {
 
   const order = setTrackIds(set);
   const { index, offPlanId, tookInstead } = useBooth((state) => state.position);
+  const follow = useBooth((state) => state.follow);
   const chooseRoute = useBooth((state) => state.chooseRoute);
   const play = useBooth((state) => state.play);
   const undoPlay = useBooth((state) => state.undo);
   const undoStep = useBoothUndoStep();
   /** Whether the alternates row is folded out past `ALTERNATES_SHOWN`. */
   const [showAllRoutes, setShowAllRoutes] = useState(false);
+
+  const setEffects = useSetEffects((state) => state.effects);
+  const effects = useMemo(() => effectsByItem(setEffects), [setEffects]);
+
+  /** Where Play is in the set, playing or paused there. An index, so not a render a tick. */
+  const playedTo = usePlayback((state) => playedIndex(state, set));
+  const isPlaying = usePlayback((state) => state.status === "playing");
+  const isFollowing = isPlaying && playedTo !== null;
 
   const rootRef = useRef<HTMLDivElement>(null);
   const advanceRef = useRef<HTMLButtonElement>(null);
@@ -90,6 +111,22 @@ export function BoothView({ onExit }: { onExit: () => void }) {
    * visit never shows where the last one left off.
    */
   useEffect(() => () => useBooth.getState().reset(), []);
+
+  /*
+   * Follows Play through the set.
+   *
+   * Before paint, so opening the booth in the middle of a set never shows its
+   * first song for a frame. Each time Play moves on, and when it starts again
+   * after a pause: "Played it" is there while it is paused, and may have been
+   * pressed. Paused, the booth stays with the song Play is holding, and opens
+   * on it.
+   */
+  useLayoutEffect(() => {
+    if (playedTo === null) return;
+    follow(playedTo);
+    // "Played it" goes away as Play takes over, and focus with it.
+    if (document.activeElement === document.body) rootRef.current?.focus();
+  }, [follow, playedTo, isPlaying]);
 
   /*
    * Focus moves in. Putting it back is the shell's job, not this component's.
@@ -118,6 +155,19 @@ export function BoothView({ onExit }: { onExit: () => void }) {
   }, [onExit]);
 
   const trackById = new Map(tracks.map((track) => [track.id, track]));
+
+  // Said, because the card changing is the only other sign of it, and that is
+  // no sign at all to a screen reader. Not the song it opens on.
+  const playedTitle = isFollowing ? (trackById.get(order[playedTo] ?? "")?.title ?? null) : null;
+  const saidTitle = useRef<string | null>(null);
+  useEffect(() => {
+    if (playedTitle === null) return;
+    if (saidTitle.current !== null && saidTitle.current !== playedTitle) {
+      announce(`Now playing ${playedTitle}.`);
+    }
+    saidTitle.current = playedTitle;
+  }, [playedTitle, announce]);
+
   const currentId = offPlanId ?? order[index];
   const current = currentId ? trackById.get(currentId) : undefined;
 
@@ -128,7 +178,19 @@ export function BoothView({ onExit }: { onExit: () => void }) {
   const plannedId = offPlanId === null ? order[index + 1] : undefined;
   const planned = routes.find((tx) => tx.targetTrackId === plannedId) ?? null;
   const route = tookInstead === null ? planned : (routes.find((tx) => tx.id === tookInstead) ?? null);
-  const target = route ? trackById.get(route.targetTrackId) : undefined;
+  // Play goes on to the next song whether or not a transition is planned into
+  // it, so while it is followed that song is coming up either way.
+  const targetId = route?.targetTrackId ?? (isFollowing ? plannedId : undefined);
+  const target = targetId === undefined ? undefined : trackById.get(targetId);
+  // The places in the set the two songs are at, which is what effects are laid
+  // on. A song off the running order has none.
+  const currentItem = offPlanId === null ? set.items[index] : undefined;
+  const targetItem =
+    tookInstead === null
+      ? set.items[index + 1]
+      : set.items.find((item) => item.trackId === target?.id);
+  const cuesOf = (itemId: string | undefined) =>
+    (itemId === undefined ? undefined : effects.get(itemId)) ?? NO_EFFECTS;
   const alternates = routes.filter((tx) => tx.id !== route?.id);
   const hiddenRoutes = Math.max(0, alternates.length - ALTERNATES_SHOWN);
   const shownAlternates = showAllRoutes ? alternates : alternates.slice(0, ALTERNATES_SHOWN);
@@ -226,18 +288,29 @@ export function BoothView({ onExit }: { onExit: () => void }) {
             </p>
           ) : (
             <>
-              <NowPlaying track={current} />
+              <NowPlaying
+                track={current}
+                effects={cuesOf(currentItem?.id)}
+                isFollowing={isFollowing}
+              />
 
               {target === undefined ? (
                 <p className="text-ink-muted text-center text-title">
-                  {routes.length === 0
-                    ? "No route authored out of this track. You are on your own for this one."
-                    : "Nothing queued after this. Pick a route below."}
+                  {isFollowing
+                    ? "This is the last track in the set."
+                    : routes.length === 0
+                      ? "No route authored out of this track. You are on your own for this one."
+                      : "Nothing queued after this. Pick a route below."}
                 </p>
               ) : (
                 <>
                   <RouteLine route={route} />
-                  <UpNext track={target} isBranch={tookInstead !== null} />
+                  <UpNext
+                    track={target}
+                    isBranch={tookInstead !== null}
+                    effects={cuesOf(targetItem?.id)}
+                    isFollowing={isFollowing}
+                  />
                 </>
               )}
 
@@ -253,44 +326,55 @@ export function BoothView({ onExit }: { onExit: () => void }) {
                * after a press can land under the finger that made it. The
                * empty right column is what keeps "Played it" centred whether
                * or not the Undo is showing.
+               *
+               * Neither is here while the set plays itself, nor are the other
+               * routes: Play goes on down the running order whatever is
+               * pressed, and a control that says otherwise would be a lie.
                */}
-              <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-cluster">
-                <div className="flex min-w-0 justify-end">
-                  {undoStep !== null && (
-                    <Button
-                      onPress={undo}
-                      // Names where it goes as well as what it does: "back to
-                      // <track>" is the fact the DJ checks against what they
-                      // hear. The visible word leads, for voice control.
-                      aria-label={`Undo, back to ${undoStep.from}`}
-                      // Outlined, not filled: one filled action per card.
-                      className="text-ink border-border hover:border-border-strong hover:bg-surface-hover rounded-control flex min-h-target max-w-full min-w-0 items-center gap-2 border-(length:--border-width-control) px-4 py-2 text-left transition-colors"
-                    >
-                      <Undo2 size={22} aria-hidden="true" className="shrink-0" />
-                      <span className="flex min-w-0 flex-col">
-                        <span className="text-body font-medium">Undo</span>
-                        <Truncate className="text-ink-muted text-label">
-                          {`back to ${undoStep.from}`}
-                        </Truncate>
-                      </span>
-                    </Button>
-                  )}
+              {isFollowing && (
+                <p className="text-ink-muted text-center text-body">
+                  FlowGraph is playing the set, and this follows it.
+                </p>
+              )}
+              {!isFollowing && (
+                <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-cluster">
+                  <div className="flex min-w-0 justify-end">
+                    {undoStep !== null && (
+                      <Button
+                        onPress={undo}
+                        // Names where it goes as well as what it does: "back to
+                        // <track>" is the fact the DJ checks against what they
+                        // hear. The visible word leads, for voice control.
+                        aria-label={`Undo, back to ${undoStep.from}`}
+                        // Outlined, not filled: one filled action per card.
+                        className="text-ink border-border hover:border-border-strong hover:bg-surface-hover rounded-control flex min-h-target max-w-full min-w-0 items-center gap-2 border-(length:--border-width-control) px-4 py-2 text-left transition-colors"
+                      >
+                        <Undo2 size={22} aria-hidden="true" className="shrink-0" />
+                        <span className="flex min-w-0 flex-col">
+                          <span className="text-body font-medium">Undo</span>
+                          <Truncate className="text-ink-muted text-label">
+                            {`back to ${undoStep.from}`}
+                          </Truncate>
+                        </span>
+                      </Button>
+                    )}
+                  </div>
+
+                  {/* One control, sized to be hit without looking. */}
+                  <Button
+                    ref={advanceRef}
+                    onPress={advance}
+                    className="bg-accent-strong hover:bg-accent-strong/90 rounded-card flex min-h-target-lg items-center gap-3 px-10 text-title font-medium text-white transition-colors"
+                  >
+                    Played it
+                    <ArrowRight size={26} aria-hidden="true" />
+                  </Button>
+
+                  <div aria-hidden="true" />
                 </div>
+              )}
 
-                {/* One control, sized to be hit without looking. */}
-                <Button
-                  ref={advanceRef}
-                  onPress={advance}
-                  className="bg-accent-strong hover:bg-accent-strong/90 rounded-card flex min-h-target-lg items-center gap-3 px-10 text-title font-medium text-white transition-colors"
-                >
-                  Played it
-                  <ArrowRight size={26} aria-hidden="true" />
-                </Button>
-
-                <div aria-hidden="true" />
-              </div>
-
-              {alternates.length > 0 && (
+              {!isFollowing && alternates.length > 0 && (
                 <div className="flex flex-col items-center gap-cluster">
                   <p id="booth-alternates" className="text-ink-subtle text-section font-medium uppercase">
                     Or take a different route
@@ -355,20 +439,31 @@ export function BoothView({ onExit }: { onExit: () => void }) {
 
 /* ------------------------------------------------------------------ parts -- */
 
-function NowPlaying({ track }: { track: WorkspaceTrack }) {
+function NowPlaying({
+  track,
+  effects,
+  isFollowing,
+}: {
+  track: WorkspaceTrack;
+  effects: readonly SetEffect[];
+  isFollowing: boolean;
+}) {
   return (
-    <section className="flex items-center justify-center gap-cluster">
-      <Artwork seed={track.id} />
-      <div className="min-w-0">
-        <p className="text-ink-subtle text-section font-medium uppercase">Now playing</p>
-        <Truncate className="text-ink text-body font-medium">{track.title}</Truncate>
-        <Truncate className="text-ink-muted text-label">{track.artist}</Truncate>
+    <section className="flex flex-col items-center gap-cluster">
+      <div className="flex max-w-full items-center justify-center gap-cluster">
+        <Artwork seed={track.id} />
+        <div className="min-w-0">
+          <p className="text-ink-subtle text-section font-medium uppercase">Now playing</p>
+          <Truncate className="text-ink text-body font-medium">{track.title}</Truncate>
+          <Truncate className="text-ink-muted text-label">{track.artist}</Truncate>
+        </div>
+        <div className="flex shrink-0 items-center gap-cluster">
+          <Bpm value={track.bpm} />
+          <CamelotKey value={track.keySignature} />
+          <EnergyDots value={track.energy} />
+        </div>
       </div>
-      <div className="flex shrink-0 items-center gap-cluster">
-        <Bpm value={track.bpm} />
-        <CamelotKey value={track.keySignature} />
-        <EnergyDots value={track.energy} />
-      </div>
+      <BoothCues track={track} effects={effects} isFolded={!isFollowing} />
     </section>
   );
 }
@@ -432,31 +527,44 @@ function RouteLine({ route }: { route: WorkspaceTransition | null }) {
   );
 }
 
-function UpNext({ track, isBranch }: { track: WorkspaceTrack; isBranch: boolean }) {
+function UpNext({
+  track,
+  isBranch,
+  effects,
+  isFollowing,
+}: {
+  track: WorkspaceTrack;
+  isBranch: boolean;
+  effects: readonly SetEffect[];
+  isFollowing: boolean;
+}) {
   return (
     <section
       className={cx(
-        "rounded-card mx-auto flex w-full items-center gap-cluster border-(length:--border-width-control) px-5 py-5",
+        "rounded-card mx-auto flex w-full flex-col gap-cluster border-(length:--border-width-control) px-5 py-5",
         isBranch ? "border-accent bg-surface-selected" : "border-border-strong bg-surface-card",
       )}
     >
-      <Artwork seed={track.id} size="var(--spacing-artwork-lg)" />
-      <div className="min-w-0 flex-1">
-        <p className="text-ink-subtle text-section font-medium uppercase">
-          {isBranch ? "Up next — branch" : "Up next"}
-        </p>
-        {/* Clamped rather than truncated: at booth size a one-line ellipsis
-            eats most of a remix title, and the title is the answer. */}
-        <p className="text-ink line-clamp-2 text-title font-semibold" title={track.title}>
-          {track.title}
-        </p>
-        <Truncate className="text-ink-muted text-body">{track.artist}</Truncate>
+      <div className="flex items-center gap-cluster">
+        <Artwork seed={track.id} size="var(--spacing-artwork-lg)" />
+        <div className="min-w-0 flex-1">
+          <p className="text-ink-subtle text-section font-medium uppercase">
+            {isBranch ? "Up next — branch" : "Up next"}
+          </p>
+          {/* Clamped rather than truncated: at booth size a one-line ellipsis
+              eats most of a remix title, and the title is the answer. */}
+          <p className="text-ink line-clamp-2 text-title font-semibold" title={track.title}>
+            {track.title}
+          </p>
+          <Truncate className="text-ink-muted text-body">{track.artist}</Truncate>
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <Bpm value={track.bpm} />
+          <CamelotKey value={track.keySignature} />
+          <EnergyDots value={track.energy} />
+        </div>
       </div>
-      <div className="flex shrink-0 flex-col items-end gap-2">
-        <Bpm value={track.bpm} />
-        <CamelotKey value={track.keySignature} />
-        <EnergyDots value={track.energy} />
-      </div>
+      <BoothCues track={track} effects={effects} isFolded={!isFollowing} />
     </section>
   );
 }

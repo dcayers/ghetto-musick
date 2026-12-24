@@ -122,3 +122,31 @@ The reason is that `fitView` runs on mount, so every node is inside the viewport
 A node outside the viewport is no longer focusable or reachable by a screen reader, where before it was — invisibly, but present. §9.9 requires keyboard and screen-reader coverage of core editing, so this is a real trade rather than a free win.
 
 It is accepted because the alternative was never usable: tabbing through a thousand invisible nodes is not a workflow, and the routes that matter still work. Selecting a track in the library or the timeline focuses it on the canvas and brings it into view, at which point it is rendered, focusable, and described. The graph is reachable through the library; it is the canvas that is now viewport-bound.
+
+---
+
+## Amendment (2026-12-24): what playing costs the graph
+
+The graph now marks the song and the mix that are playing, and the effects a set lays over its songs. Playing is the first thing on the canvas driven by a clock rather than by a hand: the transport publishes every 50ms for as long as a set lasts, so anything it touches is paid for twenty times a second, all night.
+
+**The rule: a tick of the transport renders nothing on the canvas.** Nodes and edges do not read the transport. They read `state/playing-now.ts`, which reads it once a tick and is written only when a different song or mix can be heard, a few times an hour.
+
+`pnpm perf` now measures it. After the pan and the zoom it plays part of the scene's own set for 200 ticks, twice: once in the middle of a song, and once across a whole mix. It counts how often React renders the canvas, and it refuses to play songs that are culled, since marking a node that is not there costs nothing. The scene's set moved from the first rows of the grid to the middle ones for that reason, and has two effects on every song.
+
+### Result at 1,000 nodes / 2,934 edges
+
+Median of three runs each, taken in turn so that whatever else the machine was doing fell on both.
+
+| | Fit view, before | Fit view, after | Working zoom, before | Working zoom, after |
+|---|---|---|---|---|
+| Pan median / p95 | 9.8ms / 11.3ms | 9.9ms / 10.8ms | 1.2ms / 1.9ms | 1.2ms / 2.6ms |
+| Zoom median / p95 | 10.9ms / 12.7ms | 11.5ms / 13.2ms | 1.5ms / 1.7ms | 1.4ms / 1.8ms |
+| A tick within a song, p95 | 0.2ms | 0.2ms | 0.1ms | 0.2ms |
+| Renders in 200 ticks of it | 0 | **0** | 0 | **0** |
+| A tick across a mix, p95 | 0.1ms | 0.2ms | 0.1ms | 0.2ms |
+| Renders in 200 ticks of it | 0 | 2 | 0 | 3 |
+| The dearest of those ticks | 0.4ms | 20.6ms | 0.2ms | 9.5ms |
+
+Pan and zoom are where they were, inside the budget.
+
+**The dearest tick is over the budget at fit view, and is accepted.** It is the one in which a mix starts or ends: two nodes and an edge are drawn again in a document of 24,000 elements. It happens twice a mix, minutes apart, and nobody has a hand on the canvas because of it, so the most it can cost is one dropped frame. A thing that changed more often than that could not be drawn this way.

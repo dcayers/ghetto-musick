@@ -1,5 +1,7 @@
+import { effectLine } from "../../lib/song-effects.js";
 import { techniqueSpec } from "../../lib/workspace-data.js";
 import { revealSurface } from "../../state/commands.js";
+import { useSetEffects } from "../../state/set-effects.js";
 import { useWorkspace } from "../../state/workspace.js";
 
 /**
@@ -9,8 +11,11 @@ import { useWorkspace } from "../../state/workspace.js";
  * two views are never on screen together, so going from one to the other is a
  * selection followed by a view change, and the arriving view reads the
  * selection to know what to show. Every control that makes the trip calls one
- * of these two functions, so the edge's button, its double-click, its key, the
+ * of these functions, so the edge's button, its double-click, its key, the
  * inspector and the command palette cannot come to mean different things.
+ *
+ * An effect is drawn on a node as a mark, and its clip is in the timeline.
+ * The trip there is the same one.
  */
 
 /** "Echo out from Strobe to Opus", for the announcements. */
@@ -36,6 +41,51 @@ export function editInTimeline(transitionId: string): void {
   // the inspector's button is pressed from the other tab or that drawer.
   revealSurface("graph");
   state.announce(`${name}, open in the timeline.`);
+}
+
+/** Opens an effect in the timeline, selected and in view. */
+export function editEffectInTimeline(effectId: string): void {
+  const state = useWorkspace.getState();
+  const { effects, selectEffect } = useSetEffects.getState();
+  const effect = effects.find((candidate) => candidate.id === effectId);
+  if (!effect) return;
+  const item = state.set.items.find((candidate) => candidate.id === effect.setItemId);
+  const title = state.tracks.find((track) => track.id === item?.trackId)?.title;
+
+  selectEffect(effectId);
+  state.setView("timeline");
+  revealSurface("graph");
+  arriveAtClip(effectId);
+  state.announce(
+    `${effectLine(effect)}${title === undefined ? "" : ` on ${title}`}, open in the timeline.`,
+  );
+}
+
+/** How many frames to wait for the timeline to be drawn: about a second. */
+const CLIP_FRAMES = 60;
+
+/**
+ * Brings a clip into view and puts focus on it, once the timeline has drawn it.
+ *
+ * The timeline does this itself for a transition, and not for an effect. A set
+ * is hours long and a clip a few seconds of it, so without this the DJ would
+ * arrive at the start of the set with the thing they asked for out of sight.
+ */
+function arriveAtClip(effectId: string): void {
+  let frames = 0;
+  requestAnimationFrame(function attempt() {
+    const clip = document.querySelector<HTMLElement>(
+      `[data-effect="${CSS.escape(effectId)}"] [data-effect-body]`,
+    );
+    if (clip === null || clip.closest("[inert]") !== null) {
+      if ((frames += 1) < CLIP_FRAMES) requestAnimationFrame(attempt);
+      return;
+    }
+    // Chosen something else in the meantime: that is where they are now.
+    if (useSetEffects.getState().selectedEffectId !== effectId) return;
+    clip.scrollIntoView({ block: "nearest", inline: "center" });
+    clip.focus({ preventScroll: true });
+  });
 }
 
 /** Shows a transition on the graph, selected and centred. */

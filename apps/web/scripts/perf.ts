@@ -28,6 +28,10 @@ interface StepStats {
   viewportMoved: boolean;
 }
 
+interface TickStats extends Omit<StepStats, "viewportMoved"> {
+  commits: number;
+}
+
 interface Measurement {
   label: string;
   scale: number;
@@ -36,6 +40,10 @@ interface Measurement {
   domElements: number;
   pan: StepStats;
   zoom: StepStats;
+  /** The set playing, with nothing starting or ending. */
+  playing: TickStats;
+  /** The same over a mix: a song comes in, the mix sounds, a song ends. */
+  mixing: TickStats;
 }
 
 interface Scene {
@@ -111,13 +119,15 @@ async function measureScene(
     // Panning first: it is the interaction a planner spends the most time in.
     const pan = (await page.evaluate(() => window.__perf!.pan(40))) as StepStats;
     const zoom = (await page.evaluate(() => window.__perf!.zoom(24))) as StepStats;
+    const playing = (await page.evaluate(() => window.__perf!.play!("song"))) as TickStats;
+    const mixing = (await page.evaluate(() => window.__perf!.play!("mix"))) as TickStats;
     const counts = await page.evaluate(() => ({
       scale: window.__perf!.scale(),
       domNodes: document.querySelectorAll(".react-flow__node").length,
       domEdges: document.querySelectorAll(".react-flow__edge").length,
       domElements: document.querySelectorAll("*").length,
     }));
-    return { label: atLabel, ...counts, pan, zoom };
+    return { label: atLabel, ...counts, pan, zoom, playing, mixing };
   }
 
   const at: Measurement[] = [];
@@ -160,6 +170,15 @@ function report(scene: Scene): void {
       console.log(
         `    ${name}       median ${stats.medianMs}ms · p95 ${stats.p95Ms}ms · worst ${stats.worstMs}ms ` +
           `· ${stats.overBudgetPercent}% over 16.7ms — ${verdict(stats)}`,
+      );
+    }
+    for (const [name, stats] of [
+      ["song", measurement.playing],
+      ["mix ", measurement.mixing],
+    ] as const) {
+      console.log(
+        `    ${name}       median ${stats.medianMs}ms · p95 ${stats.p95Ms}ms · worst ${stats.worstMs}ms ` +
+          `· ${stats.commits} canvas renders over ${stats.steps} ticks of Play`,
       );
     }
   }

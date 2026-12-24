@@ -1,3 +1,4 @@
+import type { SetEffect } from "../lib/set-effects-api.js";
 import type {
   WorkspaceGraphNode,
   WorkspaceSet,
@@ -141,22 +142,51 @@ export function generateGraph(nodeCount = 1000, edgeCount = 3000): SyntheticGrap
     }
   }
 
+  const setLength = Math.min(40, nodeCount);
+  const firstInSet = Math.floor((nodeCount - setLength) / 2);
+
   return {
     tracks,
     nodes,
     transitions,
     // A set spanning part of the graph, so the "in active set" highlighting
-    // and set-position badges are exercised rather than skipped.
+    // and set-position badges are exercised rather than skipped. The middle of
+    // it, which is what is still on screen once the canvas is zoomed in.
     set: {
       id: "perf-set",
       name: "Synthetic set",
-      items: Array.from({ length: Math.min(40, nodeCount) }, (_, index) => ({
+      items: Array.from({ length: setLength }, (_, index) => ({
         id: `perf-item-${index}`,
-        trackId: `perf-track-${index}`,
+        trackId: `perf-track-${firstInSet + index}`,
         notes: null,
       })),
       targetBpm: 124,
       targetKey: "8A",
     },
   };
+}
+
+/** Two effects on every song of the set, so that each of its nodes carries marks. */
+export function generateEffects(set: WorkspaceSet): SetEffect[] {
+  const made = { setId: set.id, createdAt: "", updatedAt: "" };
+  return set.items.flatMap((item): SetEffect[] => [
+    {
+      ...made,
+      id: `${item.id}-filter`,
+      setItemId: item.id,
+      startSeconds: 60,
+      durationSeconds: 15,
+      kind: "filter",
+      params: { mode: "highpass", from: 0, to: 0.7 },
+    },
+    {
+      ...made,
+      id: `${item.id}-echo`,
+      setItemId: item.id,
+      startSeconds: 90,
+      durationSeconds: 8,
+      kind: "echo",
+      params: { beats: 0.5, feedback: 0.5, mix: 0.5 },
+    },
+  ]);
 }

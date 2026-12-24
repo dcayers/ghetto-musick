@@ -40,7 +40,7 @@ import {
   edgeCurvature,
   placeEdgeAction,
   solveEdgeLabels,
-  type EdgeActionSide,
+  type EdgeActionPlacement,
   type EdgeGeometry,
   type EdgeLabelPlacement,
   type NodeRect,
@@ -73,6 +73,9 @@ import {
 import { EDIT_IN_TIMELINE_KEY } from "../../lib/shortcuts.js";
 import { suggestTechnique } from "../../lib/suggest-technique.js";
 import { registerCanvasViewport } from "../../lib/canvas-viewport.js";
+import { effectCountText } from "../../lib/set-effect-text.js";
+import type { SetEffect } from "../../lib/set-effects-api.js";
+import { effectsByTrack } from "../../lib/song-effects.js";
 import {
   chromePadding,
   isVisible,
@@ -90,6 +93,7 @@ import type {
   WorkspaceTrack,
   WorkspaceTransition,
 } from "../../lib/workspace-data.js";
+import { useSetEffects } from "../../state/set-effects.js";
 import { useWorkspace } from "../../state/workspace.js";
 import { useSeratoImport } from "../../state/use-serato-import.js";
 
@@ -196,7 +200,12 @@ interface ProjectionInput {
   readonly selectedTransitionId: string | null;
   readonly multiSelectedTrackIds: readonly string[];
   readonly simplified: boolean;
+  /** The effects laid over each track in the open set, by track id. */
+  readonly effects: ReadonlyMap<string, readonly SetEffect[]>;
 }
+
+/** One array for every node without effects, so that they stay equal to themselves. */
+const NO_EFFECTS: readonly SetEffect[] = [];
 
 /**
  * Builds the authoritative graph, then projects it into React Flow's arrays.
@@ -231,6 +240,7 @@ function project(input: ProjectionInput): {
     selectedTransitionId,
     multiSelectedTrackIds,
     simplified,
+    effects,
   } = input;
 
   const trackById = new Map(tracks.map((track) => [track.id, track]));
@@ -298,28 +308,36 @@ function project(input: ProjectionInput): {
       ? new Set(multiSelectedTrackIds)
       : new Set(selectedTrackId ? [selectedTrackId] : []);
 
-  const nodes: CanvasNode[] = placed.map(({ node, track }) => ({
-    id: node.id,
-    type: "track",
-    position: { x: node.x, y: node.y },
-    width: NODE_WIDTH,
-    height: NODE_HEIGHT,
-    selected: selectedTrackIds.has(track.id),
-    focusable: true,
-    ariaRole: "button",
-    // Energy joins the name once the DJ has rated the track, in the library
-    // row's wording. A node is a button, so the dots drawn inside it are not
-    // in the accessibility tree: without this clause a rating could be seen
-    // on the canvas and not heard there.
-    ariaLabel: `${track.title} by ${track.artist}${track.bpm === null ? "" : `, ${Math.round(track.bpm)} BPM`}${track.keySignature ? `, key ${track.keySignature}` : ""}${track.energy === null ? "" : `, energy ${Math.round(track.energy)} of 5`}`,
-    data: {
-      trackId: track.id,
-      simplified,
-      inActiveSet: setOrder.includes(track.id),
-      setPosition: setPositionOf(track.id),
-      isAiSuggested: aiTargets.has(track.id),
-    },
-  }));
+  const nodes: CanvasNode[] = placed.map(({ node, track }) => {
+    const laidOver = effects.get(track.id) ?? NO_EFFECTS;
+    const effectCount = effectCountText(laidOver.length);
+    return {
+      id: node.id,
+      type: "track",
+      position: { x: node.x, y: node.y },
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      selected: selectedTrackIds.has(track.id),
+      focusable: true,
+      // A button has no controls inside it. A node with effects has one, the
+      // mark that opens them, so it is a group: it is focused and selected as
+      // any other node is, and the mark can be reached and read out.
+      ariaRole: laidOver.length > 0 && !simplified ? "group" : "button",
+      // Energy joins the name once the DJ has rated the track, in the library
+      // row's wording. A node is a button, so the dots drawn inside it are not
+      // in the accessibility tree: without this clause a rating could be seen
+      // on the canvas and not heard there.
+      ariaLabel: `${track.title} by ${track.artist}${track.bpm === null ? "" : `, ${Math.round(track.bpm)} BPM`}${track.keySignature ? `, key ${track.keySignature}` : ""}${track.energy === null ? "" : `, energy ${Math.round(track.energy)} of 5`}${effectCount === null ? "" : `, ${effectCount}`}`,
+      data: {
+        trackId: track.id,
+        simplified,
+        inActiveSet: setOrder.includes(track.id),
+        setPosition: setPositionOf(track.id),
+        isAiSuggested: aiTargets.has(track.id),
+        effects: laidOver,
+      },
+    };
+  });
 
   /*
    * How many routes share each ordered pair, and which one this is.
@@ -452,11 +470,15 @@ function sameProjectedShape(a: CanvasNode, b: CanvasNode): boolean {
     // kept the name it was first drawn with: a track rated or re-imported
     // afterwards changed on screen and went on being announced as it was.
     a.ariaLabel === b.ariaLabel &&
+    a.ariaRole === b.ariaRole &&
     a.data.trackId === b.data.trackId &&
     a.data.simplified === b.data.simplified &&
     a.data.inActiveSet === b.data.inActiveSet &&
     a.data.setPosition === b.data.setPosition &&
-    a.data.isAiSuggested === b.data.isAiSuggested
+    a.data.isAiSuggested === b.data.isAiSuggested &&
+    // One by one: the lists are made afresh for every projection.
+    a.data.effects.length === b.data.effects.length &&
+    a.data.effects.every((effect, index) => effect === b.data.effects[index])
   );
 }
 
@@ -495,6 +517,7 @@ function adoptProjection(current: CanvasNode[], projected: CanvasNode[]): Canvas
       // Conditional because the property is optional: an explicit `undefined`
       // is not the same as leaving it off, and only one of them typechecks.
       ...(node.ariaLabel !== undefined ? { ariaLabel: node.ariaLabel } : {}),
+      ...(node.ariaRole !== undefined ? { ariaRole: node.ariaRole } : {}),
       data: node.data,
     };
   });
@@ -592,16 +615,16 @@ function PendingAction({ label }: { label: string }) {
 /** Hands the solved layout to every `TransitionEdge` under it. */
 function EdgeLayoutProvider({
   placements,
-  actionSide,
+  actions,
   children,
 }: {
   placements: ReadonlyMap<string, EdgeLabelPlacement>;
-  actionSide: EdgeActionSide | null;
+  actions: EdgeActionPlacement | null;
   children: ReactNode;
 }) {
   return (
     <EdgeLabelLayoutContext.Provider value={placements}>
-      <EdgeActionContext.Provider value={actionSide}>{children}</EdgeActionContext.Provider>
+      <EdgeActionContext.Provider value={actions}>{children}</EdgeActionContext.Provider>
     </EdgeLabelLayoutContext.Provider>
   );
 }
@@ -624,6 +647,11 @@ function Canvas() {
   const moveNode = useWorkspace((state) => state.moveNode);
   const batchEdit = useWorkspace((state) => state.batchEdit);
   const announce = useWorkspace((state) => state.announce);
+
+  // Not the clip being dragged or tried out, which changes at every step of a
+  // drag: only what the set has.
+  const setEffects = useSetEffects((state) => state.effects);
+  const effects = useMemo(() => effectsByTrack(activeSet, setEffects), [activeSet, setEffects]);
 
   const setPath = useMemo(() => setPathLegs(activeSet, transitions), [activeSet, transitions]);
 
@@ -774,6 +802,7 @@ function Canvas() {
         selectedTransitionId,
         multiSelectedTrackIds,
         simplified,
+        effects,
       }),
     [
       tracks,
@@ -785,6 +814,7 @@ function Canvas() {
       selectedTransitionId,
       multiSelectedTrackIds,
       simplified,
+      effects,
     ],
   );
 
@@ -813,8 +843,8 @@ function Canvas() {
     [projection.geometry, projection.nodeRects, zoomBucket],
   );
 
-  /** The side of the selected edge's label its button goes on. */
-  const edgeActionSide = useMemo(
+  /** Where the selected edge's buttons go, against its label. */
+  const edgeActions = useMemo(
     () =>
       selectedTransitionId === null
         ? null
@@ -1361,7 +1391,10 @@ function Canvas() {
       // width rather than the window's: the canvas is a third of a wide
       // display and the whole of a phone.
       ref={rootRef}
-      className="bg-canvas @container relative h-full min-h-px w-full min-w-px"
+      // With the Connect tool a press anywhere on a card picks the card, so
+      // the controls on it let the press through (`track-node.tsx`).
+      data-tool={tool}
+      className="group/canvas bg-canvas @container relative h-full min-h-px w-full min-w-px"
       onDrop={handleDrop}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -1371,7 +1404,7 @@ function Canvas() {
           React Flow renders edges deep inside its own tree, so context is
           the only seam that does not mean threading a map through props it
           has no say over. */}
-      <EdgeLayoutProvider placements={placements} actionSide={edgeActionSide}>
+      <EdgeLayoutProvider placements={placements} actions={edgeActions}>
         <ReactFlow<CanvasNode, CanvasEdge>
           nodes={nodes}
           edges={projection.edges}

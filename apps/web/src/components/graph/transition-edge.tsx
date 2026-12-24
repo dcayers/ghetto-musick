@@ -10,11 +10,14 @@ import { Button } from "react-aria-components";
 import { AlertTriangle, Clock, Sparkles } from "lucide-react";
 import { TECHNIQUE_COLOR, isUnsetBars, techniqueSpec } from "../../lib/workspace-data.js";
 import { EDIT_IN_TIMELINE_KEY } from "../../lib/shortcuts.js";
+import { useIsMixPlaying } from "../../state/playing-now.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
+import { HearMixButton, SMALL_ACTION } from "../hear-mix-button.js";
 import { cx } from "../primitives.js";
 import { Hint } from "../ui.js";
 import {
   EDGE_ACTION_GAP,
+  EDGE_ACTION_LENGTH,
   EDGE_ACTION_SIZE,
   EdgeActionContext,
   LABEL_ZOOM_FLOOR,
@@ -22,7 +25,7 @@ import {
   edgeCurvature,
   transitionPath,
   useEdgeLabelPlacement,
-  type EdgeActionSide,
+  type EdgeActionPlacement,
 } from "./edge-label-layout.js";
 import { STROKE_OPACITY, STROKE_WIDTH, arrowMarkerId, type EdgeWeight } from "./edge-markers.js";
 import { edgeLabelParts, edgeName, type SetLeg } from "./edge-plan.js";
@@ -104,6 +107,10 @@ export const TransitionEdge = memo(function TransitionEdge({
   const isAiSuggested = data?.isAiSuggested ?? false;
   const hasWarning = data?.hasWarning ?? false;
 
+  // A boolean from a store that changes only when a song or a mix does, so
+  // the transport's ticking reaches no edge at all.
+  const isPlaying = useIsMixPlaying(transitionId);
+
   const weight: EdgeWeight = selected ? "selected" : legs.length > 0 ? "set" : "alt";
   const strokeWidth = STROKE_WIDTH[weight];
   const strokeOpacity = STROKE_OPACITY[weight];
@@ -135,7 +142,9 @@ export const TransitionEdge = memo(function TransitionEdge({
       fromTitle: from?.title ?? null,
       toTitle: to?.title ?? null,
       isAiSuggested,
-    }) + (selected ? ", selected" : "");
+    }) +
+    (selected ? ", selected" : "") +
+    (isPlaying ? ", playing" : "");
   const label = edgeLabelParts({
     technique: spec.id,
     bars: transition?.bars,
@@ -166,6 +175,36 @@ export const TransitionEdge = memo(function TransitionEdge({
           stroke="var(--color-accent)"
           strokeWidth={strokeWidth + 6}
           strokeOpacity={0.3}
+          strokeLinecap="round"
+          className="pointer-events-none"
+        />
+      )}
+
+      {isPlaying && (
+        // The ink the Timeline's playhead is drawn in, as a casing round the
+        // stroke: the technique keeps its hue and its dashes, and a line with
+        // a bright edge either side is told from one without in greyscale.
+        // Inside the violet of a selected edge, which is wider and dimmer, so
+        // an edge that is both shows both.
+        <path
+          d={path}
+          data-playing=""
+          fill="none"
+          stroke="var(--color-ink)"
+          strokeWidth={strokeWidth + 4}
+          strokeLinecap="round"
+          className="pointer-events-none"
+        />
+      )}
+
+      {isPlaying && (
+        // The canvas between the casing and the stroke, or the dashes of a
+        // technique that has them would fill with ink and be lost.
+        <path
+          d={path}
+          fill="none"
+          stroke="var(--color-canvas)"
+          strokeWidth={strokeWidth + 1}
           strokeLinecap="round"
           className="pointer-events-none"
         />
@@ -223,7 +262,8 @@ export const TransitionEdge = memo(function TransitionEdge({
           stroke: color,
           strokeWidth,
           strokeLinecap: "round",
-          opacity: strokeOpacity,
+          // An alternative being heard is not quiet while it is.
+          opacity: isPlaying ? 1 : strokeOpacity,
           ...(spec.dash !== null ? { strokeDasharray: spec.dash } : {}),
         }}
       />
@@ -268,12 +308,14 @@ export const TransitionEdge = memo(function TransitionEdge({
                 if (transitionId !== null) selectTransition(transitionId);
               }}
               aria-label={ariaLabel}
+              data-playing={isPlaying ? "" : undefined}
               className={cx(
                 // An opaque chip, not a 75% wash: where a label does land over
                 // a node the wash muddied the word against Card Black. The
                 // hairline is what separates the chip from the node behind it.
                 // No shadow — the chip is not lifted, it is placed.
-                "border-border bg-canvas rounded-control flex items-center gap-1 border px-1 py-px text-label font-medium whitespace-nowrap",
+                "bg-canvas rounded-control flex items-center gap-1 border px-1 py-px text-label font-medium whitespace-nowrap",
+                isPlaying ? "border-ink" : "border-border",
                 selected && "ring-accent ring-1",
               )}
               style={{
@@ -332,7 +374,7 @@ export const TransitionEdge = memo(function TransitionEdge({
               </span>
             )}
 
-            {selected && transitionId !== null && <EditInTimeline transitionId={transitionId} />}
+            {selected && transitionId !== null && <EdgeActions transitionId={transitionId} />}
           </div>
         </EdgeLabelRenderer>
       )}
@@ -340,46 +382,54 @@ export const TransitionEdge = memo(function TransitionEdge({
   );
 });
 
-/** Where each side sits, against the label's own box rather than its solved width. */
-const EDGE_ACTION_STYLE: Readonly<Record<"x" | "y", Readonly<Record<string, CSSProperties>>>> = {
-  x: {
-    left: { right: "100%", marginRight: EDGE_ACTION_GAP },
-    right: { left: "100%", marginLeft: EDGE_ACTION_GAP },
-    centre: { left: "50%", marginLeft: -EDGE_ACTION_SIZE / 2 },
-  },
-  y: {
-    above: { bottom: "100%", marginBottom: EDGE_ACTION_GAP },
-    below: { top: "100%", marginTop: EDGE_ACTION_GAP },
-    centre: { top: "50%", marginTop: -EDGE_ACTION_SIZE / 2 },
-  },
-};
-
-function edgeActionStyle(side: EdgeActionSide): CSSProperties {
-  const x = side.includes("left") ? "left" : side.includes("right") ? "right" : "centre";
-  const y = side.includes("above") ? "above" : side.includes("below") ? "below" : "centre";
-  return { ...EDGE_ACTION_STYLE.x[x], ...EDGE_ACTION_STYLE.y[y] };
+/** Where the buttons sit, against the label's own box rather than its solved width. */
+function edgeActionStyle({ side, isStacked }: EdgeActionPlacement): CSSProperties {
+  const width = isStacked ? EDGE_ACTION_SIZE : EDGE_ACTION_LENGTH;
+  const height = isStacked ? EDGE_ACTION_LENGTH : EDGE_ACTION_SIZE;
+  return {
+    width,
+    height,
+    gap: EDGE_ACTION_GAP,
+    ...(side.includes("left")
+      ? { right: "100%", marginRight: EDGE_ACTION_GAP }
+      : side.includes("right")
+        ? { left: "100%", marginLeft: EDGE_ACTION_GAP }
+        : { left: "50%", marginLeft: -width / 2 }),
+    ...(side.includes("above")
+      ? { bottom: "100%", marginBottom: EDGE_ACTION_GAP }
+      : side.includes("below")
+        ? { top: "100%", marginTop: EDGE_ACTION_GAP }
+        : { top: "50%", marginTop: -height / 2 }),
+  };
 }
 
 /**
- * The selected edge's own way into the timeline.
+ * What the selected edge can be asked for: to be heard, and to be opened in
+ * the timeline.
  *
- * Out of the label's flow, on the side `placeEdgeAction` found room: were it
+ * Out of the label's flow, on the side `placeEdgeAction` found room: were they
  * in the row, appearing on the first click would slide the word out from
  * under the second click of a double-click.
  */
-function EditInTimeline({ transitionId }: { transitionId: string }) {
-  const side = useContext(EdgeActionContext);
-  if (side === null) return null;
+function EdgeActions({ transitionId }: { transitionId: string }) {
+  const placement = useContext(EdgeActionContext);
+  if (placement === null) return null;
 
   return (
-    <span className="absolute" style={edgeActionStyle(side)}>
+    <span
+      className={cx("absolute flex", placement.isStacked && "flex-col")}
+      style={edgeActionStyle(placement)}
+      // Two quick presses here are two presses. On the edge they are a
+      // double-click, which opens the timeline.
+      onDoubleClick={(event) => event.stopPropagation()}
+    >
+      <HearMixButton transitionId={transitionId} />
       <Hint label={`Edit in timeline (${EDIT_IN_TIMELINE_KEY.toUpperCase()})`}>
         <Button
           onPress={() => editInTimeline(transitionId)}
           aria-label="Edit in timeline"
           aria-keyshortcuts={EDIT_IN_TIMELINE_KEY.toUpperCase()}
-          className="border-border bg-surface-raised text-ink-muted hover:border-border-strong hover:text-ink rounded-control grid place-items-center border transition-colors"
-          style={{ width: EDGE_ACTION_SIZE, height: EDGE_ACTION_SIZE }}
+          className={SMALL_ACTION}
         >
           {/* The Timeline view's own glyph, from the view switcher. */}
           <Clock size={13} aria-hidden="true" />

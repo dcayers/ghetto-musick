@@ -128,6 +128,16 @@ describe("the booth history", () => {
     expect(useWorkspace.getState().past).toEqual([]);
     expect(useWorkspace.getState().future).toEqual([]);
   });
+
+  it("follows Play to where it is, with no step to take back", () => {
+    const { play, chooseRoute, follow } = useBooth.getState();
+    play(second, { from: "Innerbloom", to: "Opus" });
+    chooseRoute("tx-branch");
+
+    follow(2);
+
+    expect(useBooth.getState()).toMatchObject({ position: third, past: [], future: [] });
+  });
 });
 
 describe("Cmd-Z routing", () => {

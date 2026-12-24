@@ -1,7 +1,10 @@
 import { memo, type ReactNode } from "react";
 import { Handle, Position, useConnection, type Node, type NodeProps } from "@xyflow/react";
 import { Layers, Sparkles, TriangleAlert } from "lucide-react";
+import { useIsTrackPlaying } from "../../state/playing-now.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
+import type { SetEffect } from "../../lib/set-effects-api.js";
+import { effectsSentence } from "../../lib/song-effects.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
 import {
   Artwork,
@@ -14,6 +17,7 @@ import {
   cx,
 } from "../primitives.js";
 import { Pill } from "../ui.js";
+import { EffectCount, NodeEffects } from "./node-effects.js";
 
 /**
  * A track on the canvas.
@@ -34,7 +38,23 @@ export interface TrackNodeData extends Record<string, unknown> {
   /** 1-based position in the active set, or null when not a member. */
   readonly setPosition: number | null;
   readonly isAiSuggested: boolean;
+  /** The effects the active set lays over it, in the order they are played. */
+  readonly effects: readonly SetEffect[];
 }
+
+/**
+ * Round the card of a song that can be heard.
+ *
+ * In the ink the Timeline's playhead is drawn in, never violet: the song
+ * playing is very often not the selected one, and a node that is both has to
+ * show both. So it stands off the card, outside the selection's ring and the
+ * focus ring, where a second line is a second fact even in greyscale. An
+ * outline takes up no room, and the card's box is the same with it on.
+ *
+ * Thicker on the chip, which is drawn at under half size.
+ */
+const PLAYING_OUTLINE = { outline: "2px solid var(--color-ink)", outlineOffset: 5 } as const;
+const PLAYING_OUTLINE_FAR = { outline: "6px solid var(--color-ink)", outlineOffset: 5 } as const;
 
 /**
  * The two ends a transition attaches to, and the whole card as a place to
@@ -97,6 +117,10 @@ export const TrackNode = memo(function TrackNode({
     state.multiSelectedTrackIds.includes(data.trackId),
   );
 
+  // The transport ticks twenty times a second and this changes a few times an
+  // hour. It is a boolean from a store that is only written when it does.
+  const isPlaying = useIsTrackPlaying(data.trackId);
+
   const track = useTrackById(data.trackId);
 
   // Mutually exclusive by construction: a member of a group that is not the
@@ -146,10 +170,12 @@ export const TrackNode = memo(function TrackNode({
     return (
       <div
         aria-hidden="true"
+        data-playing={isPlaying ? "" : undefined}
         style={{
           width: NODE_WIDTH,
           height: NODE_HEIGHT,
           ...(data.inActiveSet ? { borderLeftColor: "var(--color-accent)" } : {}),
+          ...(isPlaying ? PLAYING_OUTLINE_FAR : {}),
         }}
         className={cx(
           // Cards round at 8px, and at this size the chip *is* the card — a
@@ -169,21 +195,33 @@ export const TrackNode = memo(function TrackNode({
       >
         <TransitionHandles nodeId={id}>
           <Truncate className="text-ink flex-1 text-node-label">{track.title}</Truncate>
+          {data.effects.length > 0 && (
+            // Told, and not a control: drawn this far out it would be a target
+            // a few pixels high.
+            <span title={effectsSentence(data.effects) ?? undefined}>
+              <EffectCount effects={data.effects} size={16} />
+            </span>
+          )}
           <Bpm value={track.bpm} />
         </TransitionHandles>
       </div>
     );
   }
 
-  return (
-    /*
-     * The React Flow wrapper is a focusable, labelled button. Everything inside
-     * is visual decoration for that control, so it stays out of the accessibility
-     * tree instead of presenting the selectable node as an image.
-     */
+  /*
+   * The React Flow wrapper is a focusable, labelled button. Everything inside
+   * is visual decoration for that control, so it stays out of the accessibility
+   * tree instead of presenting the selectable node as an image.
+   */
+  const card = (
     <div
       aria-hidden="true"
-      style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
+      data-playing={isPlaying ? "" : undefined}
+      style={{
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        ...(isPlaying ? PLAYING_OUTLINE : {}),
+      }}
       className={cx(
         "rounded-card relative flex flex-col justify-between gap-1.5 border px-2.5 py-2 transition-colors",
         /*
@@ -293,5 +331,16 @@ export const TrackNode = memo(function TrackNode({
         </div>
       </TransitionHandles>
     </div>
+  );
+
+  if (data.effects.length === 0) return card;
+  // Beside the card and not in it: the card is hidden from screen readers
+  // whole, and this is a control. The wrapper is then a group and no longer a
+  // button (`project`, in graph-canvas.tsx).
+  return (
+    <>
+      {card}
+      <NodeEffects effects={data.effects} />
+    </>
   );
 });
