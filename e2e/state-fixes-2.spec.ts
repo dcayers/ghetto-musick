@@ -72,7 +72,7 @@ test.describe("an edit the server has not answered for yet", () => {
     });
     return async () => {
       release();
-      await page.unroute(SET_ITEM, undefined);
+      await page.unrouteAll({ behavior: "wait" });
     };
   };
 
@@ -171,7 +171,7 @@ test.describe("an edit the server has not answered for yet", () => {
   });
 
   test("is asked about before the page is left, and not once it is saved", async () => {
-    /** Reloads, and answers the browser's question with "stay". Null when there is none. */
+    /** What the browser asked. The answer is always to stay. */
     const asked: string[] = [];
     page.on("dialog", (dialog) => {
       asked.push(dialog.type());
