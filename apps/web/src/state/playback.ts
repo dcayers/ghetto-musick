@@ -74,9 +74,10 @@ import type { WorkspaceTransition } from "../lib/workspace-data.js";
 import { learnLength } from "./learned-lengths.js";
 import {
   chooseSpotifyDevice,
+  forgetPlayedOn,
+  heardOnDevice,
   learnSpotifyDevices,
   onSpotifyDevices,
-  playsOn,
   readSpotifyDevices,
   refToPlayOn,
   refreshSpotifyDevices,
@@ -270,6 +271,8 @@ const spotify = new SpotifyRemote({
       // The app's own start has the turn already.
       if (recovery.deviceRef === null) takeTurn();
       const deviceRef = recovery.deviceRef ?? refToPlayOn(useSpotifyDevices.getState());
+      const start: SentStart = { spotifyId: null, ref: null };
+      lastStart = start;
       const started = await songClocks
         .playing(trackId, forSpotify(playOnSpotify(trackId, positionMs, deviceRef)))
         .catch((error: unknown) => {
@@ -277,7 +280,8 @@ const spotify = new SpotifyRemote({
           if (error instanceof SpotifyRefusal) endTurn();
           throw error;
         });
-      soundsOn(started.device, true);
+      start.spotifyId = started.spotifyId;
+      soundsOn(start, started.device);
       return {
         spotifyId: started.spotifyId,
         url: started.url,
@@ -289,8 +293,15 @@ const spotify = new SpotifyRemote({
       return forSpotify(pauseSpotify());
     },
     observe: async () => {
+      const start = lastStart;
       const seen = await songClocks.looking(() => forSpotify(getSpotifyPlayer()));
-      if (seen.device !== null && seen.isPlaying) soundsOn(seen.device, false);
+      // An answer from before the last start says nothing about where that went.
+      const isOurs =
+        start !== null &&
+        start === lastStart &&
+        start.spotifyId !== null &&
+        start.spotifyId === seen.item?.spotifyId;
+      if (isOurs && seen.device !== null) soundsOn(start, seen.device);
       return {
         deviceName: seen.device?.name ?? null,
         isPlaying: seen.isPlaying,
@@ -337,24 +348,33 @@ const spotify = new SpotifyRemote({
   },
 });
 
-/** The device Spotify was last known to be playing on. */
-let lastSoundedOn: string | null = null;
+/** A song that Spotify was told to play. */
+interface SentStart {
+  /** Spotify's id for it. Null until there is an answer. */
+  spotifyId: string | null;
+  /** The device it is on, by the last answer that said. */
+  ref: string | null;
+}
+
+let lastStart: SentStart | null = null;
 
 /**
- * Keeps what is on screen true: it is where the next song goes. When Spotify
- * turns out to be playing somewhere else, because nobody knew where it would or
- * the DJ has moved it in Spotify, the devices are read again.
+ * Spotify has said which device our song is on. When that is not the one it was
+ * on, the DJ has moved it in Spotify, or Spotify has put it elsewhere than it
+ * was told to. Either way the next song follows it, and does so at once: this
+ * is in hand before the engine has the answer that it came with.
  *
- * Said out loud only when it is news about a Play (`isStart`). Whoever moves it
- * in Spotify knows.
+ * Said when it is not the device on screen, and once: the screen names it then.
  */
-function soundsOn({ ref, name }: SpotifyPlayerDevice, isStart: boolean): void {
+function soundsOn(start: SentStart, { ref, name }: SpotifyPlayerDevice): void {
   // Null when Spotify would not say. Then this is not known to be another one.
-  if (ref == null || (!isStart && ref === lastSoundedOn)) return;
-  lastSoundedOn = ref;
-  const state = useSpotifyDevices.getState();
-  if (playsOn(state)?.ref === ref) return;
-  if (isStart && state.list !== null && controller.snapshot().status === "playing") {
+  if (ref == null || ref === start.ref) return;
+  const isMoved = start.ref !== null;
+  start.ref = ref;
+  const shown = refToPlayOn(useSpotifyDevices.getState());
+  heardOnDevice({ ref, name }, isMoved);
+  if (ref === shown) return;
+  if (controller.snapshot().status === "playing") {
     useWorkspace.getState().announce(`Playing on ${name}.`);
   }
   refreshSpotifyDevices();
@@ -452,7 +472,19 @@ const recovery: SpotifyRecovery = new SpotifyRecovery({
   onChange: (trouble) => useSpotifyDevices.setState({ trouble }),
 });
 
-onSpotifyDevices((list) => recovery.sawDevices(list));
+onSpotifyDevices((list) => {
+  const { playedOn } = useSpotifyDevices.getState();
+  const active = usableDevices(list).find((device) => device.isActive);
+  // While the set plays it stays where it is, whatever else is used meanwhile.
+  if (
+    active !== undefined &&
+    active.ref !== playedOn?.ref &&
+    controller.snapshot().status !== "playing"
+  ) {
+    forgetPlayedOn();
+  }
+  recovery.sawDevices(list);
+});
 
 /** The transport's last word, which a failure can make untrue. */
 let lastSaid: number | null = null;

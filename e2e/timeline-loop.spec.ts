@@ -551,6 +551,8 @@ test.describe("snapping and looping on the Timeline", () => {
     await press("Shift+ArrowLeft");
     await expect.poll(() => sent.length).toBe(1);
     await expect(mark).toBeVisible();
+    // Said a moment after the press, and it would take the place of what the next edit says.
+    await expect(said(/^High Road goes out at /)).toBeVisible();
     // One before it does not.
     await clip(1).click();
     await press("Delete");

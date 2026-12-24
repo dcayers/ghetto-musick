@@ -94,7 +94,7 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
                     <DeviceItem
                       name={device.name}
                       isChosen={id === chosen?.ref}
-                      isDefault={chosen === null && device === target}
+                      isDefault={chosen === null && device.ref === target?.ref}
                       note={canPlay ? null : "Other apps cannot control it."}
                     />
                   </MenuItem>

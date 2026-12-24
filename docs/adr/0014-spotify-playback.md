@@ -303,7 +303,7 @@ This is all of it. Nothing else goes to Spotify for playback.
 | Sent | play this track from this position, optionally on a named device | Play, and every jump, change of song or pass of a loop that lands on a Spotify song |
 | Sent | pause | Pause, Stop, the end of a set, a file that is due |
 | Read | the player's state | §5; and once before a song starts by itself on a device that has been waited for (the last amendment) |
-| Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play that names a device; after a Play that names none, to say where it went |
+| Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play that names a device Spotify has not spoken of for a minute; after a Play that names none, to say where it went |
 
 Nothing moves playback from one device to another, changes the volume, or touches the queue. No scope was added.
 
@@ -357,9 +357,7 @@ One line in the API log for every Play or pause in which Spotify turned somethin
 
 - The rule so far, that Spotify's identifiers for the listener's hardware stay on the server, holds without an exception to remember.
 - Nothing that comes from the browser is put in a request to Spotify. A `ref` is only compared with the devices Spotify has just listed for this account.
-- Nothing has to be stored. The same id gives the same `ref`, after a restart as well.
-
-It costs a read of the list before a Play that names a device, where a Play that names none has one after it. The number of requests is the same, and the start is later by the length of one. The delay the transport measures (§4) includes it.
+- Nothing has to be stored for it to hold. The same id gives the same `ref`, after a restart as well. What each `ref` last stood for is kept in memory, so that the list is not read before every Play (the last amendment).
 
 A device that is named is used or the Play fails. It is never swapped for another: sound from a speaker nobody asked for is worse than a sentence. For the same reason nothing is sent when the device is not in the list.
 
@@ -461,7 +459,7 @@ The transport, the choice of device and the time are looked at again after the a
 
 "Kitchen speaker is open. Play there?" Saying yes makes it the choice. The wait goes on beside the offer, and the offer goes when its device does. What was chosen is read when a list arrives, not when the wait starts, so choosing a device during the wait works.
 
-**The choice holds until the DJ makes another.** Until now it was dropped when the device was gone from the list, and the next Play went to whatever Spotify had. Now the transport says "Spotify is not open on Ada's phone", Play names the phone and is refused with `device-gone`, and the devices that are open are offered. A device that takes no commands any more is said to be that, and not closed; it stays the choice as well.
+**The choice holds until the DJ makes another.** Moving the song in the Spotify app is making another (the next amendment). Until now the choice was dropped when the device was gone from the list, and the next Play went to whatever Spotify had. Now the transport says "Spotify is not open on Ada's phone", Play names the phone and is refused with `device-gone`, and the devices that are open are offered. A device that takes no commands any more is said to be that, and not closed; it stays the choice as well.
 
 Spotify does not promise that a device keeps its id. One that comes back with a new one is another device to us, and costs the DJ one press.
 
@@ -469,9 +467,9 @@ Spotify does not promise that a device keeps its id. One that comes back with a 
 
 The transport showed the device from its last look, and a Play with no choice made went to whichever was active by then. Now every Play names the device that is shown. If that one has gone the server refuses, and the DJ is asked.
 
-- It costs one read of the device list before each start, where there was one after it. The number of requests is the same, and each start is later by one read, the passes of a loop too. The measured delay (§4) includes it.
+- It cost one read of the device list before each start. The next amendment does without it nearly always.
 - When nothing was known to be open nothing can be named. Then, or if Spotify starts on another device than it was told to, the list is read again and the DJ is told: "Playing on Ada's phone."
-- A song that the DJ moves to another device in Spotify is followed there, for the songs after it as well, unless they chose a device here. The transport's look at the player (§5) sees it, and `device` in that answer has a `ref` for it.
+- A song that the DJ moves to another device in Spotify is followed there, for the songs after it as well. The transport's look at the player (§5) sees it, and `device` in that answer has a `ref` for it. The next amendment has the rule.
 
 **Only a choice has a tick.** The device that Play goes to without one says "Default". It could not be chosen before: it was ticked already, and pressing it did nothing.
 
@@ -497,3 +495,33 @@ The limit was measured with a clock that may stand still while the machine sleep
 ### Still not known
 
 Nothing here was tried on a real account. In particular: how long after a start Spotify says that it is playing, for which the ten seconds are a guess on the safe side; and whether the page's clock stands still in sleep on the owner's machine, which no longer matters.
+
+## Amendment (2026-12-25): a set plays on, and follows the DJ
+
+A second review found that naming the device in every Play had broken two things that worked before it. Both are decisions the owner may change.
+
+### A set does not stop because the device list cannot be read
+
+A Play names its device by `ref`, and the server read the list to find the id behind it. One failed read at a change of song stopped the set.
+
+The server now keeps, for each workspace and in memory only, which device each `ref` last stood for. It learns that from every device list and from every answer about the player, which a set that plays asks for every five seconds anyway.
+
+| Spotify last spoke of the device | A Play that names it |
+|---|---|
+| less than a minute ago | goes to it, and the list is not read |
+| longer ago | reads the list first. When that fails or takes over 2 seconds, or Spotify is to be left alone for a while, it goes to the device as it was known |
+| never, or it was not in the last list | reads the list, and fails when that does |
+
+- What is on screen is still where it plays. If the device has gone or takes no commands any more, Spotify refuses the Play, the list is read then, and the DJ is told which it is.
+- The id still goes to Spotify and to nobody else. It is not in an answer, not in the log and not in the database. A restart of the API forgets it.
+- A loop of ten seconds with a Spotify song in it took 30 requests a minute, 6 of them lists. It takes 24, and none of them is a list.
+
+### Moving the song in Spotify is the DJ's newest word
+
+A song that was moved to the phone in the Spotify app was pulled back to the MacBook: by a loop's jump, by a correction of its place, and by the next song after one failed read. The next Play went by the device list, and that was older than what the player had just said.
+
+- The device that the player's answer names for our song is the one the next Play names. It counts from the moment the answer is there, without a request more.
+- It counts over a device that was chosen in FlowGraph as well. The move is newer than the choice, so the choice follows it. A device chosen here after that is newer again.
+- It is said once: "Playing on Ada's phone." So is a song that Spotify put elsewhere than it was sent, at the first look after the start.
+- Only our own song counts. Where the listener's own music is on says nothing about where the set goes.
+- When the set is not playing, nothing of ours can be moved. Then a device list that has another active device is the newest there is, and the transport shows that one.
