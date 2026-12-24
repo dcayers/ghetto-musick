@@ -437,6 +437,31 @@ describe("the finer shape of a song that is looked at closely", () => {
     expect(fineStore.shapes.get("a")!.fileKey).toBe(fileKey(FACTS));
   });
 
+  it("is the new file's where one was replaced while it was out of reach", async () => {
+    // Kept from another day, and the drive is not plugged in.
+    const [store, fineStore] = [new FakeStore(), new FakeStore()];
+    store.shapes.set("a", { fileKey: fileKey(FACTS), peaks: peaks(50) });
+    fineStore.shapes.set("a", { fileKey: fileKey(FACTS), peaks: peaks(51) });
+    const { library, files } = harness({ store, fineStore });
+    files.set("a", new WaveformError("unreachable"));
+    const { leave } = lookClosely(library, "a");
+    await settle();
+    expect(library.getFine("a")).toEqual(peaks(51));
+    leave();
+
+    // Back, as another export, and seen from afar first.
+    const next = { ...FACTS, sizeBytes: FACTS.sizeBytes + 1 };
+    files.set("a", next);
+    library.want("a");
+    await settle();
+    expect(library.get("a")).toEqual({ status: "ready", peaks: peaks(200) });
+    expect(library.getFine("a")).toBeNull();
+    lookClosely(library, "a");
+    await settle();
+    expect(library.getFine("a")).toEqual(peaks(201));
+    expect(fineStore.shapes.get("a")!.fileKey).toBe(fileKey(next));
+  });
+
   it("leaves the song its shape when the file cannot be decoded again, and asks once", async () => {
     const store = new FakeStore();
     store.shapes.set("a", { fileKey: fileKey(FACTS), peaks: peaks(50) });

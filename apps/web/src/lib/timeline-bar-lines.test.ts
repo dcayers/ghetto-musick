@@ -198,6 +198,33 @@ describe("the bar lines of a song that changes tempo", () => {
     expect(lines.length).toBeGreaterThan(28);
   });
 
+  it("are whole at every change of tempo, and where an edge lands", () => {
+    // As a drummer plays: a marker at every bar, none of them on a whole pixel.
+    const markers = Array.from({ length: 40 }, (_, index) => ({
+      positionMs: 311.7 + index * 1935.48 + 9 * Math.sin(index * 2.4),
+      bpm: 124,
+      beatsUntilNext: index === 39 ? null : 4,
+    }));
+    const played = songGrid(markers, 124)!;
+    for (const inSeconds of [0, 7.31]) {
+      const clip = { inSeconds, durationSeconds: 80 - inSeconds };
+      for (const pxPerSecond of [8, 18, 27, 40.5, 60, MAX_PX_PER_SECOND]) {
+        const layers = read(barLines(played, clip, pxPerSecond));
+        for (const { positionMs } of markers) {
+          const x = (positionMs / 1000 - inSeconds) * pxPerSecond;
+          if (x < 0) continue;
+          // How much of the pixel that starts there is drawn, in its own layer.
+          const seen = layers.flatMap(({ left, width, lines }) =>
+            lines
+              .filter((line) => Math.abs(line.x - x) < 0.02)
+              .map((line) => Math.min(1, left! + width! - line.x)),
+          );
+          expect(Math.max(0, ...seen)).toBeCloseTo(1, 1);
+        }
+      }
+    }
+  });
+
   it("are left out when there is a marker at every bar", () => {
     const markers = Array.from({ length: 70 }, (_, index) => ({
       positionMs: index * 2000,
