@@ -151,6 +151,70 @@ describe("a loop when the set changes", () => {
     expect(carriedPlace(before, after, 134)).toBe(134);
   });
 
+  it("is still round the same music when two parts of a song are joined", () => {
+    const parts = planOf(
+      [a, b, c],
+      ["a", ["b", "b", { outSeconds: 28 }], ["b", "b2", { inSeconds: 28 }], "c"],
+    );
+    const joined = planOf([a, b, c]);
+    // In the second part, over where the two meet, up to there and from there, and in the first.
+    for (const [start, end] of [
+      [140, 156],
+      [120, 136],
+      [112, 128],
+      [128, 144],
+      [104, 120],
+    ] as const) {
+      expect(carriedLoop(parts, joined, region(start, end))).toEqual(region(start, end));
+    }
+    expect(carriedPlace(parts, joined, 150)).toBe(150);
+  });
+
+  it.each<[string, Place[]]>([
+    ["alone", []],
+    ["after a copy of the song", [["b", "whole"]]],
+    ["after a copy that ends where it was split", [["b", "first", { outSeconds: 28 }]]],
+    ["after one that starts there", [["b", "last", { inSeconds: 28 }]]],
+  ])("stays where it is, wherever it is, when a split song is joined: %s", (_, first) => {
+    const split: Place[] = [
+      ["b", "b", { outSeconds: 28 }],
+      ["b", "b2", { inSeconds: 28 }],
+    ];
+    const parts = planOf([a, b, c], [...first, "a", ...split, "c", ["b", "again"]]);
+    const joined = planOf([a, b, c], [...first, "a", "b", "c", ["b", "again"]]);
+    expect(joined.totalSeconds).toBe(parts.totalSeconds);
+    const moved: string[] = [];
+    for (let start = 0; start < parts.totalSeconds; start += 4) {
+      for (const length of [4, 12, 28, 60, 150]) {
+        const end = Math.min(start + length, parts.totalSeconds);
+        // Joined, and split again.
+        for (const [before, after] of [
+          [parts, joined],
+          [joined, parts],
+        ] as const) {
+          const is = carriedLoop(before, after, region(start, end));
+          if (is?.startSeconds === start && is.endSeconds === end) continue;
+          moved.push(`${start} to ${end}: ${is?.startSeconds} to ${is?.endSeconds}`);
+        }
+      }
+    }
+    expect(moved).toEqual([]);
+  });
+
+  it("does not take a copy of its song for the part it was joined to", () => {
+    const parts = planOf(
+      [a, b],
+      [["b", "whole"], "a", ["b", "b", { outSeconds: 28 }], ["b", "b2", { inSeconds: 28 }]],
+    );
+    const joined = planOf([a, b], [["b", "whole"], "a", ["b", "b"]]);
+    expect(carriedPlace(parts, joined, 250)).toBe(250);
+    // The very end, which the first copy has too.
+    expect(carriedPlace(parts, joined, parts.totalSeconds)).toBe(joined.totalSeconds);
+    // Taken out and not joined, its music is not in the first copy either.
+    const without = planOf([a, b], [["b", "whole"], "a", ["b", "b", { outSeconds: 28 }]]);
+    expect(carriedPlace(parts, without, 250)).toBe(without.totalSeconds);
+  });
+
   it("is round what is left when a song in it is taken out", () => {
     const after = planOf([a, c]);
     // Its end was in the song that has gone, which is where the next one starts.

@@ -484,6 +484,31 @@ describe("a loop when the set is edited", () => {
     expect(at()).toBe(190);
   });
 
+  it("stays in the second part of a split song when the two are joined, and the playhead too", () => {
+    const parts = planOf(
+      entry(0, 0, 100),
+      entry(1, 100, 150, { audioSeconds: 100 }),
+      entry(2, 150, 200, { trackId: "t1", inSeconds: 50, audioSeconds: 100 }),
+      entry(3, 200, 300),
+    );
+    const joined = planOf(entry(0, 0, 100), entry(1, 100, 200), entry(3, 200, 300, { index: 2 }));
+    const { controller, pass, at, loop } = harness(parts);
+    controller.setLoop(region(160, 176));
+    controller.play();
+    pass(5);
+    controller.setPlan(joined, "Friday");
+    expect(loop()).toMatchObject(region(160, 176));
+    expect(at()).toBeCloseTo(165);
+    pass(13);
+    expect(at()).toBeCloseTo(162);
+    // The join undone, and done again.
+    controller.setPlan(parts, "Friday");
+    expect(loop()).toMatchObject(region(160, 176));
+    controller.setPlan(joined, "Friday");
+    expect(loop()).toMatchObject(region(160, 176));
+    expect(at()).toBeCloseTo(162);
+  });
+
   it("is as long as it was once the half of it that was taken out is back", () => {
     const { controller, loop } = harness(THREE);
     controller.setLoop(region(90, 110));
@@ -578,7 +603,10 @@ describe("a loop when the set is edited", () => {
         new Map(),
         "ready",
       );
-    const kinds = ["remove", "trim its start", "trim its end", "split", "move", "insert", "mix"];
+    const kinds = [
+      ...["remove", "trim its start", "trim its end", "split", "split and join"],
+      ...["move", "insert", "mix"],
+    ];
 
     const wrong: string[] = [];
     for (let run = 0; run < 1500; run += 1) {
@@ -602,8 +630,13 @@ describe("a loop when the set is edited", () => {
         if (kind === "remove") items.splice(at, 1);
         if (kind === "trim its start") items[at] = { ...item, inSeconds: upTo(50) };
         if (kind === "trim its end") items[at] = { ...item, outSeconds: 55 + upTo(40) };
-        if (kind === "split") {
+        if (kind.startsWith("split")) {
           items.splice(at, 1, { ...item, outSeconds: 52 }, { ...item, id, inSeconds: 52 });
+        }
+        if (kind === "split and join") {
+          controller.setPlan(planned({ items, mixes }), "Friday");
+          steps.push({ now: { items: [...items], mixes }, loop: loop() });
+          items.splice(at, 2, item);
         }
         if (kind === "move") items.splice(upTo(items.length), 0, items.splice(at, 1)[0]!);
         if (kind === "insert") items.splice(at, 0, { id, trackId: "new", notes: null });

@@ -353,7 +353,7 @@ export class TransportController {
     const at = (seconds: number) => settle(plan, seconds).positionSeconds;
     let next = position < endSeconds ? at(position) : null;
     if (next === null && this.isRepeated(audition)) {
-      if (this.isPassTooShort(plan, audition) !== null) {
+      if (this.shortPassSeconds(plan, audition) !== null) {
         this.leaveMix(shortMixMessage(plan, audition), true);
         return false;
       }
@@ -657,7 +657,7 @@ export class TransportController {
    * songs on Spotify in it, says how long it was. Each pass tells Spotify to
    * play them again, and going on would tell it that many times a minute.
    */
-  private isPassTooShort(plan: PlaybackPlan, region: LoopRegion, pastSeconds = 0): number | null {
+  private shortPassSeconds(plan: PlaybackPlan, region: LoopRegion, pastSeconds = 0): number | null {
     const endedAt = this.nowSeconds() - pastSeconds;
     const { passSince } = this;
     // A page that was held up can have missed whole passes.
@@ -669,7 +669,7 @@ export class TransportController {
 
   /** Stops the loop, and says why, when the pass that is over was too short. */
   private hasLoopedTooSoon(loop: LoopNow, pastSeconds: number): boolean {
-    const lasted = this.isPassTooShort(this.plan, loop, pastSeconds);
+    const lasted = this.shortPassSeconds(this.plan, loop, pastSeconds);
     if (lasted === null) return false;
     this.halt();
     this.deps.announceFailure(

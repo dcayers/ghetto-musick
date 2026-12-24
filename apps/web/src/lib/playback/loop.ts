@@ -263,12 +263,13 @@ function carried(
   const song = songSecondsAt(was, seconds);
 
   const same = itemIn(after, was.setItemId);
-  const kept = new Set(before.entries.map((entry) => entry.setItemId));
-  for (const entry of [
-    same,
-    // Only one that was not there before: another copy of the song is another song.
-    ...after.entries.filter((entry) => !kept.has(entry.setItemId)),
-  ]) {
+  // One that played it before as well is another copy of the song. The other
+  // part of a song that was split did not, or only at the moment they meet.
+  const isAnotherCopy = ({ setItemId }: PlaybackEntry) => {
+    const place = placeIn(itemIn(before, setItemId), was.trackId, song);
+    return place !== null && Math.abs(place - seconds) > SAME;
+  };
+  for (const entry of [same, ...after.entries.filter((entry) => !isAnotherCopy(entry))]) {
     const place = placeIn(entry, was.trackId, song);
     if (place !== null) return { seconds: place, isKept: true };
   }
@@ -291,9 +292,9 @@ function carried(
  *
  * It is looked for in the same place in the set first, then wherever else the
  * song plays that part of itself, which is where the second half of a song
- * goes when it is split. Music that was trimmed off is where the song now
- * comes in or goes out, and a song that was taken out has left the place where
- * the next one starts.
+ * goes when it is split, and where it comes back when the two are joined. Music
+ * that was trimmed off is where the song now comes in or goes out, and a song
+ * that was taken out has left the place where the next one starts.
  */
 export const carriedPlace = (before: PlaybackPlan, after: PlaybackPlan, seconds: number): number =>
   carried(before, after, seconds).seconds;
