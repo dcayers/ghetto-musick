@@ -586,6 +586,38 @@ describe("a mix that is heard again and again", () => {
     expect(state().status).toBe("stopped");
   });
 
+  it("says why it ends when an edit has made it too short to go round", async () => {
+    const [s, t] = [fresh("s"), fresh("t")];
+    const at = (bpm: number) =>
+      open([onSpotify(s, { bpm }), onSpotify(t, { bpm })], [mix(s, t, 4)]);
+    at(128);
+    state().setLooping(true);
+    state().hearMix(`${s}-${t}`);
+    await pass(30);
+    expect(plays().length).toBeGreaterThan(2);
+    // The tempo is set by hand while it plays, and with it how long the bars are.
+    at(174);
+    await pass(25);
+    expect(state().audition).toBeNull();
+    expect(announce).toHaveBeenLastCalledWith(
+      `End of the mix into Title ${t}. It plays once now: with 2 Spotify songs in it, it has to ` +
+        "be at least 20 seconds long to repeat.",
+    );
+
+    // Said as it starts, it is not said again.
+    state().hearMix(`${s}-${t}`);
+    expect(announce).toHaveBeenLastCalledWith(expect.stringMatching(/It plays once: with 2/));
+    await pass(25);
+    expect(announce).toHaveBeenLastCalledWith(`End of the mix into Title ${t}.`);
+
+    // Long enough again while it plays, it goes round.
+    state().hearMix(`${s}-${t}`);
+    await pass(5);
+    at(128);
+    await pass(40);
+    expect(state().audition).not.toBeNull();
+  });
+
   it("counts what is heard of it", async () => {
     const s = fresh("s");
     open([onSpotify(s, at174), { ...missing("gone"), ...at174 }], [mix(s, "gone", 1)]);
@@ -662,6 +694,58 @@ describe("a mix that is heard again and again", () => {
     expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/^The mix does not repeat\. A song in it is over sooner/),
     );
+  });
+});
+
+describe("an edit while a mix is heard on its own", () => {
+  const songs = ["a", "b", "c", "d"].map((id) => file(id));
+  const mixes = [mix("c", "d", 8)];
+  /** Five seconds into a loop in B, with the mix after it being heard instead. */
+  async function hearing(): Promise<void> {
+    open(songs, mixes);
+    loop(120, 136);
+    state().play();
+    await pass(5);
+    state().hearMix("c-d");
+    await pass(3);
+    expect(state().audition).not.toBeNull();
+  }
+
+  it("takes the place that the set goes back to along with the loop", async () => {
+    await hearing();
+    open(songs.slice(1), mixes);
+    expect(state().loop).toMatchObject({ startSeconds: 20, endSeconds: 36 });
+    await pass(1);
+    state().stop();
+    expect(announce).toHaveBeenLastCalledWith("Stopped. Back at 0:25.");
+    state().play();
+    await pass(30);
+    expect(state().positionSeconds).toBeGreaterThanOrEqual(20);
+    expect(state().positionSeconds).toBeLessThan(36);
+    state().stop();
+    expect(state().positionSeconds).toBeCloseTo(20);
+  });
+
+  it("is back in the loop when its song has been taken out and is back", async () => {
+    await hearing();
+    open([songs[0]!, ...songs.slice(2)], mixes);
+    expect(state().loop).toBeNull();
+    open(songs, mixes);
+    expect(state().loop).toMatchObject({ startSeconds: 120, endSeconds: 136 });
+    state().stop();
+    expect(announce).toHaveBeenLastCalledWith("Stopped. Back at 2:05.");
+  });
+
+  it("leaves a place outside the loop where it is", async () => {
+    open(songs, mixes);
+    loop(20, 36);
+    state().playFrom(150);
+    await pass(5);
+    state().hearMix("c-d");
+    await pass(3);
+    open([songs[0]!, songs[1]!, songs[2]!, songs[3]!, file("e")], mixes);
+    state().stop();
+    expect(announce).toHaveBeenLastCalledWith("Stopped. Back at 2:35.");
   });
 });
 

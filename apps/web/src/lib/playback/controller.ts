@@ -214,6 +214,8 @@ export class TransportController {
   private looped: { of: PlaybackPlan; loop: LoopNow; plan: PlaybackPlan } | null = null;
   /** What was last said to be passed over in the loop, which is said once and not at every pass. */
   private saidInLoop: string | null = null;
+  /** Why the mix being heard is not repeated, as it was last said. */
+  private saidOnce: string | null = null;
   /** Passes in a row in which a song was over before anything of it was heard. */
   private silentPasses = 0;
   /** When this pass began, in seconds. Null when it was not played from the loop's start. */
@@ -261,7 +263,12 @@ export class TransportController {
 
   /** Whether the mix starts over at its end. One that is too short for that plays once. */
   private isRepeated(audition: Audition): boolean {
-    return this.looping && mixRefusal(audition.plan, audition) === null;
+    return this.looping && this.refusalOf(audition) === null;
+  }
+
+  /** Why it is not, when the DJ has asked for that; null when it is. */
+  private refusalOf(audition: Audition): string | null {
+    return this.looping ? mixRefusal(audition.plan, audition) : null;
   }
 
   /** The loop, when it is on and can be played. */
@@ -360,7 +367,11 @@ export class TransportController {
       next = at(startSeconds);
     }
     if (next === null) {
-      this.leaveMix(`End of the mix into ${into}.`);
+      // Said as it started, unless an edit has made it too short since.
+      const refusal = this.refusalOf(audition);
+      const once =
+        refusal === null || refusal === this.saidOnce ? "" : ` It plays once now: ${refusal}`;
+      this.leaveMix(`End of the mix into ${into}.${once}`);
       return false;
     }
     this.position = next;
@@ -510,25 +521,30 @@ export class TransportController {
 
   /* --------------------------------------------------------- the loop -- */
 
-  /** Takes the loop along with the music it is on, and the playhead that is in it. */
+  /**
+   * Takes the loop along with the music it is on, and the playhead that is in
+   * it. While a mix is heard on its own that is the place the set goes back to.
+   */
   private carry(plan: PlaybackPlan, isEdit: boolean): void {
-    const { loop, away, plan: before, position, origin } = this;
+    const { loop, away, plan: before, origin, audition, place } = this;
     if (this.isOpening || isSameSet(before, plan)) return;
-    const isInside =
-      isEdit &&
-      this.status !== "stopped" &&
-      this.loopNow() !== null &&
-      isInLoop(loop!, position);
+    const isStopped = (audition === null ? this.status : place.status) === "stopped";
+    const position = audition === null ? this.position : place.positionSeconds;
+    const putAt = (positionSeconds: number) => {
+      if (audition === null) this.position = positionSeconds;
+      else this.place = { ...place, positionSeconds };
+    };
+    const isPlayed = loop?.isOn === true && loop.refusal === null;
+    const isInside = isEdit && !isStopped && isPlayed && isInLoop(loop, position);
     this.loop = isEdit ? this.loopAfterEdit(plan) : this.loopOn(plan, false);
 
     if (isInside) {
-      if (isInLoop(loop!, origin)) this.origin = carriedPlace(before, plan, origin);
-      this.position = carriedPlace(before, plan, position);
+      if (isInLoop(loop, origin)) this.origin = carriedPlace(before, plan, origin);
+      let to = carriedPlace(before, plan, position);
       // What was playing has been trimmed off, or taken out.
-      if (this.loop !== null && !isInLoop(this.loop, this.position)) {
-        this.position = this.loop.startSeconds;
-      }
-      const now = soundingAt(plan, this.position).at(-1)?.entry;
+      if (this.loop !== null && !isInLoop(this.loop, to)) to = this.loop.startSeconds;
+      putAt(to);
+      const now = soundingAt(plan, to).at(-1)?.entry;
       if (this.loop === null && now !== undefined) {
         this.away = {
           plan: before,
@@ -537,12 +553,12 @@ export class TransportController {
           setItemId: now.setItemId,
         };
       }
-    } else if (loop === null && this.loop !== null && away !== null && this.audition === null) {
+    } else if (loop === null && this.loop !== null && away !== null) {
       this.away = null;
       // The song it was put on is being played for want of the one that is back.
       if (soundingAt(before, position).at(-1)?.entry.setItemId !== away.setItemId) return;
       this.origin = carriedPlace(away.plan, plan, away.originSeconds);
-      this.position = carriedPlace(away.plan, plan, away.positionSeconds);
+      putAt(carriedPlace(away.plan, plan, away.positionSeconds));
     }
   }
 
@@ -725,7 +741,8 @@ export class TransportController {
     }
     this.audition = audition;
     this.status = "playing";
-    const refusal = this.looping ? mixRefusal(audition.plan, audition) : null;
+    const refusal = this.refusalOf(audition);
+    this.saidOnce = refusal;
     this.deps.announce(
       [
         `Hearing the mix into ${audition.into}.`,
@@ -750,7 +767,8 @@ export class TransportController {
       return;
     }
     const { audition } = this;
-    const refusal = audition === null ? null : mixRefusal(audition.plan, audition);
+    const refusal = audition === null ? null : this.refusalOf(audition);
+    this.saidOnce = refusal;
     this.deps.announce(
       `Loop on. A mix you hear repeats until you stop it.${
         refusal === null ? "" : ` This one plays once: ${refusal}`

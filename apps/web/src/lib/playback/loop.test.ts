@@ -322,9 +322,56 @@ describe("a loop when the set changes", () => {
     expect(carriedLoop(before, trimmed, region(120, 136))).toBeNull();
   });
 
-  it("is as long as it was when its songs changed places", () => {
-    const after = planOf([b, a, c]);
-    expect(carriedLoop(before, after, region(90, 110))).toEqual(region(190, 210));
+  describe("over a change of songs", () => {
+    const [d, n] = [song("d"), song("n")];
+    const four = planOf([a, b, c, d]);
+    /** The last ten seconds of C, and twelve of D. */
+    const change = region(290, 312);
+
+    it.each<[string, WorkspaceTrack[], ReturnType<typeof region>]>([
+      ["the first is moved to the front", [c, a, b, d], region(90, 100)],
+      ["the second is moved to the front", [d, a, b, c], region(390, 400)],
+      ["the two change places", [a, b, d, c], region(390, 400)],
+      ["another is put between them", [a, b, c, n, d], region(290, 300)],
+      ["another is moved between them", [a, c, b, d], region(190, 200)],
+    ])("is round the song it starts in when %s", (_what, songs, is) => {
+      const after = planOf(songs);
+      expect(carriedLoop(four, after, change)).toEqual(is);
+      // No longer than it was, and not on other music when it is.
+      expect(restoredLoop(four, after, change)).toBeNull();
+    });
+
+    it("goes along with both when they stay together", () => {
+      expect(carriedLoop(four, planOf([a, c, d, b]), change)).toEqual(region(190, 212));
+      expect(carriedLoop(four, planOf([n, a, b, c, d]), change)).toEqual(region(390, 412));
+    });
+
+    it("does not go round a song that has taken the place of one as long", () => {
+      const three = region(190, 310);
+      expect(restoredLoop(four, planOf([a, b, d, c]), three)).toBeNull();
+      expect(restoredLoop(four, planOf([a, b, n, d]), three)).toBeNull();
+      expect(carriedLoop(four, planOf([a, b, n, d]), three)).toEqual(region(190, 200));
+    });
+  });
+
+  it("is round what is left of the other song when one of a mix is taken out", () => {
+    const d = song("d");
+    const mixes = [
+      { id: "b>c", sourceTrackId: "b", targetTrackId: "c", technique: "blend", bars: 8 },
+    ] as unknown as WorkspaceTransition[];
+    // C comes in at 184, and B goes out at 200.
+    const mixed = planOf([a, b, c, d], undefined, mixes);
+    const without = { b: planOf([a, c, d], undefined, mixes), c: planOf([a, b, d], undefined, mixes) };
+    // Its end is where B goes out, in the middle of the mix, and behind it.
+    expect(carriedLoop(mixed, without.b, region(180, 200))).toEqual(region(100, 116));
+    expect(carriedLoop(mixed, without.b, region(180, 196))).toEqual(region(100, 112));
+    expect(carriedLoop(mixed, without.b, region(180, 202))).toEqual(region(100, 118));
+    expect(carriedLoop(mixed, without.b, region(184, 200))).toEqual(region(100, 116));
+    expect(carriedLoop(mixed, without.c, region(180, 200))).toEqual(region(180, 200));
+    expect(carriedLoop(mixed, without.c, region(184, 200))).toEqual(region(184, 200));
+    // The same when the looped bars of the one that goes out are trimmed off.
+    const trimmed = planOf([a, b, c, d], ["a", ["b", "b", { outSeconds: 75 }], "c", "d"], mixes);
+    expect(carriedLoop(mixed, trimmed, region(180, 200))).toEqual(region(159, 175));
   });
 
   it("is gone with the end of the set", () => {

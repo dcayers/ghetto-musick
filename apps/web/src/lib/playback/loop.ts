@@ -349,11 +349,94 @@ function carried(
 export const carriedPlace = (before: PlaybackPlan, after: PlaybackPlan, seconds: number): number =>
   carried(before, after, seconds).seconds;
 
+/** A stretch of the set's clock, or of a song's own audio. */
+type Stretch = readonly [from: number, until: number];
+
+const isSome = ([from, until]: Stretch): boolean => until - from > SAME;
+
+const within = (stretches: readonly Stretch[], [from, until]: Stretch): Stretch[] =>
+  stretches
+    .map((it): Stretch => [Math.max(it[0], from), Math.min(it[1], until)])
+    .filter(isSome);
+
+const without = (stretches: readonly Stretch[], [from, until]: Stretch): Stretch[] =>
+  stretches.flatMap((it) => [
+    ...within([it], [Number.NEGATIVE_INFINITY, from]),
+    ...within([it], [until, Number.POSITIVE_INFINITY]),
+  ]);
+
+/** What an entry plays of its song, in the song's own seconds. */
+const audioOf = (entry: PlaybackEntry): Stretch => [
+  songSecondsAt(entry, entry.startSeconds),
+  songSecondsAt(entry, entry.endSeconds),
+];
+
+/**
+ * Where a stretch of a song is heard after the set changed, on the set's clock:
+ * in the same place in the set, or in the other half of a song that was split
+ * (as in `carried`). In more than one piece when that is what became of it.
+ */
+function heardAfter(
+  before: PlaybackPlan,
+  after: PlaybackPlan,
+  was: PlaybackEntry,
+  stretch: Stretch,
+): Stretch[] {
+  const same = itemIn(after, was.setItemId);
+  const others = after.entries.filter((entry) => entry !== same);
+  const heard: Stretch[] = [];
+  let left = [stretch];
+  for (const entry of same === undefined ? others : [same, ...others]) {
+    if (entry.trackId !== was.trackId) continue;
+    let found = within(left, audioOf(entry));
+    // What another copy of the song played before too is that copy's own.
+    const itself = entry === same ? undefined : itemIn(before, entry.setItemId);
+    if (itself?.trackId === was.trackId) found = without(found, audioOf(itself));
+    for (const part of found) left = without(left, part);
+    const zero = entry.startSeconds - entry.inSeconds;
+    heard.push(
+      ...within(
+        found.map(([from, until]): Stretch => [zero + from, zero + until]),
+        [entry.soundFromSeconds, entry.soundUntilSeconds],
+      ),
+    );
+  }
+  return heard;
+}
+
+/**
+ * Where the music of a loop is heard after the set changed: that of the song it
+ * starts in first, and then that of the others, in their order.
+ */
+function musicAfter(before: PlaybackPlan, after: PlaybackPlan, region: LoopRegion): Stretch[] {
+  const [first] = songsAtEnds(before, region);
+  const songs = before.entries.filter(isHeardIn(region));
+  return [...songs.filter((song) => song === first), ...songs.filter((song) => song !== first)]
+    .map((song): [PlaybackEntry, Stretch] => [
+      song,
+      [
+        songSecondsAt(song, Math.max(song.startSeconds, region.startSeconds)),
+        songSecondsAt(song, Math.min(song.endSeconds, region.endSeconds)),
+      ],
+    ])
+    .flatMap(([song, stretch]) => heardAfter(before, after, song, stretch));
+}
+
+/** How far it goes on from a moment without a break. */
+function endOfRun(music: readonly Stretch[], from: number): number {
+  const until = Math.max(from, ...music.filter((it) => it[0] <= from + SAME).map((it) => it[1]));
+  return until > from ? endOfRun(music, until) : until;
+}
+
 /**
  * The loop after the set changed, on the music it was on; null when there is
- * nothing left of it, so that it does not go round a song nobody looped.
- * `isEdit` is false when a song turned out to be another length, which moves it
- * as it moves the cursor.
+ * nothing left of it. `isEdit` is false when a song turned out to be another
+ * length, which moves it as it moves the cursor.
+ *
+ * It never goes round music that was not in it. So when another song has come
+ * between its two ends, or they have been moved apart, it is round the song it
+ * starts in, up to where that goes out. And when that song has gone, it is round
+ * what is left of the next.
  */
 export function carriedLoop(
   before: PlaybackPlan,
@@ -362,23 +445,28 @@ export function carriedLoop(
   isEdit = true,
 ): LoopRegion | null {
   if (before.entries.length === 0 || after.entries.length === 0) return region;
-  const [first, last] = songsAtEnds(before, region);
-  const move = (seconds: number, song: PlaybackEntry | undefined): Carried =>
-    isEdit
-      ? carried(before, after, seconds, song)
-      : { seconds: samePlace(before, after, seconds), isKept: true };
-  const start = move(region.startSeconds, first);
-  const end = move(region.endSeconds, last);
-  const isReversed = end.seconds <= start.seconds + SAME;
-  if (isReversed && !(start.isKept && end.isKept)) return null;
-  // Songs that changed places can have put its end before its start. Then it
-  // is as long as it was, from where it starts.
-  const moved = cutToSet(after, {
-    startSeconds: start.seconds,
-    endSeconds: isReversed ? start.seconds + lengthOf(region) : end.seconds,
-  });
-  const beat = songAt(after, moved.startSeconds)?.beatSeconds ?? 0.5;
-  return lengthOf(moved) < beat - SAME ? null : moved;
+  const isLongEnough = ({ startSeconds, endSeconds }: LoopRegion): boolean => {
+    const beat = songAt(after, startSeconds)?.beatSeconds ?? 0.5;
+    return endSeconds - startSeconds >= beat - SAME;
+  };
+  if (!isEdit) {
+    const moved = cutToSet(after, {
+      startSeconds: samePlace(before, after, region.startSeconds),
+      endSeconds: samePlace(before, after, region.endSeconds),
+    });
+    return isLongEnough(moved) ? moved : null;
+  }
+  const music = musicAfter(before, after, region);
+  const end = carried(before, after, region.endSeconds, songsAtEnds(before, region)[1]);
+  for (const [startSeconds] of music) {
+    const until = endOfRun(music, startSeconds);
+    // Up to the music it ended at, when that is still in one piece with its start.
+    const upTo = { startSeconds, endSeconds: Math.min(until, end.seconds) };
+    if (end.isKept && end.seconds <= until + SAME && isLongEnough(upTo)) return upTo;
+    const whole = { startSeconds, endSeconds: until };
+    if (isLongEnough(whole)) return whole;
+  }
+  return null;
 }
 
 /**
@@ -400,5 +488,7 @@ export function restoredLoop(
   const endSeconds = place(region.endSeconds, last);
   if (startSeconds === null || endSeconds === null) return null;
   const isAsLong = Math.abs(endSeconds - startSeconds - lengthOf(region)) < SAME;
-  return isAsLong ? { startSeconds, endSeconds } : null;
+  // Two songs can have changed places between its ends, and are as long.
+  const isAllThere = endOfRun(musicAfter(was, now, region), startSeconds) > endSeconds - SAME;
+  return isAsLong && isAllThere ? { startSeconds, endSeconds } : null;
 }
