@@ -14,10 +14,8 @@
 
 import { validateSet, type SetValidationCode } from "@flowgraph/domain";
 
-import { isApproximate } from "./set-clock.js";
-import { layoutTimeline } from "./timeline-layout.js";
+import { isApproximate, setClock } from "./set-clock.js";
 import {
-  isUnsetBars,
   transitionBetween,
   type WorkspaceSet,
   type WorkspaceTrack,
@@ -161,17 +159,10 @@ export function setListRows(
     });
   });
 
-  const clock = layoutTimeline(
-    resolved.map((entry, index) => {
-      const out = outgoing[index];
-      const bars = out?.kind === "planned" ? out.transition.bars : null;
-      return {
-        durationSeconds: entry.track.durationSeconds,
-        bpm: entry.track.bpm,
-        mixBarsToNext: isUnsetBars(bars) ? null : bars,
-      };
-    }),
-  );
+  // The same items in the same order, one slot each. Asked for and not worked
+  // out again here: what a track plays and how far a mix overlaps are the
+  // clock's to say, and a second copy of that had missed trims.
+  const clock = setClock(set, tracks, transitions);
 
   return resolved.map((entry, index) => {
     const transitionOut = outgoing[index] ?? { kind: "end" };

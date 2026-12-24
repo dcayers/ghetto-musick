@@ -119,6 +119,24 @@ describe("setListRows", () => {
       expect(rows[1]?.startSeconds).toBe(5);
     });
 
+    it("starts the next track where a trimmed one goes out, as the Timeline view does", () => {
+      const tracks = [track("a"), track("b"), track("c")];
+      const whole = set("a", "ghost", "b", "c");
+      const [first, ghost, ...rest] = whole.items;
+      // Plays from 0:30 to 3:30 of its five minutes.
+      const trimmed = {
+        ...whole,
+        items: [{ ...first!, inSeconds: 30, outSeconds: 210 }, ghost!, ...rest],
+      };
+      const planned = [tx("b", "c")];
+
+      const starts = setListRows(trimmed, tracks, planned).map((row) => row.startSeconds);
+      expect(starts.slice(0, 2)).toEqual([0, 180]);
+      expect(starts).toEqual(
+        setClock(trimmed, tracks, planned).slots.map((slot) => slot.startSeconds),
+      );
+    });
+
     it("states the same start times as the set clock the Timeline view lays out", () => {
       const rows = setListRows(ACTIVE_SET, TRACKS, TRANSITIONS);
       const clock = setClock(ACTIVE_SET, TRACKS, TRANSITIONS);
