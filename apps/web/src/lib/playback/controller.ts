@@ -650,7 +650,8 @@ export class TransportController {
   /**
    * The playhead stays where it is, unless it was going round and the loop's
    * end is now behind it, or the loop has just been turned on behind it. Then
-   * it would never come to the loop, and goes to its start.
+   * it would never come to the loop, and goes to its start. That is no press of
+   * Play: what the listener has on in Spotify by then is left on.
    */
   private changeLoop(loop: LoopNow | null): void {
     if (loop === this.loop) return;
@@ -665,7 +666,7 @@ export class TransportController {
     if (isPlaying) {
       const isBehind = now !== null && this.position >= now.endSeconds;
       if (isBehind && (before === null || this.position < before.endSeconds)) {
-        this.moveTo(now.startSeconds);
+        this.moveTo(now.startSeconds, "", "set");
         return;
       }
       this.syncEngine();

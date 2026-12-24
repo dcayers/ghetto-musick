@@ -208,7 +208,7 @@ A DJ can mark a stretch of the set on the Timeline's ruler and have Play go roun
 | a file | a Spotify song | One play. |
 | a file | a file | Nothing. |
 
-Inside the loop the set sends what it always sends there. Setting, moving, turning on or off and clearing a loop send nothing by themselves, except when the playhead has to go to the loop's start: that is one play, as for any other jump. Whose music it is, and what may be paused, goes by the same rules as everywhere in this record. When the listener takes over during a loop, the transport pauses and their music is left on.
+Inside the loop the set sends what it always sends there. Setting, moving, turning on or off and clearing a loop send nothing by themselves, except when the playhead has to go to the loop's start: that is one play, as for any other jump, and Spotify is asked before it as well. The DJ has changed a loop then and not pressed Play, so music that the listener put on during a file is left on, with the usual message. Before, it was replaced at once. When Spotify cannot be asked, the loop is paused, as before any other jump. Whose music it is, and what may be paused, goes by the same rules as everywhere in this record. When the listener takes over during a loop, the transport pauses and their music is left on.
 
 **Spotify is asked before each jump.** A look every 5 seconds is good enough for a set. In a loop it is not: whatever the listener did since the last one was undone by the next jump. So every command that a loop comes to by itself, a play or a pause, waits for one more look, and is sent in the same moment as the answer arrives.
 
@@ -221,7 +221,7 @@ Inside the loop the set sends what it always sends there. Setting, moving, turni
 - When the loop comes round before Spotify has answered for a pause just before its end, the play waits for that answer instead, and the pause is not needed any more.
 - After a file in the loop, music that is not ours is found by the same question. The transport then says what to press, as in a set (the amendment after this one), and one press of Play starts the song.
 - What the DJ presses in FlowGraph is sent at once, as before. So is every command of a set that does not repeat, but for a song that comes after a file (the amendment after this one). A mix heard on its own with its loop on does repeat, and asks.
-- **Whether somebody pressed is passed in, and never worked out from where the clock is** (`MovedBy` in `lib/playback/plan.ts`). The clock is moved by a press, by the set itself (a song that is over, a file that failed, an edit), or by time. While a question is out, only a press ends it. An edit keeps it and changes where the song will start. Before, a song that was trimmed at its start while Spotify was asked was sent without the answer, over the listener's music. A press of Play at the very place the clock waits at is a press as well, and starts the song.
+- **Whether somebody pressed is passed in, and never worked out from where the clock is** (`MovedBy` in `lib/playback/plan.ts`). The clock is moved by a press (Play, Next, Previous, a place on the ruler), by the set itself (a song that is over, a file that failed, an edit, a loop that is put behind the playhead), or by time. While a question is out, only a press ends it. An edit keeps it and changes where the song will start. Before, a song that was trimmed at its start while Spotify was asked was sent without the answer, over the listener's music. A press of Play at the very place the clock waits at is a press as well, and starts the song.
 - In a loop, Spotify is not put back in its place (§5) in the 10 seconds before a jump. The jump does that.
 
 **How late the loop comes round.** Measured on the real transport against a stand-in for Spotify, for loops of 10 to 30 seconds. "Late" is by how much a pass was longer than the loop.
@@ -332,6 +332,11 @@ The songs' own starts are not held to six a minute in a set, as the amendment be
 | 0.1 s | 0.5 s | 2.4 s |
 
 A loop has a gap like this at every pass, and there it is worth asking as late as can be. Here there is one for a whole song, and being ready for a slow first answer is worth more: after a long stretch of files the server may have to renew its access first. When that answer takes longer than two seconds all the same, the song is sent for without it, and the next look goes out that much earlier.
+
+### What is pressed or edited while a song is on
+
+- **A press is never dropped.** Only one command is on its way at a time. A DJ who presses Play, then chooses another device, Pause and Play while Spotify still has to answer the first, was left with the song on the old device to its end: the pause was forgotten, and the song counted as being where it should. Now a start that was paused before it was answered does not count for the next Play. That one is sent when the first is answered, to the device on screen. When the first is refused, the second is refused with it, and the reason is on screen.
+- **An edit is no word on what is on in Spotify.** When an edit has Spotify do something else than it does, which is to play the song from another place, to play another one, or to pause, it is asked first. The clock waits for the answer. What the listener has paused, moved to another device or replaced since the last look is seen then, where it used to be undone. It is one read, only for an edit that needs a command, and one for several edits in a row. In the two seconds after a start it is not asked, because Spotify can still say what was on before. A set goes on when Spotify cannot be asked or has not said in two seconds, as above.
 
 ## Amendment (2026-12-24): devices, and a Play that has none
 

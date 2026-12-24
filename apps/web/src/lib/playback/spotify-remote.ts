@@ -63,6 +63,8 @@
  * Only a press is sent without a question, and only a press takes back one that
  * is out. The place does not tell a press from the rest: an edit moves it, and
  * Play can be pressed right where the set waits. So it is passed in (`MovedBy`).
+ * An edit that has Spotify do something else with a song of ours that is on asks
+ * first too (`isChange`): the listener may have had a hand in it since.
  */
 
 import {
@@ -305,6 +307,11 @@ interface Held {
   /** The latency has been measured from this start. */
   measured: boolean;
   /**
+   * Nothing was wanted any more while this was still on its way. The next Play
+   * is another one, and is sent, also when it is for the same place.
+   */
+  isLeft: boolean;
+  /**
    * The DJ has been told to pause this in Spotify and then to press Play
    * (`sayNotStopped`). The next Play is their word that it is quiet. After any
    * other message a Play says nothing of Spotify, and Spotify is asked.
@@ -497,9 +504,6 @@ export class SpotifyRemote {
       want.key !== this.want?.key &&
       !this.isOn &&
       nowSeconds - this.endedAt >= MOVE_ON_SECONDS;
-    // An edit can also put the loop round a song that the set waits at.
-    const isComeTo =
-      by !== "press" && (this.isComeTo || (this.isRepeating && (isMoved || this.isEntering)));
     let isShort = false;
 
     if (want !== null) {
@@ -530,10 +534,15 @@ export class SpotifyRemote {
       want = null;
     }
 
+    // An edit can also put the loop round a song that the set waits at.
+    const isComeTo =
+      this.isComeTo ||
+      (by === "set" && this.isChange(want)) ||
+      (this.isRepeating && (isMoved || this.isEntering));
     const offset = want?.offset ?? null;
     // Paused, or the DJ has pressed for this. That is sent at once.
     if (!playing || by === "press") this.due = null;
-    if (isComeTo) {
+    if (isComeTo && by !== "press") {
       // When the last one still has no answer, this one goes on that instead: a
       // stop that the loop has come round from is not needed any more.
       this.due = {
@@ -625,10 +634,41 @@ export class SpotifyRemote {
     return held.offsetAtStart + (this.now - held.startedAt);
   }
 
+  /** Spotify is on with this song, and where it should be in it. */
+  private isInStep(want: Want): boolean {
+    const { held } = this;
+    return (
+      held !== null &&
+      held.key === want.key &&
+      held.state === "playing" &&
+      !held.isLeft &&
+      Math.abs(this.expected(held) - want.offset) <= RESTART_TOLERANCE_SECONDS
+    );
+  }
+
+  /**
+   * Whether an edit has Spotify do something else than it does with our song. It
+   * may have been moved, paused or replaced there since the last look, and an
+   * edit is no word on that. Just after a start Spotify may still say what was
+   * on before, and just after a song has ended it is the next one's turn.
+   */
+  private isChange(want: Want | null): boolean {
+    const { held, now } = this;
+    return (
+      held?.state === "playing" &&
+      now - held.startedAt >= FIRST_LOOK_SECONDS &&
+      now - this.endedAt >= MOVE_ON_SECONDS &&
+      (want === null || !this.isInStep(want))
+    );
+  }
+
   /** `isPressed` is false for what the clock has come to by itself. */
   private reconcile(isPressed = true): void {
-    if (this.busy) return;
     const { want, held } = this;
+    if (this.busy) {
+      if (want === null && held?.state === "starting") held.isLeft = true;
+      return;
+    }
 
     if (want === null) {
       if (held === null || held.state === "paused") this.due = null;
@@ -639,12 +679,7 @@ export class SpotifyRemote {
       return;
     }
 
-    const isInStep =
-      held !== null &&
-      held.key === want.key &&
-      held.state === "playing" &&
-      Math.abs(this.expected(held) - want.offset) <= RESTART_TOLERANCE_SECONDS;
-    if (isInStep || want.key === this.refused) this.due = null;
+    if (this.isInStep(want) || want.key === this.refused) this.due = null;
     else if (this.mayGo()) this.sendPlay(want, isPressed);
   }
 
@@ -832,6 +867,7 @@ export class SpotifyRemote {
       untilSeconds: want.untilSeconds,
       pausedAt: Number.NEGATIVE_INFINITY,
       measured: false,
+      isLeft: false,
       isTold: false,
     };
     this.held = held;

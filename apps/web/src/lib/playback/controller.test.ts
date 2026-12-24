@@ -1286,6 +1286,15 @@ describe("TransportController: who moved it", () => {
     expect(movedBy.at(-1)).toBe("clock");
   });
 
+  it("says that nobody pressed Play when a loop is put behind the playhead", () => {
+    const { controller, movedBy, state, pass } = harness();
+    controller.play();
+    pass(40);
+    controller.setLoop({ startSeconds: 10, endSeconds: 30 });
+    expect(state().positionSeconds).toBe(10);
+    expect(movedBy.at(-1)).toBe("set");
+  });
+
   it.each([
     ["Next", (c: TransportController) => c.step(1)],
     ["a press on the ruler", (c: TransportController) => c.seek(100)],

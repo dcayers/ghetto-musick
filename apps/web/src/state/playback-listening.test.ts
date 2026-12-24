@@ -1288,6 +1288,53 @@ describe("a set that comes to a song on Spotify by itself", () => {
     });
   });
 
+  describe("when a loop is put behind the playhead during a file", () => {
+    /** The DJ drags the end of a loop back, or turns on one that is over. */
+    const ways: [string, () => void][] = [
+      [
+        "its end is pulled back",
+        () => {
+          state().setLoop({ startSeconds: 60, endSeconds: 180 });
+          state().playFrom(110);
+        },
+      ],
+      [
+        "it is turned on",
+        () => {
+          state().setLoop({ startSeconds: 60, endSeconds: 105 }, false);
+          state().playFrom(110);
+        },
+      ],
+    ];
+    const change = () => state().setLoop({ startSeconds: 60, endSeconds: 105 }, true);
+
+    it.each(ways)("leaves the listener's music on: %s", async (_name, begin) => {
+      open([onSpotify("s"), file("f")]);
+      begin();
+      await skip(6);
+      world.spotify.listenerPlays("own-1");
+      change();
+      expect(state().positionSeconds).toBe(60);
+      await skip(3);
+      expect(world.spotify.heard).toBe("own-1");
+      expect(world.spotify.commands).toEqual([]);
+      expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
+      state().play();
+      await skip(1);
+      expect(world.spotify.heard).toBe("sp-s");
+    });
+
+    it.each(ways)("plays the song at its start when nothing is on: %s", async (_name, begin) => {
+      open([onSpotify("s"), file("f")]);
+      begin();
+      await skip(6);
+      change();
+      await skip(2);
+      expect(world.spotify.heard).toBe("sp-s");
+      expect(state().status).toBe("playing");
+    });
+  });
+
   describe("the message it is held with", () => {
     const shown = () => useWorkspace.getState().messages.map(({ message }) => message);
     beforeEach(() => {
