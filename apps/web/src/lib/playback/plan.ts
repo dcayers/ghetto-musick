@@ -99,6 +99,19 @@ export type SpotifyAccess =
  */
 export const MOVE_ON_SECONDS = 0.5;
 
+/**
+ * Who put the clock where it is.
+ *
+ *  - `press` — the DJ did: Play, a place on the ruler, Next, a mix to hear.
+ *  - `set`   — it was moved, and nobody pressed for that. A song ran out or
+ *              could not be played, or the set was edited.
+ *  - `clock` — it went on by itself, round a loop as well.
+ *
+ * What the DJ presses for is sent to Spotify at once. For all else Spotify may
+ * have to be asked first, and only this tells the two apart: the place does not.
+ */
+export type MovedBy = "press" | "set" | "clock";
+
 /** The value of a track's `streamingProvider` for a Spotify track. */
 const SPOTIFY = "spotify";
 

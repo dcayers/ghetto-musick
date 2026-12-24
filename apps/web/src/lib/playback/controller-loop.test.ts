@@ -54,7 +54,7 @@ function harness(plan: PlaybackPlan = TWO) {
   const said: string[] = [];
   const failures: string[] = [];
   const syncs: Array<{ at: number; playing: boolean; jumped: boolean; plan: PlaybackPlan }> = [];
-  const engine = { heardAt: null as number | null };
+  const engine = { heardAt: null as number | null, isTooSoon: false };
   let resets = 0;
   const controller = new TransportController({
     engine: {
@@ -65,6 +65,9 @@ function harness(plan: PlaybackPlan = TWO) {
       },
       get heardAt() {
         return engine.heardAt;
+      },
+      get isTooSoon() {
+        return engine.isTooSoon;
       },
     },
     now: () => nowMs,
@@ -351,6 +354,19 @@ describe("playing round a loop", () => {
 describe("a loop with a song on Spotify in it that is over too soon", () => {
   const streamed = { medium: "spotify" } as const;
   const plan = planOf(entry(0, 0, 100, streamed), entry(1, 100, 200));
+
+  it("stops in the middle of a pass when Spotify may not play again for long, and says why", () => {
+    const { controller, engine, pass, failures, status, at } = harness(plan);
+    controller.setLoop(region(80, 100));
+    controller.playFrom(90);
+    pass(6);
+    expect(status()).toBe("playing");
+    engine.isTooSoon = true;
+    pass(0.05);
+    expect(status()).toBe("stopped");
+    expect(at()).toBe(90);
+    expect(failures).toEqual([expect.stringMatching(/^The loop has stopped\. A song in it is over/)]);
+  });
 
   it("stops at the end of the first whole pass, and says why", () => {
     const { controller, pass, failures, status } = harness(plan);
