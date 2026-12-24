@@ -26,6 +26,8 @@ import {
   ApiBody,
 } from "@riktajs/swagger";
 import {
+  spotifyDeviceListSchema,
+  spotifyPlayerConflictSchema,
   spotifyPlayerStateSchema,
   startSpotifyPlaybackSchema,
   spotifyPlaybackStartedSchema,
@@ -53,9 +55,9 @@ const CONNECTION_CONFLICT =
 /**
  * Spotify playback HTTP surface — ADR-0014.
  *
- * What is playing, play this track, pause. Each is passed to the connected
- * account's own Spotify, which does the playing on whichever device it is
- * open on. No audio and no Spotify token goes to the caller.
+ * What is playing, which devices are open, play this track, pause. Each is
+ * passed to the connected account's own Spotify, which does the playing on
+ * one of its devices. No audio and no Spotify token goes to the caller.
  *
  * PUT, as Spotify's own player endpoints are: playing the same track from
  * the same position twice leaves the same thing playing, and so does pausing
@@ -83,7 +85,7 @@ export class SpotifyPlayerController {
   @ApiOkResponse({ description: "Playback state.", schema: spotifyPlayerStateSchema })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
-  @ApiConflictResponse({ description: CONNECTION_CONFLICT, schema: errorResponseSchema })
+  @ApiConflictResponse({ description: CONNECTION_CONFLICT, schema: spotifyPlayerConflictSchema })
   @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
   @ApiResponse({
     status: 503,
@@ -95,6 +97,34 @@ export class SpotifyPlayerController {
     return this.translate(() => this.playback.state(workspaceId));
   }
 
+  @Get("/devices")
+  @ApiOperation({
+    summary: "List the devices Spotify is open on",
+    description:
+      "Every device Spotify lists for the connected account now, with " +
+      "whether it is active and whether it takes commands from other apps. " +
+      "`ref` is what to send with Play to choose one; it is FlowGraph's own " +
+      "name for the device, not Spotify's id. `defaultRef` is where Play " +
+      "goes when none is chosen. Read live; nothing is stored. An empty " +
+      "list does not prove that no Spotify is open: it is also what an app " +
+      "signed in to another account looks like, and Spotify leaves some " +
+      "device models out.",
+  })
+  @ApiOkResponse({ description: "The open devices.", schema: spotifyDeviceListSchema })
+  @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
+  @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
+  @ApiConflictResponse({ description: CONNECTION_CONFLICT, schema: spotifyPlayerConflictSchema })
+  @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
+  @ApiResponse({
+    status: 503,
+    description: "Not configured, or Spotify is limiting requests.",
+    schema: errorResponseSchema,
+  })
+  async devices(@Req() request: FastifyRequest) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    return this.translate(() => this.playback.devices(workspaceId));
+  }
+
   @Put("/play")
   @HttpCode(200)
   @ApiOperation({
@@ -104,10 +134,11 @@ export class SpotifyPlayerController {
       "connected account's Spotify, replacing whatever it was playing. The " +
       "track is named by its FlowGraph id and must be one Spotify has: a " +
       "Spotify import, or a Serato streaming entry from Spotify. Plays on " +
-      "the account's active device, or failing that on a computer it has " +
+      "the device named by `deviceRef` and on no other. Without one, plays " +
+      "on the account's active device, or failing that on a computer it has " +
       "Spotify open on. Spotify allows this only for Premium accounts.",
   })
-  @ApiBody({ description: "The track, and where in it to start.", schema: startSpotifyPlaybackSchema })
+  @ApiBody({ description: "The track, where in it to start, and on which device.", schema: startSpotifyPlaybackSchema })
   @ApiOkResponse({
     description: "Started. Says which Spotify track, and on which device.",
     schema: spotifyPlaybackStartedSchema,
@@ -122,9 +153,10 @@ export class SpotifyPlayerController {
   @ApiConflictResponse({
     description:
       `${CONNECTION_CONFLICT} Also: the track is not a Spotify track, Spotify ` +
-      "no longer has it, no Spotify is open on the account, or the account " +
-      "is not on Premium. The message says which.",
-    schema: errorResponseSchema,
+      "no longer has it, the account is not on Premium, or there is no " +
+      "device to play on. The message says which. For a device, `code` does " +
+      "too, and `details.devices` is what Spotify listed.",
+    schema: spotifyPlayerConflictSchema,
   })
   @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
   @ApiResponse({
@@ -171,7 +203,10 @@ export class SpotifyPlayerController {
       return await work();
     } catch (error) {
       const failure = spotifyHttpFailure(error);
-      if (failure !== null) throw new HttpException(failure.message, failure.status);
+      if (failure !== null) {
+        const { status, ...body } = failure;
+        throw new HttpException(body, status);
+      }
       throw error;
     }
   }

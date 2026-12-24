@@ -25061,53 +25061,53 @@
                     "requestId": {
                       "type": "string"
                     },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "no-device",
+                        "device-unusable",
+                        "device-gone",
+                        "no-active-device"
+                      ]
+                    },
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "devices"
                       ],
                       "properties": {
-                        "errors": {
+                        "devices": {
                           "type": "array",
                           "items": {
                             "type": "object",
                             "required": [
-                              "path",
-                              "message",
-                              "code"
+                              "ref",
+                              "name",
+                              "type",
+                              "isActive",
+                              "isControllable"
                             ],
                             "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
+                              "ref": {
+                                "type": "string",
+                                "nullable": true
                               },
-                              "message": {
+                              "name": {
                                 "type": "string"
                               },
-                              "code": {
-                                "type": "string"
+                              "type": {
+                                "type": "string",
+                                "nullable": true
                               },
-                              "expected": {
-                                "type": "string"
+                              "isActive": {
+                                "type": "boolean"
+                              },
+                              "isControllable": {
+                                "type": "boolean"
                               }
                             },
                             "additionalProperties": false
                           }
-                        },
-                        "errorCount": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
                         }
                       },
                       "additionalProperties": false
@@ -25312,6 +25312,546 @@
         ],
         "summary": "Get what Spotify is playing",
         "description": "The connected account's playback as Spotify reports it now: the device, whether it is playing, how far in, and the track with its cover art and a link to it on Spotify. Read live; nothing is stored. `device` is null when the account has no Spotify open anywhere.",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/integrations/spotify/player/devices": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "The open devices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "devices",
+                    "defaultRef"
+                  ],
+                  "properties": {
+                    "devices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "ref",
+                          "name",
+                          "type",
+                          "isActive",
+                          "isControllable"
+                        ],
+                        "properties": {
+                          "ref": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "isActive": {
+                            "type": "boolean"
+                          },
+                          "isControllable": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "defaultRef": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "errors",
+                        "errorCount"
+                      ],
+                      "properties": {
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "code"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
+                              },
+                              "expected": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "errorCount": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "errors",
+                        "errorCount"
+                      ],
+                      "properties": {
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "code"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
+                              },
+                              "expected": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "errorCount": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Spotify is not connected, has to be connected again, or was connected without permission to control playback.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "no-device",
+                        "device-unusable",
+                        "device-gone",
+                        "no-active-device"
+                      ]
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "devices"
+                      ],
+                      "properties": {
+                        "devices": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "ref",
+                              "name",
+                              "type",
+                              "isActive",
+                              "isControllable"
+                            ],
+                            "properties": {
+                              "ref": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "isActive": {
+                                "type": "boolean"
+                              },
+                              "isControllable": {
+                                "type": "boolean"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Spotify failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "errors",
+                        "errorCount"
+                      ],
+                      "properties": {
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "code"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
+                              },
+                              "expected": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "errorCount": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not configured, or Spotify is limiting requests.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "errors",
+                        "errorCount"
+                      ],
+                      "properties": {
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "code"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
+                              },
+                              "expected": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "errorCount": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Spotify"
+        ],
+        "summary": "List the devices Spotify is open on",
+        "description": "Every device Spotify lists for the connected account now, with whether it is active and whether it takes commands from other apps. `ref` is what to send with Play to choose one; it is FlowGraph's own name for the device, not Spotify's id. `defaultRef` is where Play goes when none is chosen. Read live; nothing is stored. An empty list does not prove that no Spotify is open: it is also what an app signed in to another account looks like, and Spotify leaves some device models out.",
         "security": [
           {
             "sessionCookie": []
@@ -25744,7 +26284,7 @@
             }
           },
           "409": {
-            "description": "Spotify is not connected, has to be connected again, or was connected without permission to control playback. Also: the track is not a Spotify track, Spotify no longer has it, no Spotify is open on the account, or the account is not on Premium. The message says which.",
+            "description": "Spotify is not connected, has to be connected again, or was connected without permission to control playback. Also: the track is not a Spotify track, Spotify no longer has it, the account is not on Premium, or there is no device to play on. The message says which. For a device, `code` does too, and `details.devices` is what Spotify listed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25780,53 +26320,53 @@
                     "requestId": {
                       "type": "string"
                     },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "no-device",
+                        "device-unusable",
+                        "device-gone",
+                        "no-active-device"
+                      ]
+                    },
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "devices"
                       ],
                       "properties": {
-                        "errors": {
+                        "devices": {
                           "type": "array",
                           "items": {
                             "type": "object",
                             "required": [
-                              "path",
-                              "message",
-                              "code"
+                              "ref",
+                              "name",
+                              "type",
+                              "isActive",
+                              "isControllable"
                             ],
                             "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
+                              "ref": {
+                                "type": "string",
+                                "nullable": true
                               },
-                              "message": {
+                              "name": {
                                 "type": "string"
                               },
-                              "code": {
-                                "type": "string"
+                              "type": {
+                                "type": "string",
+                                "nullable": true
                               },
-                              "expected": {
-                                "type": "string"
+                              "isActive": {
+                                "type": "boolean"
+                              },
+                              "isControllable": {
+                                "type": "boolean"
                               }
                             },
                             "additionalProperties": false
                           }
-                        },
-                        "errorCount": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
                         }
                       },
                       "additionalProperties": false
@@ -26030,9 +26570,9 @@
           "Spotify"
         ],
         "summary": "Play a track on Spotify",
-        "description": "Plays one of the workspace's tracks, from a position, on the connected account's Spotify, replacing whatever it was playing. The track is named by its FlowGraph id and must be one Spotify has: a Spotify import, or a Serato streaming entry from Spotify. Plays on the account's active device, or failing that on a computer it has Spotify open on. Spotify allows this only for Premium accounts.",
+        "description": "Plays one of the workspace's tracks, from a position, on the connected account's Spotify, replacing whatever it was playing. The track is named by its FlowGraph id and must be one Spotify has: a Spotify import, or a Serato streaming entry from Spotify. Plays on the device named by `deviceRef` and on no other. Without one, plays on the account's active device, or failing that on a computer it has Spotify open on. Spotify allows this only for Premium accounts.",
         "requestBody": {
-          "description": "The track, and where in it to start.",
+          "description": "The track, where in it to start, and on which device.",
           "required": true,
           "content": {
             "application/json": {
@@ -26053,6 +26593,10 @@
                     "default": 0,
                     "minimum": 0,
                     "maximum": 86400000
+                  },
+                  "deviceRef": {
+                    "type": "string",
+                    "pattern": "^[0-9A-Za-z_-]{22}$"
                   }
                 },
                 "additionalProperties": false

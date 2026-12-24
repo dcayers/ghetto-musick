@@ -8,6 +8,7 @@ import {
   SpotifyPremiumRequiredError,
   SpotifyUnauthorizedError,
   type PageRequest,
+  type SpotifyAnswer,
   type SpotifyApi,
   type SpotifyDevice,
   type SpotifyEntry,
@@ -20,6 +21,16 @@ import {
   type SpotifyTrack,
   type StartPlaybackInput,
 } from "../spotify-api.js";
+
+const NO_ACTIVE_DEVICE: SpotifyAnswer = {
+  status: 404,
+  reason: "NO_ACTIVE_DEVICE",
+  wording: "no active device",
+};
+const DEVICE_NOT_FOUND: SpotifyAnswer = { status: 404, reason: null, wording: "device not found" };
+const NOT_FOUND: SpotifyAnswer = { status: 404, reason: null, wording: null };
+const PREMIUM_REQUIRED: SpotifyAnswer = { status: 403, reason: "PREMIUM_REQUIRED", wording: null };
+const RESTRICTION_VIOLATED: SpotifyAnswer = { status: 403, reason: "UNKNOWN", wording: null };
 
 /** What Spotify grants a connection made before playback existed. */
 export const READ_ONLY_SCOPES = [
@@ -38,8 +49,9 @@ export const READ_ONLY_SCOPES = [
  * library that results instead of on which method was called with what.
  *
  * It is a player too (ADR-0014): give it `devices` and it plays on them, with
- * the refusals the real one makes — no device, no Premium, a pause while
- * nothing is playing.
+ * the refusals the real one is understood to make — no device, a device that
+ * takes no commands, no Premium, a pause while nothing is playing. The
+ * reference describes none of them, so each carries the answer it stands for.
  */
 export class FakeSpotifyApi implements SpotifyApi {
   profile: SpotifyProfile = { accountId: "spotify-account-1", displayName: "Test DJ" };
@@ -62,6 +74,11 @@ export class FakeSpotifyApi implements SpotifyApi {
   playing: { trackId: string; positionMs: number; isPlaying: boolean } | null = null;
   /** False for a free account, which Spotify lets nobody else control. */
   premium = true;
+  /**
+   * True for a Spotify that will not wake an idle device it is named, and says
+   * again that none is active. The reference does not rule it out.
+   */
+  refusesIdleDevices = false;
   /** Track ids Spotify no longer has. */
   readonly withdrawn = new Set<string>();
   /**
@@ -178,14 +195,20 @@ export class FakeSpotifyApi implements SpotifyApi {
     this.playerCalls.push(
       `play:${input.spotifyTrackId}@${input.positionMs}${input.deviceId === null ? "" : `→${input.deviceId}`}`,
     );
-    if (!this.premium) throw new SpotifyPremiumRequiredError();
+    if (!this.premium) throw new SpotifyPremiumRequiredError(PREMIUM_REQUIRED);
 
     const target =
       input.deviceId === null
         ? this.devices.find((entry) => entry.isActive)
         : this.devices.find((entry) => entry.id === input.deviceId);
-    if (target === undefined) throw new SpotifyNoDeviceError();
-    if (this.withdrawn.has(input.spotifyTrackId)) throw new SpotifyNotFoundError();
+    if (target === undefined) {
+      throw new SpotifyNoDeviceError(input.deviceId === null ? NO_ACTIVE_DEVICE : DEVICE_NOT_FOUND);
+    }
+    if (target.isRestricted) throw new SpotifyForbiddenError(RESTRICTION_VIOLATED);
+    if (!target.isActive && this.refusesIdleDevices) {
+      throw new SpotifyNoDeviceError(NO_ACTIVE_DEVICE);
+    }
+    if (this.withdrawn.has(input.spotifyTrackId)) throw new SpotifyNotFoundError(NOT_FOUND);
 
     // Playing on a device is what makes it the active one.
     this.devices = this.devices.map((entry) => ({ ...entry, isActive: entry === target }));
@@ -199,10 +222,14 @@ export class FakeSpotifyApi implements SpotifyApi {
   async pausePlayback(accessToken: string, deviceId?: string | null): Promise<void> {
     this.authorize(accessToken);
     this.playerCalls.push(deviceId == null ? "pause" : `pause→${deviceId}`);
-    if (!this.premium) throw new SpotifyPremiumRequiredError();
-    if (!this.devices.some((entry) => entry.isActive)) throw new SpotifyNoDeviceError();
+    if (!this.premium) throw new SpotifyPremiumRequiredError(PREMIUM_REQUIRED);
+    if (!this.devices.some((entry) => entry.isActive)) {
+      throw new SpotifyNoDeviceError(NO_ACTIVE_DEVICE);
+    }
     // Spotify refuses a pause when nothing is playing.
-    if (this.playing === null || !this.playing.isPlaying) throw new SpotifyForbiddenError();
+    if (this.playing === null || !this.playing.isPlaying) {
+      throw new SpotifyForbiddenError(RESTRICTION_VIOLATED);
+    }
 
     this.playing = { ...this.playing, isPlaying: false };
   }

@@ -52,6 +52,7 @@ describe("Spotify playback integration", () => {
   let imports: SpotifyImportService;
   let playback: SpotifyPlaybackService;
   let clock: Date;
+  let log: string[];
 
   beforeEach(async () => {
     ({ workspaceId, userId } = await seedWorkspace(db(), "Mine"));
@@ -79,7 +80,13 @@ describe("Spotify playback integration", () => {
       new SpotifyImportRepository(db()),
       () => clock,
     );
-    playback = new SpotifyPlaybackService(connection, spotify, new TrackRepository(db()));
+    log = [];
+    playback = new SpotifyPlaybackService(
+      connection,
+      spotify,
+      new TrackRepository(db()),
+      (line) => log.push(line),
+    );
   });
 
   const connect = async (workspace = workspaceId, user = userId) => {
@@ -238,6 +245,46 @@ describe("Spotify playback integration", () => {
     expect(spotify.playing?.isPlaying).toBe(true);
   });
 
+  it("plays on the device chosen from the list, and says so when it has gone", async () => {
+    await connect();
+    const track = await spotifyTrack(workspaceId);
+    spotify.devices.push(device("booth", { name: "Booth", type: "Speaker" }));
+
+    const { devices, defaultRef } = await playback.devices(workspaceId);
+    expect(devices.map(({ name, isActive }) => [name, isActive])).toEqual([
+      ["Studio Mac", true],
+      ["Booth", false],
+    ]);
+    expect(defaultRef).toBe(devices[0]?.ref);
+
+    const chosen = { trackId: track, positionMs: 0, deviceRef: devices[1]?.ref ?? "" };
+    const started = await playback.play(workspaceId, chosen);
+    expect(started.device.name).toBe("Booth");
+
+    spotify.devices = spotify.devices.filter((entry) => entry.id !== "booth");
+    await expect(playback.play(workspaceId, chosen)).rejects.toMatchObject({
+      code: "device-gone",
+      devices: [{ name: "Studio Mac" }],
+    });
+  });
+
+  it.each([
+    ["no-device", []],
+    ["device-unusable", [device("car", { isRestricted: true })]],
+    ["no-active-device", [device("mac")]],
+  ])("refuses with %s, and logs it", async (code, devices) => {
+    await connect();
+    const track = await spotifyTrack(workspaceId);
+    spotify.devices = devices;
+    spotify.refusesIdleDevices = true;
+
+    await expect(
+      playback.play(workspaceId, { trackId: track, positionMs: 0 }),
+    ).rejects.toMatchObject({ code });
+    expect(log).toHaveLength(1);
+    expect(log[0]).toContain(`"case":"${code}"`);
+  });
+
   it("never returns a token or a device id", async () => {
     await connect();
     const track = await spotifyTrack(workspaceId);
@@ -246,7 +293,9 @@ describe("Spotify playback integration", () => {
     const state = await playback.state(workspaceId);
     const status = await connection.status(workspaceId);
 
-    const everything = JSON.stringify([started, state, status]);
+    const devices = await playback.devices(workspaceId);
+
+    const everything = JSON.stringify([started, state, status, devices]);
     for (const secret of [...spotify.accessTokens, ...spotify.refreshTokens, "studio-mac"]) {
       expect(everything).not.toContain(secret);
     }
@@ -262,7 +311,8 @@ describe("Spotify playback integration", () => {
       .catch((error: unknown) => error);
 
     // This is what a controller logs and what `spotifyHttpFailure` words.
-    const logged = `${String(failure)} ${JSON.stringify(failure)} ${(failure as Error).stack ?? ""}`;
+    const logged = [String(failure), JSON.stringify(failure), (failure as Error).stack, ...log].join();
+    expect(log).toHaveLength(1);
     for (const secret of [...spotify.accessTokens, ...spotify.refreshTokens]) {
       expect(logged).not.toContain(secret);
     }
