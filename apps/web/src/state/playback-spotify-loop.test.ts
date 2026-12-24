@@ -480,6 +480,61 @@ describe("a loop when Spotify is slower than it was", () => {
     },
   );
 
+  /** By how much each pass was longer than the loop, once the last five answers were all like this. */
+  function lateBy(length: number): number[] {
+    const { playsAt } = world.spotify;
+    return playsAt.slice(1).map((at, pass) => at - playsAt[pass]! - length).slice(5);
+  }
+
+  it.each([300, 1500, 3500, 4500, 5500, 6500, 7500])(
+    "is on time at every pass when every answer takes %i ms",
+    async (answersMs) => {
+      for (const length of [10, 12, 16, 20]) {
+        // The play and the question of a pass, one after the other, can take longer than it.
+        const over = Math.max(0, (2 * answersMs) / 1000 - length);
+        opened += 1;
+        world.spotify = new FakeSpotify();
+        world.spotify.answersMs = answersMs;
+        open([onSpotify(fresh("s"))]);
+        loop(40, 40 + length);
+        state().play();
+        // The first passes can each be longer by an answer or two.
+        await pass(length * 9 + (10 * answersMs) / 1000);
+        expect(lateBy(length).length).toBeGreaterThan(3);
+        expect(Math.max(...lateBy(length))).toBeLessThan(over + 0.2);
+        expect(state().status).toBe("playing");
+        await end();
+      }
+    },
+  );
+
+  it("is as late as an answer when they take now longer and now shorter", async () => {
+    const { spotify } = world;
+    const { look } = spotify;
+    let seed = 5;
+    /** Anything from 0.2 to 1.2 s, and the same every time. */
+    const next = () => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff;
+      return 200 + Math.floor((seed / 0x80000000) * 1000);
+    };
+    Object.assign(spotify, {
+      look: () => {
+        spotify.answersMs = next();
+        const answer = look();
+        spotify.answersMs = 300;
+        return answer;
+      },
+    });
+    open([onSpotify(fresh("s"))]);
+    loop(40, 50);
+    state().play();
+    await pass(600);
+    const late = lateBy(10);
+    expect(late.length).toBeGreaterThan(50);
+    expect(late.reduce((sum, seconds) => sum + seconds, 0) / late.length).toBeLessThan(0.6);
+    expect(Math.max(...late)).toBeLessThan(1.3);
+  });
+
   it("still does not play over them for an answer that is late out of nowhere", async () => {
     const s = fresh("s");
     open([onSpotify(s)]);

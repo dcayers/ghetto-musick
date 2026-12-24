@@ -768,8 +768,10 @@ export class SpotifyRemote {
       this.isAskedAhead = true;
       return true;
     }
-    // The one just before the command is near enough.
-    if (until <= this.answerTime + SLOW_ANSWER_SECONDS) return false;
+    // Not one that is still on its way when it is time for that: only one ever
+    // is, and the loop would wait for both.
+    const longest = Math.max(SLOW_ANSWER_SECONDS, ...this.answerSeconds);
+    if (until <= this.answerTime + longest) return false;
     this.isAskedAhead = false;
     return this.held?.state === "playing" && this.now >= this.nextLookAt;
   }
