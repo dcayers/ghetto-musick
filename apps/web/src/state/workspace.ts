@@ -1368,7 +1368,10 @@ async function readSetAgain(): Promise<() => void> {
       items.every((item, index) => sameItem(item, set.items[index]!));
     if (isSame && !effects?.isNew()) return;
 
-    for (const { id } of items) remade.delete(id);
+    for (const { id } of items) {
+      remade.delete(id);
+      givenUp.delete(id);
+    }
     const [kept, keptToo] = [historyForSet(past), historyForSet(future)];
     // Before the songs. One that comes back with its song is otherwise sent as
     // it was here, over what has just been read.
@@ -3592,8 +3595,11 @@ function unwantedRowsIn(
 ): readonly WorkspaceSetItem[] {
   recogniseRows(setId, items);
   const shown = idsOf(useWorkspace.getState().set.items);
-  const isUnwanted = ({ id }: WorkspaceSetItem) =>
-    [...unheardRows.values()].some((unheard) => unheard.isUnwanted && unheard.row?.id === id);
+  // Another window may have given it notes or other points since, and does want it.
+  const isUnwanted = (item: WorkspaceSetItem) =>
+    [...unheardRows.values()].some(
+      ({ isUnwanted, row, song }) => isUnwanted && row?.id === item.id && isSameSong(item, song),
+    );
   return items.filter((item) => isUnwanted(item) && !shown.includes(item.id));
 }
 
@@ -3706,8 +3712,22 @@ export interface EffectHistory {
     /** Whether the server has any on this song. */
     readonly isOn: (itemId: string) => boolean;
   }>;
-  /** Shows what some ops lead to, at once. */
-  readonly show: (ops: readonly EffectOp[]) => void;
+  /**
+   * Shows what some ops lead to, at once. With `showSet`, along with the change
+   * to the set that they are a part of: see `follow`.
+   */
+  readonly show: (ops: readonly EffectOp[], showSet?: () => void) => void;
+  /**
+   * Shows the set as it was before a split or a join that was refused, with the
+   * effects that it had moved on the parts they came from. What else it did to
+   * them is for `takeBack`.
+   */
+  readonly showBack: (ops: readonly EffectOp[], showSet: () => void) => void;
+  /**
+   * The songs of the open set have changed, and nobody else has been told of it.
+   * Puts the effects on them as they are now.
+   */
+  readonly follow: () => void;
   /** Tells the server where `show` has put clips back, as far as it is not so there. */
   readonly save: (ops: readonly EffectOp[]) => void;
   /**
@@ -4484,11 +4504,14 @@ function refuseStep({ direction, entry, change, since, isNew }: Step, error: unk
     inDoubt.add("set");
     return;
   }
-  takeBack(direction === "redo" ? asCorrected(change) : change, since);
-  if (entryInFlight !== null) {
-    const ops = effectOps(entryInFlight);
-    effectHistory?.takeBack(direction === "undo" ? ops.map(inverseEffect) : ops, since);
-  }
+  const showBack = () => takeBack(direction === "redo" ? asCorrected(change) : change, since);
+  const effectsInFlight = () => {
+    const ops = entryInFlight === null ? [] : effectOps(entryInFlight);
+    return direction === "undo" ? ops.map(inverseEffect) : ops;
+  };
+  if (effectHistory === null || !isSplitOrJoin(entry)) showBack();
+  else effectHistory.showBack(effectsInFlight(), showBack);
+  if (entryInFlight !== null) effectHistory?.takeBack(effectsInFlight(), since);
   const { past, future } = useWorkspace.getState();
   const others = (entries: readonly HistoryEntry[]) =>
     entries.filter((held) => held.id !== entry.id);
@@ -4508,20 +4531,30 @@ function refuseStep({ direction, entry, change, since, isNew }: Step, error: unk
     ? " It is no longer in the set — it may have been removed in another window."
     : reasonOf(error);
   const { announceFailure } = useWorkspace.getState();
+  const isChangedElsewhere = error instanceof ChangedElsewhereError;
   if (isNew) {
     const attempt = `${entry.label.charAt(0).toLowerCase()}${entry.label.slice(1)}`;
     const left = entry.kind === "join-items" ? "still in two parts" : "one clip again";
-    announceFailure(`Could not ${attempt}, so it is ${left}.${reason}`);
+    const again = isChangedElsewhere ? " Press J again to join." : "";
+    announceFailure(`Could not ${attempt}, so it is ${left}.${reason}${again}`);
+    return;
+  }
+  if (isChangedElsewhere) {
+    // The set is read again for it, and no step leads past that.
+    const again = entry.kind === "join-items" ? "Press J again to join." : "Press J to join them.";
+    announceFailure(`Could not ${direction} ${entry.label}.${reason} ${again}`);
     return;
   }
   // Names the step and says the entry is still there: the recovery from a
   // refused undo is to press Undo again, and the DJ has to be told that it
   // is still available rather than left guessing whether it was spent.
   const button = direction === "undo" ? "Undo" : "Redo";
+  // Of more than one part, some can have been done, and has to be put right yet.
+  const isUntouched = entry.reapply.length === 1 && !mayBeDone(error);
   const next = isHopeless
     ? `${button} will skip it.`
     : !isCovered
-      ? `Nothing changed; ${button} will try it again.`
+      ? `${isUntouched ? "Nothing changed; " : ""}${button} will try it again.`
       : direction === "undo"
         ? "What you have done since is kept, and Undo takes that back first."
         : "What you have done since is kept.";
@@ -4561,6 +4594,11 @@ const isSplitOrJoin = ({ kind }: HistoryEntry): boolean =>
  * next one, and that would be the same again. That leaves a time when the
  * second half is on the server and not on screen, with nothing in turn.
  * `isOrderKept` is for that.
+ *
+ * A join gives the first part the notes of both, and undoing it takes those of
+ * the second off again. That waits until the second part is there with them:
+ * until then the server has them nowhere else. For the same reason, a second
+ * part is only taken off again when the first has the notes of both back.
  */
 async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promise<boolean> {
   const { entry, plan } = step;
@@ -4601,11 +4639,13 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
     const [refusal, trimmed, noted] = await Promise.all([
       tried(add === undefined ? send(effects) : inTurn(before, sendAddition)),
       saveTrim(setId!, trim.itemId, trim.from),
-      isNoted ? tried(sendNotes(setId!, trim.itemId)) : null,
+      isNoted && add === undefined ? tried(sendNotes(setId!, trim.itemId)) : null,
     ]);
     if (!isOpen()) return false;
-    isSplitToBeSent = false;
-    if (isMoot()) return true;
+    if (isMoot()) {
+      isSplitToBeSent = false;
+      return true;
+    }
 
     // A trim made since may be what was refused, after this one was taken. Unless
     // it had that end from before, and has agreed to nothing since.
@@ -4613,13 +4653,19 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
       trimsHeard.has(rowIdOf(trim.itemId)) && trimmed.confirmed.outSeconds === wanted.outSeconds;
     const isTrimmed = trimmed.refusal === null || isTaken;
     let error = refusal ?? (isTrimmed ? null : trimmed.refusal) ?? noted;
+    if (error === null && isNoted && add !== undefined) {
+      error = await tried(sendNotes(setId!, trim.itemId));
+      if (!isOpen()) return false;
+    }
+    isSplitToBeSent = false;
     if (error === null) {
-      error = await tried(add === undefined ? inTurn(before, () => send(removal)) : send(effects));
+      const takeOff = () => sendRemoval(setId!, removal!.item, true);
+      error = await tried(add === undefined ? inTurn(before, takeOff) : send(effects));
       if (!isOpen()) return false;
       // By now the rest of an undo has been done. Cut short again, the song
       // would stop at the cut if the second half has gone after all.
       if (removal !== undefined && (mayBeDone(error) || isNotFound(error))) {
-        const { id, ...song } = removal.item;
+        const { id, ...song } = asItIsNow(removal.item);
         const row = { ...song, id: rowIdOf(id) };
         const about = { setId: setId!, song, afterId: null, row };
         unheardRows.set(id, { ...about, isLookedFor: true, isUnwanted: true });
@@ -4635,8 +4681,9 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
     refuseStep({ ...step, change: { ...step.change, items } }, error);
     await Promise.all([
       putTrimRight(setId!, trim.itemId),
-      putNotesRight(setId!, trim.itemId),
-      add === undefined ? null : takeOutAgain(setId!, before, add.item),
+      putNotesRight(setId!, trim.itemId).then((areRight) =>
+        areRight && add !== undefined ? takeOutAgain(setId!, before, add.item) : undefined,
+      ),
     ]);
     return false;
   } finally {
@@ -4692,16 +4739,29 @@ async function sendNotes(setId: string, itemId: string): Promise<void> {
   }
 }
 
-/** Gives a song on the server the notes it has here again, if it has been given others since. */
-async function putNotesRight(setId: string, itemId: string): Promise<void> {
+/**
+ * Gives a song on the server the notes it has here again, if it has been given
+ * others since. Resolves to whether it has them. Where it does not, what the
+ * server has is read again and shown, so the notes are said: that may be the
+ * last that is seen of them.
+ */
+async function putNotesRight(setId: string, itemId: string): Promise<boolean> {
   const id = rowIdOf(itemId);
   const there = notesHeard.get(id);
-  if (there === undefined || there === (songNow(id)?.notes ?? null)) return;
+  const song = songNow(id);
+  const notes = song?.notes ?? null;
+  if (there === undefined || there === notes) return true;
   try {
     await sendNotes(setId, id);
-  } catch {
-    // What the server has is read again.
+    return true;
+  } catch (error) {
     inDoubt.add("set");
+    const state = useWorkspace.getState();
+    const text = notes === null ? "" : ` They were: “${notes.split("\n").join(" / ")}”.`;
+    state.announceFailure(
+      `Could not put the notes on ${titleOf(state, song?.trackId ?? "")} back.${reasonOf(error)}${text}`,
+    );
+    return false;
   }
 }
 
@@ -4953,19 +5013,21 @@ function takeStep(
   // had the step not had to wait.
   const isOnTop = state.past.at(-1)?.id === entry.id;
   const undone = isOnTop ? [...state.future, entry] : state.future;
-  useWorkspace.setState((current) => ({
-    ...shown,
-    past:
-      direction === "undo"
-        ? others(current.past)
-        : byAge([...current.past, entry]).slice(-HISTORY_LIMIT),
-    future: direction === "undo" ? undone : isNew ? [] : others(current.future),
-    // An offer standing over the edit we just stepped over would, if taken,
-    // apply the same recovery a second time.
-    undoOffer: null,
-    saveState: live ? "saving" : "unsaved",
-  }));
-  effectHistory?.show(effectOps({ reapply: ops }));
+  const showSet = () =>
+    useWorkspace.setState((current) => ({
+      ...shown,
+      past:
+        direction === "undo"
+          ? others(current.past)
+          : byAge([...current.past, entry]).slice(-HISTORY_LIMIT),
+      future: direction === "undo" ? undone : isNew ? [] : others(current.future),
+      // An offer standing over the edit we just stepped over would, if taken,
+      // apply the same recovery a second time.
+      undoOffer: null,
+      saveState: live ? "saving" : "unsaved",
+    }));
+  if (effectHistory === null) showSet();
+  else effectHistory.show(effectOps({ reapply: ops }), showSet);
   if (!isNew) for (const hear of [...stepListeners]) hear(direction, entry);
 
   if (!live) return null;
@@ -5209,8 +5271,11 @@ function showRow(tempId: string, row: WorkspaceSetItem): void {
  * So the effects have to be known here first. Undo puts them back from what
  * this page has, and a song removed while they were still being read, or when
  * they could not be, would come back without them and nobody would be told.
+ *
+ * `isPart` is for one that goes because the other part of its song has all of
+ * it by now, and not because the DJ wants it gone. See `lookAtPart`.
  */
-async function sendRemoval(setId: string, item: WorkspaceSetItem): Promise<void> {
+async function sendRemoval(setId: string, item: WorkspaceSetItem, isPart = false): Promise<void> {
   const isRead = await knowServerOrder(setId);
   const known = rowIdOf(item.id);
   // Without a row it was never added, and that has been said. If that was not
@@ -5236,8 +5301,58 @@ async function sendRemoval(setId: string, item: WorkspaceSetItem): Promise<void>
       `An effect may be on ${title} that is not shown there, so it was not removed: the effect would have been lost for good. Try again in a moment.`,
     );
   }
+  if (isPart) await lookAtPart(setId, id, item);
   await removeSetItemRequest(setId, id);
   serverOrder = serverOrder.filter((other) => other !== id);
+}
+
+/** Another window has changed something that an edit here would have taken away. */
+class ChangedElsewhereError extends Error {}
+
+/**
+ * Looks at the second part of a song once more before it is taken off for a
+ * join, or for the undo of a split. The set may have been open here for hours,
+ * and another window can have put an effect on that part, trimmed it or given it
+ * other notes. That would go with it, and nobody would have asked for that.
+ *
+ * What another window does between this and the removal is still lost. Only the
+ * server could rule that out.
+ */
+async function lookAtPart(setId: string, id: string, item: WorkspaceSetItem): Promise<void> {
+  const part = `the second part of ${titleOf(useWorkspace.getState(), item.trackId)}`;
+  // Both are waited for, also when one fails: nothing is open after this.
+  const [reading, readingEffects] = await Promise.allSettled([
+    inTime(() => getSet(setId)),
+    effectHistory?.readAgain() ?? null,
+  ]);
+  if (reading.status === "rejected" || readingEffects.status === "rejected") {
+    const { reason } = [reading, readingEffects].find(({ status }) => status === "rejected") as {
+      reason: unknown;
+    };
+    throw new Error(
+      `What is on ${part} by now could not be read, so it was not taken away: something from another window could have been lost.${reasonOf(reason)}`,
+    );
+  }
+  const there = adaptSet(reading.value).set.items.find((row) => row.id === id);
+  // Gone already, which is what the server will say.
+  if (there === undefined) return;
+
+  const known = [item, asItIsNow(item)];
+  const points = [...known.map(trimOf), ...(trimsHeard.has(id) ? [trimsHeard.get(id)!] : [])];
+  const notes = [...known.map((song) => song.notes), notesHeard.get(id)];
+  // Notes that have been taken off there are not lost with it.
+  const hasOtherNotes = Boolean(there.notes) && !notes.includes(there.notes);
+  const changes = [
+    ...(readingEffects.value?.isOn(id) ? ["put an effect on"] : []),
+    ...(points.some((held) => isStoredAs(trimOf(there), held)) ? [] : ["trimmed"]),
+    ...(hasOtherNotes ? ["changed the notes on"] : []),
+  ];
+  if (changes.length === 0) return;
+  // For the DJ to see what the other window did.
+  inDoubt.add("set");
+  throw new ChangedElsewhereError(
+    `Another window has ${changes.join(" and ")} ${part}, and that would have been lost.`,
+  );
 }
 
 /**
@@ -7206,6 +7321,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   dismissMessage: (id) =>
     set((state) => ({ messages: state.messages.filter((held) => held.id !== id) })),
 }));
+
+// The first to hear of any change, because this file is the first that loads. So
+// nobody hears of a song whose effects are not on it yet: Play would stop an echo
+// that is ringing, and what is selected would be let go of.
+useWorkspace.subscribe((state, previous) => {
+  const isSameSet = state.setId === previous.setId && state.source === previous.source;
+  if (isSameSet && state.set.items !== previous.set.items) effectHistory?.follow();
+});
 
 // Another workspace has opened, or this one has closed. No row of the last one
 // is in it, whatever it was called, and nothing it was waiting for.

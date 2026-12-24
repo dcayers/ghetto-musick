@@ -157,6 +157,15 @@ describe("the parts at the cursor", () => {
     expect(at(three, 120)).toBe("b and c");
   });
 
+  it("are the ones that can be joined, where two meet that do not follow on", () => {
+    const skips = [item("a", "Opus", null, 60), item("b", "Opus", 90, 120), item("c", "Opus", 120)];
+    expect(at(skips, 60)).toBe("b and c");
+    // When none can be, it is about the two that meet.
+    const none = [item("a", "Opus", null, 60), item("b", "Opus", 90, 120), item("c", "Opus", 150)];
+    expect(at(none, 60)).toMatch(/^The second part comes in at 1:30, /);
+    expect(at(none, 90)).toMatch(/^The second part comes in at 2:30, /);
+  });
+
   it("are the one before where the next does not go on", () => {
     const three = [item("a", "Opus", null, 60), item("b", "Opus", 60, 120), item("c", "Opus", 150)];
     expect(at(three, 90)).toBe("a and b");

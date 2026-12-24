@@ -227,6 +227,20 @@ function put(effectId: string, effect: SetEffect | null): void {
   publish(effect === null ? others : [...others, effect]);
 }
 
+/** What a change to the set that is being shown does to the clips, until it is on screen. */
+let goingAlong: readonly EffectOp[] = [];
+
+/** Shows a change to the set, and what comes of the clips with it, as one. */
+function showTogether(ops: readonly EffectOp[], showSet: () => void): void {
+  goingAlong = ops;
+  try {
+    // `follow` takes them, where that changes the songs.
+    showSet();
+  } finally {
+    goingAlong = [];
+  }
+}
+
 /** Puts every clip some ops are about where they lead to. */
 function showOps(ops: readonly EffectOp[]): void {
   const changed = new Map(ops.map(({ effectId, to }) => [effectId, to]));
@@ -1165,7 +1179,30 @@ connectEffectHistory({
     };
   },
 
-  show: (ops) => showOps(ops),
+  show: (ops, showSet) => {
+    if (showSet !== undefined) showTogether(ops, showSet);
+    showOps(ops);
+  },
+
+  showBack: (ops, showSet) => {
+    const back = ops.flatMap(({ op, effectId, from, to }): readonly EffectOp[] => {
+      const here = find(effectId);
+      if (here === null || from === null || to === null) return NONE;
+      const isLeft = here.setItemId === onItemNow(to).setItemId;
+      return isLeft ? [{ op, effectId, from: here, to: onItem(here, from.setItemId) }] : NONE;
+    });
+    showTogether(back, showSet);
+  },
+
+  follow: () => {
+    const returning = away.filter(({ setItemId }) => isInSet(rowIdOf(setItemId)));
+    showOps(goingAlong);
+    // The server refused to remove their song. An edit made just before the
+    // removal may still have to be sent.
+    for (const { id } of returning) {
+      if (!isAway(id)) track([saveClip(id)]);
+    }
+  },
 
   save: (ops) => putRight(ops.map((op) => op.effectId)),
 
@@ -1377,14 +1414,6 @@ const liveSetId = ({ source, setId }: { source: string; setId: string | null }) 
 useWorkspace.subscribe((state, previous) => {
   if (state.setId !== previous.setId || state.source !== previous.source) {
     open(liveSetId(state));
-  } else if (state.set.items !== previous.set.items) {
-    const returning = away;
-    publish(everyEffect());
-    // The server refused to remove their song. An edit made just before the
-    // removal may still have to be sent.
-    for (const { id } of returning) {
-      if (!isAway(id)) track([saveClip(id)]);
-    }
   }
 
   const picked =
