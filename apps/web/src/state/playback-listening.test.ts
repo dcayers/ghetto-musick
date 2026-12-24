@@ -489,7 +489,10 @@ describe("a pause ahead of a file that fails", () => {
     await pass(8);
     down();
     await pass(4);
-    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(`Spotify did not pause. ${LOST}`);
+    // It could not be asked either, so it was not told to pause.
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      "Spotify may still be playing Title long, and could not be asked. Pause it there.",
+    );
   });
 
   it("is said once when it takes long to fail, and Play then goes by what Spotify says", async () => {
@@ -657,6 +660,102 @@ describe("the listener using Spotify near where the plan stops a song", () => {
     expect(files()).toEqual(["f"]);
     expect(together).toBe(0);
   });
+});
+
+describe("a set that is over while Spotify plays", () => {
+  /** The second of two songs is on, 20 seconds before its end. */
+  async function on() {
+    const songs = [onSpotify("first"), onSpotify("last")];
+    const setId = open(songs);
+    state().playFrom(180);
+    await pass(8);
+    return { songs, setId };
+  }
+  const ways: Array<[string, (set: Awaited<ReturnType<typeof on>>) => unknown]> = [
+    ["the song is taken out", ({ songs, setId }) => open(songs.slice(0, 1), { setId })],
+    [
+      "the song is trimmed to before the playhead",
+      ({ songs, setId }) => open(songs, { setId, trims: { last: { outSeconds: 60 } } }),
+    ],
+    ["another set is opened", () => open([file("other")])],
+    ["it is at its end", () => pass(12)],
+  ];
+
+  it.each(ways)("pauses our song when %s", async (_name, end) => {
+    end(await on());
+    await pass(14);
+    expect(state().status).toBe("stopped");
+    expect(world.spotify.heard).toBeNull();
+    expect(world.spotify.commands.at(-1)).toBe("pause");
+    expect(announceFailure).not.toHaveBeenCalled();
+  });
+
+  it.each(ways)("leaves the listener's own music on when %s", async (_name, end) => {
+    const set = await on();
+    world.spotify.listenerPlays("own-choice");
+    end(set);
+    await pass(14);
+    expect(world.spotify.heard).toBe("own-choice");
+    expect(world.spotify.wronged).toEqual([]);
+    expect(world.spotify.commands).toEqual(["play last 80"]);
+    expect(announceFailure).not.toHaveBeenCalled();
+  });
+
+  it.each(ways)("names the song that may play on when it cannot ask, and %s", async (_name, end) => {
+    const set = await on();
+    world.spotify.loses = { look: "before it landed" };
+    end(set);
+    await pass(14);
+    expect(state().status).toBe("stopped");
+    expect(world.spotify.commands).toEqual(["play last 80"]);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      "Spotify may still be playing Title last, and could not be asked. Pause it there.",
+    );
+  });
+});
+
+describe("edits while a Spotify song is on", () => {
+  /** Trimmed at its start, so that the clock is that much further in the song. */
+  const trimTo = (setId: string, inSeconds: number) =>
+    open([onSpotify("s"), file("f")], { setId, trims: { s: { inSeconds } } });
+
+  it("is one play for an arrow key that is held down on a clip's edge", async () => {
+    const setId = open([onSpotify("s"), file("f")]);
+    state().play();
+    await pass(8);
+    const looks = world.spotify.looks;
+    for (let press = 1; press <= 90; press += 1) {
+      trimTo(setId, press / 4);
+      await vi.advanceTimersByTimeAsync(1000 / 30);
+    }
+    // The song has played on from where it was, without a gap.
+    expect(world.spotify.commands).toEqual(["play s 0"]);
+    expect(world.spotify.heardFromUs).toBe("sp-s");
+    await pass(3);
+    expect(world.spotify.commands).toHaveLength(2);
+    // One for the edits, and the ones that go every five seconds anyway.
+    expect(world.spotify.looks - looks).toBeLessThanOrEqual(3);
+    expect(state().status).toBe("playing");
+  });
+
+  it.each([1800, 3000])(
+    "does not stop the set for one just after a start that took %i ms to be answered",
+    async (answersMs) => {
+      world.spotify.listenerPlays("own-choice");
+      // It still says what was on before for a while after it has answered.
+      Object.assign(world.spotify, { answersMs, landsMs: answersMs + 1700, seesMs: 100 });
+      const setId = open([onSpotify("s"), file("f")]);
+      state().play();
+      await pass(answersMs / 1000 + 0.6);
+      trimTo(setId, 10);
+      await pass(answersMs / 250 + 6);
+      expect(state().status).toBe("playing");
+      expect(announce).not.toHaveBeenCalledWith(
+        "Spotify is playing something else, so the set is paused here.",
+      );
+      expect(world.spotify.heardFromUs).toBe("sp-s");
+    },
+  );
 });
 
 describe("leaving a Spotify song for a file by hand", () => {

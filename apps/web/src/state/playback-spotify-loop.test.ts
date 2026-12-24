@@ -248,6 +248,33 @@ describe("a song that is over before Spotify has answered", () => {
   );
 });
 
+describe("a loop that ends just after a song on Spotify starts", () => {
+  const answers = [300, 1000, 1800, 2500, 3500];
+  it.each([0.3, 0.6, 1].flatMap((into) => answers.map((ms) => [into, ms] as const)))(
+    "goes round when that is %f s, with Spotify that answers in %i ms",
+    async (into, answersMs) => {
+      const [a, b] = [fresh("a"), fresh("b")];
+      open([onSpotify(a), onSpotify(b)]);
+      world.spotify.answersMs = answersMs;
+      world.spotify.landsMs = answersMs / 2;
+      loop(80, 100 + into);
+      state().playFrom(90);
+      // A pass is 20 s and a bit, and the clock waits for two answers in it at the most.
+      await pass(10 + 3 * (21 + (4 * answersMs) / 1000));
+      expect(state().status).toBe("playing");
+      expect(plays().slice(0, 6)).toEqual([
+        `play ${a} 90`,
+        `play ${b} 0`,
+        `play ${a} 80`,
+        `play ${b} 0`,
+        `play ${a} 80`,
+        `play ${b} 0`,
+      ]);
+      expect(announceFailure).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("the look before a jump", () => {
   it("is one question a pass more, and none in the second before it", async () => {
     open([onSpotify(fresh("s"), { durationSeconds: 240 })]);
