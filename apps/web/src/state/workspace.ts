@@ -425,6 +425,13 @@ interface WorkspaceState {
   selectedTrackId: string | null;
   selectedTransitionId: string | null;
   /**
+   * The transition that was selected in the same step as the view was last
+   * changed, which is what "Edit in timeline" and "Show in graph" do. Null
+   * when the view was changed on its own: a transition that happens to be
+   * selected then is not one to be taken to.
+   */
+  broughtTransitionId: string | null;
+  /**
    * Which of the set's items was picked, when the track was picked there.
    *
    * A set can hold one track twice, and a track id cannot say which. Always
@@ -2778,6 +2785,9 @@ const initial = loadPersisted();
  */
 let localItemSeq = 0;
 
+/** The transition selected in the step that is running, for `setView`. */
+let justSelected: string | null = null;
+
 /** What the store holds while no live workspace is open. */
 const DEMO_WORKSPACE = {
   source: "demo",
@@ -2794,6 +2804,7 @@ const DEMO_WORKSPACE = {
   // §4: the workspace opens on a track, never on an empty inspector.
   selectedTrackId: "trk-innerbloom",
   selectedTransitionId: null,
+  broughtTransitionId: null,
   selectedItemId: null,
   multiSelectedTrackIds: [],
   boothOpen: false,
@@ -2953,13 +2964,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     });
   },
 
-  selectTransition: (transitionId) =>
+  selectTransition: (transitionId) => {
+    justSelected = transitionId;
+    queueMicrotask(() => {
+      justSelected = null;
+    });
     set({
       selectedTrackId: null,
       selectedTransitionId: transitionId,
       selectedItemId: null,
       multiSelectedTrackIds: [],
-    }),
+    });
+  },
 
   setMultiSelection: (trackIds) =>
     set({
@@ -2978,7 +2994,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }),
 
   setView: (view) => {
-    set({ view });
+    set({ view, broughtTransitionId: justSelected });
     persist(get());
   },
 

@@ -9,15 +9,15 @@ export const EFFECT_MIME = "application/flowgraph-effect";
 const CHIPS: readonly Chip[] = EFFECT_KINDS.map((kind) => ({
   id: kind,
   label: EFFECT_LABEL[kind],
-  title: `${EFFECT_LABEL[kind]} — drag onto a song, or press to add it to the selected one`,
+  title: `${EFFECT_LABEL[kind]} — drag onto a song or a mix, or press to add it to the selected song at the cursor`,
   mark: <EffectMark kind={kind} />,
 }));
 
 /**
  * The effects, to drag onto a song.
  *
- * Pressing a chip adds it to the selected song where Play is, which is the
- * same edit without the drag; each song's "Add effect" menu is the third way.
+ * Pressing a chip adds it to the selected song at the cursor, which is the same
+ * edit without the drag; each song's "Add effect" menu is the third way.
  */
 export function EffectPalette({
   onPress,

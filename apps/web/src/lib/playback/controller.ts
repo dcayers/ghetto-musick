@@ -11,6 +11,14 @@
  * element is not the clock, because for most of a mix there are two of them
  * and during a skip there is none.
  *
+ * ## The cursor
+ *
+ * The position is there whether or not anything is playing. While stopped it
+ * is the cursor: `seek` and `step` put it somewhere without a sound, and Play
+ * starts from it. While playing it is the playhead, and Stop brings it back to
+ * where Play started from, so that "play, listen, stop, adjust, play again"
+ * hears the same stretch each time. A second Stop goes to the start.
+ *
  * ## Hearing one mix
  *
  * `hear` plays a window of the set, one mix with a few bars either side, and
@@ -43,10 +51,16 @@ export interface AuditionNow extends Audition {
 export interface TransportSnapshot {
   readonly status: TransportStatus;
   /**
-   * Always on the set's clock, with `plan` the set's plan. While a pair that
-   * is not in the set is being heard, this is where the set was left.
+   * Always on the set's clock, with `plan` the set's plan. While stopped, the
+   * cursor. While a pair that is not in the set is being heard, this is where
+   * the set was left.
    */
   readonly positionSeconds: number;
+  /**
+   * The same, except that a mix heard on its own does not move it: until that
+   * is over, this is where the cursor was left.
+   */
+  readonly cursorSeconds: number;
   readonly plan: PlaybackPlan;
   readonly audition: AuditionNow | null;
   /** True when an audition starts over at its end instead of stopping. */
@@ -85,7 +99,16 @@ export interface TransportDeps {
 
 export class TransportController {
   private status: TransportStatus = "stopped";
+  /**
+   * While stopped this can be past the end of a set that has just been made
+   * shorter. It is shown at the end and kept as it was, so that undoing the
+   * edit puts the cursor back too.
+   */
   private position = 0;
+  /** Where Stop brings the cursor back to: where this run of Play started. */
+  private origin = 0;
+  /** The cursor was put somewhere while paused, so Play is a new start. */
+  private isPlaced = false;
   private plan: PlaybackPlan = EMPTY_PLAN;
   private setName = "";
   private audition: Audition | null = null;
@@ -98,14 +121,21 @@ export class TransportController {
 
   snapshot(): TransportSnapshot {
     const { status, plan, audition, looping } = this;
-    const onSetClock = audition === null || audition.inSet;
+    const cursorSeconds = this.cursor();
     return {
       status,
       plan,
       looping,
-      positionSeconds: onSetClock ? this.position : this.place.positionSeconds,
+      cursorSeconds,
+      positionSeconds: audition?.inSet === true ? this.position : cursorSeconds,
       audition: audition === null ? null : { ...audition, positionSeconds: this.position },
     };
+  }
+
+  /** Where the cursor is in the set, held inside it. */
+  private cursor(): number {
+    const seconds = this.audition === null ? this.position : this.place.positionSeconds;
+    return Math.min(seconds, this.plan.totalSeconds);
   }
 
   /** What is being played: the set, or the one mix. `position` is on its clock. */
@@ -205,14 +235,20 @@ export class TransportController {
 
   private finish(lead: string): void {
     this.halt();
-    this.deps.announce([lead, `End of ${this.setName}.`].filter(Boolean).join(" "));
+    this.sayBack([lead, `End of ${this.setName}.`].filter(Boolean).join(" "));
   }
 
-  /** Back to the start, silent, without a word. */
+  /** Said on stopping, with where the cursor went back to when it is not the start. */
+  private sayBack(message: string): void {
+    const cursor = this.cursor();
+    this.deps.announce(cursor > 0 ? `${message} Back at ${formatDuration(cursor)}.` : message);
+  }
+
+  /** Quiet, with the cursor back where Play started from, without a word. */
   private halt(): void {
     this.setTicking(false);
     this.status = "stopped";
-    this.position = 0;
+    this.position = this.origin;
     this.audition = null;
     this.deps.engine.reset();
     this.publish();
@@ -286,6 +322,8 @@ export class TransportController {
     }
     if (this.audition === null) {
       if (this.status === "playing") this.advance();
+      // From a stop, the cursor is what there is to go back to.
+      if (this.status === "stopped") this.origin = this.position;
       this.place = {
         status: this.status === "stopped" ? "stopped" : "paused",
         positionSeconds: this.position,
@@ -312,29 +350,71 @@ export class TransportController {
     );
   }
 
+  /** From the cursor when stopped, and on from where it is when paused. */
   play(): void {
-    if (this.status === "playing") return;
-    const blocker = playBlocker(this.heard());
-    if (blocker !== null) {
-      // With what to do about it, where there is something: for a set of
-      // Spotify tracks this press is how a sighted DJ finds out.
-      const fix = playBlockerFix(this.plan);
-      this.deps.announceFailure(
-        `Cannot play ${this.setName}: ${blocker}.${fix === null ? "" : ` ${fix}`}`,
-      );
+    if (this.status === "playing" || this.refused(this.heard())) return;
+    if (this.status === "stopped") {
+      const from = this.cursor();
+      // With only silence after the cursor, the press still has to play
+      // something, and the set from its start is what Play has always been.
+      if (settle(this.plan, from).positionSeconds !== null) this.start(from);
+      else this.start(0, `Nothing plays after ${formatDuration(from)}.`);
       return;
     }
-    const resuming = this.status === "paused";
-    // Said with the start, while it can still be a surprise avoided.
-    const lead = resuming
-      ? ""
-      : [`Playing ${this.setName}.`, cutNotice(this.plan)].filter(Boolean).join(" ");
+    if (this.isPlaced) this.origin = this.position;
+    this.isPlaced = false;
     this.status = "playing";
-    if (!this.settleAt(resuming ? this.position : 0, lead)) return;
-    if (resuming) this.deps.announce(`Playing from ${formatDuration(this.position)}.`);
+    if (!this.settleAt(this.position)) return;
+    this.deps.announce(`Playing from ${formatDuration(this.position)}.`);
     this.setTicking(true);
     this.syncEngine(true);
     this.publish();
+  }
+
+  /**
+   * Plays the set from a place in it, whatever it was doing. This is a new
+   * start, so it is where Stop comes back to. A mix being heard on its own is
+   * over.
+   */
+  playFrom(positionSeconds: number): void {
+    if (this.refused(this.plan)) return;
+    const from = Math.min(Math.max(0, positionSeconds), this.plan.totalSeconds);
+    if (settle(this.plan, from).positionSeconds === null) {
+      this.deps.announceFailure(
+        `Nothing in ${this.setName} can be played from ${formatDuration(from)} on.`,
+      );
+      return;
+    }
+    this.start(from);
+  }
+
+  private start(from: number, lead = ""): void {
+    this.audition = null;
+    this.origin = from;
+    this.isPlaced = false;
+    this.status = "playing";
+    this.lastTickAt = this.deps.now();
+    const where = from > 0 ? ` from ${formatDuration(from)}` : lead === "" ? "" : " from the start";
+    // What to expect is said with the start, while it can still be a surprise
+    // avoided.
+    const said = [lead, `Playing ${this.setName}${where}.`, cutNotice(this.plan)];
+    if (!this.settleAt(from, said.filter(Boolean).join(" "))) return;
+    this.setTicking(true);
+    this.syncEngine(true);
+    this.publish();
+  }
+
+  /** True when there is nothing to play, having said why. */
+  private refused(plan: PlaybackPlan): boolean {
+    const blocker = playBlocker(plan);
+    if (blocker === null) return false;
+    // With what to do about it, where there is something: for a set of
+    // Spotify tracks this press is how a sighted DJ finds out.
+    const fix = playBlockerFix(this.plan);
+    this.deps.announceFailure(
+      `Cannot play ${this.setName}: ${blocker}.${fix === null ? "" : ` ${fix}`}`,
+    );
+    return true;
   }
 
   pause(): void {
@@ -353,22 +433,45 @@ export class TransportController {
   }
 
   /**
-   * Ends playback and returns to the start. While a mix is being heard on its
-   * own, ends only that, and returns to where the set was.
+   * Ends playback, with the cursor back where Play started from. Once stopped,
+   * takes the cursor to the start. While a mix is being heard on its own, ends
+   * only that, and returns to where the set was.
    */
   stop(): void {
-    if (this.status === "stopped") return;
+    if (this.status === "stopped") {
+      if (this.position === 0) return;
+      this.put(0);
+      this.deps.announce("Cursor at the start.");
+      return;
+    }
     if (this.audition !== null) {
       this.leaveMix("Stopped.");
       return;
     }
     this.halt();
-    this.deps.announce("Playback stopped.");
+    this.sayBack("Playback stopped.");
   }
 
   /** As `stop`, but silent: for when the set itself went away. */
   abandon(): void {
     if (this.status !== "stopped") this.halt();
+  }
+
+  /**
+   * Puts the cursor where it was left in a set that is being opened. Said
+   * before `setPlan`, while the plan is still the set before it, so it is not
+   * held to that one's length.
+   */
+  open(cursorSeconds: number): void {
+    this.abandon();
+    this.origin = cursorSeconds;
+    this.position = cursorSeconds;
+  }
+
+  /** Moves the cursor while stopped: no sound, and nothing to settle for. */
+  private put(positionSeconds: number): void {
+    this.position = positionSeconds;
+    this.publish();
   }
 
   /** The browser refused to start audio; hold the transport where it is. */
@@ -421,17 +524,22 @@ export class TransportController {
   }
 
   /**
-   * To a place in the set.
+   * To a place in the set. While stopped that only moves the cursor: it can
+   * rest on a song with no audio, because an effect can be laid there too.
    *
    * Inside the window of a mix being heard, that is a place in the mix. A
    * place anywhere else is the DJ asking for the set: the audition is over,
    * and the set goes on from there, playing or paused as the audition was.
    */
   seek(positionSeconds: number): void {
-    if (this.status === "stopped") return;
     const clamped = Math.min(Math.max(0, positionSeconds), this.plan.totalSeconds);
+    if (this.status === "stopped") {
+      this.put(clamped);
+      return;
+    }
     const { audition } = this;
     if (audition === null) {
+      if (this.status === "paused") this.isPlaced = true;
       this.moveTo(clamped);
       return;
     }
@@ -448,6 +556,8 @@ export class TransportController {
       return;
     }
     this.audition = null;
+    // Nothing was playing before the mix, so this is where Play started.
+    if (this.place.status === "stopped") this.origin = clamped;
     this.moveTo(clamped, `Back to ${this.setName}, at ${formatDuration(clamped)}.`);
   }
 
@@ -475,14 +585,16 @@ export class TransportController {
    * on its own, back is the start of it, and there is no next.
    */
   step(direction: -1 | 1): void {
-    if (this.status === "stopped") return;
     if (this.audition !== null) {
       if (direction === -1) this.seekInMix(this.audition.startSeconds);
       return;
     }
-    const target = stepTarget(this.plan, this.position, direction);
+    const target = stepTarget(this.plan, this.cursor(), direction);
     if (target === null) return;
     this.seek(target);
+    // Playing, the step is heard. Stopped, it has to be said.
+    if (this.status !== "stopped") return;
+    this.deps.announce(`Cursor at ${formatDuration(target)}.`);
   }
 
   /** The clock's part of a tick: add the time that has passed. */

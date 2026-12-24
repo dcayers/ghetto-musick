@@ -4,14 +4,19 @@ import { DEFAULT_PARAMS } from "./set-effects.js";
 import type { SetEffect } from "./set-effects-api.js";
 import {
   MIN_EFFECT_WIDTH,
+  cursorSpan,
   dragged,
   heldMoment,
+  mixEffectSpan,
+  newSpan,
   placeEffects,
   playedPart,
   trimNotes,
   type EffectSong,
+  type SnapsNear,
 } from "./set-effects-layout.js";
 import { timeScale, type TimelineClip } from "./timeline-lanes.js";
+import { pointsNear, type SnapPoint } from "./timeline-snap.js";
 
 /** Two five-minute songs at 120 BPM, the second coming in half a minute early. */
 const clip = (
@@ -173,6 +178,123 @@ describe("dragging a clip", () => {
     const hanging = effect("e", "two", 290, 60);
     expect(heldMoment("end", hanging, songs[1]!)).toBe(570);
     expect(heldMoment("body", hanging, songs[1]!)).toBe(560);
+  });
+});
+
+describe("snapping to what is there", () => {
+  const origin = effect("e1", "one", 60, 16);
+  const body = { part: "body" as const, origin, offsetSeconds: 0 };
+  /** These points, two seconds either way. */
+  const with2s =
+    (...points: SnapPoint[]): SnapsNear =>
+    (_, seconds) =>
+      pointsNear(points, seconds, 2);
+  const cursor = { seconds: 101.3, text: "at the cursor" };
+
+  it("takes the start of a moved clip there, off the beat", () => {
+    const at = (seconds: number, isFree = false) =>
+      dragged(body, { seconds, deck: "a" }, songs, "one", isFree, with2s(cursor));
+    expect(at(100)).toEqual({
+      setItemId: "one",
+      startSeconds: 101.3,
+      durationSeconds: 16,
+      snap: cursor,
+    });
+    // Out of reach there is the beat, and Alt is neither.
+    expect(at(98.1)).toEqual({ setItemId: "one", startSeconds: 98, durationSeconds: 16 });
+    expect(at(100.123, true)).toMatchObject({ startSeconds: 100.123 });
+    expect(at(100.123, true)).not.toHaveProperty("snap");
+  });
+
+  it("takes its end there when that is nearer", () => {
+    const near = with2s(cursor, { seconds: 116.8, text: "start of the mix" });
+    // The start is 1.3 away from the cursor and the end 0.8 from the mix.
+    expect(dragged(body, { seconds: 100, deck: "a" }, songs, "one", false, near)).toEqual({
+      setItemId: "one",
+      startSeconds: 100.8,
+      durationSeconds: 16,
+      snap: { seconds: 116.8, text: "start of the mix" },
+    });
+  });
+
+  it("passes over a point the clip cannot be put at", () => {
+    const near = with2s({ seconds: 299, text: "end of Echo" }, { seconds: 300, text: "the end" });
+    // Starting at 299 it would run past the end of the song. Ending at 300 it fits.
+    expect(dragged(body, { seconds: 283, deck: "a" }, songs, "one", false, near)).toMatchObject({
+      startSeconds: 283,
+      snap: { text: "end of Echo" },
+    });
+    const past = with2s({ seconds: 301, text: "past it" });
+    expect(dragged(body, { seconds: 285, deck: "a" }, songs, "one", false, past)).toEqual({
+      setItemId: "one",
+      startSeconds: 284,
+      durationSeconds: 16,
+    });
+  });
+
+  it("stretches an edge there, and not onto the clip's other one", () => {
+    const end = { part: "end" as const, origin, offsetSeconds: 0 };
+    expect(
+      dragged(end, { seconds: 100, deck: "a" }, songs, "one", false, with2s(cursor)),
+    ).toMatchObject({ startSeconds: 60, durationSeconds: 41.3, snap: cursor });
+    const own = with2s({ seconds: 60.1, text: "start of EQ" });
+    expect(dragged(end, { seconds: 60.3, deck: "a" }, songs, "one", false, own)).toEqual({
+      setItemId: "one",
+      startSeconds: 60,
+      durationSeconds: 0.5,
+    });
+  });
+
+  it("starts a new clip there, inside what is played", () => {
+    expect(newSpan(songs[0]!, 100, false, with2s(cursor))).toEqual({
+      startSeconds: 101.3,
+      durationSeconds: 16,
+      snap: cursor,
+    });
+    const late = songOn(clip("late", 0, 0, { inSeconds: 50, durationSeconds: 200 }));
+    // Fifty seconds in on the clock is a hundred into the song.
+    expect(newSpan(late, 50, false, with2s(cursor))).toMatchObject({ startSeconds: 101.3 });
+    const before = with2s({ seconds: 49, text: "end of Echo" });
+    expect(newSpan(late, 0, false, before)).toEqual({ startSeconds: 50, durationSeconds: 16 });
+  });
+});
+
+describe("adding at the cursor", () => {
+  it("puts it exactly there", () => {
+    expect(cursorSpan(songs[0]!, 100.123)).toEqual({
+      startSeconds: 100.123,
+      durationSeconds: 16,
+    });
+    expect(cursorSpan(songs[1]!, 300)).toEqual({ startSeconds: 30, durationSeconds: 16 });
+  });
+
+  it("goes back to a beat with room for it at the very end", () => {
+    expect(cursorSpan(songs[0]!, 299.8)).toEqual({ startSeconds: 299.5, durationSeconds: 0.5 });
+  });
+});
+
+describe("an effect over a mix", () => {
+  /** The first song's last thirty seconds, which are the second's first. */
+  const mix = { startSeconds: 270, endSeconds: 300 };
+
+  it("covers the end of the song going out", () => {
+    expect(mixEffectSpan(mix, songs[0]!)).toEqual({ startSeconds: 270, durationSeconds: 30 });
+  });
+
+  it("covers the start of the song coming in", () => {
+    expect(mixEffectSpan(mix, songs[1]!)).toEqual({ startSeconds: 0, durationSeconds: 30 });
+  });
+
+  it("is in each song's own time when they are trimmed, and never moved to a beat", () => {
+    const out = songOn(clip("out", 0, 0, { inSeconds: 12, durationSeconds: 200 }));
+    const into = songOn(clip("into", 1, 184.123, { inSeconds: 20, durationSeconds: 200 }));
+    const over = { startSeconds: 184.123, endSeconds: 200 };
+    expect(mixEffectSpan(over, out)).toEqual({ startSeconds: 196.123, durationSeconds: 15.877 });
+    expect(mixEffectSpan(over, into)).toEqual({ startSeconds: 20, durationSeconds: 15.877 });
+  });
+
+  it("is nothing over a mix with no length", () => {
+    expect(mixEffectSpan({ startSeconds: 300, endSeconds: 300 }, songs[0]!)).toBeNull();
   });
 });
 

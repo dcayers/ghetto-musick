@@ -31,20 +31,33 @@ export function AddEffectMenu({
     <MenuTrigger>
       {children}
       <Popover placement="bottom" className={MENU_POPOVER}>
-        <Menu
-          aria-label={label}
-          className="outline-none"
-          onAction={(kind) => onChoose(kind as EffectKind)}
-        >
-          {EFFECT_KINDS.map((kind) => (
-            <MenuItem key={kind} id={kind} textValue={EFFECT_LABEL[kind]} className={MENU_ITEM}>
-              <EffectMark kind={kind} size={14} />
-              {EFFECT_LABEL[kind]}
-            </MenuItem>
-          ))}
-        </Menu>
+        <EffectItems label={label} onChoose={onChoose} />
       </Popover>
     </MenuTrigger>
+  );
+}
+
+/** The kinds themselves, for a menu of their own or one inside another. */
+export function EffectItems({
+  label,
+  onChoose,
+}: {
+  label: string;
+  onChoose: (kind: EffectKind) => void;
+}) {
+  return (
+    <Menu
+      aria-label={label}
+      className="outline-none"
+      onAction={(kind) => onChoose(kind as EffectKind)}
+    >
+      {EFFECT_KINDS.map((kind) => (
+        <MenuItem key={kind} id={kind} textValue={EFFECT_LABEL[kind]} className={MENU_ITEM}>
+          <EffectMark kind={kind} size={14} />
+          {EFFECT_LABEL[kind]}
+        </MenuItem>
+      ))}
+    </Menu>
   );
 }
 

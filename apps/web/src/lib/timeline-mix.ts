@@ -72,7 +72,7 @@ const STOP_PULL_PX = 8;
  */
 const STOP_REACH = 0.375;
 
-const clampBars = (bars: number, longest: number): number =>
+export const clampBars = (bars: number, longest: number): number =>
   Math.max(MIN_BARS, Math.min(longest, MAX_BARS, bars));
 
 /**
@@ -93,6 +93,23 @@ export function snapBars(raw: number, pxPerBar: number, longest: number): number
     if (best === null || Math.abs(raw - stop) < Math.abs(raw - best)) best = stop;
   });
   return clampBars(best ?? Math.round(raw), longest);
+}
+
+/**
+ * The whole number of bars that brings an edge nearest to something it was
+ * dragged to, and whether that is exactly there. Null when the two tracks have
+ * no room for a mix that reaches it.
+ */
+export function barsReaching(
+  overlapSeconds: number,
+  perBar: number,
+  longest: number,
+): { readonly bars: number; readonly isExact: boolean } | null {
+  const raw = overlapSeconds / perBar;
+  const bars = clampBars(Math.round(raw), longest);
+  const off = Math.abs(bars - raw);
+  // Half a bar is as far as rounding goes. Further is the clamp's doing.
+  return off > 0.5 + 1e-6 ? null : { bars, isExact: off * perBar < 0.01 };
 }
 
 /**

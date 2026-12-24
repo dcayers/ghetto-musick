@@ -4,7 +4,10 @@ import { AlertTriangle, ChevronDown, Plus, Scissors } from "lucide-react";
 
 import { TechniqueMark, cx } from "../primitives.js";
 import type { Slot } from "../set-lane.js";
+import { Readout } from "./readout.js";
 import { TechniqueMenu } from "./technique-menu.js";
+import type { EffectKind } from "../../lib/set-effects-api.js";
+import type { MixSide } from "../../lib/set-effects-layout.js";
 import type { Box, Lane } from "../../lib/timeline-lanes.js";
 import {
   COMPACT_LABEL_WIDTH,
@@ -14,6 +17,7 @@ import {
   type MixControl,
   type MixSpan,
 } from "../../lib/timeline-mix.js";
+import { withSnap } from "../../lib/timeline-snap.js";
 import {
   TECHNIQUE_COLOR,
   isUnsetBars,
@@ -214,10 +218,13 @@ export function TransitionBlock({
   isSelected,
   isDropTarget,
   draggingEdge,
+  snappedTo,
+  clearLeft,
   describedBy,
   drag,
   onSelect,
   onChooseTechnique,
+  onAddEffect,
   onStep,
 }: {
   from: Slot;
@@ -235,10 +242,16 @@ export function TransitionBlock({
   isSelected: boolean;
   isDropTarget: boolean;
   draggingEdge: MixEdge | null;
+  /** What the held edge is at, or nearest to: "at the cursor". */
+  snappedTo: string | null;
+  /** Pixels at the left of the window that the lanes' names cover. */
+  clearLeft: number;
   describedBy: string;
   drag: MixDragHandlers;
   onSelect: () => void;
   onChooseTechnique: (technique: string) => void;
+  /** Lays an effect over the whole mix. Null where there is no set to lay it in. */
+  onAddEffect: ((kind: EffectKind, side: MixSide) => void) | null;
   onStep: (direction: -1 | 1, stride: "bar" | "stop") => void;
 }) {
   const spec = techniqueSpec(transition.technique);
@@ -276,6 +289,7 @@ export function TransitionBlock({
   return (
     <div
       data-mix={span.position}
+      data-transition={transition.id}
       className="absolute z-10"
       style={{ left: body.x, width: body.width, top: lane.top, height: lane.height }}
     >
@@ -376,6 +390,19 @@ export function TransitionBlock({
               label={menuLabel}
               current={transition.technique}
               transitionId={transition.id}
+              effects={
+                onAddEffect === null
+                  ? null
+                  : {
+                      out: from.track.title,
+                      in: to.track.title,
+                      refusal:
+                        span.endSeconds > span.startSeconds
+                          ? null
+                          : "This mix has no length yet, so there is nothing to lay one over.",
+                      onAdd: onAddEffect,
+                    }
+              }
               onChoose={onChooseTechnique}
             >
               <Button
@@ -410,13 +437,11 @@ export function TransitionBlock({
 
       {/* The length under the pointer, over everything while it is dragged. */}
       {draggingEdge !== null && !isUnsetBars(transition.bars) && (
-        <span
-          aria-hidden="true"
-          data-testid="mix-length"
-          className="border-border bg-surface-overlay text-ink rounded-control pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 -translate-x-1/2 border px-2 py-1 font-mono text-label whitespace-nowrap tabular-nums shadow-lg"
-        >
-          {mixLengthText(transition.bars!, span.secondsPerBar)}
-        </span>
+        <Readout
+          testId="mix-length"
+          clearLeft={clearLeft}
+          text={withSnap(mixLengthText(transition.bars!, span.secondsPerBar), snappedTo)}
+        />
       )}
     </div>
   );

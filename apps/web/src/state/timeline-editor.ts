@@ -1,21 +1,87 @@
 import { create } from "zustand";
 
+import type { FollowState } from "../lib/timeline-follow.js";
+import { useWorkspace } from "./workspace.js";
+
 /**
  * How the timeline editor is being looked at, as opposed to what is in it.
  *
- * Its own store rather than a slice of the workspace's: zoom is not part of
- * the plan, is not an undo step, and changes many times a second under a
+ * Its own store rather than a slice of the workspace's: none of this is part
+ * of the plan or an undo step, and it changes many times a second under a
  * wheel, which nothing that draws the graph should re-render for. It outlives
- * the view, so a DJ who goes to the graph and back returns to the zoom they
+ * the view, so a DJ who goes to the graph and back returns to the stretch they
  * left. It is not kept across a reload.
  */
 export interface TimelineEditorState {
-  /** Pixels per second, or null to fit the whole set in the window. */
-  zoom: number | null;
-  setZoom: (zoom: number | null) => void;
+  /**
+   * Pixels per second, for each thing that has been shown: by set, and by
+   * pair for two songs on their own. What suits one says nothing about the
+   * next. Null, or missing, fits the whole of it in the window.
+   */
+  zooms: Readonly<Record<string, number | null>>;
+  setZoom: (key: string, zoom: number | null) => void;
+  /**
+   * Where the cursor is being dragged to, or null when it is not in hand. The
+   * transport is told once, when it is let go: restarting two songs at every
+   * pixel of a drag is not what was asked for.
+   */
+  scrubSeconds: number | null;
+  scrubTo: (seconds: number | null) => void;
+  /** Whether the view goes along with the playhead. */
+  follow: FollowState;
+  setFollow: (follow: FollowState) => void;
 }
 
 export const useTimelineEditor = create<TimelineEditorState>((set) => ({
-  zoom: null,
-  setZoom: (zoom) => set({ zoom }),
+  zooms: {},
+  setZoom: (key, zoom) => set(({ zooms }) => ({ zooms: { ...zooms, [key]: zoom } })),
+  scrubSeconds: null,
+  scrubTo: (scrubSeconds) => set({ scrubSeconds }),
+  follow: "on",
+  setFollow: (follow) => set({ follow }),
 }));
+
+/** Takes up following again where a scroll had ended it. Off stays off. */
+export function resumeFollowing(): void {
+  const { follow, setFollow } = useTimelineEditor.getState();
+  if (follow === "away") setFollow("on");
+}
+
+/* ------------------------------------------------------------ the place -- */
+
+/** What was on screen. */
+export interface TimelinePlace {
+  /**
+   * How far along it was scrolled, in seconds at the zoom of the time. Not in
+   * pixels: one that fits its window is drawn at another scale in another one.
+   */
+  readonly leftSeconds: number;
+  readonly top: number;
+}
+
+/*
+ * Outside the store, because nothing is drawn from it. It is written at every
+ * step of a scroll and read once, as the timeline opens.
+ */
+const places = new Map<string, TimelinePlace>();
+
+export const placeOf = (key: string): TimelinePlace | undefined => places.get(key);
+export const keepPlace = (key: string, place: TimelinePlace): void => {
+  places.set(key, place);
+};
+
+/**
+ * The selected transition, once the timeline has shown it, and until another
+ * is selected. Coming back to one it has shown already is coming back, and
+ * not being taken somewhere.
+ */
+let shownTransitionId: string | null = null;
+
+export const hasShown = (transitionId: string): boolean => shownTransitionId === transitionId;
+export const markShown = (transitionId: string | null): void => {
+  shownTransitionId = transitionId;
+};
+
+useWorkspace.subscribe((state, previous) => {
+  if (state.selectedTransitionId !== previous.selectedTransitionId) shownTransitionId = null;
+});

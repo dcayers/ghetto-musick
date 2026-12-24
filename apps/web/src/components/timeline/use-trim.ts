@@ -7,16 +7,25 @@ import {
 } from "react";
 
 import type { TrimActions } from "./clip-menu.js";
+import { snapSource } from "./snap-source.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import { playedPart } from "../../lib/set-effects-layout.js";
 import { EFFECT_LABEL } from "../../lib/set-effects.js";
 import { outOf, type TimelineClip } from "../../lib/timeline-lanes.js";
+import {
+  edgeSnapPoints,
+  pointsNear,
+  snapReach,
+  type SnapPoint,
+  type Snapped,
+} from "../../lib/timeline-snap.js";
 import {
   UNTRIMMED,
   isTrimmed,
   movedPoints,
   nudgeTrim,
   playsText,
+  snapTrim,
   trimLimit,
   trimSentence,
   trimTo,
@@ -58,6 +67,8 @@ export interface TrimDraft {
   readonly fixedSeconds: number;
   /** The lanes' width then. They do not get shorter in mid-drag, or the window would scroll. */
   readonly width: number;
+  /** What the edge is snapped to, or null when it is on the beat or free. */
+  readonly snap: Snapped | null;
 }
 
 /** A clip that can be trimmed, with what is said about it. */
@@ -72,9 +83,29 @@ const stretchOf = (clip: TimelineClip): Stretch => ({
 });
 const songOf = ({ audioSeconds, bpm }: TrimClip): TrimSong => ({ audioSeconds, bpm });
 
+/** When something is on, on the set's clock. */
+export type OnClock = Pick<TimelineClip, "startSeconds" | "durationSeconds">;
+
 /** The clip's edge that is not held, on the set's clock. */
-export function fixedEdge(clip: TimelineClip, edge: TrimEdge): number {
+export function fixedEdge(clip: OnClock, edge: TrimEdge): number {
   return edge === "in" ? clip.startSeconds + clip.durationSeconds : clip.startSeconds;
+}
+
+/**
+ * How the music of a clip moves on the set's clock while where it comes in is
+ * changed: for `rippled`. Null for the other edge, which moves no clock that a
+ * cursor on this song is on.
+ */
+export function trimRipple(
+  { edge, points, origin, fixedSeconds }: TrimDraft,
+  clip: OnClock,
+): { readonly from: number; readonly by: number; readonly floor: number } | null {
+  if (edge !== "in" || points === null) return null;
+  return {
+    from: fixedSeconds - (origin.outSeconds - origin.inSeconds),
+    by: fixedEdge(clip, edge) - fixedSeconds,
+    floor: clip.startSeconds,
+  };
 }
 
 /** The points an item has now, which are not always what plays. */
@@ -121,6 +152,7 @@ export function useTrim({
   lanesRef,
   gutter,
   onSettled,
+  onTrimmed,
 }: {
   clips: readonly TrimClip[];
   draft: TrimDraft | null;
@@ -133,6 +165,8 @@ export function useTrim({
   gutter: number;
   /** Called as an edge that moved is let go, before the edit is made. */
   onSettled: (draft: TrimDraft) => void;
+  /** Called once it has been made. */
+  onTrimmed: (draft: TrimDraft) => void;
 }) {
   const say = useSay();
   const selectSetItem = useWorkspace((state) => state.selectSetItem);
@@ -169,7 +203,26 @@ export function useTrim({
       pxPerSecond,
       fixedSeconds: fixedEdge(clip, edge),
       width,
+      snap: null,
     });
+  }
+
+  /** What there is near the held edge, counted from where the clip was when it was taken. */
+  function near({ itemId, edge, origin, song, fixedSeconds }: TrimDraft, seconds: number): SnapPoint[] {
+    const playedSeconds = origin.outSeconds - origin.inSeconds;
+    const startSeconds = edge === "in" ? fixedSeconds - playedSeconds : fixedSeconds;
+    const { cursorSeconds, effects } = snapSource({ movesClocks: true });
+    // Before the song comes in, the cursor is on what goes along with this
+    // edge, and the two never meet.
+    const isBehind = edge === "in" && cursorSeconds !== null && cursorSeconds <= startSeconds;
+    return pointsNear(
+      edgeSnapPoints(
+        { itemId, title: "", startSeconds, inSeconds: origin.inSeconds, playedSeconds },
+        { cursorSeconds: isBehind ? null : cursorSeconds, effects },
+      ),
+      seconds,
+      snapReach(pxPerSecond, song.bpm),
+    );
   }
 
   /** Puts the held edge under the pointer, with the lanes moved over by `panX`. */
@@ -181,17 +234,26 @@ export function useTrim({
     if (current.points === null && Math.abs(moved) < DRAG_THRESHOLD_PX) return;
     const { origin, edge, song } = current;
     const from = edge === "in" ? origin.inSeconds : origin.outSeconds;
-    const stretch = trimTo(origin, edge, from + moved / current.pxPerSecond, song, alt);
+    const to = from + moved / current.pxPerSecond;
+    const { stretch, snap } = snapTrim(origin, edge, to, song, alt ? [] : near(current, to), alt);
     if (
       current.points !== null &&
       current.panX === panX &&
+      current.snap?.text === snap?.text &&
+      current.snap?.seconds === snap?.seconds &&
       stretch.inSeconds === current.stretch.inSeconds &&
       stretch.outSeconds === current.stretch.outSeconds
     ) {
       return;
     }
     const points = movedPoints(current.stored, origin, stretch, song);
-    setDraft({ ...current, stretch, points, panX });
+    setDraft({
+      ...current,
+      stretch,
+      points,
+      panX,
+      snap: snap === null ? null : { ...snap, itemId: current.itemId },
+    });
   }
 
   function end(isKept: boolean): void {
@@ -210,6 +272,7 @@ export function useTrim({
     if (clip === undefined) return;
     onSettled(current);
     if (!trimSetItem(itemId, points)) return;
+    onTrimmed(current);
     say(trimSentence(clip.title, edge, stretch) + silencedNote(itemId, origin, stretch, current.song));
   }
 

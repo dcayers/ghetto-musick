@@ -1,18 +1,25 @@
 import { isAudible } from "../lib/playback/plan.js";
+import { isApproximate } from "../lib/set-clock.js";
+import { clockTenths } from "../lib/set-effect-text.js";
+import type { TimeScale } from "../lib/timeline-lanes.js";
+import type { TimelineLayout } from "../lib/timeline-layout.js";
+import { formatDuration } from "../lib/workspace-data.js";
 import { usePlayback, type PlaybackState } from "../state/playback.js";
+import { useTimelineEditor } from "../state/timeline-editor.js";
+import { cx } from "./primitives.js";
 
 /**
  * Where Play is, drawn on the set.
  *
- * Both marks are their own components so that the transport's ticking
+ * The marks are their own components so that the transport's ticking
  * re-renders a hairline and nothing else: the views that hold them read the
  * workspace store, which does not change while a track plays.
  *
- * Both are `aria-hidden`. The transport strip already states the position and
+ * They are `aria-hidden`. The transport strip already states the position and
  * names the track; a second copy per card would be forty more things to land
  * on.
  *
- * Neither is violet. Violet is selection (The One Voice Rule), and the playing
+ * None is violet. Violet is selection (The One Voice Rule), and the playing
  * track is very often not the selected one.
  */
 
@@ -24,23 +31,107 @@ function isInSet(state: PlaybackState): boolean {
   return state.status !== "stopped" && (state.audition === null || state.audition.inSet);
 }
 
+/** Room for a time beside its line, at the end of the set where there may be none. */
+const TIME_WIDTH = 64;
+
 /**
- * A hairline down the Timeline view at the transport's position.
+ * The cursor on the Timeline view: a hairline down the ruler and the lanes,
+ * with its time on the ruler.
+ *
+ * Always there. While the set plays or is paused it is the playhead, in Ink.
+ * Stopped, it is where Play will start: a quieter line, with an outline round
+ * its time and not a fill, so that the two are told apart without colour. A
+ * mix heard on its own leaves the cursor where it was, and then both show.
  *
  * As tall as the box it is put in, and measured from that box's left edge, so
  * the box is the ruler and the lanes: it starts at the ruler's zero and ends
  * with the last lane.
  */
-export function TimelinePlayhead({ pxPerSecond }: { pxPerSecond: number }) {
-  const active = usePlayback(isInSet);
+export function TimelinePlayhead({
+  scale,
+  layout,
+  moved = (seconds) => seconds,
+}: {
+  scale: TimeScale;
+  layout: TimelineLayout;
+  /** Where a cursor that is standing still goes under the edit in hand. */
+  moved?: ((seconds: number) => number) | undefined;
+}) {
+  const isOn = usePlayback(isInSet);
+  const isMoving = usePlayback((state) => state.status === "playing");
+  const isHearingMix = usePlayback((state) => state.audition !== null);
   const position = usePlayback((state) => state.positionSeconds);
-  if (!active) return null;
+  const cursor = usePlayback((state) => state.cursorSeconds);
+  const scrub = useTimelineEditor((state) => state.scrubSeconds);
+  const place = { scale, layout };
+  return (
+    <>
+      {(!isOn || isHearingMix) && (
+        <CursorLine
+          {...place}
+          isQuiet
+          seconds={isOn ? cursor : (scrub ?? moved(cursor))}
+        />
+      )}
+      {isOn && (
+        <CursorLine {...place} seconds={scrub ?? (isMoving ? position : moved(position))} />
+      )}
+    </>
+  );
+}
+
+function CursorLine({
+  seconds,
+  scale,
+  layout,
+  isQuiet = false,
+}: {
+  seconds: number;
+  scale: TimeScale;
+  layout: TimelineLayout;
+  isQuiet?: boolean;
+}) {
+  const x = scale.toX(seconds);
+  const isNearEnd = x > scale.toX(layout.totalSeconds) - TIME_WIDTH && x > TIME_WIDTH;
+  // To the tenth where it stands still and was put there by hand. Tenths
+  // that run are a blur, and say nothing.
+  const time = isQuiet ? clockTenths(seconds) : formatDuration(seconds);
   return (
     <div
       aria-hidden="true"
-      data-testid="timeline-playhead"
-      className="bg-ink pointer-events-none absolute inset-y-0 z-10 w-px"
-      style={{ left: Math.round(position * pxPerSecond) }}
+      data-testid={isQuiet ? "timeline-cursor" : "timeline-playhead"}
+      className={cx(
+        "pointer-events-none absolute inset-y-0 z-10 w-px",
+        isQuiet ? "bg-ink-muted" : "bg-ink",
+      )}
+      style={{ left: x }}
+    >
+      <span
+        className={cx(
+          "absolute top-0 border px-1 font-mono text-meta leading-4 whitespace-nowrap tabular-nums",
+          isNearEnd ? "right-0 rounded-l-sm" : "left-0 rounded-r-sm",
+          isQuiet ? "border-ink-muted bg-surface text-ink" : "border-ink bg-ink text-canvas",
+        )}
+      >
+        {isApproximate(seconds, layout) ? "≈" : ""}
+        {time}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Where something in hand has snapped to, down the lanes. Dashed, as what is
+ * not settled is, and in Ink, as the mark of where a drop would go is.
+ */
+export function SnapGuide({ x, text }: { x: number; text: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="snap-guide"
+      data-snap={text}
+      className="border-ink pointer-events-none absolute -inset-y-1 z-20 border-l border-dashed"
+      style={{ left: x }}
     />
   );
 }

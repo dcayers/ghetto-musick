@@ -15,6 +15,7 @@ import { IconButton } from "./ui.js";
 import { BoothView } from "./booth-view.js";
 import { CommandPalette } from "./command-palette.js";
 import { SpotifyImportHost } from "./library/spotify-import.js";
+import { useTransportKeys } from "./transport-keys.js";
 import {
   MESSAGE_TTL_MS,
   PANEL_LIMITS,
@@ -83,6 +84,7 @@ export function WorkspaceLayout({
   const surfaces = { library, graph, timeline, inspector };
   const boothOpen = useWorkspace((state) => state.boothOpen);
   const setBoothOpen = useWorkspace((state) => state.setBoothOpen);
+  useTransportKeys();
 
   /*
    * Where focus goes when the booth closes.

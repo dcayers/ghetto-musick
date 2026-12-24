@@ -16,8 +16,11 @@ import {
   clamp,
   drawnSpan,
   moveSpan,
+  placeSpan,
+  snapStep,
   songAt,
   stackRows,
+  toMs,
   stretchSpan,
   type EffectEdge,
   type EffectSpan,
@@ -33,6 +36,7 @@ import {
   type TimeScale,
   type TimelineClip,
 } from "./timeline-lanes.js";
+import { snapTo, type SnapPoint } from "./timeline-snap.js";
 
 /**
  * How much of an effect the set plays, by where its song comes in and goes out.
@@ -221,12 +225,80 @@ export function heldMoment(part: EffectGrab["part"], effect: EffectSpan, song: E
 const songSeconds = (song: EffectSong, seconds: number): number =>
   song.inSeconds + seconds - song.startSeconds;
 
+/** What there is to snap to near a moment of a song, nearest first. */
+export type SnapsNear = (song: EffectSong, seconds: number) => readonly SnapPoint[];
+
+const NOTHING_NEAR: SnapsNear = () => [];
+
+/** A clip as it would be, and what it is snapped to if it is snapped to something. */
+export interface SnappedSpan extends EffectSpan {
+  readonly snap?: SnapPoint;
+}
+
+/** A clip taken there by a snap has to be worth having: a beat of it, at least. */
+const isWorthHaving = (span: EffectSpan, song: SongTime): boolean =>
+  span.durationSeconds >= Math.min(snapStep(song.bpm), song.durationSeconds) - SAME;
+
+/**
+ * A new clip over the part of a song that plays, at a moment on the set's
+ * clock. Cut short where the song goes out: past there it would not be heard.
+ */
+export function newSpan(
+  song: EffectSong,
+  setSeconds: number,
+  isFree = false,
+  near: SnapsNear = NOTHING_NEAR,
+): SnappedSpan {
+  const at = songSeconds(song, setSeconds);
+  const part = { bpm: song.bpm, durationSeconds: song.inSeconds + song.playedSeconds };
+  const snapped = snapTo(isFree ? [] : near(song, at), ({ seconds }) => {
+    const span = placeSpan(seconds, part, true, song.inSeconds);
+    return Math.abs(span.startSeconds - seconds) < SAME && isWorthHaving(span, part) ? span : null;
+  });
+  return snapped === null
+    ? placeSpan(at, part, isFree, song.inSeconds)
+    : { ...snapped.placed, snap: snapped.point };
+}
+
+/**
+ * A new clip at the cursor, exactly there, where the cursor holds still. In
+ * the last beat of a song there is no room for one, and it goes on the beat
+ * before.
+ */
+export function cursorSpan(song: EffectSong, setSeconds: number): EffectSpan {
+  const exact = newSpan(song, setSeconds, true);
+  return isWorthHaving(exact, song) ? exact : newSpan(song, setSeconds);
+}
+
+/** Which of the two songs of a mix. */
+export type MixSide = "out" | "in";
+
+/**
+ * An effect over exactly a mix, in the time of the song it is laid on. Null
+ * when the two songs do not overlap, and there is nothing to be over.
+ *
+ * Not put on the beat: the mix is where the DJ said it is, and an effect that
+ * began a little before it would be heard over the song alone.
+ */
+export function mixEffectSpan(
+  mix: { readonly startSeconds: number; readonly endSeconds: number },
+  song: EffectSong,
+): EffectSpan | null {
+  const startSeconds = toMs(songSeconds(song, mix.startSeconds));
+  const endSeconds = toMs(songSeconds(song, mix.endSeconds));
+  if (endSeconds - startSeconds < SAME) return null;
+  return { startSeconds, durationSeconds: toMs(endSeconds - startSeconds) };
+}
+
 /**
  * Where a held clip is with the pointer here.
  *
  * Moving goes to whichever song is under the pointer. Between two songs it
  * stays on the one it was last on, against the nearer end, so it never drops
  * off the timeline.
+ *
+ * Something near the edge in hand is taken before the beat. A clip being moved
+ * has two edges to line up, and either will do.
  */
 export function dragged(
   grab: EffectGrab,
@@ -234,16 +306,37 @@ export function dragged(
   songs: readonly EffectSong[],
   lastItemId: string,
   isFree: boolean,
-): (EffectSpan & { readonly setItemId: string }) | null {
+  near: SnapsNear = NOTHING_NEAR,
+): (SnappedSpan & { readonly setItemId: string }) | null {
   const own = songs.find((song) => song.itemId === lastItemId);
   const held = pointer.seconds - grab.offsetSeconds;
-  if (grab.part !== "body") {
+  const { origin, part } = grab;
+  if (part !== "body") {
     if (own === undefined) return null;
-    const span = stretchSpan(grab.origin, grab.part, songSeconds(own, held), own, isFree);
-    return { ...span, setItemId: own.itemId };
+    const at = songSeconds(own, held);
+    const snapped = snapTo(isFree ? [] : near(own, at), ({ seconds }) => {
+      const span = stretchSpan(origin, part, seconds, own, true);
+      const edge = part === "start" ? span.startSeconds : span.startSeconds + span.durationSeconds;
+      return Math.abs(edge - seconds) < SAME && isWorthHaving(span, own) ? span : null;
+    });
+    return snapped === null
+      ? { ...stretchSpan(origin, part, at, own, isFree), setItemId: own.itemId }
+      : { ...snapped.placed, setItemId: own.itemId, snap: snapped.point };
   }
   const song = songAt(songs, pointer.deck, pointer.seconds) ?? own;
   if (song === undefined) return null;
-  const span = moveSpan(grab.origin, songSeconds(song, held), song, isFree);
-  return { ...span, setItemId: song.itemId };
+  const at = songSeconds(song, held);
+  const length = Math.min(origin.durationSeconds, song.durationSeconds);
+  // Each point with how far the clip's start is from its beginning there.
+  const ends = isFree
+    ? []
+    : [0, length]
+        .flatMap((along) => near(song, at + along).map((point) => ({ ...point, along })))
+        .sort((a, b) => Math.abs(a.seconds - a.along - at) - Math.abs(b.seconds - b.along - at));
+  for (const { along, ...point } of ends) {
+    const span = moveSpan(origin, point.seconds - along, song, true);
+    if (Math.abs(span.startSeconds + along - point.seconds) >= SAME) continue;
+    return { ...span, setItemId: song.itemId, snap: point };
+  }
+  return { ...moveSpan(origin, at, song, isFree), setItemId: song.itemId };
 }

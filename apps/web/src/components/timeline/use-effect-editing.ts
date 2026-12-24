@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,15 +12,22 @@ import {
 import { isTypingTarget } from "../canvas-tools.js";
 import type { EffectActions } from "./effect-menu.js";
 import type { EffectGrabHandler } from "./effect-clip.js";
+import { snapSource } from "./snap-source.js";
+import { useEdgeScroll } from "./use-edge-scroll.js";
 import { usePlannedOnly } from "./use-planned-only.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import type { EffectKind, SetEffect } from "../../lib/set-effects-api.js";
 import {
+  cursorSpan,
   dragged,
   heldMoment,
+  mixEffectSpan,
+  newSpan,
   type EffectGrab,
   type EffectSong,
+  type MixSide,
   type PointerPlace,
+  type SnapsNear,
 } from "../../lib/set-effects-layout.js";
 import {
   DEFAULT_PARAMS,
@@ -29,13 +35,26 @@ import {
   growSpan,
   moveSpan,
   nudgeSpan,
-  placeSpan,
   songAt,
   spanAfter,
   spanText,
   type EffectSpan,
 } from "../../lib/set-effects.js";
-import { deckAt, type LaneStack, type TimeScale } from "../../lib/timeline-lanes.js";
+import {
+  deckAt,
+  transitionLane,
+  type Box,
+  type LaneStack,
+  type TimeScale,
+} from "../../lib/timeline-lanes.js";
+import {
+  pointsNear,
+  snapPoints,
+  snapReach,
+  type SnapPoint,
+  type SnapSong,
+  type Snapped,
+} from "../../lib/timeline-snap.js";
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects, withTrial, type NewEffect } from "../../state/set-effects.js";
 import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
@@ -44,11 +63,6 @@ import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
 const DRAG_THRESHOLD_PX = 3;
 /** How far past the end of a song a drop still means that song. */
 const DROP_REACH_PX = 24;
-/** How close to the edge of the window a held clip starts it scrolling. */
-const SCROLL_EDGE_PX = 40;
-/** The most it scrolls by in one frame. */
-const SCROLL_STEP_PX = 14;
-
 /** The id of a clip that is being tried out and has not been made. */
 const TRIAL_ID = "trial-effect";
 
@@ -60,6 +74,19 @@ const spanOf = ({ startSeconds, durationSeconds }: EffectSpan): EffectSpan => ({
   startSeconds,
   durationSeconds,
 });
+
+/** A song on the timeline, as effects are laid on it and snapped to what is over it. */
+export type LaidSong = EffectSong & SnapSong;
+
+/** A planned mix, as an effect can be laid over the whole of it. */
+export interface MixPlace {
+  /** Where it is pressed and dropped on, which can be wider than its time. */
+  readonly box: Box;
+  readonly startSeconds: number;
+  readonly endSeconds: number;
+  readonly out: string;
+  readonly in: string;
+}
 
 /** Every effect on a song in the set, with the one being dragged where it is held. */
 export function useShownEffects(isShown: boolean): readonly SetEffect[] {
@@ -93,6 +120,7 @@ interface Drag extends EffectGrab {
  */
 export function useEffectEditing({
   songs,
+  mixes,
   scale,
   stack,
   lanesRef,
@@ -101,7 +129,9 @@ export function useEffectEditing({
   isEnabled,
 }: {
   /** In playing order. */
-  songs: readonly EffectSong[];
+  songs: readonly LaidSong[];
+  /** By the position of the song going out. Null where none is planned. */
+  mixes: readonly (MixPlace | null)[];
   scale: TimeScale;
   stack: LaneStack;
   lanesRef: RefObject<HTMLElement | null>;
@@ -173,22 +203,26 @@ export function useEffectEditing({
     ({ kind, params: DEFAULT_PARAMS[kind], setItemId: song.itemId, ...span }) as NewEffect;
 
   /**
-   * A new clip over the part of a song that plays, at a moment on the set's
-   * clock. Cut short where the song goes out: past there it would not be heard.
+   * At the cursor when it is on this song, and where the song comes in when it
+   * is not. Exactly there where the cursor stands, because the DJ stood it
+   * there; on the beat nearest to one that is running along.
    */
-  const spanOn = (song: EffectSong, seconds: number, isFree = false): EffectSpan =>
-    placeSpan(
-      song.inSeconds + seconds - song.startSeconds,
-      { bpm: song.bpm, durationSeconds: song.inSeconds + song.playedSeconds },
-      isFree,
-      song.inSeconds,
-    );
+  function addAtCursor(kind: EffectKind, song: EffectSong): string | null {
+    const { status, audition, positionSeconds } = usePlayback.getState();
+    if (!plays(song, positionSeconds)) {
+      return add(newEffect(kind, song, newSpan(song, song.startSeconds)));
+    }
+    // While a mix is heard on its own the set's place stands still.
+    const isRunning = status === "playing" && audition === null;
+    const span = isRunning ? newSpan(song, positionSeconds) : cursorSpan(song, positionSeconds);
+    return add(newEffect(kind, song, spanOf(span)));
+  }
 
-  /** At the playhead when it is on this song, and where the song comes in when it is not. */
-  function addAtPlayhead(kind: EffectKind, song: EffectSong): string | null {
-    const { positionSeconds } = usePlayback.getState();
-    const at = plays(song, positionSeconds) ? positionSeconds : song.startSeconds;
-    return add(newEffect(kind, song, spanOn(song, at)));
+  /** An effect over the whole of a mix, on one of its two songs. */
+  function overMix(kind: EffectKind, mix: MixPlace, side: MixSide): NewEffect | null {
+    const song = songOf(mix[side]);
+    const span = song === undefined ? null : mixEffectSpan(mix, song);
+    return song === undefined || span === null ? null : newEffect(kind, song, span);
   }
 
   /** The selected effect's song, the selected clip, or the selected track where it is playing, or first. */
@@ -211,7 +245,7 @@ export function useEffectEditing({
       return;
     }
     // Focus stays on the chip, but what it made should be on screen.
-    const id = addAtPlayhead(kind, song);
+    const id = addAtCursor(kind, song);
     if (id !== null) reveal(id);
   }
 
@@ -369,8 +403,40 @@ export function useEffectEditing({
     };
   }
 
+  /** What the clip in hand is snapped to, and the mix a chip would be laid over. */
+  const [snap, setSnap] = useState<Snapped | null>(null);
+  const [chipMix, setChipMix] = useState<number | null>(null);
+
+  /** Nothing is in hand any more. */
+  function putDown(): void {
+    if (useSetEffects.getState().trial !== null) tryOut(null);
+    setSnap(null);
+    setChipMix(null);
+  }
+
+  /** What there is to snap to, for a clip that is not somewhere to snap to itself. */
+  function near(except: string | null): SnapsNear {
+    const source = snapSource();
+    return (song, seconds) =>
+      pointsNear(
+        snapPoints(song as LaidSong, source, except),
+        seconds,
+        snapReach(scale.pxPerSecond, song.bpm),
+      );
+  }
+
   /** Shows a clip where it is held. Called for every movement, so only for a change. */
-  function show(effect: SetEffect): void {
+  function show(effect: SetEffect, point: SnapPoint | undefined, mix: number | null = null): void {
+    setSnap((current) =>
+      point === undefined
+        ? null
+        : current?.itemId === effect.setItemId &&
+            current.seconds === point.seconds &&
+            current.text === point.text
+          ? current
+          : { ...point, itemId: effect.setItemId },
+    );
+    setChipMix(mix);
     const { trial } = useSetEffects.getState();
     const isSame =
       trial !== null &&
@@ -399,14 +465,26 @@ export function useEffectEditing({
     if (!alt) current.altIsFree = true;
     const place = placeAt(x, y);
     if (place === null) return;
-    const next = dragged(current, place, songs, current.itemId, alt && current.altIsFree);
+    const next = dragged(
+      current,
+      place,
+      songs,
+      current.itemId,
+      alt && current.altIsFree,
+      // A copy can go right after the one it was made from.
+      near(current.isCopy ? null : current.origin.id),
+    );
     if (next === null) return;
     current.itemId = next.setItemId;
-    show({
-      ...current.origin,
-      ...next,
-      ...(current.isCopy ? { id: TRIAL_ID } : {}),
-    });
+    show(
+      {
+        ...current.origin,
+        ...spanOf(next),
+        setItemId: next.setItemId,
+        ...(current.isCopy ? { id: TRIAL_ID } : {}),
+      },
+      next.snap,
+    );
   }
 
   function letGo(isKept: boolean): void {
@@ -415,7 +493,7 @@ export function useEffectEditing({
     setHeld(null);
     if (current === null) return;
     const { trial } = useSetEffects.getState();
-    tryOut(null);
+    putDown();
     if (!isKept) return;
     // A press on an edge is a press on its clip.
     if (!current.hasMoved && current.part !== "body") selectEffect(current.origin.id);
@@ -454,27 +532,18 @@ export function useEffectEditing({
       latest.current.letGo(false);
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [isHeld]);
 
-    // Held against an edge of the window, the timeline goes by underneath: the
-    // way to a song that is not on screen.
-    let frame = requestAnimationFrame(function scroll() {
-      const scroller = scrollerRef.current;
-      if (scroller !== null) {
-        const { left, right } = scroller.getBoundingClientRect();
-        const { x } = pointer.current;
-        const past = Math.max(0, x - (right - SCROLL_EDGE_PX)) - Math.max(0, left + gutter + SCROLL_EDGE_PX - x);
-        const by = Math.max(-1, Math.min(1, past / SCROLL_EDGE_PX)) * SCROLL_STEP_PX;
-        const before = scroller.scrollLeft;
-        if (by !== 0) scroller.scrollLeft += by;
-        if (scroller.scrollLeft !== before) latest.current.follow();
-      }
-      frame = requestAnimationFrame(scroll);
-    });
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, { capture: true });
-      cancelAnimationFrame(frame);
-    };
-  }, [isHeld, gutter, scrollerRef]);
+  // Held against an edge of the window, the timeline goes by underneath: the
+  // way to a song that is not on screen.
+  useEdgeScroll({
+    isHeld,
+    pointer,
+    scrollerRef,
+    gutter,
+    onScrolled: () => latest.current.follow(),
+  });
 
   // Leaving the view with a clip in hand puts it down where it was.
   useEffect(() => () => useSetEffects.getState().tryOut(null), []);
@@ -528,44 +597,73 @@ export function useEffectEditing({
   /** The kind being dragged from the palette. */
   const [chip, setChip] = useState<EffectKind | null>(null);
 
-  /** Shows a chip where it would land. False when that is nowhere. */
-  function hoverChip(clientX: number, clientY: number, isFree: boolean): boolean {
+  /** The mix under the pointer, by its position, or null where there is none. */
+  function mixAt(clientX: number, clientY: number): number | null {
+    const lanes = lanesRef.current?.getBoundingClientRect();
+    if (lanes === undefined) return null;
+    const x = clientX - lanes.left;
+    const y = clientY - lanes.top;
+    const { top, height } = transitionLane(stack);
+    if (y < top || y >= top + height) return null;
+    const at = mixes.findIndex(
+      (mix) => mix !== null && x >= mix.box.x && x < mix.box.x + mix.box.width,
+    );
+    return at === -1 ? null : at;
+  }
+
+  const asTrial = (effect: NewEffect): SetEffect =>
+    ({ ...effect, id: TRIAL_ID, setId: "", createdAt: "", updatedAt: "" }) as SetEffect;
+
+  /**
+   * Shows a chip where it would land. False when that is nowhere.
+   *
+   * On a mix it is laid over the whole of it, on the song going out, or with
+   * Shift on the one coming in.
+   */
+  function hoverChip(
+    clientX: number,
+    clientY: number,
+    { altKey: isFree, shiftKey }: { readonly altKey: boolean; readonly shiftKey: boolean },
+  ): boolean {
+    const position = chip === null ? null : mixAt(clientX, clientY);
+    const over =
+      chip === null || position === null
+        ? null
+        : overMix(chip, mixes[position]!, shiftKey ? "in" : "out");
+    if (over !== null) {
+      show(asTrial(over), undefined, position);
+      return true;
+    }
     const place = placeAt(clientX, clientY);
     const song =
       place === null
         ? null
         : songAt(songs, place.deck, place.seconds, DROP_REACH_PX / scale.pxPerSecond);
     if (chip === null || place === null || song === null) {
-      if (useSetEffects.getState().trial !== null) tryOut(null);
+      putDown();
       return false;
     }
-    const span = spanOn(song, place.seconds, isFree);
-    show({
-      ...newEffect(chip, song, span),
-      id: TRIAL_ID,
-      setId: "",
-      createdAt: "",
-      updatedAt: "",
-    } as SetEffect);
+    const { snap: point, ...span } = newSpan(song, place.seconds, isFree, near(null));
+    show(asTrial(newEffect(chip, song, span)), point);
     return true;
   }
 
   function dropChip(): void {
     const { trial } = useSetEffects.getState();
-    tryOut(null);
+    putDown();
     setChip(null);
     if (trial === null) return;
     const id = add(copyOf(trial));
     if (id !== null) focusEffect(id);
   }
 
-  const leaveChip = useCallback(() => {
-    if (useSetEffects.getState().trial !== null) tryOut(null);
-  }, [tryOut]);
-
   return {
     planned,
     held,
+    /** What the clip in hand is snapped to, or null when it is on the beat or free. */
+    snap,
+    /** The position of the mix a chip is over, and would be laid over. */
+    chipMix,
     /** True while something is in hand, and the lanes should say where it can go. */
     isPlacing: chip !== null || isHeld,
     isChipDragged: chip !== null,
@@ -575,18 +673,24 @@ export function useEffectEditing({
     onClipKeyDown,
     actionsFor,
     select: selectEffect,
-    addAtPlayhead: (kind: EffectKind, song: EffectSong) => {
-      const id = addAtPlayhead(kind, song);
+    addAtCursor: (kind: EffectKind, song: EffectSong) => {
+      const id = addAtCursor(kind, song);
+      if (id !== null) focusEffect(id);
+    },
+    addOverMix: (kind: EffectKind, position: number, side: MixSide) => {
+      const mix = mixes[position] ?? null;
+      const effect = mix === null ? null : overMix(kind, mix, side);
+      const id = effect === null ? null : add(effect);
       if (id !== null) focusEffect(id);
     },
     pressChip,
     startChip: setChip,
     endChip: () => {
       setChip(null);
-      leaveChip();
+      putDown();
     },
     hoverChip,
-    leaveChip,
+    leaveChip: putDown,
     dropChip,
   };
 }
