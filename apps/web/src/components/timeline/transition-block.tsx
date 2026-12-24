@@ -16,7 +16,6 @@ import {
 } from "../../lib/timeline-mix.js";
 import {
   TECHNIQUE_COLOR,
-  barsClause,
   isUnsetBars,
   techniqueSpec,
   type TechniqueSpec,
@@ -254,7 +253,7 @@ export function TransitionBlock({
   // Longer than the two tracks have room for: drawn, and played, shorter.
   const isCapped = !isUnsetBars(transition.bars) && transition.bars! > span.longestBars;
   const name =
-    `${spec.label} from ${from.track.title} to ${to.track.title}${barsClause(transition.bars)}` +
+    `${spec.label} from ${from.track.title} to ${to.track.title}${isUnsetBars(transition.bars) ? "" : `, ${barCount(transition.bars!)}`}` +
     (warnings > 0 ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : "");
   const notes = [
     ...(isCapped
