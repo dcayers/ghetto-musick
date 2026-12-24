@@ -100,8 +100,9 @@ export function useEditorKeys(
  * The keys that are about the selected effects, or the one with the focus.
  *
  * Delete and Cmd/Ctrl+D work wherever the focus is, as they did when only one
- * could be selected, and wait while something is in hand. Copying, pasting and selecting all are keys that every
- * page has, so they are taken only with the focus in the editor.
+ * could be selected, and wait while something is in hand. Copying, pasting and
+ * selecting all are keys that every page has, so they are taken only with the
+ * focus in the editor.
  *
  * Called before `useClipRemoval`, whose Delete comes second: with an effect
  * selected the key is for that.

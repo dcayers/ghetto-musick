@@ -18,8 +18,8 @@ export const EMPTY_SET = { "data-empty-set": "" } as const;
  * without selecting it, so a second press of the key does not take that as
  * well: it says how to.
  *
- * Not while anything is held. The song that would go can be the one that is
- * of, and any other moves what is in hand along the set.
+ * Not while anything is held. The song that would go can be the one it is on,
+ * and any other moves what is in hand along the set.
  *
  * Called after `useEffectEditing`, whose Delete comes first: with an effect
  * selected the key is for that.
