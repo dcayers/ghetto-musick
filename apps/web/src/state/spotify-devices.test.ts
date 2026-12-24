@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../lib/api.js";
+import { elapsedMs } from "../lib/elapsed.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
 import {
   SpotifyLimitError,
@@ -11,6 +12,8 @@ import {
   chooseSpotifyDevice,
   forgetSpotifyDevices,
   goWithShownDevice,
+  heardOfNoDevice,
+  heardOnDevice,
   learnSpotifyDevices,
   onSpotifyDevices,
   playsOn,
@@ -195,6 +198,51 @@ describe("a chosen device", () => {
   it("is not carried over to another account", () => {
     forgetSpotifyDevices();
     expect(state()).toMatchObject({ list: null, chosen: null });
+  });
+});
+
+describe("the device that the player names", () => {
+  const mac = { ref: "mac", name: "The mac" };
+  const phone = { ref: "phone", name: "The phone" };
+
+  it("is not closed by a list of the same moment that leaves it out", async () => {
+    heardOnDevice(mac);
+    await pass(9);
+    learnSpotifyDevices(listOf(null));
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
+    // Said once more, and so it goes on.
+    heardOnDevice(mac);
+    await pass(9);
+    learnSpotifyDevices(listOf(null));
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
+
+    await pass(1);
+    learnSpotifyDevices(listOf(null));
+    expect(whereSpotifyPlays(state())).toBe("Spotify is not open");
+    // The set was going there all the same.
+    goWithShownDevice(false);
+    expect(state().playedOn).toEqual({ ...mac, isOpen: false });
+  });
+
+  it("is closed at once when Spotify says that it is", () => {
+    heardOnDevice(mac);
+    heardOfNoDevice();
+    learnSpotifyDevices(listOf(null));
+    expect(whereSpotifyPlays(state())).toBe("Spotify is not open");
+  });
+
+  it("counts over the choice when the DJ moved the song after making it, and not before", async () => {
+    learnSpotifyDevices(listOf("mac", MAC, PHONE));
+    heardOnDevice(mac);
+    const lookBefore = elapsedMs();
+    await pass(2);
+    chooseSpotifyDevice("phone");
+    await pass(2);
+    heardOnDevice({ ref: "tv", name: "The TV" }, lookBefore);
+    expect(state().chosen).toEqual(phone);
+
+    heardOnDevice(mac, elapsedMs());
+    expect(state().chosen).toEqual(mac);
   });
 });
 

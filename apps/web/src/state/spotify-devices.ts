@@ -41,7 +41,11 @@ export interface ChosenDevice {
 
 /** The device the set is on, in Spotify's own words. */
 export interface PlayedOn extends ChosenDevice {
-  /** False when a list that was read later does not have it, or not for us. */
+  /**
+   * False when a list that was read later does not have it, or not for us. The
+   * set still goes there: Spotify leaves some models out of its list, and says
+   * so when it is asked to play on one that has gone.
+   */
   readonly isOpen: boolean;
 }
 
@@ -173,11 +177,11 @@ export function learnSpotifyDevices(
   let { playedOn } = before;
   if (playedOn !== null) {
     const isListed = usableDevices(list).some((device) => device.ref === playedOn?.ref);
-    // One that is not in a list from before our song was there may be there all the same.
-    if (isListed || askedAt >= playedOnSince) playedOn = { ...playedOn, isOpen: isListed };
+    // The player has just named it, and knows better than a list that does not.
+    if (isListed || askedAt - heardAt >= HEARD_MS) playedOn = { ...playedOn, isOpen: isListed };
   }
   useSpotifyDevices.setState({ list, failure: null, playedOn });
-  if (isPressedBlind) goWithShownDevice();
+  if (isPressedBlind) goWithShownDevice(false);
 
   const problem = chosenProblem({ list, chosen, playedOn });
   if (chosen !== null && problem !== null && isSaid && trouble === null) {
@@ -194,35 +198,58 @@ export function learnSpotifyDevices(
   for (const listener of listeners) listener(list);
 }
 
-/** When Spotify last said that our music was on a device, on the clock of `elapsedMs`. */
-let playedOnSince = 0;
+/** For how long a list does not close a device that the player has named: two of its looks. */
+const HEARD_MS = 10_000;
+/** When Spotify's player last named the device that our music is on, on the clock of `elapsedMs`. */
+let heardAt = -Infinity;
+/** When the DJ made the choice there is, on the same clock. */
+let chosenAt = -Infinity;
 /** Play was pressed while the screen still said that it was looking for a device. */
 let isPressedBlind = false;
 
 /**
- * Our song is on this device, and the next one goes there too. `isMoved` when it
- * was on another: the DJ has moved it in Spotify, which is newer than any choice
- * they made here.
+ * Our song is on this device, and the next one goes there too.
+ *
+ * `movedSince` when it was on another before: the DJ has moved it in Spotify at
+ * some time after that. It counts over a choice they made here when that is
+ * older. One made since is the newest word, and stays.
  */
-export function heardOnDevice({ ref, name }: ChosenDevice, isMoved: boolean): void {
-  playedOnSince = elapsedMs();
+export function heardOnDevice(
+  { ref, name }: ChosenDevice,
+  movedSince: number | null = null,
+): void {
+  heardAt = elapsedMs();
   isPressedBlind = false;
-  useSpotifyDevices.setState(({ chosen }) => ({
+  const { playedOn, chosen } = useSpotifyDevices.getState();
+  const isOverruled =
+    chosen !== null && chosen.ref !== ref && movedSince !== null && chosenAt <= movedSince;
+  // Said again every few seconds while a song plays, and mostly nothing new.
+  if (playedOn?.ref === ref && playedOn.isOpen && !isOverruled) return;
+  useSpotifyDevices.setState({
     playedOn: { ref, name, isOpen: true },
-    chosen: isMoved && chosen !== null ? { ref, name } : chosen,
-  }));
+    chosen: isOverruled ? { ref, name } : chosen,
+  });
+}
+
+/** Spotify has said that the device is gone, which is newer than when it last named it. */
+export function heardOfNoDevice(): void {
+  heardAt = -Infinity;
 }
 
 /**
  * Play was pressed with this on screen, so this is where the set goes, also when
- * its first song on Spotify is an hour away. With no device on screen it goes
- * to none in particular, whatever an earlier set was on. When the answer was
- * still on its way, what it puts on screen counts as what was there.
+ * its first song on Spotify is an hour away. When the answer was still on its
+ * way, what it puts on screen counts as what was there.
+ *
+ * With no device on screen, a set that is started goes to none in particular,
+ * whatever an earlier one was on. One that goes on (`isNew` false) is going where
+ * it was, whether or not that is open now.
  */
-export function goWithShownDevice(): void {
+export function goWithShownDevice(isNew = true): void {
   const state = useSpotifyDevices.getState();
   const shown = playsOn(state);
   isPressedBlind = shown === null && state.list === null && state.isReading;
+  if (shown === null && !isNew) return;
   useSpotifyDevices.setState({
     playedOn: shown === null ? null : { ref: shown.ref, name: shown.name, isOpen: true },
   });
@@ -244,6 +271,7 @@ export function forgetPlayedOn(): void {
 /** Forgets the devices of an account that is not the one connected any more. */
 export function forgetSpotifyDevices(): void {
   isPressedBlind = false;
+  heardAt = -Infinity;
   reading = null;
   lastAskedAt = null;
   backOff = null;
@@ -345,6 +373,7 @@ export function chooseSpotifyDevice(ref: string): void {
   const { list, chosen } = useSpotifyDevices.getState();
   const device = usableDevices(list).find((each) => each.ref === ref);
   if (list === null || device === undefined || ref === chosen?.ref) return;
+  chosenAt = elapsedMs();
   useSpotifyDevices.setState({ chosen: { ref, name: device.name } });
   useWorkspace.getState().announce(`Spotify will play on ${device.name}.`);
   // What is open has not changed, and what it means for a Play that waits has.

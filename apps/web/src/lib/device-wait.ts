@@ -82,6 +82,21 @@ function onlyComputer(devices: Devices): SpotifyOpenDevice | undefined {
     : computer;
 }
 
+/**
+ * Whether the song can start without a word from the DJ, once something changes
+ * about the devices that are open. The screen promises it only then. With two
+ * computers open, or somebody on another device, it is for the DJ to say, and
+ * one that takes no commands does not get ready by waiting for it.
+ */
+export function mayStartByItself(wantedRef: string | null, now: Devices): boolean {
+  if (wantedRef !== null) {
+    const wanted = now.find((device) => device.ref === wantedRef);
+    return wanted === undefined || canPlay(wanted);
+  }
+  const isSomebodyElsewhere = now.some((device) => device.isActive && !isComputer(device));
+  return !isSomebodyElsewhere && now.filter(canPlay).filter(isComputer).length < 2;
+}
+
 /** What is known when a list of devices arrives. */
 export interface Before {
   /** The devices that were there. */
@@ -131,7 +146,9 @@ export function nextDevice(
   const target =
     wanted === null ? onlyComputer(now) : usable.find((device) => device.ref === wanted.ref);
   const isChosen = wanted?.isChosen === true;
-  if (target !== undefined && (isNews(target) || (isChosen && isUntried(target)))) {
+  // One that the song was going to and that nothing was tried on gets its try too.
+  const isDue = isChosen || (wanted !== null && isNoneTried);
+  if (target !== undefined && (isNews(target) || (isDue && isUntried(target)))) {
     return found(target, true);
   }
   // The chosen one is there, as it was when Play failed. It may yet wake up.

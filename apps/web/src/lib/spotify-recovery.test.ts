@@ -479,6 +479,49 @@ describe("music that is on already", () => {
   });
 });
 
+describe("what the message promises", () => {
+  const OFFICE: SpotifyOpenDevice = { ...MAC, ref: "office", name: "Office iMac" };
+  const CHOOSE = "Waiting for Spotify. The song starts on the device you choose.";
+  const BY_ITSELF = "Waiting for Ada's MacBook. The song starts by itself when it is ready.";
+
+  it("is no start by itself on a device that takes no commands", async () => {
+    const h = harness();
+    const restricted = { ...MAC, isControllable: false };
+    h.fail(CLOSED, { devices: [restricted], problem: "device-unusable", triedRef: "mac" }, {
+      ref: "mac",
+      name: MAC.name,
+    });
+    expect(h.trouble()?.note).toBe(CHOOSE);
+
+    // It may let itself be controlled again, and then it is one to wait for.
+    h.state.open = listOf();
+    await h.pass(5);
+    expect(h.trouble()?.note).toBe(BY_ITSELF);
+  });
+
+  it("is no start by itself while two computers are open", async () => {
+    const h = harness();
+    h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-not-chosen", triedRef: null });
+    expect(h.trouble()?.note).toBe(CHOOSE);
+    h.state.open = listOf(MAC, OFFICE);
+    await h.pass(30);
+    expect(h.starts).toEqual([]);
+    expect(h.trouble()?.note).toBe(CHOOSE);
+  });
+
+  it("is kept when nothing was tried on the device that the set was going to", async () => {
+    const h = harness();
+    h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-not-chosen", triedRef: null }, {
+      ref: "mac",
+      name: MAC.name,
+    });
+    expect(h.trouble()?.note).toBe(BY_ITSELF);
+    h.state.open = listOf(MAC, OFFICE);
+    await h.pass(5);
+    expect(h.starts).toEqual(["mac"]);
+  });
+});
+
 describe("the device it starts on", () => {
   it("is offered, and waited for no less, when it is not a computer and nobody chose it", async () => {
     const h = harness();
@@ -494,7 +537,11 @@ describe("the device it starts on", () => {
     const open = h.trouble();
     h.state.open = listOf({ ...PHONE, isActive: true });
     await h.pass(5);
-    expect(troubleNews(open, h.trouble())).toEqual(["Ada's phone is in use. Play there?"]);
+    expect(troubleNews(open, h.trouble())).toEqual([
+      "Ada's phone is in use. Play there?",
+      // A computer that opens now would not be started on.
+      "Waiting for Spotify. The song starts on the device you choose.",
+    ]);
 
     h.state.open = listOf(PHONE, MAC);
     await h.pass(5);
