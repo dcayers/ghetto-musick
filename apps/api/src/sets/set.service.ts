@@ -1,14 +1,19 @@
-import type { Set as SetRecord } from "@flowgraph/db";
+import type { Set as SetRecord, SetItem } from "@flowgraph/db";
 import { rankBetween, rankForMove } from "@flowgraph/domain";
-import type {
-  AddSetItemInput,
-  CreateSetInput,
-  ReorderSetItemInput,
-  SetDetail,
-  SetDto,
-  SetItemDto,
-  SetSummaryDto,
-  UpdateSetInput,
+import {
+  TRIM_ORDER_MESSAGE,
+  toStoredSeconds,
+  trimLeavesAudio,
+  type AddSetItemInput,
+  type CreateSetInput,
+  type ReorderSetItemInput,
+  type SetDetail,
+  type SetDto,
+  type SetItemDto,
+  type SetItemTrim,
+  type SetSummaryDto,
+  type UpdateSetInput,
+  type UpdateSetItemInput,
 } from "@flowgraph/contracts";
 import type {
   SetItemWithTrack,
@@ -45,6 +50,14 @@ export class TrackNotInWorkspaceError extends Error {
   constructor() {
     super("Track does not exist in this workspace");
     this.name = "TrackNotInWorkspaceError";
+  }
+}
+
+/** Raised when an item's in and out points would leave nothing of it to play. */
+export class SetItemTrimError extends Error {
+  constructor() {
+    super(TRIM_ORDER_MESSAGE);
+    this.name = "SetItemTrimError";
   }
 }
 
@@ -102,7 +115,7 @@ export class SetService {
     const created = await this.repository.addItem(
       workspaceId,
       setId,
-      { trackId: input.trackId, notes: input.notes },
+      { trackId: input.trackId, notes: input.notes, ...checkedTrim(input, UNTRIMMED) },
       (ranks) => {
         // Clamped rather than rejected: a drop at the end of a list that grew
         // underneath you is still plainly a request to append.
@@ -113,6 +126,28 @@ export class SetService {
 
     if (!created) throw new SetNotFoundError(setId);
     return toItemDto(created);
+  }
+
+  /**
+   * Changes an item's note, or where it comes in and goes out — ADR-0018.
+   *
+   * Its effects are not touched. They are in the track's own time, so they stay
+   * on the same moment of the music, played or not.
+   */
+  async updateItem(
+    workspaceId: string,
+    setId: string,
+    itemId: string,
+    input: UpdateSetItemInput,
+  ): Promise<SetItemDto> {
+    const updated = await this.repository.updateItem(workspaceId, setId, itemId, (stored) => ({
+      notes: input.notes,
+      ...checkedTrim(input, trimOf(stored)),
+    }));
+
+    // One answer for "no such set" and "no such item", as for a removal.
+    if (!updated) throw new SetItemNotFoundError(itemId);
+    return toItemDto(updated);
   }
 
   async removeItem(workspaceId: string, setId: string, itemId: string): Promise<void> {
@@ -139,6 +174,39 @@ export class SetService {
     if (!moved) throw new SetItemNotFoundError(input.itemId);
     return toItemDto(moved);
   }
+}
+
+const UNTRIMMED: SetItemTrim = { inSeconds: null, outSeconds: null };
+
+/**
+ * The points an item will have: those sent, and the stored one for any that
+ * was not.
+ *
+ * Rounded here rather than left to the column. What is checked is then what is
+ * stored, and two points that round together are refused as a bad request
+ * instead of by the database.
+ */
+function checkedTrim(
+  sent: Pick<UpdateSetItemInput, "inSeconds" | "outSeconds">,
+  stored: SetItemTrim,
+): SetItemTrim {
+  const point = (value: number | null | undefined, kept: number | null) =>
+    value === undefined ? kept : value === null ? null : toStoredSeconds(value);
+
+  const trim = {
+    inSeconds: point(sent.inSeconds, stored.inSeconds),
+    outSeconds: point(sent.outSeconds, stored.outSeconds),
+  };
+  if (!trimLeavesAudio(trim)) throw new SetItemTrimError();
+  return trim;
+}
+
+/** Shared with the published copy of an item, which holds the same two columns. */
+export function trimOf(item: Pick<SetItem, "inSeconds" | "outSeconds">): SetItemTrim {
+  return {
+    inSeconds: item.inSeconds === null ? null : Number(item.inSeconds),
+    outSeconds: item.outSeconds === null ? null : Number(item.outSeconds),
+  };
 }
 
 /**
@@ -171,6 +239,7 @@ function toItemDto(item: SetItemWithTrack): SetItemDto {
     trackId: item.trackId,
     rank: item.rank,
     notes: item.notes,
+    ...trimOf(item),
     track: toTrackDto(item.track),
   };
 }

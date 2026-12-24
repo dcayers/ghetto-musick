@@ -8,7 +8,7 @@ import {
   contentHash,
   resolveAdjacentTransitions,
 } from "./set-snapshot.js";
-import type { SnapshotSource } from "./set-version.repository.js";
+import type { SnapshotContent, SnapshotSource } from "./set-version.repository.js";
 
 /**
  * The snapshot builder, without a database.
@@ -91,12 +91,17 @@ function effect(id: string, over: Record<string, unknown> = {}): SetItemEffect {
   } as unknown as SetItemEffect;
 }
 
-/** `effects` by position in the running order. */
+type Trim = Partial<Record<"inSeconds" | "outSeconds", number>>;
+
+/** `effects` and `trims` by position in the running order. */
 function source(
   trackIds: string[],
   transitions: Transition[] = [],
   effects: Record<number, SetItemEffect[]> = {},
+  trims: Record<number, Trim> = {},
 ): SnapshotSource {
+  const point = (value: number | undefined) =>
+    value === undefined ? null : (decimal(value) as SnapshotSource["items"][number]["inSeconds"]);
   return {
     set: SET,
     items: trackIds.map((trackId, index) => ({
@@ -105,6 +110,8 @@ function source(
       trackId,
       rank: String.fromCharCode(98 + index),
       notes: null,
+      inSeconds: point(trims[index]?.inSeconds),
+      outSeconds: point(trims[index]?.outSeconds),
       createdAt: NOW,
       updatedAt: NOW,
       track: track(trackId),
@@ -150,6 +157,8 @@ describe("buildSnapshot", () => {
         position: 0,
         trackId: "a",
         notes: null,
+        inSeconds: null,
+        outSeconds: null,
         title: "A",
         artist: "Artist",
         album: null,
@@ -229,6 +238,69 @@ describe("buildSnapshot", () => {
   });
 });
 
+/** What was hashed before items could be trimmed: every item without its points. */
+function withoutPoints({ contentHash: _hash, ...body }: Omit<SnapshotContent, "effects">) {
+  return {
+    ...body,
+    items: body.items.map(({ inSeconds: _in, outSeconds: _out, ...item }) => item),
+  };
+}
+
+describe("in and out points in a snapshot", () => {
+  const hashWith = (trims: Record<number, Trim>) =>
+    buildSnapshot(source(["a", "b", "a"], [], {}, trims)).contentHash;
+
+  it("copies them by value, on the right occurrence of a track played twice", () => {
+    const { items } = buildSnapshot(
+      source(["a", "b", "a"], [], {}, { 0: { inSeconds: 12.5 }, 2: { outSeconds: 187.25 } }),
+    );
+
+    expect(items.map((item) => [item.inSeconds, item.outSeconds])).toEqual([
+      [12.5, null],
+      [null, null],
+      [null, 187.25],
+    ]);
+    // The track's own length, not what is left of it.
+    expect(items[0]?.durationSeconds).toBe(300);
+  });
+
+  it("hashes an untrimmed set as it did before items could be trimmed", () => {
+    // Or every set published before then could be published again unchanged.
+    const { effects: _effects, ...content } = buildSnapshot(source(["a", "b"]));
+
+    expect(content.contentHash).toBe(contentHash(withoutPoints(content)));
+  });
+
+  it("hashes differently when either point is set, moved, or on another item", () => {
+    const hashes = [
+      hashWith({}),
+      hashWith({ 0: { inSeconds: 8 } }),
+      hashWith({ 0: { inSeconds: 8.001 } }),
+      hashWith({ 0: { outSeconds: 8 } }),
+      hashWith({ 0: { inSeconds: 8, outSeconds: 200 } }),
+      hashWith({ 2: { inSeconds: 8 } }),
+    ];
+
+    expect(new Set(hashes).size).toBe(hashes.length);
+  });
+
+  it("counts an in point of 0 as the start of the audio, which it is", () => {
+    expect(hashWith({ 0: { inSeconds: 0 } })).toBe(hashWith({}));
+    expect(hashWith({ 0: { inSeconds: 0, outSeconds: 200 } })).toBe(
+      hashWith({ 0: { outSeconds: 200 } }),
+    );
+  });
+
+  it("leaves an effect where it was, inside the played stretch or outside it", () => {
+    const early = { 0: [effect("e", { startSeconds: decimal(4) })] };
+    const whole = buildSnapshot(source(["a"], [], early));
+    const trimmed = buildSnapshot(source(["a"], [], early, { 0: { inSeconds: 60 } }));
+
+    expect(trimmed.effects).toEqual(whole.effects);
+    expect(trimmed.effects).toHaveLength(1);
+  });
+});
+
 describe("effects in a snapshot", () => {
   const sweep = { kind: "filter", params: { mode: "highpass", from: 0, to: 0.7 } };
   const hashWith = (...effects: SetItemEffect[]) =>
@@ -267,10 +339,10 @@ describe("effects in a snapshot", () => {
 
   it("hashes a set without effects as it did before snapshots held them", () => {
     // Or every set published before then could be published again unchanged.
-    const { contentHash: hash, effects, ...before } = buildSnapshot(source(["a", "b"]));
+    const { effects, ...content } = buildSnapshot(source(["a", "b"]));
 
     expect(effects).toEqual([]);
-    expect(hash).toBe(contentHash(before));
+    expect(content.contentHash).toBe(contentHash(withoutPoints(content)));
   });
 
   it("hashes differently when an effect is added, moved, stretched or re-set", () => {

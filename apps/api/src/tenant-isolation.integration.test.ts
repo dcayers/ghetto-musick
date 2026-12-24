@@ -279,6 +279,28 @@ describe("tenant isolation", () => {
       expect(items.map((entry) => entry.track.title)).toEqual(["First", "Second"]);
     });
 
+    it("does not trim or annotate another workspace's set item", async () => {
+      const repository = new SetRepository(db());
+      const set = await repository.createSet(mine, { name: "Private" });
+      const trackId = await seedTrack(db(), mine);
+      const item = await repository.addItem(mine, set.id, { trackId, notes: "Mine" }, () =>
+        rankBetween(null, null),
+      );
+      let asked = false;
+
+      expect(
+        await repository.updateItem(theirs, set.id, item!.id, () => {
+          asked = true;
+          return { notes: "Hijacked", inSeconds: 30 };
+        }),
+      ).toBeNull();
+
+      // Nor is the stored item shown to whoever is deciding the change.
+      expect(asked).toBe(false);
+      const [stored] = await repository.listItems(mine, set.id);
+      expect(stored).toMatchObject({ notes: "Mine", inSeconds: null });
+    });
+
     it("does not confirm another workspace's track exists", async () => {
       // `trackExists` gates adding to a set. A true here would let one
       // workspace plan a set around a track it cannot see.

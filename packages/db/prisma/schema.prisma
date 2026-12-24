@@ -587,6 +587,13 @@ model SetItem {
   rank  String
   notes String?
 
+  /// Where this occurrence comes in and where it goes out, in seconds from the
+  /// start of the track's audio and to the millisecond, as an effect's times
+  /// are — ADR-0018. Null is the end of the audio on that side, so a row with
+  /// neither plays whole. The migration checks the order of the two.
+  inSeconds  Decimal? @db.Decimal(8, 3)
+  outSeconds Decimal? @db.Decimal(8, 3)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -722,6 +729,11 @@ model SetVersionItem {
   /// Historical reference, deliberately not a foreign key — see SetVersion.
   trackId String @db.Uuid
   notes   String?
+
+  /// As on SetItem. Null on every version published before ADR-0018, which is
+  /// what those sets were: nothing in them could be trimmed.
+  inSeconds  Decimal? @db.Decimal(8, 3)
+  outSeconds Decimal? @db.Decimal(8, 3)
 
   title           String
   artist          String

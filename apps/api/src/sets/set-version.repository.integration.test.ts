@@ -8,7 +8,7 @@ import { SetEffectService } from "./set-effect.service.js";
 import { SetRepository } from "./set.repository.js";
 import { SetVersionRepository } from "./set-version.repository.js";
 import { SetVersionService, SetUnchangedSincePublishError } from "./set-version.service.js";
-import { SetNotFoundError } from "./set.service.js";
+import { SetNotFoundError, SetService } from "./set.service.js";
 
 /**
  * Published snapshots against the database that has to keep them — plan
@@ -359,6 +359,135 @@ describe("set versions", () => {
     });
   });
 
+  describe("in and out points", () => {
+    /** Sets the points of the item at `position`. */
+    async function trim(
+      position: number,
+      points: { inSeconds?: number | null; outSeconds?: number | null },
+    ) {
+      const items = await sets.listItems(workspaceId, setId);
+      await new SetService(sets).updateItem(workspaceId, setId, items[position]!.id, points);
+    }
+
+    it("publishes them with the items, and reads the same ones back", async () => {
+      const { a } = await seedSet();
+      await append(a);
+      await trim(0, { inSeconds: 12.3456, outSeconds: 200 });
+      await trim(3, { outSeconds: 90 });
+
+      const detail = await service.publish(workspaceId, setId);
+
+      // By occurrence: the first track is played again last, trimmed otherwise.
+      expect(detail.items.map((item) => [item.inSeconds, item.outSeconds])).toEqual([
+        [12.346, 200],
+        [null, null],
+        [null, null],
+        [null, 90],
+      ]);
+      expect(await service.getVersion(workspaceId, setId, 1)).toEqual(detail);
+    });
+
+    it("keeps them as they were published when the item is trimmed again", async () => {
+      await seedSet();
+      await trim(0, { inSeconds: 12, outSeconds: 200 });
+      const published = await service.publish(workspaceId, setId);
+
+      await trim(0, { inSeconds: null, outSeconds: 100 });
+
+      expect(await service.getVersion(workspaceId, setId, 1)).toEqual(published);
+    });
+
+    it("counts each change of a point as a change, and nothing else", async () => {
+      await seedSet();
+      const refused = () =>
+        expect(service.publish(workspaceId, setId)).rejects.toBeInstanceOf(
+          SetUnchangedSincePublishError,
+        );
+      const publishes = async (number: number) => {
+        expect((await service.publish(workspaceId, setId)).version.number).toBe(number);
+        await refused();
+      };
+      await publishes(1);
+
+      await trim(0, { inSeconds: 12 });
+      await publishes(2);
+      await trim(0, { inSeconds: 12.001 });
+      await publishes(3);
+      await trim(0, { outSeconds: 200 });
+      await publishes(4);
+
+      // Set again as it was, or closer than can be stored: the plan unchanged.
+      await trim(0, { inSeconds: 12.0014, outSeconds: 200 });
+      await refused();
+      // Moved away and put back.
+      await trim(0, { outSeconds: 150 });
+      await trim(0, { outSeconds: 200 });
+      await refused();
+
+      await trim(0, { inSeconds: null, outSeconds: null });
+      await publishes(5);
+      // Dragged out and back to the first moment, which is where it already was.
+      await trim(0, { inSeconds: 0 });
+      await refused();
+    });
+
+    it("reads a version from before items could be trimmed as played whole", async () => {
+      await seedSet();
+      const { version, items } = await service.publish(workspaceId, setId);
+      // As the migration left them: rows written by code that knew no such
+      // column. A later version, as the one just published cannot be edited.
+      await db().setVersion.create({
+        data: {
+          id: newId(),
+          workspaceId,
+          setId,
+          number: 2,
+          setRevision: version.setRevision,
+          name: version.name,
+          validationAlgorithm: 1,
+          validationIssues: [],
+          contentHash: version.contentHash,
+          effectCount: 0,
+          items: {
+            createMany: {
+              data: items.map(({ position, trackId, title, artist }) => ({
+                id: newId(),
+                position,
+                trackId,
+                title,
+                artist,
+              })),
+            },
+          },
+        },
+      });
+
+      const old = await service.getVersion(workspaceId, setId, 2);
+      expect(old.items.map((item) => [item.inSeconds, item.outSeconds])).toEqual([
+        [null, null],
+        [null, null],
+        [null, null],
+      ]);
+    });
+
+    it("never tears: the points are those of the revision it records", async () => {
+      await seedSet();
+      const before = (await sets.findSet(workspaceId, setId))!.version;
+
+      const [published] = await Promise.all([
+        service.publish(workspaceId, setId),
+        trim(0, { inSeconds: 5 }),
+        trim(1, { inSeconds: 5 }),
+      ]);
+
+      // Each trim is one revision, so the two numbers have to agree whoever
+      // got the lock first.
+      expect(published.items.filter((item) => item.inSeconds === 5)).toHaveLength(
+        published.version.setRevision - before,
+      );
+    });
+  });
+
   describe("immutability, in the database", () => {
     beforeEach(async () => {
       await seedSet();
@@ -384,6 +513,9 @@ describe("set versions", () => {
     it("refuses an update in raw SQL", async () => {
       await expect(
         db().$executeRawUnsafe(`UPDATE "set_version_items" SET "bpm" = 200`),
+      ).rejects.toThrow(/immutable/);
+      await expect(
+        db().$executeRawUnsafe(`UPDATE "set_version_items" SET "inSeconds" = 1`),
       ).rejects.toThrow(/immutable/);
     });
 
