@@ -19,6 +19,7 @@ import {
 vi.mock("../lib/api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   updateTrackEnergy: vi.fn(),
+  api: { GET: vi.fn() },
 }));
 vi.mock("../lib/graph-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof graphApi>()),
@@ -81,6 +82,8 @@ let songs: Item[] = [];
 let clips: effectsApi.SetEffect[] = [];
 let nodes: { id: string; trackId: string; x: number; y: number }[] = [];
 let mixes: Mix[] = [];
+/** The energy ratings that are not 2, which is what every song has to begin with. */
+let ratings = new Map<string, number | null>();
 let made = 0;
 
 interface Call {
@@ -108,21 +111,22 @@ function serve<Args extends unknown[], Answer>(
 ): void {
   mock.mockImplementation((...args) => {
     sent.push(name);
-    if (isAnswering) return Promise.resolve(work(...args) as Answer);
+    const attempt = async () => work(...args) as Answer;
+    if (isAnswering) return attempt();
     return new Promise<Answer>((resolve, reject) => {
-      let done: { answer: Answer } | null = null;
+      let done: { answer: Promise<Answer> } | null = null;
       const finish = async (end: () => void) => {
         open = open.filter((other) => other !== call);
         end();
         await flush();
       };
-      const doIt = () => (done ??= { answer: work(...args) as Answer }).answer;
+      const doIt = () => (done ??= { answer: attempt() }).answer;
       const call: Call = {
         name,
         of: args[0],
-        answer: () => finish(() => resolve(doIt())),
+        answer: () => finish(() => void doIt().then(resolve, reject)),
         refuse: (error = new ApiError("The server said no.", 500)) => finish(() => reject(error)),
-        doSilently: () => void doIt(),
+        doSilently: () => void doIt().catch(() => {}),
       };
       open.push(call);
     });
@@ -146,6 +150,13 @@ async function answerAll(): Promise<void> {
   while (open.length > 0) await open[0]!.answer();
   await vi.advanceTimersByTimeAsync(5_000);
   isAnswering = false;
+}
+
+/** The row a request is about. As the real server, it says so when there is none. */
+function rowOf<Row extends { id: string }>(rows: readonly Row[], id: unknown): Row {
+  const row = rows.find((candidate) => candidate.id === id);
+  if (row === undefined) throw new ApiError("Not found", 404);
+  return row;
 }
 
 const mixDto = (mix: Mix) => ({ ...mix, tags: [], score: 0.5 });
@@ -172,6 +183,9 @@ function serveEverything(): void {
   const sets = vi.mocked(setApi);
   const effects = vi.mocked(effectsApi);
   const node = (input: { trackId: string; x: number; y: number }) => {
+    // One for each song: placing it again answers with the one there is.
+    const here = nodes.find((row) => row.trackId === input.trackId);
+    if (here !== undefined) return { ...here };
     made += 1;
     const row = { id: `node-${made}`, ...input };
     nodes.push(row);
@@ -180,22 +194,30 @@ function serveEverything(): void {
   serve(graph.addNode as never, "addNode", (_id, input) => node(input as never));
   serve(graph.addNodes as never, "addNodes", (_id, inputs) => (inputs as never[]).map(node));
   serve(graph.removeNode as never, "removeNode", (_id, id) => {
-    nodes = nodes.filter((row) => row.id !== id);
+    nodes = nodes.filter((row) => row !== rowOf(nodes, id));
   });
   serve(graph.saveLayout as never, "saveLayout", (_id, version) => (version as number) + 1);
   serve(graph.getGraph as never, "getGraph", graphDto);
   serve(graph.createTransition as never, "createTransition", (input) => {
     made += 1;
     const { notes = null, ...rest } = input as Omit<Mix, "id" | "bars">;
+    // One for each pair and technique, too.
+    const here = mixes.find(
+      (mix) =>
+        mix.fromTrackId === rest.fromTrackId &&
+        mix.toTrackId === rest.toTrackId &&
+        mix.technique === rest.technique,
+    );
+    if (here !== undefined) return mixDto(here);
     const row: Mix = { id: `mix-${made}`, bars: null, notes, ...rest };
     mixes.push(row);
     return mixDto(row);
   });
   serve(graph.updateTransition as never, "updateTransition", (id, patch) =>
-    mixDto(Object.assign(mixes.find((mix) => mix.id === id)!, patch)),
+    mixDto(Object.assign(rowOf(mixes, id), patch)),
   );
   serve(graph.deleteTransition as never, "deleteTransition", (id) => {
-    mixes = mixes.filter((mix) => mix.id !== id);
+    mixes = mixes.filter((mix) => mix !== rowOf(mixes, id));
   });
 
   serve(sets.getSet as never, "getSet", (id) => (id === "s1" ? setDto() : otherSetDto()));
@@ -210,16 +232,16 @@ function serveEverything(): void {
     return { ...row };
   });
   serve(sets.removeSetItem as never, "removeSetItem", (_id, id) => {
-    songs = songs.filter((song) => song.id !== id);
+    songs = songs.filter((song) => song !== rowOf(songs, id));
     clips = clips.filter((clip) => clip.setItemId !== id);
   });
   serve(sets.reorderSetItem as never, "reorderSetItem", (_id, id, to) => {
-    const row = songs.find((song) => song.id === id)!;
+    const row = rowOf(songs, id);
     songs = songs.filter((song) => song !== row).toSpliced(to as number, 0, row);
     return { ...row };
   });
   serve(sets.trimSetItem as never, "trimSetItem", (_id, id, points) => ({
-    ...Object.assign(songs.find((song) => song.id === id)!, points),
+    ...Object.assign(rowOf(songs, id), points),
   }));
 
   serve(effects.listSetEffects as never, "listSetEffects", (id) => (id === "s1" ? [...clips] : []));
@@ -227,17 +249,22 @@ function serveEverything(): void {
     made += 1;
     const clip = { ...(effect as effectsApi.SetEffect), id: `clip-${made}` };
     clips.push(clip);
-    return clip;
+    return { ...clip };
   });
-  serve(effects.updateSetEffect as never, "updateSetEffect", (_id, id, patch) =>
-    Object.assign(clips.find((clip) => clip.id === id)!, patch),
-  );
-  serve(effects.deleteSetEffect as never, "deleteSetEffect", (_id, id) => {
-    clips = clips.filter((clip) => clip.id !== id);
-  });
-  serve(vi.mocked(api).updateTrackEnergy as never, "updateTrackEnergy", (_id, energy) => ({
-    energy,
+  serve(effects.updateSetEffect as never, "updateSetEffect", (_id, id, patch) => ({
+    ...Object.assign(rowOf(clips, id), patch),
   }));
+  serve(effects.deleteSetEffect as never, "deleteSetEffect", (_id, id) => {
+    clips = clips.filter((clip) => clip !== rowOf(clips, id));
+  });
+  serve(vi.mocked(api).updateTrackEnergy as never, "updateTrackEnergy", (id, energy) => {
+    ratings.set(id as string, energy as number | null);
+    return { ...trackDto(id as string), energy };
+  });
+  serve(vi.mocked(api).api.GET as never, "readTrack", (_path, { params }) => {
+    const { trackId } = (params as { path: { trackId: string } }).path;
+    return { data: { ...trackDto(trackId), energy: ratings.get(trackId) ?? 2 } };
+  });
 }
 
 /* ----------------------------------------------------------- workspace -- */
@@ -293,6 +320,7 @@ async function openWorkspace(): Promise<void> {
     { id: "mix-ab", fromTrackId: "a", toTrackId: "b", technique: "blend", bars: 16, notes: null },
   ];
   clips = [];
+  ratings = new Map();
   isAnswering = true;
   state().hydrateLive({
     graph: {
@@ -888,6 +916,194 @@ describe("a write the server never answers", () => {
     expect(sent).toContain("reorderSetItem");
     await answerAll();
     expect(order()).toBe(orderOnServer());
+  });
+});
+
+describe("a change taken back while the server had it and had not said so", () => {
+  /** What there is, on either side, without the ids: a row can have been made again. */
+  const withoutIds = (
+    items: readonly { id: string; trackId: string; inSeconds?: number | null }[],
+    effects: readonly effectsApi.SetEffect[],
+    onCanvas: readonly { trackId: string }[],
+    connected: readonly { technique: string; bars: number | null; notes: string | null }[],
+  ) => ({
+    set: items.map(({ trackId, inSeconds }) => `${trackId} ${inSeconds ?? "-"}`),
+    effects: effects
+      .map(({ setItemId, startSeconds }) => {
+        const song = items.find(({ id }) => id === setItemId);
+        return `${song?.trackId ?? "nothing"}@${startSeconds}`;
+      })
+      .sort(),
+    canvas: onCanvas.map(({ trackId }) => trackId).sort(),
+    mixes: connected.map(({ technique, bars, notes }) => `${technique} ${bars} "${notes ?? ""}"`),
+  });
+  const here = () =>
+    withoutIds(state().set.items, effectsState().effects, state().nodes, state().transitions);
+  const there = () => withoutIds(songs, clips, nodes, mixes);
+
+  const clipId = () => effectsState().effects[0]!.id;
+  const changes: [string, () => void, string][] = [
+    ["a mix made longer", () => state().updateTransition("mix-ab", { bars: 32 }), "updateTransition"],
+    [
+      "a mix given another technique",
+      () => state().updateTransition("mix-ab", { technique: "cut" }),
+      "updateTransition",
+    ],
+    [
+      "a mix with a note",
+      () => state().updateTransition("mix-ab", { notes: "late" }),
+      "updateTransition",
+    ],
+    [
+      "a trim",
+      () => void state().trimSetItem("item-a", { inSeconds: 5, outSeconds: null }),
+      "trimSetItem",
+    ],
+    ["a song moved in the set", () => state().reorderSet(0, 2), "reorderSetItem"],
+    ["a song taken out of the set", () => state().removeSetItem("item-a"), "removeSetItem"],
+    ["a song added to the set", () => state().addTrackToSet("d", 1), "addSetItem"],
+    [
+      "an effect moved",
+      () => effectsState().update(clipId(), { startSeconds: 70 }),
+      "updateSetEffect",
+    ],
+    ["an effect removed", () => effectsState().remove(clipId()), "deleteSetEffect"],
+    [
+      "an effect added",
+      () => void effectsState().create({ ...echoOn("item-b"), startSeconds: 90 } as NewEffect),
+      "createSetEffect",
+    ],
+    ["a song taken off the canvas", () => state().removeNode("node-b"), "removeNode"],
+    ["a song placed on the canvas", () => state().addTrackToGraph("c", 600, 0), "addNode"],
+    ["a mix drawn", () => void state().createTransition("b", "a", "cut"), "createTransition"],
+    ["a mix removed", () => state().removeTransition("mix-ab"), "deleteTransition"],
+  ];
+
+  it.each(changes)("does not come back: %s", async (_what, change, name) => {
+    await openWorkspace();
+    effectsState().create(echoOn("item-a"));
+    await answerAll();
+    useWorkspace.setState({ past: [] });
+    const before = here();
+    expect(there()).toEqual(before);
+
+    change();
+    await wait(700);
+    request(name).doSilently();
+    expect(there()).not.toEqual(before);
+    // One that has no row yet is taken back by taking it out again.
+    if (["createTransition", "addNode"].includes(name)) {
+      const [made] = [...state().nodes, ...state().transitions].filter(({ id }) =>
+        id.startsWith("pending-"),
+      );
+      if (name === "addNode") state().removeNode(made!.id);
+      else state().removeTransition(made!.id);
+    } else state().undo();
+    await flush();
+    // The effects of a song come back with its row, once it has one.
+    const { effects: _, ...shown } = here();
+    expect(before).toMatchObject(shown);
+    await wait(WRITE_LIMIT_MS);
+    await answerAll();
+
+    expect(here()).toEqual(before);
+    expect(there()).toEqual(before);
+    expect(failures().join()).not.toContain("read again");
+    expect(state().saveState).toBe("saved");
+    expect(hasOpenWork()).toBe(false);
+    expect(lies).toEqual([]);
+  });
+
+  // One to the running order is said to have failed, and is no step any more.
+  const again = changes.filter(([, , name]) => /updateTransition|trim|updateSetEffect/.test(name));
+  it.each(again)("can be made again: %s", async (_what, change, name) => {
+    await openWorkspace();
+    effectsState().create(echoOn("item-a"));
+    await answerAll();
+    useWorkspace.setState({ past: [] });
+    change();
+    const after = here();
+    await wait(700);
+    request(name).doSilently();
+    state().undo();
+    await wait(WRITE_LIMIT_MS);
+    await answerAll();
+    expect(state().future).toHaveLength(1);
+
+    state().redo();
+    await flush();
+    await answerAll();
+    expect(here()).toEqual(after);
+    expect(there()).toEqual(after);
+    expect(state().saveState).toBe("saved");
+  });
+
+  it("is not asked for again and again when that is not answered either", async () => {
+    await openWorkspace();
+    state().updateTransition("mix-ab", { bars: 32 });
+    await wait(700);
+    request("updateTransition").doSilently();
+    state().undo();
+    await wait(WRITE_LIMIT_MS);
+    expect(sent.filter((name) => name === "updateTransition")).toHaveLength(2);
+    await wait(5 * WRITE_LIMIT_MS);
+    expect(sent.filter((name) => name === "updateTransition")).toHaveLength(2);
+    expect(hasOpenWork()).toBe(true);
+    await answerAll();
+    expect(here()).toEqual(there());
+    expect(state().saveState).toBe("saved");
+  });
+});
+
+describe("a rating the server did not answer for", () => {
+  const energy = () => state().tracks.find((track) => track.id === "a")!.energy;
+  /** What the server has. Every song has 2 to begin with. */
+  const energyThere = () => ratings.get("a") ?? 2;
+
+  it("is read again before it is said to be saved", async () => {
+    await openWorkspace();
+    state().setTrackEnergy("a", 5);
+    await flush();
+    request("updateTrackEnergy").doSilently();
+    await wait(WRITE_LIMIT_MS);
+
+    expect(energy()).toBe(2);
+    expect(state().saveState).not.toBe("saved");
+    expect(hasOpenWork()).toBe(true);
+    await answerAll();
+    expect(energyThere()).toBe(5);
+    expect(energy()).toBe(5);
+    expect(state().saveState).toBe("saved");
+    expect(failures().at(-1)).toContain("Song A");
+    expect(lies).toEqual([]);
+  });
+
+  it("is back to what it was when the server never had it", async () => {
+    await openWorkspace();
+    state().setTrackEnergy("a", 5);
+    await flush();
+    open = [];
+    await wait(WRITE_LIMIT_MS);
+    await answerAll();
+    expect([energy(), energyThere()]).toEqual([2, 2]);
+    expect(failures()).toHaveLength(1);
+    expect(state().saveState).toBe("saved");
+  });
+
+  it("gives way to one that was asked for since, the old one too", async () => {
+    for (const next of [3, 2]) {
+      await openWorkspace();
+      state().setTrackEnergy("a", 5);
+      await flush();
+      request("updateTrackEnergy").doSilently();
+      state().setTrackEnergy("a", next);
+      await wait(WRITE_LIMIT_MS);
+      await answerAll();
+      expect([energy(), energyThere()]).toEqual([next, next]);
+      expect(failures()).toEqual([]);
+      expect(state().saveState).toBe("saved");
+      state().closeWorkspace();
+    }
   });
 });
 

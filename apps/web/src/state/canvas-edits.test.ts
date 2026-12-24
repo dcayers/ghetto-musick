@@ -66,11 +66,13 @@ let made = 0;
 /** A request the server has been sent. It may not have got there yet. */
 interface Call {
   readonly name: Request;
+  /** When it was sent. */
+  readonly at: number;
   /** It gets there, and what it asks for is done. */
   readonly arrive: () => void;
   /** The answer, or the refusal, gets back. It has arrived by then. */
   readonly answer: () => Promise<void>;
-  /** It is refused without having been looked at. */
+  /** It is refused without having been looked at. One that has arrived is not. */
   readonly refuse: (error?: Error) => Promise<void>;
   /** The connection is gone: nothing is heard of it again. */
   readonly lose: () => void;
@@ -82,6 +84,8 @@ let open: Call[] = [];
 let sent: { readonly name: Request; readonly rows: number }[] = [];
 /** Answers each request as it comes in. */
 let isAnswering = false;
+/** What has been done and sent, for a run that goes wrong. */
+let did: string[] = [];
 
 const missing = (what: string) => new ApiError(`${what} not found`, 404);
 
@@ -94,6 +98,7 @@ function serve<Args extends unknown[]>(
   const api = mock as { mockImplementation: (run: (...args: Args) => Promise<unknown>) => void };
   api.mockImplementation((...args) => {
     sent.push({ name, rows: rowsOf(...args) });
+    did.push(`  ${name} ${JSON.stringify(args)}`);
     let outcome: { readonly end: () => Promise<unknown> } | null = null;
     const arrive = () => {
       if (outcome !== null) return outcome;
@@ -110,6 +115,7 @@ function serve<Args extends unknown[]>(
       const close = () => (open = open.filter((other) => other !== call));
       const call: Call = {
         name,
+        at: Date.now(),
         arrive: () => void arrive(),
         answer: async () => {
           close();
@@ -117,6 +123,7 @@ function serve<Args extends unknown[]>(
           await flush();
         },
         refuse: async (error = new ApiError("The server said no.", 500)) => {
+          if (outcome !== null) throw new Error(`${name} has been done already`);
           close();
           reject(error);
           await flush();
@@ -224,9 +231,20 @@ function serveEverything(): void {
     mixes.push(row);
     return mixDto(row);
   });
-  serve(api.updateTransition, "updateTransition", (id: string, patch: Partial<MixRow>) =>
-    mixDto(Object.assign(mixRow(id), patch)),
-  );
+  serve(api.updateTransition, "updateTransition", (id: string, patch: Partial<MixRow>) => {
+    const row = mixRow(id);
+    const { technique = row.technique } = patch;
+    const other = mixes.find(
+      (mix) =>
+        mix !== row &&
+        mix.fromTrackId === row.fromTrackId &&
+        mix.toTrackId === row.toTrackId &&
+        mix.technique === technique,
+    );
+    if (other?.isDeleted === false) throw new graphApi.TransitionConflictError();
+    mixes = mixes.filter((mix) => mix !== other);
+    return mixDto(Object.assign(row, patch));
+  });
   serve(api.deleteTransition, "deleteTransition", (id: string) => {
     mixRow(id).isDeleted = true;
   });
@@ -311,6 +329,7 @@ function openGraph(trackIds: readonly string[]): void {
     x: index * 320,
     y: 0,
   }));
+  mixes = [];
   useWorkspace.setState({
     source: "live",
     graphId: "g1",
@@ -330,7 +349,7 @@ function openGraph(trackIds: readonly string[]): void {
   });
 }
 
-/** Every moment "Saved" was said with something still open. */
+/** Every moment "Saved" was said with something still open, and not given up on. */
 let lies: string[] = [];
 let stopWatching = () => {};
 
@@ -342,12 +361,15 @@ beforeEach(() => {
   mixes = [];
   open = [];
   sent = [];
+  did = [];
   isAnswering = false;
   serveEverything();
   lies = [];
   stopWatching = useWorkspace.subscribe(({ source, saveState }) => {
     if (source !== "live" || saveState !== "saved") return;
-    const writes = open.filter(({ name }) => name !== "getGraph");
+    const writes = open.filter(
+      ({ name, at }) => name !== "getGraph" && Date.now() - at < WRITE_LIMIT_MS,
+    );
     if (writes.length > 0) lies.push(writes.map(({ name }) => name).join());
   });
 });
@@ -811,5 +833,263 @@ describe("a layout the server will not have", () => {
 
     expect(onScreen()).toEqual(["a 40,40", "b 320,0"]);
     expectAgreement();
+  });
+});
+
+/** What the runs of edits further down have found, one at a time. */
+describe("a song that has gone and come back", () => {
+  it("can still be moved back when putting it back was refused at first", async () => {
+    openGraph(["a", "b"]);
+    drag("a", 60, 60);
+    await pause();
+    await answerAll();
+    state().removeNode("node-a");
+    await answerAll();
+    state().takeUndo();
+    state().removeNode(nodeOf("a")!.id);
+    await request("addNode").refuse();
+    await answerAll();
+
+    state().undo();
+    await answerAll();
+    expect(onScreen()).toEqual(["a 60,60", "b 320,0"]);
+    expectAgreement();
+    state().undo();
+    await pause();
+    await answerAll();
+    expect(onScreen()).toEqual(["a 0,0", "b 320,0"]);
+    expectAgreement();
+  });
+
+  it("is taken off with others that were not wanted, though one is gone already", async () => {
+    openGraph([]);
+    void state().addTracksToGraph(["a", "b"].map((trackId) => ({ trackId, x: 0, y: 0 })));
+    await flush();
+    for (const { id } of state().nodes) state().removeNode(id);
+    request("addNodes").arrive();
+    // Gone some other way by the time the two are to be deleted.
+    placed = placed.filter(({ trackId }) => trackId !== "a");
+    await answerAll();
+
+    expect(onScreen()).toEqual([]);
+    expectAgreement();
+    expect(failures()).toEqual([]);
+  });
+
+  it("is on screen when the server would not say whether it is gone", async () => {
+    openGraph(["a"]);
+    state().addTrackToGraph("b", 40, 40);
+    await flush();
+    state().removeNode(nodeOf("b")!.id);
+    await request("addNode").answer();
+    request("removeNode").lose();
+    await wait(WRITE_LIMIT_MS);
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 0,0", "b 40,40"]);
+    expectAgreement();
+  });
+
+  it("is not lost sight of when an answer comes in the middle of a reload", async () => {
+    openGraph(["a", "b"]);
+    state().removeNode("node-b");
+    await wait(WRITE_LIMIT_MS);
+    // Given up on and shown again, and then the graph changes somewhere else.
+    await request("getGraph").answer();
+    expect(onScreen()).toEqual(["a 0,0", "b 320,0"]);
+    inAnotherWindow("a", 10, 10);
+    drag("a", 50, 50);
+    await pause();
+    await request("saveLayout").answer();
+    request("getGraph").arrive();
+    await request("removeNode").answer();
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 10,10"]);
+    expectAgreement();
+  });
+
+  it("is not back when the answer comes while the canvas is read again", async () => {
+    openGraph(["a", "b"]);
+    state().removeNode("node-b");
+    await wait(WRITE_LIMIT_MS);
+    request("getGraph").arrive();
+    await request("removeNode").answer();
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 0,0"]);
+    expectAgreement();
+  });
+
+  it("is saved where a step leaves it, which is not where it once was", async () => {
+    openGraph(["a", "b"]);
+    drag("b", 500, 0);
+    drag("a", 0, 90);
+    await pause();
+    await answerAll();
+    state().removeNode("node-a");
+    await answerAll();
+    // Drawing a mix puts it back, and taking the mix out leaves it there.
+    void state().createTransition("a", "b", "blend");
+    await answerAll();
+    state().undo();
+    await request("deleteTransition").answer();
+    await request("removeNodes").refuse();
+    await answerAll();
+    expect(onScreen()).toHaveLength(2);
+
+    for (let steps = labels().length; steps > 0; steps -= 1) {
+      state().undo();
+      await pause();
+      await answerAll();
+      expectAgreement();
+    }
+  });
+
+  it("does not have another window's layout taken for the one that moved it", async () => {
+    openGraph(["a", "b", "c"]);
+    drag("a", 50, 50);
+    await pause();
+    request("saveLayout").lose();
+    state().removeNode("node-a");
+    await request("removeNode").answer();
+    inAnotherWindow("c", 10, 1_000);
+    await wait(WRITE_LIMIT_MS);
+    await answerAll();
+
+    expect(onScreen()).toEqual(["b 320,0", "c 10,1000"]);
+    expectAgreement();
+  });
+});
+
+/**
+ * The same question of runs of edits nobody thought to write down: whatever the
+ * connection does to them, the screen has to end as the server is.
+ *
+ * Each seed is a DJ working faster than the server, over a line on which
+ * requests overtake each other and answers go missing, with now and then
+ * somebody else at the same graph. A seed that fails here fails every time.
+ */
+describe("any run of edits to the canvas", () => {
+  const SEEDS = 60;
+
+  /** A small seeded generator (mulberry32), so that a run can be repeated. */
+  function dice(seed: number) {
+    let a = seed;
+    const roll = () => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    return { chance: (odds: number) => roll() < odds, below: (n: number) => Math.floor(roll() * n) };
+  }
+
+  const TECHNIQUES = ["blend", "cut", "echo-out"] as const;
+  const PAIRS = [["a", "b"], ["b", "c"], ["c", "d"], ["a", "b"]] as const;
+
+  async function work(seed: number, { losses = 0, others = 0, refusals = 0 }): Promise<void> {
+    const { chance, below } = dice(seed);
+    openGraph(["a", "b"]);
+    did = [];
+    const hasArrived = new Set<Call>();
+    const start = Date.now();
+    for (let turn = 0; turn < 16; turn += 1) {
+      const kind = below(12);
+      const node = state().nodes[below(state().nodes.length)];
+      const mix = state().transitions[below(state().transitions.length)];
+      const trackId = "abcde"[below(5)]!;
+      const at = [below(20) * 10, below(20) * 10] as const;
+      if (kind === 0) state().addTrackToGraph(trackId, ...at);
+      else if (kind === 1) {
+        void state().addTracksToGraph(
+          [...new Set([trackId, "abcde"[below(5)]!])].map((id) => ({ trackId: id, x: at[0], y: at[1] })),
+        );
+      } else if (kind <= 3 && node) state().removeNode(node.id, node.trackId);
+      else if (kind === 4) state().takeUndo();
+      else if (kind === 5) state().undo();
+      else if (kind === 6) state().redo();
+      else if (kind <= 8 && node) state().moveNode(node.id, ...at);
+      else if (kind === 9) {
+        const [from, to] = PAIRS[below(PAIRS.length)]!;
+        void state().createTransition(from, to, TECHNIQUES[below(3)]!);
+      } else if (kind === 10 && mix) {
+        const patch = chance(0.5) ? { bars: 1 + below(64) } : { technique: TECHNIQUES[below(3)]! };
+        state().updateTransition(mix.id, patch);
+      } else if (kind === 11 && mix) state().removeTransition(mix.id);
+      const mixesNow = state().transitions.map((tx) => tx.technique).join();
+      did.push(`${kind} at ${Date.now() - start}: ${onScreen().join(" ")} | ${mixesNow}`);
+
+      if (chance(others) && placed.length > 0) {
+        const theirs = placed[below(placed.length)]!;
+        inAnotherWindow(theirs.trackId, below(20) * 10, 1_000);
+        did.push(`${theirs.trackId} moved in another window`);
+      }
+      if (chance(0.4)) await flush();
+      if (chance(0.4)) await pause();
+      while (open.length > 0 && chance(0.6)) {
+        const call = open[below(open.length)]!;
+        if (chance(losses)) {
+          // One that gets there when it has been given up on, and of which not
+          // even a late answer comes, is one that nobody here can know about.
+          const isGivenUpOn = Date.now() - call.at >= WRITE_LIMIT_MS;
+          if (!isGivenUpOn && chance(0.5)) call.arrive();
+          call.lose();
+          did.push(`${call.name} lost`);
+        } else if (!hasArrived.has(call) && chance(refusals)) {
+          await call.refuse();
+          did.push(`${call.name} refused`);
+        } else if (Date.now() - call.at < WRITE_LIMIT_MS && chance(0.3)) {
+          call.arrive();
+          hasArrived.add(call);
+          did.push(`${call.name} arrived`);
+        } else {
+          await call.answer();
+          did.push(`${call.name} answered`);
+        }
+      }
+      if (losses > 0 && chance(0.1)) await wait(WRITE_LIMIT_MS);
+    }
+    // What was lost is given up on, and all that follows from that is answered.
+    isAnswering = true;
+    while (open.length > 0) await open[0]!.answer();
+    for (let minute = 0; minute < 6; minute += 1) await wait(WRITE_LIMIT_MS);
+    // What another window has moved is seen when something is moved here.
+    const [last] = state().nodes;
+    if (others > 0 && last !== undefined) state().moveNode(last.id, last.x + 5, last.y);
+    await wait(WRITE_LIMIT_MS);
+    isAnswering = false;
+    did.push(`said: ${said().join(" / ")}`);
+  }
+
+  it.each([
+    ["when requests overtake each other", {}],
+    ["when some are refused", { refusals: 0.3 }],
+    ["when answers are lost", { losses: 0.25 }],
+    ["when another window is at the same graph", { others: 0.25 }],
+    ["when all of that happens", { losses: 0.15, others: 0.15, refusals: 0.15 }],
+  ])("ends with the screen and the server saying the same %s", async (_when, how) => {
+    for (let seed = 1; seed <= SEEDS; seed += 1) {
+      await work(seed, how);
+      const run = `seed ${seed}\n${did.join("\n")}`;
+      expectAgreement(run);
+      expect(state().nodes.filter(({ id }) => id.startsWith("pending-")), run).toEqual([]);
+      if (Object.keys(how).length === 0) {
+        expect(said().join(), run).not.toMatch(/another window|read again/);
+      }
+
+      // Every step that is still offered can be taken, and leaves the same on both sides.
+      isAnswering = true;
+      for (let steps = state().past.length; steps > 0; steps -= 1) {
+        const label = labels().at(-1);
+        state().undo();
+        await wait(1_000);
+        did.push(`undid ${label}: ${said().join(" / ")}`);
+        expectAgreement(`seed ${seed}\n${did.join("\n")}`);
+      }
+      isAnswering = false;
+      expect(lies, run).toEqual([]);
+      useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+    }
   });
 });

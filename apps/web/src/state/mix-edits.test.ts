@@ -663,6 +663,103 @@ describe("a technique the pair already has", () => {
   });
 });
 
+describe("two mixes of the same songs that trade techniques", () => {
+  const other = () => state().transitions.find((tx) => tx.id !== "mix-ab")!;
+  const give = (id: string, technique: string) =>
+    state().updateTransition(id, { technique } as Parameters<typeof change>[0]);
+
+  /** Neither may be refused: on screen there was never more than one of each. */
+  const expectTraded = () => {
+    expect(failures()).toEqual([]);
+    expect([mix().technique, other().technique]).toEqual(["echo-out", "blend"]);
+    expectAgreement();
+    expect(state().saveState).toBe("saved");
+  };
+
+  it("both get theirs when the first of the changes is slow", async () => {
+    openMix("ab echo-out");
+    const answer = hold("updateTransition");
+    give("mix-ab", "cut");
+    await pause();
+    give(other().id, "blend");
+    await pause();
+    give("mix-ab", "echo-out");
+    await pause();
+    await answer();
+    await settled();
+    expectTraded();
+  });
+
+  it("both get theirs when all three are made while something else is slow", async () => {
+    openMix("ab echo-out");
+    const answer = hold("updateTransition");
+    change({ bars: 32 });
+    await pause();
+    give("mix-ab", "cut");
+    give(other().id, "blend");
+    give("mix-ab", "echo-out");
+    await pause();
+    await answer();
+    await settled();
+    expectTraded();
+    expect(mix().bars).toBe(32);
+  });
+
+  it("both get theirs when it is done before anything is sent", async () => {
+    openMix("ab echo-out");
+    give("mix-ab", "cut");
+    give(other().id, "blend");
+    give("mix-ab", "echo-out");
+    await settled();
+    expectTraded();
+
+    // And back again, step by step.
+    for (let steps = labels().length; steps > 0; steps -= 1) await undo();
+    expect(failures()).toEqual([]);
+    expect([mix().technique, other().technique]).toEqual(["blend", "echo-out"]);
+    expectAgreement();
+  });
+
+  it("all three get theirs when they go round", async () => {
+    openMix("ab echo-out", "ab cut");
+    const [echo, cut] = state().transitions.slice(1).map((tx) => tx.id);
+    const answer = hold("updateTransition");
+    change({ bars: 32 });
+    await pause();
+    give("mix-ab", "backspin");
+    give(echo!, "blend");
+    give(cut!, "echo-out");
+    give("mix-ab", "cut");
+    await pause();
+    await answer();
+    await settled();
+    expect(failures()).toEqual([]);
+    expect(mixesOnScreen()).toEqual(["ab blend 16", "ab cut 32", "ab echo-out 16"]);
+    expectAgreement();
+  });
+
+  it("are left as the server has them when it refuses one of them", async () => {
+    for (const nth of [0, 1, 2, 3]) {
+      openMix("ab echo-out");
+      give("mix-ab", "cut");
+      give(other().id, "blend");
+      give("mix-ab", "echo-out");
+      let count = 0;
+      fate = () => {
+        if (count === nth) refuse("updateTransition");
+        count += 1;
+      };
+      await settled();
+      fate = null;
+      await settled();
+      expectAgreement();
+      expect(new Set(state().transitions.map((tx) => tx.technique)).size).toBe(2);
+      expect(state().saveState).toBe("saved");
+      useWorkspace.setState({ source: "demo", graphId: null, setId: null });
+    }
+  });
+});
+
 describe("a mix changed before the server has answered for it", () => {
   const draft = () => state().transitions[0]!.id;
 
