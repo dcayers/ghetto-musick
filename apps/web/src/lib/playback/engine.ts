@@ -23,6 +23,8 @@
 
 import type { EffectSettings } from "./effects.js";
 import {
+  heardSeconds,
+  isAudible,
   nextThrough,
   soundAt,
   soundingAt,
@@ -57,6 +59,8 @@ export interface Deck {
   readonly ready: boolean;
   /** True when the file has played to its end. */
   readonly ended: boolean;
+  /** The file's own length, once its header has been read. */
+  readonly lengthSeconds?: number | null;
 }
 
 /**
@@ -91,6 +95,10 @@ interface Slot {
   waitingSince: number | null;
   /** The deck has been started on this song, not only loaded for later. */
   started: boolean;
+  /** The file's length as it was last reported. */
+  lengthSeconds: number | null;
+  /** The file ran out before the plan's end for it, and that has been said. */
+  ranOut: boolean;
 }
 
 function keyOf(entry: PlaybackEntry): string {
@@ -102,6 +110,16 @@ export interface EngineOptions {
   readonly urlFor: (trackId: string) => string;
   /** A track could not be played. Called once per failure, never during `sync`. */
   readonly onFailure: (trackId: string, failure: DeckFailure) => void;
+  /**
+   * How long a file really is, as soon as it has been opened, and again if
+   * the browser finds out better. Never called during `sync`.
+   */
+  readonly onMeasured: (trackId: string, seconds: number) => void;
+  /**
+   * A file ran out before the plan's end for it and left nothing sounding:
+   * move the transport to here. Never called during `sync`.
+   */
+  readonly onEnded: (positionSeconds: number) => void;
   /** Runs a callback after the current `sync` has finished. */
   readonly defer?: (callback: () => void) => void;
 }
@@ -134,6 +152,8 @@ export class PlaybackEngine {
           correctedAt: Number.NEGATIVE_INFINITY,
           waitingSince: null,
           started: false,
+          lengthSeconds: null,
+          ranOut: false,
         };
         return slot;
       });
@@ -148,6 +168,42 @@ export class PlaybackEngine {
     slot.waitingSince = null;
     slot.correctedAt = Number.NEGATIVE_INFINITY;
     slot.started = false;
+    slot.lengthSeconds = null;
+    slot.ranOut = false;
+  }
+
+  /** Passes on the file's length when it is news. */
+  private measure(slot: Slot, trackId: string): boolean {
+    const seconds = slot.deck.lengthSeconds ?? null;
+    if (seconds === null || seconds === slot.lengthSeconds) return false;
+    slot.lengthSeconds = seconds;
+    this.defer(() => this.options.onMeasured(trackId, seconds));
+    return true;
+  }
+
+  /**
+   * The file is over and the plan is not done with it. In a mix the other song
+   * carries on and there is nothing to do. Otherwise only silence is left of
+   * this one, so the next is brought in from where it starts, which is the
+   * start of the mix and not the end of it.
+   */
+  private runOut(
+    slot: Slot,
+    entry: PlaybackEntry,
+    plan: PlaybackPlan,
+    positionSeconds: number,
+  ): void {
+    if (slot.ranOut) return;
+    if (soundingAt(plan, positionSeconds).some((other) => other.entry !== entry)) return;
+    const next = plan.entries.find((other) => other.index > entry.index);
+    const until =
+      next !== undefined && isAudible(next)
+        ? Math.min(entry.soundUntilSeconds, next.soundFromSeconds)
+        : entry.soundUntilSeconds;
+    // A deck may be this far ahead of the clock, which is about to get there.
+    if (until - positionSeconds <= DRIFT_TOLERANCE_SECONDS) return;
+    slot.ranOut = true;
+    this.defer(() => this.options.onEnded(until));
   }
 
   private fail(slot: Slot, trackId: string, failure: DeckFailure): void {
@@ -215,9 +271,12 @@ export class PlaybackEngine {
       }
       const { deck } = slot;
       const offset = want.sound.offsetSeconds;
+      const isNews = this.measure(slot, want.entry.trackId);
       setSound(deck, want.sound, fresh);
+      const holder = slot;
       const move = () => {
         deck.seek(offset);
+        holder.ranOut = false;
         // A new place in the song is new settings, not a glide from the old.
         setSound(deck, want.sound, true);
       };
@@ -244,6 +303,9 @@ export class PlaybackEngine {
         // nothing more to play, and `play()` on an ended element would start
         // it again from the top.
         slot.waitingSince = null;
+        // With its length only now known, this plan was made without it, and
+        // the one that takes its place may well end the song here.
+        if (!isNews) this.runOut(slot, want.entry, plan, positionSeconds);
         continue;
       }
 
@@ -289,8 +351,9 @@ export class PlaybackEngine {
 
 /**
  * The next song to come in from a file and where in the plan it does, once
- * that is near enough to load it. At the end of something played round and
- * round, that is the song it starts over with.
+ * that is near enough to load it. Near as it will be heard: a song with no
+ * audio on the way there is jumped over and takes no time. At the end of
+ * something played round and round, that is the song it starts over with.
  */
 function nextUp(
   plan: PlaybackPlan,
@@ -298,12 +361,15 @@ function nextUp(
 ): { entry: PlaybackEntry; fromSeconds: number } | null {
   const next = nextThrough(plan, positionSeconds, "file");
   if (next !== null) {
-    return next.soundFromSeconds - positionSeconds <= CUE_AHEAD_SECONDS
+    return heardSeconds(plan, positionSeconds, next.soundFromSeconds) <= CUE_AHEAD_SECONDS
       ? { entry: next, fromSeconds: next.soundFromSeconds }
       : null;
   }
   const { repeatFromSeconds, totalSeconds } = plan;
-  if (repeatFromSeconds === undefined || totalSeconds - positionSeconds > CUE_AHEAD_SECONDS) {
+  if (
+    repeatFromSeconds === undefined ||
+    heardSeconds(plan, positionSeconds, totalSeconds) > CUE_AHEAD_SECONDS
+  ) {
     return null;
   }
   const first = soundingAt(plan, repeatFromSeconds).find(({ entry }) => entry.medium === "file");
@@ -398,6 +464,10 @@ export function deckOver(
     },
     get ended() {
       return audio.ended;
+    },
+    get lengthSeconds() {
+      // Not a number before the header is in, and endless for a live stream.
+      return Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : null;
     },
   };
 }

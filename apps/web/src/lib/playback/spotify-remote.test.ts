@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
 import {
+  STOP_PATIENCE_SECONDS,
   SpotifyRemote,
   type SpotifyNowPlaying,
   type SpotifyObserved,
@@ -21,6 +22,7 @@ function entry(
     startSeconds: start,
     endSeconds: end,
     inSeconds: 0,
+    audioSeconds: end - start,
     soundFromSeconds: start,
     soundUntilSeconds: end,
     medium: "spotify",
@@ -581,5 +583,208 @@ describe("a trimmed song on Spotify", () => {
     expect(calls).not.toContain("pause");
     at(TRIMMED, 49.9);
     expect(calls).toContain("pause");
+  });
+});
+
+describe("SpotifyRemote: a start that fails too late to matter", () => {
+  const CLOSED = new Error("Open Spotify on this computer, then press Play again.");
+
+  it("does not refuse the track on the next Play", async () => {
+    const h = harness();
+    h.at(ONE, 0);
+    // Paused before Spotify has answered, and the answer is no.
+    h.at(ONE, 0.1, false);
+    await h.answer("play", CLOSED);
+    expect(h.failures).toEqual([]);
+    expect(h.calls).toEqual(["play t0 0", "pause"]);
+    await h.answer("pause");
+
+    h.remote.sync(ONE, 0.1, true, 20);
+    expect(h.calls).toEqual(["play t0 0", "pause", "play t0 100"]);
+  });
+
+  it("says nothing once another song is on", async () => {
+    const h = harness();
+    h.at(THEN_FILE, 0);
+    h.at(THEN_FILE, 120);
+    await h.answer("play", CLOSED);
+    expect(h.failures).toEqual([]);
+  });
+
+  it("is still a failure when the transport is on the same track, wherever in it", async () => {
+    const h = harness();
+    h.at(ONE, 0);
+    h.at(ONE, 50);
+    await h.answer("play", CLOSED);
+    expect(h.failures).toEqual([CLOSED.message]);
+  });
+});
+
+describe("SpotifyRemote: near where the plan stops a track", () => {
+  /** Four minutes on Spotify, of which 0:30 to 1:30 is played. */
+  const over = { inSeconds: 30, audioSeconds: 240 };
+  const TRIMMED = planOf(entry(0, 0, 60, over), entry(1, 60, 160, { medium: "file" }));
+
+  it("takes a pause for a pause", async () => {
+    const h = harness();
+    await h.started(TRIMMED);
+    h.at(TRIMMED, 57);
+    h.state.seen = playing({ isPlaying: false, progressSeconds: 86 }, { durationSeconds: 240 });
+    await h.answer("look");
+    h.runDeferred();
+
+    expect(h.interruptions).toEqual(["paused"]);
+    expect(h.ended).toEqual([]);
+  });
+
+  it("takes other music for the listener's, though Spotify has not said how long the track is", async () => {
+    const h = harness();
+    await h.started(TRIMMED);
+    h.at(TRIMMED, 57);
+    h.state.seen = playing({ progressSeconds: 2 }, { spotifyId: "something-else" });
+    await h.answer("look");
+    h.runDeferred();
+
+    expect(h.interruptions).toEqual(["replaced"]);
+    expect(h.ended).toEqual([]);
+    h.at(TRIMMED, 57.05, false);
+    expect(h.commands()).toEqual(["play t0 30000"]);
+  });
+
+  it("does not take a track of unknown length to have run out", async () => {
+    const h = harness();
+    const plan = planOf(entry(0, 0, 60, { audioSeconds: null }));
+    await h.started(plan);
+    h.at(plan, 57);
+    h.state.seen = playing({}, { spotifyId: "something-else" });
+    await h.answer("look");
+    expect(h.interruptions).toEqual(["replaced"]);
+  });
+});
+
+describe("SpotifyRemote: a file that is due", () => {
+  it("is blocked until the pause has been answered", async () => {
+    const h = harness();
+    await h.started(THEN_FILE);
+    expect(h.remote.blocking).toBe(false);
+    h.at(THEN_FILE, 120);
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+    expect(h.remote.blocking).toBe(true);
+    await h.answer("pause");
+    expect(h.remote.blocking).toBe(false);
+  });
+
+  it("is blocked by a start that is still on its way, and by the pause after it", async () => {
+    const h = harness();
+    h.at(THEN_FILE, 0);
+    h.at(THEN_FILE, 120);
+    expect(h.remote.blocking).toBe(true);
+    await h.answer("play");
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+    expect(h.remote.blocking).toBe(true);
+    await h.answer("pause");
+    expect(h.remote.blocking).toBe(false);
+  });
+
+  it("is not blocked by a Spotify that this started nothing on", () => {
+    const h = harness();
+    h.at(THEN_FILE, 120);
+    expect(h.remote.blocking).toBe(false);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("is given up on, once, when no answer comes", async () => {
+    const h = harness();
+    await h.started(THEN_FILE);
+    h.at(THEN_FILE, 120);
+    h.remote.sync(THEN_FILE, 120, true, 120 + STOP_PATIENCE_SECONDS - 0.1);
+    h.runDeferred();
+    expect(h.failures).toEqual([]);
+    h.remote.sync(THEN_FILE, 120, true, 120 + STOP_PATIENCE_SECONDS);
+    h.remote.sync(THEN_FILE, 120, true, 121 + STOP_PATIENCE_SECONDS);
+    h.runDeferred();
+    expect(h.failures).toEqual([
+      "Spotify did not pause. It has not answered. Pause it there, then press Play.",
+    ]);
+    expect(h.remote.blocking).toBe(true);
+  });
+
+  /** A pause that failed with a file due, and the transport held for it. */
+  async function notStopped() {
+    const h = harness();
+    await h.started(THEN_FILE);
+    h.at(THEN_FILE, 120);
+    await h.answer("pause", new Error("Spotify could not be reached."));
+    expect(h.failures).toEqual([
+      "Spotify did not pause. Spotify could not be reached. Pause it there, then press Play.",
+    ]);
+    expect(h.remote.blocking).toBe(true);
+    // No loop of its own: it waits for the transport to have been held.
+    h.at(THEN_FILE, 120.05);
+    h.at(THEN_FILE, 120.1, false);
+    expect(h.calls).toEqual(["play t0 0", "pause"]);
+    // Play again.
+    h.at(THEN_FILE, 130);
+    expect(h.calls).toEqual(["play t0 0", "pause", "look"]);
+    expect(h.remote.blocking).toBe(true);
+    return h;
+  }
+
+  it("has Spotify paused at the next Play when it is still playing our track", async () => {
+    const h = await notStopped();
+    await h.answer("look");
+    expect(h.calls).toEqual(["play t0 0", "pause", "look", "pause"]);
+    expect(h.remote.blocking).toBe(true);
+    await h.answer("pause");
+    expect(h.remote.blocking).toBe(false);
+  });
+
+  it("goes on at the next Play when the listener has paused it", async () => {
+    const h = await notStopped();
+    h.state.seen = playing({ isPlaying: false });
+    await h.answer("look");
+    expect(h.remote.blocking).toBe(false);
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+  });
+
+  it("neither stops what the listener has put on since nor starts a file over it", async () => {
+    const h = await notStopped();
+    h.state.seen = playing({}, { spotifyId: "something-else" });
+    await h.answer("look");
+    expect(h.failures.at(-1)).toBe(
+      "Spotify is playing something else. Pause it there, then press Play.",
+    );
+    expect(h.remote.blocking).toBe(true);
+
+    // They pause it, and Play is pressed once more.
+    h.state.seen = playing({ isPlaying: false }, { spotifyId: "something-else" });
+    h.at(THEN_FILE, 130.05, false);
+    h.at(THEN_FILE, 131);
+    await h.answer("look");
+    expect(h.remote.blocking).toBe(false);
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+  });
+
+  it("takes the DJ's word for it when Spotify cannot even be asked", async () => {
+    const h = await notStopped();
+    await h.answer("look", new Error("Spotify could not be reached."));
+    expect(h.remote.blocking).toBe(false);
+    expect(h.failures).toHaveLength(1);
+  });
+
+  it("knows the track before as its own when the start after it failed", async () => {
+    const h = harness();
+    const plan = planOf(entry(0, 0, 100), entry(1, 100, 200), entry(2, 200, 300, { medium: "file" }));
+    await h.started(plan);
+    h.at(plan, 100);
+    await h.answer("play", new Error("Spotify could not be reached."));
+    h.at(plan, 100, false);
+    await h.answer("pause", new Error("Spotify could not be reached."));
+
+    // The first track may well be on still, and this is what Spotify says.
+    h.at(plan, 210);
+    expect(h.remote.blocking).toBe(true);
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 0", "play t1 0", "pause", "pause"]);
   });
 });

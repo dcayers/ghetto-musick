@@ -129,6 +129,8 @@ export interface PlaybackEntry {
    * own time, its effects included, is counted from this much further on.
    */
   readonly inSeconds: number;
+  /** The whole song's length, however much of it plays; null when the library has none. */
+  readonly audioSeconds: number | null;
   /**
    * When the track starts and stops being heard. The same as its start and
    * end, except where the mix hands over at its middle: at a cut both tracks
@@ -280,6 +282,8 @@ export function buildPlan(
       startSeconds: start,
       endSeconds: end,
       inSeconds: slot.inSeconds,
+      // As the layout reads it: a length of 0 is a length nobody has read.
+      audioSeconds: track.durationSeconds || null,
       soundFromSeconds: cutIn ? start + overlapIn / 2 : start,
       soundUntilSeconds: cutOut ? end - overlapOut / 2 : end,
       medium,
@@ -498,6 +502,45 @@ export function nextThrough(
       (entry) => entry.medium === medium && entry.soundFromSeconds >= positionSeconds,
     ) ?? null
   );
+}
+
+/**
+ * How long there is something to hear between two moments, which is how long
+ * it takes to get from one to the other: the player jumps over the rest.
+ */
+export function heardSeconds(plan: PlaybackPlan, from: number, until: number): number {
+  let at = from;
+  let heard = 0;
+  for (const entry of plan.entries) {
+    if (!isAudible(entry)) continue;
+    const start = Math.max(at, entry.soundFromSeconds);
+    const end = Math.min(until, entry.soundUntilSeconds);
+    if (end <= start) continue;
+    heard += end - start;
+    at = end;
+  }
+  return heard;
+}
+
+/**
+ * Where a place in one plan is in another plan of the same set, when what
+ * changed is how long a song turned out to be.
+ *
+ * It stays in its song, the same way into it. A place the song turned out not
+ * to have keeps its distance from the song's end instead: it was put there for
+ * the mix, which is counted from the end.
+ */
+export function samePlace(before: PlaybackPlan, after: PlaybackPlan, seconds: number): number {
+  const was = before.entries.findLast((entry) => entry.startSeconds <= seconds);
+  const is = after.entries.find((entry) => entry.setItemId === was?.setItemId);
+  if (was === undefined || is === undefined) return seconds;
+  // Past the end of the set, where a cursor is kept for an edit to be undone.
+  if (seconds > was.endSeconds) return seconds + is.endSeconds - was.endSeconds;
+  // How far the song's own 0:00 has moved.
+  const moved = is.startSeconds - is.inSeconds - (was.startSeconds - was.inSeconds);
+  const place = seconds + moved;
+  const kept = place <= is.endSeconds ? place : is.endSeconds - (was.endSeconds - seconds);
+  return Math.max(is.startSeconds, kept);
 }
 
 /** The effects and the technique that can be heard at a moment. */

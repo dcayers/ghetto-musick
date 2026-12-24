@@ -11,6 +11,7 @@ import {
   type RefObject,
 } from "react";
 
+import { learnLength } from "../state/learned-lengths.js";
 import { trackAudioUrl } from "../state/playback.js";
 import { useWorkspace } from "../state/workspace.js";
 import { analyseAudio, audioBytes, audioFacts, audioSeconds } from "./waveform-audio.js";
@@ -44,6 +45,7 @@ export const waveforms = new WaveformLibrary({
   measure: (trackId, signal) => audioSeconds(trackAudioUrl(trackId), signal),
   read: (trackId, signal) => audioBytes(trackAudioUrl(trackId), signal),
   analyse: analyseAudio,
+  learnLength,
   store: new IndexedDbShapeStore(),
 });
 

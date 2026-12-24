@@ -137,3 +137,28 @@ The first evening of real use should be treated as the test of these.
 
 - Choosing the device in FlowGraph. It plays where Spotify is active; changing that is done in Spotify.
 - Tidal, Beatport and the other services Serato records streaming entries for. `medium` has room for them; nothing else does yet.
+
+## Amendment (2026-12-24): what a review of playback found
+
+A review ran the real transport against stand-ins for Spotify and for the audio elements. It found no fault in the design and several in how it was carried out. This is what changed in the behaviour described above. No command, scope or route was added.
+
+**A file waits until Spotify has said it stopped (§4).** The early stop covered only the planned end of a song. Pressing Next, seeking into a file, or hearing a mix that opens on a file sent the pause and started the file in the same moment, and the two were heard together until the pause landed. Now a file that is due while Spotify may be sounding something FlowGraph started is loaded and held. The set clock stands still with it, so none of the file is lost. The planned end works as before, and has this behind it for a pause that is slower than it was measured to be.
+
+- When the pause fails, or 8 seconds pass without an answer, the file is not started. The transport holds and says: "Spotify did not pause. {reason} Pause it there, then press Play."
+- The next Play asks Spotify what it is doing before it sends anything. Our song still playing: it is paused, and the file follows. Quiet: the file starts. Something else playing: it is not ours to stop, and the file is not started over it either; the transport holds and says so.
+- If Spotify cannot be asked, the press of Play is taken as the DJ's word that it is quiet. Otherwise a lost connection would take the files with it, in a room where the files are all that is left.
+
+**A song has run out only near the end of Spotify's copy of it (§5).** Whether a song that stopped had ended by itself was judged by where the plan stops it. With an out point, a cut or a mix heard on its own, that is somewhere in the middle of the song, and there a pause made in Spotify was read as the end: the set jumped on, and music the listener had put on was paused. It is now judged by the length Spotify gives, or the library's until Spotify has said. With neither, a song that stopped was stopped by the listener.
+
+**A start that fails late is not held against anything (§5).** A failure that arrives after the transport was paused, was stopped, or went to another song no longer pauses that song, and no longer leaves the next Play silent. It is not announced: if it still matters, the next Play meets it again.
+
+**The clock is read by a worker.** Every command to Spotify is sent from a tick of the transport's clock, every 50 ms. While Spotify plays, the page itself makes no sound, and Chromium slows the timers of a hidden page that makes none. A 50 ms timer in a hidden tab, measured over eight minutes in Chromium 153:
+
+| Hidden for | the page's timer | a dedicated worker's |
+|---|---|---|
+| up to 5 minutes | every 1.0 s | every 50 ms (longest gap 129 ms) |
+| longer | every 60 s | every 50 ms (longest gap 175 ms) |
+
+So an out point, a change of song or the end of the set could come a minute late. The tick now comes from a dedicated worker (`tick-worker.ts`), with the page's own timer until the worker is heard from and wherever there is none. The position is read from the clock at each tick and never counted from ticks. Playing silent audio would also keep the timers going. It was not used: it tells the browser, and the listener's tab strip, that the page is making a sound when it is not.
+
+**Still so.** What Spotify is doing is known from a look every 5 seconds. If the listener puts on music of their own and FlowGraph sends a planned pause before the next look, that music is paused. Asking before every pause would close the gap and make every stop later by the length of a question.

@@ -13,6 +13,7 @@ function entry(index: number, start: number, end: number, silentBecause: string 
     startSeconds: start,
     endSeconds: end,
     inSeconds: 0,
+    audioSeconds: end - start,
     soundFromSeconds: start,
     soundUntilSeconds: end,
     medium: silentBecause === null ? "file" : null,
@@ -42,6 +43,7 @@ function harness(plan: PlaybackPlan = TWO) {
   const syncs: Array<{ position: number; playing: boolean; jumped: boolean }> = [];
   const plans: PlaybackPlan[] = [];
   let resets = 0;
+  const engine = { waiting: false };
   const snapshots: TransportSnapshot[] = [];
 
   const controller = new TransportController({
@@ -52,6 +54,9 @@ function harness(plan: PlaybackPlan = TWO) {
       },
       reset: () => {
         resets += 1;
+      },
+      get waiting() {
+        return engine.waiting;
       },
     },
     now: () => nowMs,
@@ -69,6 +74,8 @@ function harness(plan: PlaybackPlan = TWO) {
 
   return {
     controller,
+    /** Set `waiting` for an engine that cannot start what is due. */
+    engine,
     said,
     failures,
     syncs,
@@ -684,6 +691,70 @@ describe("TransportController and Spotify", () => {
   });
 });
 
+describe("TransportController while the engine waits", () => {
+  it("holds the clock, and goes on from the same place", () => {
+    const { controller, engine, state, pass } = harness();
+    controller.play();
+    pass(10);
+    engine.waiting = true;
+    controller.seek(120);
+    pass(0.5);
+    pass(0.5);
+    expect(state()).toMatchObject({ status: "playing", positionSeconds: 120 });
+
+    engine.waiting = false;
+    // This step finds it ready: what it waited for is not time in the set.
+    pass(0.5);
+    expect(state().positionSeconds).toBe(120);
+    pass(0.5);
+    expect(state().positionSeconds).toBe(120.5);
+  });
+
+  it("can be paused and stopped meanwhile", () => {
+    const { controller, engine, state, pass, said } = harness();
+    controller.play();
+    engine.waiting = true;
+    controller.seek(120);
+    pass(3);
+    controller.pause();
+    expect(said.at(-1)).toBe("Paused at 2:00.");
+    controller.stop();
+    expect(state()).toMatchObject({ status: "stopped", positionSeconds: 0 });
+  });
+});
+
+describe("a song that turns out to be another length", () => {
+  /** The first song was taken to be a hundred seconds. */
+  const lasting = (seconds: number) =>
+    planOf(entry(0, 0, seconds), entry(1, seconds, seconds + 100));
+
+  it("does not move what is being heard", () => {
+    const { controller, state, pass, syncs } = harness(lasting(100));
+    controller.playFrom(120);
+    pass(5);
+    controller.correctPlan(lasting(60), "Friday");
+    expect(state().positionSeconds).toBe(85);
+    expect(syncs.at(-1)).toMatchObject({ position: 85, playing: true });
+    // And Stop goes back to the same moment of the same song.
+    controller.stop();
+    expect(state().positionSeconds).toBe(80);
+  });
+
+  it("leaves the cursor at the start of the song it was at", () => {
+    const { controller, state } = harness(lasting(100));
+    controller.seek(100);
+    controller.correctPlan(lasting(260), "Friday");
+    expect(state()).toMatchObject({ status: "stopped", cursorSeconds: 260 });
+  });
+
+  it("is an edit that moves the songs under the clock, not this", () => {
+    const { controller, state } = harness(lasting(100));
+    controller.playFrom(120);
+    controller.setPlan(lasting(60), "Friday");
+    expect(state().positionSeconds).toBe(120);
+  });
+});
+
 describe("hearing one mix", () => {
   /** Three tracks of 100 s, each mixed into the next over 10 s. */
   const SET = planOf(entry(0, 0, 100), entry(1, 90, 190), entry(2, 180, 280));
@@ -1095,6 +1166,30 @@ describe("hearing one mix", () => {
       controller.setPlan(SET, "Friday", { ...MIX, blocker: "Neither song can be played." });
       expect(state()).toMatchObject({ status: "stopped", audition: null });
       expect(said.at(-1)).toBe("The mix into Track 1 stopped. Neither song can be played.");
+    });
+
+    it("stays with the mix when the outgoing song turns out to be another length", () => {
+      for (const seconds of [60, 300]) {
+        const { controller, state, pass } = harness(SET);
+        controller.play();
+        controller.seek(95);
+        controller.pause();
+        controller.hear(MIX);
+        pass(2);
+        const shift = seconds - 100;
+        const after = planOf(
+          entry(0, 0, seconds),
+          entry(1, 90 + shift, 190 + shift),
+          entry(2, 180 + shift, 280 + shift),
+        );
+        const again = auditionOf(after, { startSeconds: 82 + shift, endSeconds: 108 + shift });
+        controller.correctPlan(after, "Friday", again);
+        // Two seconds in, as it was, though that is another part of the song.
+        expect(state().audition?.positionSeconds).toBe(84 + shift);
+        controller.stop();
+        // Paused five seconds into the second song.
+        expect(state()).toMatchObject({ status: "paused", positionSeconds: 95 + shift });
+      }
     });
 
     it("does not go back into a set that has nothing left to play", () => {

@@ -19,13 +19,17 @@
  *    moment late. A *stop* before a file comes in is the one thing sent early,
  *    because the alternative is the two sounding together for that moment,
  *    which is the overlap Spotify's policy forbids. A short gap is the price.
+ *    Early is only a guess at the delay, and a press of Next gives no warning
+ *    at all, so a file that is due also waits for the answer (`blocking`).
  *  - **Someone else holds the controls too.** The listener can pause Spotify,
  *    or put something else on, from the app itself. That is found by asking
  *    Spotify every few seconds, and when it has happened the transport is told
  *    and nothing more is sent: their Spotify is theirs.
  *  - **Its copy of a track may be shorter** than the length the library has
  *    for it. Left alone the set would sit in silence until the clock caught
- *    up, so the transport is moved on when Spotify's copy runs out.
+ *    up, so the transport is moved on when Spotify's copy runs out. Only near
+ *    the end of that copy can it have run out: near an out point or a cut, a
+ *    pause is the listener's.
  */
 
 import { isAudible, songSecondsAt, soundingAt, type PlaybackPlan } from "./plan.js";
@@ -107,8 +111,13 @@ export const RESTART_TOLERANCE_SECONDS = 1.5;
 export const FIRST_LOOK_SECONDS = 2;
 /** How often after that. Spotify's quota for a personal app is unpublished, so: gently. */
 export const LOOK_EVERY_SECONDS = 5;
-/** A track this close to its end that has stopped is taken to have finished. */
+/** A track this close to the end of Spotify's copy that has stopped is taken to have finished. */
 export const END_WINDOW_SECONDS = LOOK_EVERY_SECONDS + 2;
+/**
+ * How long a file waits for Spotify to say it has stopped. Longer than a rate
+ * limit that the server waits out, and a start that was already on its way.
+ */
+export const STOP_PATIENCE_SECONDS = 8;
 /** How far Spotify may drift from the clock before it is put back. */
 export const DRIFT_TOLERANCE_SECONDS = 3;
 /** The least time between two such corrections. */
@@ -121,6 +130,8 @@ interface Want {
   readonly offset: number;
   /** Seconds into the track at which the plan stops it. */
   readonly stopOffset: number;
+  /** The whole track's length as the library has it, wherever the plan stops it. */
+  readonly wholeSeconds: number | null;
   /** The clock time of that stop. */
   readonly untilSeconds: number;
   /** True when the next thing heard is another Spotify track. */
@@ -131,13 +142,21 @@ interface Held {
   readonly key: string;
   readonly trackId: string;
   /**
-   *  - `starting` — a play has been sent and not answered.
-   *  - `playing`  — Spotify said it started.
-   *  - `paused`   — paused, by us or from the app.
-   *  - `unknown`  — a command failed, or Spotify moved on by itself: it may
-   *                 be making sound we started and should be stopped.
+   *  - `starting`  — a play has been sent and not answered.
+   *  - `playing`   — Spotify said it started.
+   *  - `pausing`   — a pause has been sent and not answered.
+   *  - `paused`    — paused, by us or from the app.
+   *  - `unknown`   — a start failed, or Spotify moved on by itself: it may
+   *                  be making sound we started and should be stopped.
+   *  - `unstopped` — a pause failed. It may be sounding still, and is left
+   *                  alone unless a file has to wait for it.
    */
-  state: "starting" | "playing" | "paused" | "unknown";
+  state: "starting" | "playing" | "pausing" | "paused" | "unknown" | "unstopped";
+  /**
+   * Spotify's ids for what it may be playing because of us: this track, and
+   * the one before it until Spotify has said that this one replaced it.
+   */
+  ours: readonly string[];
   /** Clock time the play was sent, and where in the track the plan was then. */
   readonly startedAt: number;
   readonly offsetAtStart: number;
@@ -146,6 +165,7 @@ interface Held {
   spotifyId: string | null;
   /** Spotify's own length for its copy, once it has said. */
   lengthSeconds: number | null;
+  readonly wholeSeconds: number | null;
   stopOffset: number;
   untilSeconds: number;
   /** The latency has been measured from this start. */
@@ -177,6 +197,12 @@ export class SpotifyRemote {
    * second for as long as the clock runs.
    */
   private refused: string | null = null;
+  /** The clock is where a file should be heard. */
+  private fileDue = false;
+  /** Clock time from which a file has waited for Spotify to stop. */
+  private blockedSince: number | null = null;
+  /** The DJ has been told that Spotify did not stop for the file that is due. */
+  private gaveUp = false;
   private shown: SpotifyNowPlaying | null = null;
   private readonly defer: (callback: () => void) => void;
 
@@ -184,9 +210,18 @@ export class SpotifyRemote {
     this.defer = options.defer ?? ((callback) => queueMicrotask(callback));
   }
 
-  /** True while Spotify may be making sound that this started. */
+  /** True while Spotify is doing something this told it to. */
   get commanding(): boolean {
-    return this.held !== null && this.held.state !== "paused";
+    const state = this.held?.state ?? "paused";
+    return state !== "paused" && state !== "unstopped";
+  }
+
+  /**
+   * True while a file is due and Spotify may still be making sound that this
+   * started. The file has to wait, and the clock with it.
+   */
+  get blocking(): boolean {
+    return this.fileDue && this.held !== null && this.held.state !== "paused";
   }
 
   /**
@@ -195,6 +230,9 @@ export class SpotifyRemote {
   sync(plan: PlaybackPlan, positionSeconds: number, playing: boolean, nowSeconds: number): void {
     this.now = nowSeconds;
     if (!playing) this.refused = null;
+    this.fileDue =
+      playing && soundingAt(plan, positionSeconds).some(({ entry }) => entry.medium === "file");
+    if (!this.fileDue) this.gaveUp = false;
 
     let want = playing ? wantedAt(plan, positionSeconds) : null;
     const held = this.held;
@@ -223,6 +261,7 @@ export class SpotifyRemote {
 
     this.want = want;
     this.reconcile();
+    this.waitForQuiet();
     this.look();
   }
 
@@ -230,6 +269,9 @@ export class SpotifyRemote {
   reset(): void {
     this.want = null;
     this.refused = null;
+    this.fileDue = false;
+    this.gaveUp = false;
+    this.blockedSince = null;
     this.publish(null);
     this.reconcile();
   }
@@ -243,7 +285,9 @@ export class SpotifyRemote {
     const { want, held } = this;
 
     if (want === null) {
-      if (held !== null && held.state !== "paused") this.sendPause(held);
+      if (held === null || held.state === "paused") return;
+      if (held.state !== "unstopped") this.sendPause(held);
+      else if (this.fileDue && !this.gaveUp) this.askBeforeStopping(held);
       return;
     }
     if (want.key === this.refused) return;
@@ -268,8 +312,10 @@ export class SpotifyRemote {
       offsetAtStart: want.offset,
       correctedAt: this.now,
       spotifyId: null,
+      ours: previous === null || previous.state === "paused" ? [] : previous.ours,
       // Kept across a seek within the same track: its length has not changed.
       lengthSeconds: previous !== null && previous.key === want.key ? previous.lengthSeconds : null,
+      wholeSeconds: want.wholeSeconds,
       stopOffset: want.stopOffset,
       untilSeconds: want.untilSeconds,
       measured: false,
@@ -283,6 +329,7 @@ export class SpotifyRemote {
         .then((started) => {
           held.state = "playing";
           held.spotifyId = started.spotifyId;
+          held.ours = [started.spotifyId];
           this.nextLookAt = this.now + FIRST_LOOK_SECONDS;
           // Not shown for a start the transport has since stopped: the stop
           // that follows it is already decided.
@@ -301,6 +348,11 @@ export class SpotifyRemote {
       (message) => {
         // Whatever Spotify was doing before, it may still be doing.
         held.state = "unknown";
+        // As for a start that worked: by now the transport may have stopped,
+        // or be on another song. Then this is not why that song is silent,
+        // and refusing this one would leave the next Play waiting for a stop
+        // that has already been.
+        if (this.want === null || this.want.key !== held.key) return;
         this.refused = held.key;
         this.options.onFailure(message);
       },
@@ -310,13 +362,64 @@ export class SpotifyRemote {
   private sendPause(held: Held): void {
     // A stop that only tidies up after a failure has nothing new to report.
     const tidying = held.state === "unknown";
-    held.state = "paused";
+    held.state = "pausing";
 
-    this.run(this.options.commands.pause(), (message) => {
-      // Given up on, not retried: with the network down a retry would loop.
+    this.run(
+      this.options.commands.pause().then(() => {
+        held.state = "paused";
+      }),
+      (message) => {
+        // Given up on, not retried: with the network down a retry would loop.
+        held.state = "unstopped";
+        const why = `Spotify did not pause. ${message}`;
+        if (this.fileDue) this.sayNotStopped(why);
+        else if (!tidying) this.options.onFailure(why);
+      },
+    );
+  }
+
+  /** A file has waited too long to be left waiting without a word. */
+  private waitForQuiet(): void {
+    if (!this.blocking) {
+      this.blockedSince = null;
+      return;
+    }
+    this.blockedSince ??= this.now;
+    if (this.gaveUp || this.now - this.blockedSince < STOP_PATIENCE_SECONDS) return;
+    this.gaveUp = true;
+    this.defer(() => this.sayNotStopped("Spotify did not pause. It has not answered."));
+  }
+
+  private sayNotStopped(why: string): void {
+    this.gaveUp = true;
+    this.options.onFailure(`${why} Pause it there, then press Play.`);
+  }
+
+  /**
+   * A pause failed earlier, the DJ was told, and now a file is due again.
+   *
+   * Spotify is asked before it is told anything: since then the listener may
+   * have paused it, or put on something of their own. That is not ours to
+   * stop, and a file is not started over it either. When Spotify cannot even
+   * be asked, the press of Play is taken as the DJ's word that it is quiet, or
+   * a lost connection would take the files with it.
+   */
+  private askBeforeStopping(held: Held): void {
+    const letGo = () => {
       if (this.held === held) this.held = null;
-      if (!tidying) this.options.onFailure(`Spotify did not pause. ${message}`);
-    });
+    };
+    this.run(
+      this.options.commands.observe().then((seen) => {
+        if (seen.deviceName === null || !seen.isPlaying) letGo();
+        // Stopped by the `reconcile` that follows.
+        else if (seen.item !== null && held.ours.includes(seen.item.spotifyId)) {
+          held.state = "unknown";
+        } else if (this.fileDue) {
+          this.sayNotStopped("Spotify is playing something else.");
+        }
+      }),
+      letGo,
+    );
   }
 
   private run(work: Promise<void>, failed: (message: string) => void): void {
@@ -398,14 +501,18 @@ export class SpotifyRemote {
     }
 
     const expected = this.expected(held);
-    const stop = Math.min(held.stopOffset, held.lengthSeconds ?? Number.POSITIVE_INFINITY);
-    const nearEnd = expected >= stop - END_WINDOW_SECONDS;
+    // The end of the song itself, not of what the plan plays of it. A song
+    // that an out point, a cut or an audition stops early cannot have run out
+    // there, so what happened is something the listener did.
+    const length = held.lengthSeconds ?? held.wholeSeconds;
+    const nearEnd = length !== null && expected >= length - END_WINDOW_SECONDS;
 
     if (item === null) {
       if (nearEnd) {
         // The track ran out and Spotify went on to something of its own
         // choosing. That is sound we started, so it is ours to stop.
         held.state = "unknown";
+        if (seen.item !== null) held.ours = [...held.ours, seen.item.spotifyId];
         this.end(held);
       } else {
         this.held = null;
@@ -460,6 +567,7 @@ function wantedAt(plan: PlaybackPlan, positionSeconds: number): Want | null {
     trackId: entry.trackId,
     offset: offsetSeconds,
     stopOffset: songSecondsAt(entry, entry.soundUntilSeconds),
+    wholeSeconds: entry.audioSeconds,
     untilSeconds: entry.soundUntilSeconds,
     continues: next !== undefined && next.medium === "spotify",
   };

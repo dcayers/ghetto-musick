@@ -48,6 +48,7 @@ import {
   type SpotifyInterruption,
   type SpotifyNowPlaying,
 } from "../lib/playback/spotify-remote.js";
+import { Ticker } from "../lib/playback/ticker.js";
 import {
   getSpotifyPlayer,
   pauseSpotify,
@@ -55,6 +56,7 @@ import {
   spotifyFailureMessage,
 } from "../lib/spotify-api.js";
 import type { WorkspaceTransition } from "../lib/workspace-data.js";
+import { learnLength } from "./learned-lengths.js";
 import { useWorkspace } from "./workspace.js";
 
 /** How often the transport's clock is read while playing. */
@@ -186,6 +188,8 @@ const files: PlaybackEngine = new PlaybackEngine({
       useWorkspace.getState().announceFailure(`Cannot play ${title}: ${reason}.`);
     });
   },
+  onMeasured: learnLength,
+  onEnded: (positionSeconds) => controller.songEnded(positionSeconds),
 });
 
 /** A rejection the remote can show: its message is the sentence for the DJ. */
@@ -247,6 +251,8 @@ const spotify = new SpotifyRemote({
   onNowPlaying: (now) => usePlayback.setState({ spotify: now }),
 });
 
+const ticker = new Ticker();
+
 const controller: TransportController = new TransportController({
   engine: {
     sync: (plan, positionSeconds, playing, nowSeconds, jumped) => {
@@ -255,8 +261,13 @@ const controller: TransportController = new TransportController({
       // Spotify plays makes no sound here, and has no use for one.
       if (playing && plan.entries.some((entry) => entry.medium === "file")) output.run();
       else output.rest();
-      files.sync(plan, positionSeconds, playing, nowSeconds, jumped);
+      // Spotify before the files: a file that is due while Spotify may still
+      // be sounding is loaded and held, and the clock waits with it.
       spotify.sync(plan, positionSeconds, playing, nowSeconds);
+      files.sync(plan, positionSeconds, playing && !spotify.blocking, nowSeconds, jumped);
+    },
+    get waiting() {
+      return spotify.blocking;
     },
     reset: () => {
       files.reset();
@@ -265,10 +276,7 @@ const controller: TransportController = new TransportController({
     },
   },
   now: () => performance.now(),
-  startTicking: (tick) => {
-    const id = setInterval(tick, TICK_MS);
-    return () => clearInterval(id);
-  },
+  startTicking: (tick) => ticker.start(tick, TICK_MS),
   announce: (message) => useWorkspace.getState().announce(message),
   announceFailure: (message) => useWorkspace.getState().announceFailure(message),
   onChange: (snapshot) => {
@@ -338,14 +346,13 @@ export function setSetEffects(effects: readonly PlaybackEffect[]): void {
   refreshPlan();
 }
 
-function refreshPlan(): void {
+/** `isEdit` is false when only what is known about the songs has changed. */
+function refreshPlan(isEdit = true): void {
   const { set, tracks, transitions } = useWorkspace.getState();
   const plan = buildPlan(set, tracks, transitions, unplayable, spotifyAccess, setEffects);
-  controller.setPlan(
-    plan,
-    set.name,
-    controller.snapshot().audition === null ? null : auditionAgain(plan),
-  );
+  const audition = controller.snapshot().audition === null ? null : auditionAgain(plan);
+  if (isEdit) controller.setPlan(plan, set.name, audition);
+  else controller.correctPlan(plan, set.name, audition);
 }
 
 /* ----------------------------------------------- one mix on its own -- */
@@ -492,14 +499,11 @@ useWorkspace.subscribe((state, previous) => {
     controller.open(state.setId === null ? 0 : (cursors.get(state.setId) ?? 0));
     unplayable.clear();
   }
-  if (
+  const isEdited =
     state.set !== previous.set ||
-    state.tracks !== previous.tracks ||
     state.transitions !== previous.transitions ||
-    state.setId !== previous.setId
-  ) {
-    refreshPlan();
-  }
+    state.setId !== previous.setId;
+  if (isEdited || state.tracks !== previous.tracks) refreshPlan(isEdited);
 });
 
 /*

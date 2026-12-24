@@ -106,6 +106,8 @@ interface LibraryEntry {
   readonly bytes?: Buffer;
   /** Listed by its id at a streaming service, with no file written. */
   readonly streaming?: boolean;
+  /** Listed without a length, as Serato has a file it has not read yet. */
+  readonly lengthMissing?: boolean;
 }
 
 /**
@@ -119,6 +121,17 @@ export const SHAPED_TRACKS: readonly LibraryEntry[] = [
   { title: "Not Really Audio", artist: "Noise", bpm: "120.00", key: "9A", seconds: 120, bytes: Buffer.from("not a wav") },
   { title: "Only Streamed", artist: "Cloud", bpm: "120.00", key: "10A", seconds: 120, streaming: true },
 ];
+
+/**
+ * Songs for a set that is part Spotify and part files: one that Spotify plays,
+ * one with a file, and one with a file whose length the library does not list,
+ * which is then taken to be as long as the others are.
+ */
+export const SPOTIFY_AND_FILES = [
+  { title: "Only Streamed", artist: "Cloud", bpm: "120.00", key: "10A", seconds: 60, streaming: true },
+  { title: "On Disk", artist: "Tone", bpm: "120.00", key: "8A", seconds: 60, lowHz: 110, highHz: 5000 },
+  { title: "No Length", artist: "Tone", bpm: "120.00", key: "9A", seconds: 20, lowHz: 180, highHz: 7000, lengthMissing: true },
+] as const satisfies readonly LibraryEntry[];
 
 /** A 16-bit mono WAV of these frequencies together, each a quarter of full level. */
 export function toneWav(
@@ -184,10 +197,14 @@ export function swapInAudioLibrary(
         text("tart", entry.artist),
         text("tbpm", entry.bpm),
         text("tkey", entry.key),
-        text(
-          "tlen",
-          `${Math.floor(entry.seconds / 60)}:${String(entry.seconds % 60).padStart(2, "0")}`,
-        ),
+        ...(entry.lengthMissing
+          ? []
+          : [
+              text(
+                "tlen",
+                `${Math.floor(entry.seconds / 60)}:${String(entry.seconds % 60).padStart(2, "0")}`,
+              ),
+            ]),
       ]),
     );
   }

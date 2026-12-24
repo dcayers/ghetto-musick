@@ -35,6 +35,7 @@ import {
   cutNotice,
   playBlocker,
   playBlockerFix,
+  samePlace,
   settle,
   skippedMessage,
   stepTarget,
@@ -84,6 +85,11 @@ export interface TransportEngine {
     jumped?: boolean,
   ): void;
   reset(): void;
+  /**
+   * True when the last `sync` could not start what is due yet, because
+   * something else has to fall silent first. The clock waits with it.
+   */
+  readonly waiting?: boolean;
 }
 
 export interface TransportDeps {
@@ -96,6 +102,10 @@ export interface TransportDeps {
   readonly announceFailure: (message: string) => void;
   readonly onChange: (snapshot: TransportSnapshot) => void;
 }
+
+/** How far into the outgoing song's own audio the hearing of a mix starts. */
+const windowInSong = ({ startSeconds, outgoingZeroSeconds }: Audition): number =>
+  startSeconds - outgoingZeroSeconds;
 
 export class TransportController {
   private status: TransportStatus = "stopped";
@@ -115,6 +125,8 @@ export class TransportController {
   private place: Place = { status: "stopped", positionSeconds: 0 };
   private looping = false;
   private lastTickAt = 0;
+  /** The time since the last step was spent waiting, not playing. */
+  private isWaiting = false;
   private stopTicking: (() => void) | null = null;
 
   constructor(private readonly deps: TransportDeps) {}
@@ -173,6 +185,7 @@ export class TransportController {
       this.nowSeconds(),
       jumped,
     );
+    this.isWaiting = this.deps.engine.waiting === true;
   }
 
   /**
@@ -283,6 +296,31 @@ export class TransportController {
       this.syncEngine(true);
       this.publish();
     }
+  }
+
+  /**
+   * As `setPlan`, when nobody edited the set: something about its songs has
+   * been found out, most often how long one of them is. An edit moves the
+   * songs under the clock. This moves the clock with the songs, so that a
+   * length read from a file is not heard as a skip, and a cursor left at the
+   * start of a song is still there.
+   */
+  correctPlan(plan: PlaybackPlan, setName: string, audition: Audition | null = null): void {
+    const before = this.plan;
+    this.origin = samePlace(before, plan, this.origin);
+    if (this.audition === null) {
+      this.position = samePlace(before, plan, this.position);
+    } else {
+      const { place } = this;
+      this.place = {
+        ...place,
+        positionSeconds: samePlace(before, plan, place.positionSeconds),
+      };
+      // `replan` keeps to the outgoing song. What is being heard is the mix,
+      // which has moved along that song by as much as its end has.
+      if (audition !== null) this.position += windowInSong(audition) - windowInSong(this.audition);
+    }
+    this.setPlan(plan, setName, audition);
   }
 
   /**
@@ -597,10 +635,14 @@ export class TransportController {
     this.deps.announce(`Cursor at ${formatDuration(target)}.`);
   }
 
-  /** The clock's part of a tick: add the time that has passed. */
+  /**
+   * The clock's part of a tick: add the time that has passed. Time in which
+   * the song that is due was held back is not time in the set, or the song
+   * would start that far into itself.
+   */
   private advance(): void {
     const now = this.deps.now();
-    this.position += Math.max(0, now - this.lastTickAt) / 1000;
+    if (!this.isWaiting) this.position += Math.max(0, now - this.lastTickAt) / 1000;
     this.lastTickAt = now;
   }
 
