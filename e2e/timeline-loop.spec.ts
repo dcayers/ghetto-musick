@@ -631,6 +631,9 @@ test.describe("snapping and looping on the Timeline", () => {
         expiresAt: "2027-06-22T12:00:00.000Z",
       }),
     );
+    await page.route(/\/v1\/integrations\/spotify\/player\/devices$/, (route) =>
+      json(route, { devices: [], defaultRef: null }),
+    );
     await page.route(/\/v1\/integrations\/spotify\/player\/play$/, (route) => {
       const { positionMs } = route.request().postDataJSON() as { positionMs: number };
       started = { at: Date.now(), positionMs };
