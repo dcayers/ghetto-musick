@@ -15,6 +15,7 @@ import {
 import { PairBanner } from "./timeline/pair-banner.js";
 import { SetChecks } from "./timeline/set-checks.js";
 import { GUTTER_WIDTH, TimelineEditor, type MixDraft } from "./timeline/timeline-editor.js";
+import { EMPTY_SET } from "./timeline/use-clip-removal.js";
 import { useMediums } from "./timeline/use-mediums.js";
 import { usePairFocus } from "./timeline/use-pair-focus.js";
 import type { TrimDraft } from "./timeline/use-trim.js";
@@ -426,7 +427,12 @@ function EmptySetDrop({ onDropTrack }: { onDropTrack: (trackId: string) => void 
   const accepts = (event: DragEvent<HTMLElement>) => event.dataTransfer.types.includes(TRACK_MIME);
   return (
     <div
-      className="flex min-h-0 flex-1 p-3"
+      // Not a tab stop: the focus comes here from the last song as it goes.
+      {...EMPTY_SET}
+      role="group"
+      aria-label="No tracks in this set"
+      tabIndex={-1}
+      className="flex min-h-0 flex-1 p-3 -outline-offset-2"
       onDragOver={(event) => {
         if (!accepts(event)) return;
         event.preventDefault();

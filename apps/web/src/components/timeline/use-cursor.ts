@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { useEdgeScroll } from "./use-edge-scroll.js";
+import { useHold } from "./use-hold.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import { isTypingTarget } from "../canvas-tools.js";
 import { NEXT_CUE_KEY, PREVIOUS_CUE_KEY } from "../../lib/shortcuts.js";
@@ -103,53 +104,29 @@ export function useCursor({
     resumeFollowing();
   }
 
-  const latest = useRef({ follow, letGo });
-  latest.current = { follow, letGo };
-
-  useEdgeScroll({
-    isHeld,
-    pointer,
-    scrollerRef,
-    gutter,
-    onScrolled: () => latest.current.follow(),
-  });
-
-  useEffect(() => {
-    if (!isHeld) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      latest.current.letGo(false);
-    };
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [isHeld]);
+  useEdgeScroll({ isHeld, pointer, scrollerRef, gutter, onScrolled: follow });
 
   const read = (event: ReactPointerEvent<HTMLElement>) => {
     pointer.current = { x: event.clientX, isFree: event.altKey };
   };
+  const hold = useHold({
+    isHeld,
+    onMove: (event) => {
+      read(event);
+      follow();
+    },
+    onEnd: (how) => letGo(how === "kept"),
+  });
   /** For the ruler, which keeps the pointer for as long as it is held. */
   const handlers = {
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.button !== 0 || !isEnabled) return;
-      event.currentTarget.setPointerCapture(event.pointerId);
+      if (!isEnabled || !hold.take(event)) return;
       stopKeys();
       read(event);
       setIsHeld(true);
       follow();
     },
-    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-      if (!isHeld) return;
-      read(event);
-      follow();
-    },
-    onPointerUp: () => {
-      if (isHeld) letGo(true);
-    },
-    onPointerCancel: () => {
-      if (isHeld) letGo(false);
-    },
+    ...hold.handlers,
   };
 
   /* --------------------------------------------------------------- keys -- */
@@ -202,8 +179,8 @@ export function useCursor({
   function moveTo(to: number): void {
     const { status, seek } = usePlayback.getState();
     stopKeys();
-    say(cursorSentence(to, clips), KEY_REST_MS);
     if (status !== "playing") {
+      say(cursorSentence(to, clips), KEY_REST_MS);
       seek(to);
       return;
     }
@@ -214,8 +191,22 @@ export function useCursor({
       stopKeys();
       scrubTo(null);
       usePlayback.getState().seek(to);
+      say(cursorSentence(to, clips), KEY_REST_MS - SEEK_REST_MS);
     }, SEEK_REST_MS);
   }
+
+  // Stop goes back to where Play started. A key that has not come to rest by
+  // then was about the playing that has ended, and moves nothing after it.
+  useEffect(
+    () =>
+      usePlayback.subscribe(({ status }, previous) => {
+        if (status !== "stopped" || previous.status === "stopped") return;
+        if (resting.current === undefined) return;
+        stopKeys();
+        useTimelineEditor.getState().scrubTo(null);
+      }),
+    [],
+  );
 
   const keys = useRef({ moveByKey, jumpByKey });
   keys.current = { moveByKey, jumpByKey };

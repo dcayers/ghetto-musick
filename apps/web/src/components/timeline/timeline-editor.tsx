@@ -40,6 +40,7 @@ import {
   type LaidSong,
   type MixPlace,
 } from "./use-effect-editing.js";
+import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
 import { useSongMarks } from "./use-song-marks.js";
 import { fixedEdge, trimRipple, useTrim, type TrimClip, type TrimDraft } from "./use-trim.js";
@@ -106,7 +107,12 @@ import {
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects } from "../../state/set-effects.js";
 import { hasShown, markShown, useTimelineEditor } from "../../state/timeline-editor.js";
-import { selectedSetItem, useIsItemSelected, useWorkspace } from "../../state/workspace.js";
+import {
+  idNow,
+  selectedSetItem,
+  useIsItemSelected,
+  useWorkspace,
+} from "../../state/workspace.js";
 
 const CHART_HEIGHT = 88;
 /** Between the curve and the lanes. */
@@ -123,6 +129,9 @@ const DRAG_THRESHOLD_PX = 3;
 /** A mix's length while one of its edges is held. Nothing is saved until it is let go. */
 export interface MixDraft {
   readonly position: number;
+  /** Whose mix it is, in a set that can change under it: the place alone does not say. */
+  readonly itemId: string;
+  readonly toTrackId: string;
   readonly edge: MixEdge;
   /** Null until the pointer has moved: a press on an edge is not an edit. */
   readonly bars: number | null;
@@ -400,12 +409,13 @@ export function TimelineEditor({
     }
   });
 
-  /** Scales about a point in the window, or about what is being worked on. */
-  function zoomAbout(factor: number, clientX?: number): void {
+  /**
+   * Draws the set at another scale, or fitted for null, about a point in the
+   * window or about what is being worked on.
+   */
+  function rescale(next: number | null, clientX?: number): void {
     const scroller = scrollerRef.current;
-    if (scroller === null || isEdgeHeld) return;
-    const next = zoomBy(pxPerSecond, factor, fit);
-    if (next === zoom) return;
+    if (scroller === null || isEdgeHeld || next === zoom) return;
 
     const left = scroller.scrollLeft;
     let offset = GUTTER_WIDTH + viewport / 2;
@@ -437,9 +447,10 @@ export function TimelineEditor({
     setZoom(next);
   }
 
-  function fitSet(): void {
-    if (!isEdgeHeld) setZoom(null);
-  }
+  const zoomAbout = (factor: number, clientX?: number) =>
+    rescale(zoomBy(pxPerSecond, factor, fit), clientX);
+  // A long set still scrolls when it is fitted, so this has a place to keep too.
+  const fitSet = () => rescale(null);
 
   // One listener each for the life of the view, reading the latest closures:
   // the wheel has to be bound outside React to be allowed to stop the browser
@@ -578,15 +589,17 @@ export function TimelineEditor({
   };
 
   function startResize(event: ReactPointerEvent<HTMLElement>, position: number, edge: MixEdge) {
-    if (event.button !== 0 || isEdgeHeld || draftRef.current !== null) return;
+    if (isEdgeHeld || draftRef.current !== null) return;
     const link = links[position];
     const span = spans[position];
-    if (!link || !span) return;
+    const [from, to] = [slots[position], slots[position + 1]];
+    if (!link || !span || !from || !to || !resizing.take(event)) return;
     // Or the browser starts selecting text under the pointer.
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
     setDraft({
       position,
+      itemId: from.itemId,
+      toTrackId: to.track.id,
       edge,
       bars: null,
       originBars: Math.min(link.bars ?? 0, span.longestBars),
@@ -660,13 +673,25 @@ export function TimelineEditor({
     }
   }
 
-  function endResize(isKept: boolean) {
+  /** Where the mix in hand is now, or -1. */
+  const heldMixAt =
+    draft === null
+      ? -1
+      : slots.findIndex(
+          ({ itemId }, at) =>
+            itemId === idNow(draft.itemId) &&
+            slots[at + 1]?.track.id === draft.toTrackId &&
+            links[at] !== null,
+        );
+
+  function endResize(how: HoldEnd) {
     const current = draftRef.current;
     if (current === null) return;
     const link = links[current.position];
     const span = spans[current.position];
     setDraft(null);
-    if (!isKept || !link || !span) return;
+    if (how === "gone" && heldMixAt !== -1) announce(SET_CHANGED);
+    if (how !== "kept" || !link || !span) return;
     if (current.bars === null) {
       pressMix(link);
       return;
@@ -690,20 +715,13 @@ export function TimelineEditor({
     }
   }
 
-  const isResizing = draft !== null;
-  const endRef = useRef(endResize);
-  endRef.current = endResize;
-  useEffect(() => {
-    if (!isResizing) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      endRef.current(false);
-    };
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [isResizing]);
+  const resizing = useHold({
+    isHeld: draft !== null,
+    // Its handle goes with the song it is drawn beside, not with the mix.
+    isGone: draft !== null && heldMixAt !== draft.position,
+    onMove: moveResize,
+    onEnd: endResize,
+  });
 
   /* ---------------------------------------------------------------- trim -- */
 
@@ -926,6 +944,7 @@ export function TimelineEditor({
     lanesRef,
     scrollerRef,
     isEnabled: order !== null,
+    isEdgeHeld,
   });
 
   /** Everything that can be done to a song's clip, wherever its menu is opened from. */
@@ -1361,9 +1380,7 @@ export function TimelineEditor({
                               describedBy={describedBy.mix}
                               drag={{
                                 onPointerDown: (event, edge) => startResize(event, position, edge),
-                                onPointerMove: moveResize,
-                                onPointerUp: () => endResize(true),
-                                onPointerCancel: () => endResize(false),
+                                ...resizing.handlers,
                               }}
                               onSelect={() => pressMix(link)}
                               onChooseTechnique={(technique) => chooseTechnique(position, technique)}
