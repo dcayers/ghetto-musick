@@ -549,6 +549,8 @@ The server now keeps, for each workspace and in memory only, which device each `
 | longer ago | reads the list first. When that fails or takes over 2 seconds, or Spotify is to be left alone for a while, it goes to the device as it was known |
 | never, or it was not in the last list | reads the list, and fails when that does |
 
+The table is out of date: the amendment on a list that leaves a device out has the rule that replaced it.
+
 - What is on screen is still where it plays. If the device has gone or takes no commands any more, Spotify refuses the Play, the list is read then, and the DJ is told which it is.
 - The id still goes to Spotify and to nobody else. It is not in an answer, not in the log and not in the database. A restart of the API forgets it.
 - A loop of ten seconds with a Spotify song in it took 30 requests a minute, 6 of them lists. It takes 24, and none of them is a list.
@@ -582,7 +584,7 @@ Left out, it is `press`.
 A named device is used or refused, as before. What changed is what gets named:
 
 - A press names the device on screen.
-- A set that goes on names the chosen device, or else the one it was last on while that is open. A device that was on screen when the DJ pressed Play counts as that, also when the first Spotify song is an hour away. The DJ saw it and pressed. When the app was still looking for a device at the press, the one it then shows counts.
+- A set that goes on names the chosen device, or else the one it was last on, also when a list has left that out since (the next amendment). A device that was on screen when the DJ pressed Play counts as that, also when the first Spotify song is an hour away. The DJ saw it and pressed. When the app was still looking for a device at the press, the one it then shows counts.
 - A press with no device on screen forgets where an earlier set was. That device was not what the DJ saw.
 - When there was none of those, nothing is named and the table decides.
 - A press counts for the song that it was for, and for ten seconds. After that the same song in the set is a start that nobody pressed. Starts that the app makes by itself are never a press.
@@ -630,3 +632,37 @@ A DJ who opens the choice of devices, presses **Look again** or comes back to th
 ### Still not known
 
 Nothing here was tried on a real account either. How late Spotify is to say that something plays is not documented, so the second and a half is a guess.
+
+## Amendment (2026-12-25): a list that leaves a device out
+
+A third review looked at the two amendments before this one. Three of its findings stopped sets that had nothing wrong with them, or undid what the DJ had just chosen. The rules below are decisions the owner may change.
+
+### A list that does not have a device is no proof that it has gone
+
+Spotify leaves some models out of its device list, and may be playing on one. On such a device a set stopped at the next Spotify song after a minute of files, and Play after a pause of 70 seconds was refused. Each new list made the server forget what the player had said.
+
+- When the server knows the device behind the `ref`, the song goes there, and no list is read first. Spotify refuses when the device really has gone. Then the list is read, and the DJ is told what there is. A list is only read first for a device that the server has not heard of, or that took no commands when it last did.
+- No list makes the server forget a device. One that Spotify has not spoken of for a day is forgotten.
+- In the browser a list does not close a device that the player has named in the last ten seconds, which is two of its looks. A song that plays is on something. When the player itself says that there is no device, or Spotify refuses one because it has gone, that counts at once.
+
+A device that has closed costs one refused Play more than before. In return no list, missing, late or wrong, stops a set.
+
+### A set always says where it was going
+
+A list that had missed a device once, while a file played, closed it for the browser. The set then came to its Spotify song without naming a device, and with two computers open it was held, although its own was there.
+
+- A set names the device it was going to, whether or not the browser thinks that it is open.
+- When Spotify says that this one has gone, the set goes on where a set goes without a device: to the only computer that is open, while no other device is the active one. The DJ hears of it: "Playing on Office iMac." `mayGoElsewhere` in the Play allows it. The browser leaves it out for a device that the DJ chose, which is used or refused, and for every press.
+- A press on a paused set with no device on screen does not make the set forget where it was going. Starting one that was stopped does, as before.
+- When the wait begins without anything having been tried on the device that the set was going to, that device gets its try as soon as it is seen.
+
+**What the message promises is true.** "The song starts by itself when it is ready" is only shown while that can happen. While the device takes no commands, while two computers are open, or while somebody is on another device, it says "Waiting for Spotify. The song starts on the device you choose."
+
+### The newest word wins, by time
+
+The device that the player names used to count over the choice whenever it was another than before. A look is made every five seconds, so what it sees first can have happened before the choice.
+
+- The time of a choice is kept. A move counts over it only when the choice is older than the look before the one that sees the move. Otherwise the choice was made in between, and it stays: the song goes on where it is, and the next one goes to the chosen device.
+- A device that the player names within five seconds after FlowGraph has sent a song to another one is the player being late. It is not followed and not announced. The looks are two and seven seconds after a start, so a real move in that time is seen by the second.
+
+What this cannot tell apart: a move made between the last look and a choice, and one made between the choice and the next look. The choice wins both.

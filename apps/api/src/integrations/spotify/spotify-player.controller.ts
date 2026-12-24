@@ -151,9 +151,13 @@ export class SpotifyPlayerController {
       "connected account's Spotify, replacing whatever it was playing. The " +
       "track is named by its FlowGraph id and must be one Spotify has: a " +
       "Spotify import, or a Serato streaming entry from Spotify. Plays on " +
-      "the device named by `deviceRef` and on no other. Without one, plays " +
-      "on the account's active device, or failing that on a computer it has " +
-      "Spotify open on. Spotify allows this only for Premium accounts.",
+      "the device named by `deviceRef` and on no other, unless " +
+      "`mayGoElsewhere` is set and that one has gone. Without a device, a " +
+      "press plays on the account's active one, or failing that on a " +
+      "computer it has Spotify open on. A start that nobody pressed plays on " +
+      "the only computer that is open while no other device is active, or is " +
+      "refused with `device-not-chosen`. Spotify allows this only for " +
+      "Premium accounts.",
   })
   @ApiBody({ description: "The track, where in it to start, and on which device.", schema: startSpotifyPlaybackSchema })
   @ApiOkResponse({

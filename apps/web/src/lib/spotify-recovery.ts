@@ -6,6 +6,7 @@ import {
 import {
   DeviceWait,
   LOOK_FOR_DEVICE_MS,
+  mayStartByItself,
   type FoundDevice,
   type NoDevice,
 } from "./device-wait.js";
@@ -182,6 +183,8 @@ export class SpotifyRecovery {
   private known: NamedDevice | null = null;
   /** No device was tried, because it is for the DJ to say which. */
   private isForDjToSay = false;
+  /** What was open by the last list there is, or by what came with the failure. */
+  private devices: NoDevice["devices"] = null;
   /** The device that the message now says to press for. */
   private ready: NamedDevice | null = null;
   /** When waiting for this Play is over, whatever the app has tried by then. */
@@ -238,6 +241,7 @@ export class SpotifyRecovery {
     this.said = message;
     this.known = known ?? before;
     this.isForDjToSay = noDevice.problem === "device-not-chosen";
+    this.devices = noDevice.devices;
     this.heldAt = this.deps.transport();
     this.set({ message, phase: "waiting", update: null, note: this.waitingNote(), offer: null });
     this.wait.start(noDevice, until);
@@ -268,6 +272,7 @@ export class SpotifyRecovery {
 
   /** Called with every list that is read, and again when the DJ makes a choice from it. */
   sawDevices(list: SpotifyDeviceList): void {
+    this.devices = list.devices;
     this.wait.saw(list);
   }
 
@@ -410,6 +415,9 @@ export class SpotifyRecovery {
 
   private waitingNote(): string {
     const { wanted } = this;
+    if (!mayStartByItself(wanted?.ref ?? null, this.devices ?? [])) {
+      return "Waiting for Spotify. The song starts on the device you choose.";
+    }
     if (wanted !== null) {
       return `Waiting for ${wanted.name}. The song starts by itself when it is ready.`;
     }

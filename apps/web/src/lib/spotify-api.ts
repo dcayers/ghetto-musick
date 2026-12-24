@@ -204,9 +204,17 @@ export async function playOnSpotify(
   positionMs: number,
   deviceRef: string | null = null,
   startedBy: SpotifyStartReason = "press",
+  /** When that device has gone, the server may pick another. Not for one the DJ chose. */
+  mayGoElsewhere = false,
 ): Promise<SpotifyPlaybackStarted> {
   const { data, error, response } = await api.PUT("/v1/integrations/spotify/player/play", {
-    body: { trackId, positionMs, startedBy, ...(deviceRef === null ? {} : { deviceRef }) },
+    body: {
+      trackId,
+      positionMs,
+      startedBy,
+      ...(deviceRef === null ? {} : { deviceRef }),
+      ...(mayGoElsewhere ? { mayGoElsewhere } : {}),
+    },
   });
   if (error && "code" in error && error.code !== undefined) {
     throw new SpotifyDeviceError(

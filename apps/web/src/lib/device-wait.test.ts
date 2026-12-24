@@ -138,6 +138,20 @@ describe("what the devices that are open come to", () => {
     }
   });
 
+  it("is the one the set was going to, when nothing was tried on that", () => {
+    const going = { ...known, ref: "mac" };
+    const open = [device("mac"), device("office")];
+    const none = { wanted: going, isNoneTried: true };
+    expect(next(open, list(...open), none)).toMatchObject({
+      device: { ref: "mac" },
+      isToStart: true,
+    });
+    // It would fail as it did before.
+    for (const tried of [{ wanted: going }, { ...none, triedRef: "mac" }]) {
+      expect(next(open, list(...open), tried)?.isToStart).not.toBe(true);
+    }
+  });
+
   it("is another one to offer, never to start on, once the chosen one is gone", () => {
     const others = list(device("mac"), device("tv", { type: "TV" }));
     for (const before of [[], [device("mac"), device("tv", { type: "TV" })]]) {

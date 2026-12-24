@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../lib/api.js";
+import { soundingAt } from "../lib/playback/plan.js";
 import * as setApi from "../lib/set-api.js";
 import * as effectsApi from "../lib/set-effects-api.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
 import { DEFAULT_PARAMS } from "../lib/set-effects.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
+import { usePlayback } from "./playback.js";
 import { useSetEffects, type NewEffect } from "./set-effects.js";
 import {
   WRITE_LIMIT_MS,
@@ -770,6 +772,21 @@ describe("an undo the server refused", () => {
     expect(failures()).toHaveLength(1);
     expect(failures()[0]).toContain("Could not undo Move Song A in the set. The server said no.");
     expect(failures()[0]).not.toContain("Undo will try it again");
+  });
+
+  it("says that nothing changed only when that is known", async () => {
+    for (const [answer, said] of [
+      [REFUSED, "The server said no. Nothing changed; Undo will try it again."],
+      [NOBODY_KNOWS, "Bad gateway. Undo will try it again."],
+    ] as const) {
+      await openSet(["a", "b", "c"]);
+      state().reorderSet(0, 2);
+      await settled();
+      refuse("reorderSetItem", answer);
+      await undo();
+      expect(failures()[0]).toBe(`Could not undo Move Song A in the set. ${said}`);
+      useWorkspace.setState({ source: "demo", setId: null, graphId: null, messages: [] });
+    }
   });
 
   it("leaves no ghost when it was putting a song back", async () => {
@@ -1588,7 +1605,7 @@ describe("several effects changed as one", () => {
     expect(clipsOnServer()).toEqual(["a@15", "a@35", "b@55"]);
     expectAgreement();
     expect(failures()).toEqual([
-      "Could not undo Move 3 effects. The server said no. Nothing changed; Undo will try it again.",
+      "Could not undo Move 3 effects. The server said no. Undo will try it again.",
     ]);
     await undo();
     expect(clipsOnServer()).toEqual(START);
@@ -1838,7 +1855,7 @@ describe("a song split in two", () => {
     expectSplit();
     expect(labels()).toEqual(["Split Song A"]);
     expect(failures()).toEqual([
-      "Could not undo Split Song A. The server said no. Nothing changed; Undo will try it again.",
+      "Could not undo Split Song A. The server said no. Undo will try it again.",
     ]);
     await undo();
     expectWhole();
@@ -2254,7 +2271,9 @@ describe("a song split in two", () => {
       split();
       await settled();
       garble("removeSetItem");
-      vi.mocked(setApi.getSet).mockRejectedValueOnce(NOBODY_KNOWS);
+      // Read before that, and not to be read after it.
+      const read = vi.mocked(setApi.getSet).getMockImplementation()!;
+      vi.mocked(setApi.getSet).mockImplementationOnce(read).mockRejectedValueOnce(NOBODY_KNOWS);
       state().undo();
       await flush();
       await outlast();
@@ -2362,10 +2381,12 @@ describe("a song split in two", () => {
       await openOne();
       split();
       await settled();
-      clips.push(clipOf({ setItemId: songs[1]!.id, startSeconds: 100 }));
-      refuse("removeSetItem", NOBODY_KNOWS);
+      const answer = hold("removeSetItem", NOBODY_KNOWS);
       state().undo();
       await flush();
+      // Just after it was looked at.
+      clips.push(clipOf({ setItemId: songs[1]!.id, startSeconds: 100 }));
+      await answer();
       await outlast();
       expect(onScreen()).toBe("a a[60] b");
       expect(clipsOnServer()).toContain("a@100");
@@ -2789,7 +2810,7 @@ describe("two parts of a song joined", () => {
     expectJoined();
     expect(labels()).toEqual(["Join Song A"]);
     expect(failures()).toEqual([
-      "Could not undo Join Song A. The server said no. Nothing changed; Undo will try it again.",
+      "Could not undo Join Song A. The server said no. Undo will try it again.",
     ]);
     await undo();
     expectParts();
@@ -3077,14 +3098,316 @@ describe("two parts of a song joined", () => {
 
     it("keeps a second part that another window has put an effect on", async () => {
       await openParts();
-      refuse("removeSetItem", NOBODY_KNOWS);
-      clips.push(clipOf({ setItemId: "part-2", startSeconds: 100 }));
+      const answer = hold("removeSetItem", NOBODY_KNOWS);
       join();
       await flush();
+      // Just after it was looked at.
+      clips.push(clipOf({ setItemId: "part-2", startSeconds: 100 }));
+      await answer();
       await outlast();
       expect(onScreen()).toBe("a a[60] b");
       expect(clipsOnServer()).toContain("a@100");
       expectAgreement();
+    });
+
+    it("keeps a second part that another window has given other notes", async () => {
+      await openParts();
+      const answer = hold("removeSetItem", NOBODY_KNOWS);
+      join();
+      await flush();
+      songs[1]!.notes = "out on the last break";
+      await answer();
+      await outlast();
+      expect(onScreen()).toBe("a a[60] b");
+      expect(songs[1]!.notes).toBe("out on the last break");
+      expectAgreement();
+    });
+  });
+
+  describe("after another window has changed the second part", () => {
+    const part = () => songs.find((song) => song.trackId === "a" && song.inSeconds !== null)!;
+    const changes: [string, string, () => void][] = [
+      [
+        "an effect put on it",
+        "put an effect on",
+        () => void clips.push(clipOf({ setItemId: part().id, startSeconds: 100 })),
+      ],
+      ["another end", "trimmed", () => void (part().outSeconds = 200)],
+      ["other notes", "changed the notes on", () => void (part().notes = "out on the last break")],
+    ];
+    const asServerHas = () => {
+      expectAgreement();
+      expect(state().set.items.map((item) => item.notes ?? null)).toEqual(
+        songs.map((song) => song.notes),
+      );
+      expect(state().saveState).toBe("saved");
+    };
+
+    it.each(changes)("does not take it off with %s, and can be joined after that", async (_what, did, change) => {
+      await openParts();
+      change();
+      const there = { ...part() };
+      const clipsThere = clipsOnServer();
+      join();
+      await settled();
+
+      expect(arrived.some((request) => request.startsWith("removeSetItem"))).toBe(false);
+      expect(part()).toEqual(there);
+      expect(clipsOnServer()).toEqual(clipsThere);
+      asServerHas();
+      expect(failures()[0]).toBe(
+        `Could not join Song A, so it is still in two parts. Another window has ${did} the second part of Song A, and that would have been lost. Press J again to join.`,
+      );
+
+      expect(join()).toBe(true);
+      await settled();
+      expect(songs).toHaveLength(2);
+      expect(songs[0]).toMatchObject({
+        outSeconds: there.outSeconds,
+        notes: `in on the vocal\n${there.notes}`,
+      });
+      expect(clipsOnServer()).toEqual(clipsThere);
+      asServerHas();
+    });
+
+    it.each(changes)("does not take it off with %s for the undo of a split", async (_what, did, change) => {
+      await openSet(["a", "b"], [clipOf(), clipOf({ startSeconds: 80 })]);
+      state().splitSetItem("item-a", 60);
+      await settled();
+      change();
+      const there = { ...part() };
+      const clipsThere = clipsOnServer();
+      await undo();
+      await settled();
+
+      expect(part()).toEqual(there);
+      expect(clipsOnServer()).toEqual(clipsThere);
+      asServerHas();
+      expect(failures()[0]).toBe(
+        `Could not undo Split Song A. Another window has ${did} the second part of Song A, and that would have been lost. Press J to join them.`,
+      );
+
+      expect(join()).toBe(true);
+      await settled();
+      expect(songs[0]).toMatchObject({ outSeconds: there.outSeconds, notes: there.notes });
+      expect(clipsOnServer()).toEqual(clipsThere);
+      asServerHas();
+    });
+
+    it.each(changes)("does not take it off with %s for the redo of a join", async (_what, did, change) => {
+      await openParts();
+      join();
+      await settled();
+      await undo();
+      change();
+      const there = { ...part() };
+      const clipsThere = clipsOnServer();
+      state().redo();
+      await settled();
+
+      expect(part()).toEqual(there);
+      expect(clipsOnServer()).toEqual(clipsThere);
+      asServerHas();
+      expect(failures()[0]).toBe(
+        `Could not redo Join Song A. Another window has ${did} the second part of Song A, and that would have been lost. Press J again to join.`,
+      );
+    });
+
+    it("says all of what was done to it", async () => {
+      await openParts();
+      for (const [, , change] of changes) change();
+      join();
+      await settled();
+      expect(failures()[0]).toContain(
+        "Another window has put an effect on and trimmed and changed the notes on the second part of Song A",
+      );
+      asServerHas();
+    });
+
+    it("takes it off when nothing is lost with it", async () => {
+      await openParts();
+      part().notes = null;
+      join();
+      await settled();
+      expectJoined();
+    });
+
+    it("is one when that has been taken out there", async () => {
+      await openParts();
+      songs = songs.filter((song) => song.id !== "part-2");
+      clips = clips.filter((clip) => clip.setItemId !== "part-2");
+      join();
+      await settled();
+      expect(onServer()).toBe("a b");
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it.each(["getSet", "listSetEffects"] as const)("leaves it there when %s cannot say", async (read) => {
+      await openParts();
+      if (read === "getSet") vi.mocked(setApi.getSet).mockRejectedValueOnce(REFUSED);
+      else refuse("listSetEffects");
+      join();
+      await settled();
+      expectParts();
+      expect(failures()).toEqual([
+        "Could not join Song A, so it is still in two parts. What is on the second part of Song A by now could not be read, so it was not taken away: something from another window could have been lost. The server said no.",
+      ]);
+      join();
+      await settled();
+      expectJoined();
+    });
+  });
+
+  describe("and the notes of the second part", () => {
+    const JOINED = "in on the vocal\nout on the drums";
+    const TOLD =
+      "Could not put the notes on Song A back. The server said no. They were: “in on the vocal / out on the drums”.";
+
+    it("stay on the first until the second is there again", async () => {
+      await openParts();
+      join();
+      await settled();
+      const answer = hold("addSetItem", REFUSED);
+      arrived = [];
+      state().undo();
+      await flush();
+      expect(arrived.filter((request) => request.startsWith("noteSetItem"))).toEqual([]);
+      await answer();
+      await settled();
+      expect(arrived.filter((request) => request.startsWith("noteSetItem"))).toEqual([]);
+      expect(songs[0]!.notes).toBe(JOINED);
+      expectJoined();
+    });
+
+    it("are not lost when the server will not have the second part, nor any notes", async () => {
+      await openParts();
+      join();
+      await settled();
+      refuse("addSetItem");
+      refuse("noteSetItem");
+      refuse("noteSetItem");
+      state().undo();
+      await settled();
+      expect(songs[0]!.notes).toBe(JOINED);
+      expect(notes()).toEqual([JOINED, null]);
+      expectAgreement();
+    });
+
+    it("are said when they cannot be put back, and the second part is kept", async () => {
+      await openParts();
+      join();
+      await settled();
+      refuse("updateSetEffect");
+      pass("noteSetItem");
+      refuse("noteSetItem");
+      state().undo();
+      await settled();
+      expect(failures()).toContain(TOLD);
+      expect(songs.map((song) => song.notes)).toEqual(["in on the vocal", "out on the drums", null]);
+      expectAgreement();
+      expect(state().saveState).toBe("saved");
+    });
+
+    it("come with a second part that can be changed like any other after that", async () => {
+      await openParts();
+      join();
+      await settled();
+      refuse("updateSetEffect");
+      pass("noteSetItem");
+      refuse("noteSetItem");
+      state().undo();
+      await settled();
+      refuse("removeSetItem");
+      state().removeSetItem(state().set.items[1]!.id);
+      await settled();
+      // Refused, so it is back.
+      expect(onScreen()).toBe("a a[60] b");
+      expectAgreement();
+    });
+
+    it("are said when a refused join cannot take them off the first again", async () => {
+      await openParts();
+      refuse("removeSetItem");
+      pass("noteSetItem");
+      refuse("noteSetItem");
+      join();
+      await settled();
+      expect(failures()).toContain(
+        "Could not put the notes on Song A back. The server said no. They were: “in on the vocal”.",
+      );
+      expect(songs.map((song) => song.notes)).toEqual([JOINED, "out on the drums", null]);
+      expectAgreement();
+    });
+  });
+
+  describe("while an effect on the second part is heard", () => {
+    /** The effects of every plan that Play is given, at a minute and a half. */
+    const heard = async (edit: () => void): Promise<string[]> => {
+      const plans: string[] = [];
+      let last = usePlayback.getState().plan;
+      const stop = usePlayback.subscribe(({ plan }) => {
+        if (plan === last) return;
+        last = plan;
+        const [now] = soundingAt(plan, 90);
+        plans.push(now?.entry.effects.map((effect) => effect.id).join() ?? "nothing");
+      });
+      edit();
+      await settled();
+      stop();
+      return plans;
+    };
+    const openHeard = () =>
+      openRows(
+        [
+          { ...wholeRow("a"), id: "part-1", outSeconds: 60 },
+          { ...wholeRow("a"), id: "part-2", inSeconds: 60 },
+          wholeRow("b"),
+        ],
+        [clipOf({ id: "ringing", setItemId: "part-2", startSeconds: 80, durationSeconds: 20 })],
+      );
+    const always = (plans: string[]) => {
+      expect(plans.length).toBeGreaterThan(0);
+      expect(new Set(plans)).toEqual(new Set(["ringing"]));
+    };
+
+    it("is in every plan of a join, its undo and its redo", async () => {
+      await openHeard();
+      always(await heard(join));
+      always(await heard(() => state().undo()));
+      always(await heard(() => state().redo()));
+    });
+
+    it("is in every plan of a split, its undo and its redo", async () => {
+      await openRows(
+        [wholeRow("a"), wholeRow("b")],
+        [clipOf({ id: "ringing", startSeconds: 80, durationSeconds: 20 })],
+      );
+      always(await heard(() => state().splitSetItem("item-a", 60)));
+      always(await heard(() => state().undo()));
+      always(await heard(() => state().redo()));
+    });
+
+    it("is in every plan of a join that is refused at the end", async () => {
+      await openHeard();
+      refuse("removeSetItem");
+      always(await heard(join));
+      expect(onScreen()).toBe("a[-60] a[60] b");
+      expectAgreement();
+    });
+
+    it("stays selected", async () => {
+      await openHeard();
+      effectsState().selectEffect("ringing");
+      const selected: string[] = [];
+      const stop = useSetEffects.subscribe((now) => selected.push(now.selectedEffectIds.join()));
+      join();
+      await settled();
+      await undo();
+      await settled();
+      stop();
+      expect(selected.length).toBeGreaterThan(0);
+      expect(new Set(selected)).toEqual(new Set(["ringing"]));
     });
   });
 });

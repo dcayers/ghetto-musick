@@ -70,6 +70,8 @@ export class FakeSpotifyApi implements SpotifyApi {
 
   /** Where the account has Spotify open. Empty: nowhere. */
   devices: SpotifyDevice[] = [];
+  /** The ids of those that it leaves out of its list, as it does with some models. */
+  readonly unlisted = new Set<string>();
   /** What is loaded, playing or paused. Null: nothing has been played. */
   playing: { trackId: string; positionMs: number; isPlaying: boolean } | null = null;
   /** False for a free account, which Spotify lets nobody else control. */
@@ -187,7 +189,7 @@ export class FakeSpotifyApi implements SpotifyApi {
   async listDevices(accessToken: string): Promise<readonly SpotifyDevice[]> {
     this.authorize(accessToken);
     this.playerCalls.push("devices");
-    return this.devices;
+    return this.devices.filter(({ id }) => id === null || !this.unlisted.has(id));
   }
 
   async startPlayback(accessToken: string, input: StartPlaybackInput): Promise<void> {

@@ -119,8 +119,8 @@ export class SpotifyDeviceProblemError extends Error {
 }
 
 /**
- * How long a list is waited for when the device to play on is known without it.
- * Spotify answers in a few tenths of a second, and the set is silent until then.
+ * How long a press waits for the list when it can do without. Spotify answers in
+ * a few tenths of a second, and nothing is heard until then.
  */
 const LIST_PATIENCE_MS = 2_000;
 
@@ -220,8 +220,16 @@ export class SpotifyPlaybackService {
     let device: SpotifyDevice | null;
     try {
       device = await this.connection.withAccessToken(workspaceId, (token) => {
-        const { positionMs, startedBy = "press" } = input;
-        const start: Start = { workspaceId, token, spotifyId, positionMs, startedBy, log };
+        const { positionMs, startedBy = "press", mayGoElsewhere = false } = input;
+        const start: Start = {
+          workspaceId,
+          token,
+          spotifyId,
+          positionMs,
+          startedBy,
+          mayGoElsewhere,
+          log,
+        };
         return input.deviceRef === undefined
           ? this.startAnywhere(start)
           : this.startOnNamed(start, input.deviceRef);
@@ -339,32 +347,50 @@ export class SpotifyPlaybackService {
    * playing out of another speaker than the one on screen is worse than saying
    * why not.
    *
-   * Which device that is was in the last list, or in the player's last answer.
-   * The list is only read again when that is a while ago. When it cannot be
-   * read, or not soon, the track goes to the device as it was known: a set that
-   * is playing does not stop because of a question that is only asked to be sure.
+   * Which device that is was in a list, or in an answer of the player, and the
+   * track goes to it without asking whether it is still there. Spotify refuses
+   * when it is not. No list says it better: one that cannot be read would stop a
+   * set that is playing, and so would one that leaves the device out.
    */
   private async startOnNamed(start: Start, ref: string): Promise<SpotifyDevice> {
     const { workspaceId } = start;
     const known = this.known.find(workspaceId, ref);
-    const devices =
-      known === null
-        ? await this.listFor(start)
-        : known.isFresh || this.limits.isLimited(workspaceId)
-          ? null
-          : await this.listInTime(start);
-    if (known !== null && devices === null) {
-      return this.startOn(start, known.device, { wasNamed: true, isRemembered: true });
+    if (known !== null && isControllable(known)) {
+      return this.startOn(start, known, { wasNamed: true, isRemembered: true });
     }
 
-    const listed = devices ?? [];
-    const named = listed.find(
-      (device) => device.id !== null && deviceRef(workspaceId, device.id) === ref,
-    );
-    if (named === undefined) throw this.goneFrom(start, listed);
-    if (!isControllable(named)) throw this.problem(start, "device-unusable", listed, true);
+    // Not heard of since the server started, or it took no commands then.
+    const devices = await this.listFor(start);
+    const named =
+      devices.find((device) => device.id !== null && deviceRef(workspaceId, device.id) === ref) ??
+      known;
+    if (named === null) return this.startWithout(start, null, devices);
+    if (!isControllable(named)) throw this.problem(start, "device-unusable", devices, true);
 
     return this.startOn(start, named, { wasNamed: true, isRemembered: false });
+  }
+
+  /**
+   * The device this start was for has gone. A set whose device nobody chose goes
+   * on where it would without one, when that is clear. Anything else says so:
+   * with nothing listed at all, that is more than one device gone.
+   */
+  private async startWithout(
+    start: Start,
+    gone: TargetDevice | null,
+    devices: readonly SpotifyDevice[] | null,
+    wasNamed = true,
+  ): Promise<SpotifyDevice> {
+    const others = (devices ?? []).filter((device) => device.id !== gone?.id);
+    const next = start.mayGoElsewhere ? pickUnasked(others) : null;
+    if (next === null) {
+      const code = devices?.length === 0 ? "no-device" : "device-gone";
+      throw this.problem(start, code, devices, wasNamed);
+    }
+    return this.startOn({ ...start, mayGoElsewhere: false }, next, {
+      wasNamed: false,
+      isRemembered: false,
+    });
   }
 
   /**
@@ -397,11 +423,10 @@ export class SpotifyPlaybackService {
         if (listed === undefined || isControllable(listed)) throw refusal;
         throw this.problem(start, "device-unusable", devices, wasNamed);
       }
-      if (devices?.length === 0) throw this.problem(start, "no-device", devices, wasNamed);
       const isGone =
         (refusal as SpotifyError).answer?.wording === "device not found" ||
         (devices !== null && listed === undefined);
-      if (isGone) throw this.problem(start, "device-gone", devices, wasNamed);
+      if (isGone) return this.startWithout(start, device, devices, wasNamed);
       // With no active device there was nothing to play on, whatever it says.
       // The track is only to blame when there was.
       if (
@@ -417,12 +442,6 @@ export class SpotifyPlaybackService {
     const playing = { ...device, isActive: true };
     this.known.heardOf(start.workspaceId, playing);
     return playing;
-  }
-
-  /** The named device is not in the list. With nothing in it at all, that is more than one gone. */
-  private goneFrom(start: Start, devices: readonly SpotifyDevice[]): SpotifyDeviceProblemError {
-    const code = devices.length === 0 ? "no-device" : "device-gone";
-    return this.problem(start, code, devices, true);
   }
 
   /**
@@ -528,6 +547,7 @@ interface Start {
   readonly spotifyId: string;
   readonly positionMs: number;
   readonly startedBy: SpotifyStartReason;
+  readonly mayGoElsewhere: boolean;
   readonly log: PlayerCommandLog;
 }
 

@@ -79,6 +79,7 @@ import {
   forgetPlayedOn,
   goWithDevice,
   goWithShownDevice,
+  heardOfNoDevice,
   heardOnDevice,
   learnSpotifyDevices,
   onSpotifyDevices,
@@ -275,6 +276,8 @@ const spotify = new SpotifyRemote({
       failedStart = null;
       const startedBy = whatStarts(trackId);
       const deviceRef = refFor(startedBy);
+      const mayGoElsewhere =
+        startedBy === "set" && deviceRef !== null && useSpotifyDevices.getState().chosen === null;
       const asked = {
         fromSeconds: controller.snapshot().positionSeconds,
         atMs: performance.now(),
@@ -284,17 +287,28 @@ const spotify = new SpotifyRemote({
       // The app's own start has the turn already.
       if (startedBy === "wait") songSent();
       else takeTurn();
-      const start: SentStart = { spotifyId: null, ref: null };
+      const start: SentStart = {
+        spotifyId: null,
+        ref: null,
+        seenAt: elapsedMs(),
+        aimedAt: null,
+      };
       lastStart = start;
       const started = await songClocks
-        .playing(trackId, forSpotify(playOnSpotify(trackId, positionMs, deviceRef, startedBy)))
+        .playing(
+          trackId,
+          forSpotify(
+            playOnSpotify(trackId, positionMs, deviceRef, startedBy, mayGoElsewhere),
+          ),
+        )
         .catch((error: unknown) => {
           failedStart = { ...asked, error };
           if (error instanceof SpotifyRefusal) songRefused();
           throw error;
         });
       start.spotifyId = started.spotifyId;
-      soundsOn(start, started.device);
+      soundsOn(start, started.device, start.seenAt);
+      if (start.ref !== null) start.aimedAt = elapsedMs();
       return {
         spotifyId: started.spotifyId,
         url: started.url,
@@ -307,6 +321,7 @@ const spotify = new SpotifyRemote({
     },
     observe: async () => {
       const start = lastStart;
+      const askedAt = elapsedMs();
       const seen = await songClocks.looking(() => forSpotify(getSpotifyPlayer()));
       // An answer from before the last start says nothing about where that went.
       const isOurs =
@@ -314,7 +329,7 @@ const spotify = new SpotifyRemote({
         start === lastStart &&
         start.spotifyId !== null &&
         start.spotifyId === seen.item?.spotifyId;
-      if (isOurs && seen.device !== null) soundsOn(start, seen.device);
+      if (isOurs && seen.device !== null) soundsOn(start, seen.device, askedAt);
       return {
         deviceName: seen.device?.name ?? null,
         isPlaying: seen.isPlaying,
@@ -348,6 +363,7 @@ const spotify = new SpotifyRemote({
   },
   onInterrupted: (why) => {
     if (why === "closed") {
+      heardOfNoDevice();
       learnSpotifyDevices({ devices: [], defaultRef: null }, false);
       controller.hold("Spotify is no longer open on any device. Open it, then press Play.");
     } else {
@@ -379,6 +395,7 @@ function press(action: () => void): void {
   isPressing = true;
   pressedFor = null;
   const before = lastStart;
+  const isNew = controller.snapshot().status === "stopped";
   try {
     action();
   } finally {
@@ -387,7 +404,7 @@ function press(action: () => void): void {
   const at = heldAt();
   if (at.status !== "playing") return;
   if (lastStart === before) pressedFor = { trackId: at.trackId, atMs: performance.now() };
-  goWithShownDevice();
+  goWithShownDevice(isNew);
 }
 
 /** What this start comes from. Asked once for each. */
@@ -403,15 +420,13 @@ function whatStarts(trackId: string): SpotifyStartReason {
 /**
  * The device to name for it. For a press that is the one on screen. A set that
  * goes on by itself goes on where it was, or where the last press was shown to
- * send it, while that is open. Null leaves it to the server, which is careful
- * with the second kind.
+ * send it, also when a list has left that out since. Null leaves it to the
+ * server, which is careful with the second kind.
  */
 function refFor(startedBy: SpotifyStartReason): string | null {
   if (startedBy === "wait") return recovery.deviceRef;
   const state = useSpotifyDevices.getState();
-  if (startedBy === "press") return refToPlayOn(state);
-  const { chosen, playedOn } = state;
-  return chosen?.ref ?? (playedOn?.isOpen === true ? playedOn.ref : null);
+  return startedBy === "press" ? refToPlayOn(state) : (goingTo(state)?.ref ?? null);
 }
 
 /** The device the DJ chose, or else the one the set was on or was shown to go to, open or not. */
@@ -425,7 +440,17 @@ interface SentStart {
   spotifyId: string | null;
   /** The device it is on, by the last answer that said. */
   ref: string | null;
+  /** When the last look was that found it there, or when it was sent there. */
+  seenAt: number;
+  /** When Spotify took it for the device that it named. Null when it named none. */
+  aimedAt: number | null;
 }
+
+/**
+ * For how long after that the player may still name the device from before. The
+ * looks are two and then five seconds apart, so the next one tells.
+ */
+const LATE_MS = 5_000;
 
 let lastStart: SentStart | null = null;
 
@@ -436,22 +461,32 @@ let lastStart: SentStart | null = null;
  * is in hand before the engine has the answer that it came with.
  *
  * Said when it is not the device on screen, and once: the screen names it then.
+ * Not when the DJ has chosen another since: that is where they want it next.
+ *
+ * `askedAt` is when Spotify was asked. A device it names a moment after a song
+ * was sent to another is where the one before was, and nobody has moved anything.
  */
-function soundsOn(start: SentStart, { ref, name }: SpotifyPlayerDevice): void {
+function soundsOn(
+  start: SentStart,
+  { ref, name }: SpotifyPlayerDevice,
+  askedAt: number,
+): void {
   // Null when Spotify would not say. Then this is not known to be another one.
   if (ref == null) return;
   if (ref === start.ref) {
-    // A list without it is wrong, or older than this answer.
-    if (useSpotifyDevices.getState().playedOn?.isOpen === false) {
-      heardOnDevice({ ref, name }, false);
-    }
+    start.seenAt = askedAt;
+    heardOnDevice({ ref, name });
     return;
   }
-  const isMoved = start.ref !== null;
+  if (start.aimedAt !== null && askedAt - start.aimedAt < LATE_MS) return;
+  const movedSince = start.ref === null ? null : start.seenAt;
   start.ref = ref;
+  start.seenAt = askedAt;
   const shown = refToPlayOn(useSpotifyDevices.getState());
-  heardOnDevice({ ref, name }, isMoved);
-  if (ref === shown) return;
+  heardOnDevice({ ref, name }, movedSince);
+  const { chosen } = useSpotifyDevices.getState();
+  const isChoiceNewer = movedSince !== null && chosen !== null && chosen.ref !== ref;
+  if (ref === shown || isChoiceNewer) return;
   if (controller.snapshot().status === "playing") {
     useWorkspace.getState().announce(`Playing on ${name}.`);
   }
@@ -607,6 +642,7 @@ function notStarted(message: string, start: FailedStart): void {
     goingTo(state),
   );
 
+  if (problem === "device-gone" || problem === "no-device") heardOfNoDevice();
   // Nothing to play on is all there is to know. With something there, only
   // the server can say which of it Play would use.
   const nowhere = devices !== null && usableDevices({ devices }).length === 0;
