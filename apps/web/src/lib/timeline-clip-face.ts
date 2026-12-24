@@ -124,10 +124,17 @@ export function cueMarks<C extends { readonly pad: number }>(
  * The least there is from one bar line to the next behind a waveform. Closer
  * than this they are a texture, and hide the shape, so there is a line for only
  * some of the bars (`timeline-bar-lines.ts`).
- *
- * A bar of 137 BPM is this wide as close as the timeline zooms.
  */
 export const LEAST_BAR_PX = 14;
+/**
+ * The same for its beats, which have no lines at all until there is room for
+ * every one of them: a line for every second beat would look like bars.
+ *
+ * A beat of 120 BPM is this wide at 28 px a second.
+ */
+export const LEAST_BEAT_PX = 14;
+/** The scale from which a song at this tempo shows its beats. */
+export const beatsShowFrom = (bpm: number): number => (LEAST_BEAT_PX * bpm) / 60;
 
 /* --------------------------------------------------------------- grips -- */
 

@@ -1,77 +1,99 @@
 import { describe, expect, it } from "vitest";
 
-import { songGrid, type SongGrid } from "./song-grid.js";
+import { gridOf, handGrid, songGrid, type SongGrid } from "./song-grid.js";
 import { barLines, barLinesText } from "./timeline-bar-lines.js";
-import { LEAST_BAR_PX } from "./timeline-clip-face.js";
+import { LEAST_BAR_PX, LEAST_BEAT_PX, beatsShowFrom } from "./timeline-clip-face.js";
+import { MAX_PX_PER_SECOND } from "./timeline-zoom.js";
 
 const at = (bpm: number, firstBeatSeconds = 0.5): SongGrid =>
   songGrid([{ positionMs: firstBeatSeconds * 1000, bpm, beatsUntilNext: null }], bpm)!;
 
 const grid = at(120);
 const whole = { inSeconds: 0, durationSeconds: 60 };
-/** As close as the timeline zooms. */
-const CLOSEST = 8;
+/** Close enough for every bar, and not for the beats in one. */
+const CLOSE = 8;
 /** A set of twenty minutes or so, fitted into a window. */
 const FITTED = 1;
+
+type Weight = "beat" | "bar" | "wide";
+interface Line {
+  readonly x: number;
+  readonly weight: Weight;
+}
 
 /** The layers as they are drawn: where each is, and every line there is on it. */
 const read = (background: string | null) =>
   (background ?? "").split(/(?<=no-repeat), /).filter(Boolean).map((layer) => {
     const [, left, width] = /(-?[\d.]+)px 0 \/ ([\d.]+)px 100%/.exec(layer)!.map(Number);
-    const stops = [
-      ...layer.matchAll(/bar-line\) ([\d.]+)px ([\d.]+)px, transparent [\d.]+px ([\d.]+)px/g),
-    ].map(([, from, to, next]) => ({ from: Number(from), to: Number(to), next: Number(next) }));
-    const period = stops.at(-1)!.next - stops[0]!.from;
-    const lines = [];
-    for (let by = 0; stops[0]!.from + by < width!; by += period) {
-      for (const { from, to } of stops) {
-        if (from + by < width!) lines.push({ x: left! + from + by, wide: to - from > 1.5 });
-      }
-    }
-    return { left, width, lines, apart: stops[0]!.next - stops[0]!.from };
+    const [, from, to, next] = / ([\d.]+)px ([\d.]+)px, transparent [\d.]+px ([\d.]+)px/
+      .exec(layer)!
+      .map(Number) as [number, number, number, number];
+    const weight: Weight = layer.includes("50%") ? "beat" : to - from > 1.5 ? "wide" : "bar";
+    const lines: Line[] = [];
+    for (let x = from; x < width!; x += next - from) lines.push({ x: left! + x, weight });
+    return { left, width, lines, weight, apart: next - from };
   });
-const linesOf = (background: string | null) => read(background).flatMap(({ lines }) => lines);
+
+/** What is seen: one line where there are several at the same place, as strong as the strongest. */
+function linesOf(background: string | null): Line[] {
+  const seen: Line[] = [];
+  const all = read(background).flatMap(({ lines }) => lines);
+  const strength: Weight[] = ["wide", "bar", "beat"];
+  all.sort((a, b) => strength.indexOf(a.weight) - strength.indexOf(b.weight));
+  for (const line of all) {
+    if (!seen.some(({ x }) => Math.abs(x - line.x) < 0.02)) seen.push(line);
+  }
+  return seen.sort((a, b) => a.x - b.x);
+}
 
 /** Which bar each line is at, from 0 for bar 1, by the song's own tempo. */
 const barsAt = (bpm: number, firstBeatSeconds: number, pxPerSecond: number, inSeconds = 0) =>
   linesOf(barLines(at(bpm, firstBeatSeconds), { ...whole, inSeconds }, pxPerSecond)).map(
-    ({ x, wide }) => ({
+    ({ x, weight }) => ({
       bar: ((x / pxPerSecond + inSeconds - firstBeatSeconds) * bpm) / 240,
-      wide,
+      weight,
     }),
   );
 
 describe("the bar lines behind a waveform", () => {
   it("start at the song's first bar and are a bar apart", () => {
-    const [layer, ...others] = read(barLines(grid, whole, CLOSEST));
+    const background = barLines(grid, whole, CLOSE);
+    const [bars, wide, ...others] = read(background);
     expect(others).toEqual([]);
-    expect(layer).toMatchObject({ left: 0, width: 480, apart: 16 });
-    expect(layer!.lines.slice(0, 3).map(({ x }) => x)).toEqual([4, 20, 36]);
-    expect(layer!.lines).toHaveLength(30);
+    expect(bars).toMatchObject({ weight: "bar", left: 0, width: 480, apart: 16 });
+    // A wide one at bar 1, and at bar 17.
+    expect(wide).toMatchObject({ weight: "wide", left: 0, width: 480, apart: 16 * 16 });
+    const lines = linesOf(background);
+    expect(lines.slice(0, 3)).toEqual([
+      { x: 4, weight: "wide" },
+      { x: 20, weight: "bar" },
+      { x: 36, weight: "bar" },
+    ]);
+    expect(lines).toHaveLength(30);
   });
 
   it("stay on the music when the song is trimmed", () => {
     // Bars at 0.5, 2.5, 4.5: with three seconds off, the first is at 1.5.
     const trimmed = { inSeconds: 3, durationSeconds: 57 };
-    expect(linesOf(barLines(grid, trimmed, CLOSEST))[0]!.x).toBe(12);
+    expect(linesOf(barLines(grid, trimmed, CLOSE))[0]!.x).toBe(12);
     // In a box that starts a pixel into the clip, a pixel sooner.
-    expect(linesOf(barLines(grid, trimmed, CLOSEST, 1))[0]!.x).toBe(11);
+    expect(linesOf(barLines(grid, trimmed, CLOSE, 1))[0]!.x).toBe(11);
   });
 
   it("are not drawn where the bars are not known", () => {
-    expect(barLines(songGrid([], 120), whole, CLOSEST)).toBeNull();
-    expect(barLines(null, whole, CLOSEST)).toBeNull();
-    expect(barLinesText(songGrid([], 120), whole, CLOSEST)).toBeNull();
-    expect(barLinesText(null, whole, CLOSEST)).toBeNull();
+    expect(barLines(songGrid([], 120), whole, CLOSE)).toBeNull();
+    expect(barLines(null, whole, CLOSE)).toBeNull();
+    expect(barLinesText(songGrid([], 120), whole, CLOSE)).toBeNull();
+    expect(barLinesText(null, whole, CLOSE)).toBeNull();
   });
 });
 
 describe("the bar lines of a song whose bars are narrow", () => {
   it.each([
-    [120, CLOSEST, 1],
-    [144, CLOSEST, 2],
-    [174, CLOSEST, 2],
-    [250, CLOSEST, 2],
+    [120, CLOSE, 1],
+    [144, CLOSE, 2],
+    [174, CLOSE, 2],
+    [250, CLOSE, 2],
     [120, FITTED, 8],
     [144, FITTED, 16],
     [174, FITTED, 16],
@@ -81,11 +103,11 @@ describe("the bar lines of a song whose bars are narrow", () => {
     for (const inSeconds of [0, 17.3]) {
       const lines = barsAt(bpm, 0.42, pxPerSecond, inSeconds);
       expect(lines.length).toBeGreaterThan(1);
-      for (const [index, { bar, wide }] of lines.entries()) {
+      for (const [index, { bar, weight }] of lines.entries()) {
         // On that bar, counted from bar 1, whatever is trimmed away.
         const nearest = Math.round(bar / apart) * apart;
         expect(bar).toBeCloseTo(nearest, 2);
-        expect(wide).toBe(nearest % 16 === 0);
+        expect(weight).toBe(nearest % 16 === 0 ? "wide" : "bar");
         if (index > 0) expect(bar - lines[index - 1]!.bar).toBeCloseTo(apart, 2);
       }
     }
@@ -126,15 +148,16 @@ describe("the bar lines of a song that changes tempo", () => {
   )!;
 
   it("are a layer for each tempo, each with its own bars", () => {
-    const [first, second, ...others] = read(barLines(two, whole, CLOSEST));
-    expect(others).toEqual([]);
-    expect(first).toMatchObject({ left: 0, width: 44 });
+    const background = barLines(two, whole, CLOSE);
+    const [first, , second] = read(background);
+    expect(first).toMatchObject({ weight: "bar", left: 0, width: 44 });
     expect(first!.lines.map(({ x }) => x)).toEqual([4, 20, 36]);
     // Its first beat is the third of a bar, so its first bar line is two on.
-    expect(second).toMatchObject({ left: 44, width: 436 });
+    expect(second).toMatchObject({ weight: "bar", left: 44, width: 436 });
     expect(second!.lines.slice(0, 3).map(({ x }) => x)).toEqual([60, 92, 124]);
     // The count goes on: that line is bar 4, and bar 17 is the next wide one.
-    expect(second!.lines.findIndex(({ wide }) => wide)).toBe(13);
+    const after = linesOf(background).filter(({ x }) => x >= 44);
+    expect(after.findIndex(({ weight }) => weight === "wide")).toBe(13);
   });
 
   it("are for the same bars all along the clip, by the tempo with the narrowest", () => {
@@ -146,14 +169,17 @@ describe("the bar lines of a song that changes tempo", () => {
       ],
       140,
     )!;
-    const [fast, slow] = read(barLines(drifting, whole, CLOSEST));
-    expect(fast!.lines).toHaveLength(8);
-    expect(slow!.lines[1]!.x - slow!.lines[0]!.x).toBeCloseTo((2 * 240 * CLOSEST) / 135, 2);
+    const background = barLines(drifting, whole, CLOSE);
+    const slowFrom = Math.round((0.5 + (64 * 60) / 140) * CLOSE);
+    const fast = linesOf(background).filter(({ x }) => x < slowFrom);
+    const slow = linesOf(background).filter(({ x }) => x >= slowFrom);
+    expect(fast).toHaveLength(8);
+    expect(slow[1]!.x - slow[0]!.x).toBeCloseTo((2 * 240 * CLOSE) / 135, 2);
     // The change is at bar 17, which is a wide line there too.
-    expect(slow!.lines[0]!.wide).toBe(true);
-    expect(barLinesText(drifting, whole, CLOSEST)).toMatch(/^A line every 2 bars/);
+    expect(slow[0]!.weight).toBe("wide");
+    expect(barLinesText(drifting, whole, CLOSE)).toMatch(/^A line every 2 bars/);
     // Only the slower part is on this one.
-    expect(barLinesText(drifting, { inSeconds: 40, durationSeconds: 20 }, CLOSEST)).toMatch(
+    expect(barLinesText(drifting, { inSeconds: 40, durationSeconds: 20 }, CLOSE)).toMatch(
       /^A line every bar/,
     );
   });
@@ -167,8 +193,8 @@ describe("the bar lines of a song that changes tempo", () => {
       ],
       120,
     )!;
-    expect(barLinesText(slipped, whole, CLOSEST)).toMatch(/^A line every bar/);
-    const lines = linesOf(barLines(slipped, whole, CLOSEST));
+    expect(barLinesText(slipped, whole, CLOSE)).toMatch(/^A line every bar/);
+    const lines = linesOf(barLines(slipped, whole, CLOSE));
     expect(lines.length).toBeGreaterThan(28);
   });
 
@@ -179,20 +205,98 @@ describe("the bar lines of a song that changes tempo", () => {
       beatsUntilNext: index === 69 ? null : 4,
     }));
     const long = { inSeconds: 0, durationSeconds: 140 };
-    expect(barLines(songGrid(markers, 120), long, CLOSEST)).toBeNull();
+    expect(barLines(songGrid(markers, 120), long, CLOSE)).toBeNull();
     // Half as many are on a shorter clip, and those are thinned out together.
     const lines = linesOf(barLines(songGrid(markers, 120), whole, FITTED));
     expect(lines.map(({ x }) => x)).toEqual([0, 16, 32, 48]);
+    // And as close as it zooms, there is not one too many of them in a window.
+    expect(barLines(songGrid(markers, 120), long, MAX_PX_PER_SECOND)).not.toBeNull();
+  });
+});
+
+describe("the beat lines, once there is room for them", () => {
+  const closest = (from: number, to: number, song: SongGrid | null = grid) =>
+    barLines(song, whole, MAX_PX_PER_SECOND, 0, { from, to });
+
+  it("are between the bar lines and fainter, with the wide ones still the strongest", () => {
+    // Bar 16, and into bar 17, at 32.5 seconds in.
+    const from = 30.4 * MAX_PX_PER_SECOND;
+    const lines = linesOf(closest(from, from + 3 * MAX_PX_PER_SECOND));
+    expect(lines.map(({ weight }) => weight)).toEqual([
+      "bar",
+      "beat",
+      "beat",
+      "beat",
+      "wide",
+      "beat",
+    ]);
+    for (const [index, { x }] of lines.entries()) {
+      expect((x + from) / MAX_PX_PER_SECOND).toBeCloseTo(30.5 + index / 2, 2);
+    }
+  });
+
+  it("come all at once, and leave the bars where they were", () => {
+    for (const bpm of [90, 120, 174]) {
+      const weights = (pxPerSecond: number) =>
+        new Set(linesOf(barLines(at(bpm), whole, pxPerSecond)).map(({ weight }) => weight));
+      expect(weights(beatsShowFrom(bpm) - 0.1)).toEqual(new Set(["bar", "wide"]));
+      expect(weights(beatsShowFrom(bpm) + 0.1)).toEqual(new Set(["bar", "wide", "beat"]));
+      expect(beatsShowFrom(bpm)).toBeLessThan(MAX_PX_PER_SECOND);
+      expect((60 / bpm) * beatsShowFrom(bpm)).toBeCloseTo(LEAST_BEAT_PX);
+    }
+  });
+
+  it("are the same lines whichever part of the clip is drawn", () => {
+    const px = MAX_PX_PER_SECOND;
+    const all = linesOf(barLines(at(133, 0.42), whole, px)).map(({ x, weight }) => ({ x, weight }));
+    for (const from of [0, 512, 2048, 3584]) {
+      const to = Math.min(from + 1000, whole.durationSeconds * px);
+      const part = linesOf(barLines(at(133, 0.42), whole, px, 0, { from, to }));
+      const there = all.filter(({ x }) => x >= from && x < to);
+      expect(part).toHaveLength(there.length);
+      for (const [index, { x, weight }] of part.entries()) {
+        expect(x + from).toBeCloseTo(there[index]!.x, 1);
+        expect(weight).toBe(there[index]!.weight);
+      }
+    }
+  });
+
+  it("are few layers of one line each, however long the clip is", () => {
+    const hour = { inSeconds: 0, durationSeconds: 3600 };
+    const background = barLines(grid, hour, MAX_PX_PER_SECOND, 0, { from: 100_000, to: 102_000 })!;
+    expect(read(background)).toHaveLength(3);
+    expect(background.length).toBeLessThan(700);
+  });
+
+  it("are all there is for a song with a tempo and no grid, and only once they fit", () => {
+    const counted = gridOf(120);
+    expect(barLines(counted, whole, CLOSE)).toBeNull();
+    expect(barLinesText(counted, whole, CLOSE)).toBeNull();
+    const lines = linesOf(closest(0, 200, counted));
+    expect(lines.map(({ x }) => x)).toEqual([0, 36, 72, 108, 144, 180]);
+    // Which of them starts a bar is not known, and not guessed.
+    expect(new Set(lines.map(({ weight }) => weight))).toEqual(new Set(["beat"]));
+    expect(barLinesText(counted, whole, MAX_PX_PER_SECOND)).toBe("A faint line every beat");
+    expect(closest(0, 200, gridOf(null))).toBeNull();
+  });
+
+  it("are asked for by name where the DJ set the first beat, as the bars are", () => {
+    const hand = handGrid(120, 0.5)!;
+    expect(closest(0, 200, hand)).toBeNull();
+    expect(closest(0, 200, { ...hand, isRead: true })).toBe(closest(0, 200));
   });
 });
 
 describe("what the clip says of its lines", () => {
   it("is how far apart they are, and which are the wide ones", () => {
     const said = (bpm: number, pxPerSecond: number) => barLinesText(at(bpm), whole, pxPerSecond);
-    expect(said(120, CLOSEST)).toBe("A line every bar, a wider one every 16");
-    expect(said(174, CLOSEST)).toBe("A line every 2 bars, a wider one every 16");
+    expect(said(120, CLOSE)).toBe("A line every bar, a wider one every 16");
+    expect(said(174, CLOSE)).toBe("A line every 2 bars, a wider one every 16");
     expect(said(120, FITTED)).toBe("A line every 8 bars, a wider one every 16");
     expect(said(174, FITTED)).toBe("A line every 16 bars");
     expect(said(174, 0.4)).toBe("A line every 32 bars");
+    expect(said(120, MAX_PX_PER_SECOND)).toBe(
+      "A faint line every beat, a line every bar, a wider one every 16",
+    );
   });
 });
