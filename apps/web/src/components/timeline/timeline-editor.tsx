@@ -1,0 +1,813 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from "react";
+
+import { isTypingTarget } from "../canvas-tools.js";
+import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
+import { CHART_PAD, MetricCurve, curveLabel } from "../metric-curve.js";
+import { TimelinePlayhead } from "../playback-marks.js";
+import { cx } from "../primitives.js";
+import { TRACK_MIME, type Slot } from "../set-lane.js";
+import { TechniquePalette, ZoomControls } from "./technique-palette.js";
+import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
+import { TrackClip } from "./track-clip.js";
+import {
+  EmptyMixSlot,
+  TransitionBlock,
+  mixLabelWidths,
+  type MixEdge,
+} from "./transition-block.js";
+import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
+import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
+import {
+  EDITOR_LANES,
+  clipBox,
+  deckLane,
+  spanBox,
+  stackLanes,
+  timeScale,
+  timelineClips,
+  transitionLane,
+} from "../../lib/timeline-lanes.js";
+import { laneWidth, type TimelineLayout } from "../../lib/timeline-layout.js";
+import {
+  mixCentre,
+  mixControls,
+  mixSpans,
+  snapBars,
+  type MixSpan,
+} from "../../lib/timeline-mix.js";
+import {
+  MAX_PX_PER_SECOND,
+  ZOOM_STEP,
+  closestMixes,
+  comfortableScale,
+  drawnScale,
+  fitScale,
+  wheelFactor,
+  zoomBy,
+} from "../../lib/timeline-zoom.js";
+import {
+  TECHNIQUE_COLOR,
+  techniqueSpec,
+  type WorkspaceTransition,
+} from "../../lib/workspace-data.js";
+import { useTimelineEditor } from "../../state/timeline-editor.js";
+import { useWorkspace } from "../../state/workspace.js";
+
+const CHART_HEIGHT = 88;
+/** Between the curve and the lanes. */
+const LANES_MARGIN = 8;
+/** Room either side of the lanes so the first clip and the last label are not flush to an edge. */
+const LANE_PAD = 16;
+/** The lanes' names and the curve's axis, held at the left edge while the rest pans. */
+const GUTTER_WIDTH = 52;
+/** How far from a mix a technique may be dropped and still be for it. */
+const DROP_REACH_PX = 40;
+/** A press that has moved less than this is a press, not a drag. */
+const DRAG_THRESHOLD_PX = 3;
+
+const LANES = stackLanes(EDITOR_LANES);
+
+/** A mix's length while one of its edges is held. Nothing is saved until it is let go. */
+export interface MixDraft {
+  readonly position: number;
+  readonly edge: MixEdge;
+  /** Null until the pointer has moved: a press on an edge is not an edit. */
+  readonly bars: number | null;
+  readonly originBars: number;
+  readonly originX: number;
+  /**
+   * The scale the drag started at. A fitted timeline is redrawn as the set's
+   * length changes, and a scale that moved under the pointer would change what
+   * the next pixel means.
+   */
+  readonly pxPerSecond: number;
+  /** When the incoming track started before the drag. */
+  readonly originSeconds: number;
+}
+
+/** What a drag in flight would do if it were let go now. */
+interface DropTarget {
+  readonly kind: "insert" | "mix";
+  /** The gap a track would go into, or the position of the mix. */
+  readonly at: number;
+}
+
+/** Width of an element, tracked. Zero until the first measurement. */
+function useElementWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
+  const ref = useRef<T | null>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const element = ref.current;
+    if (element === null) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(Math.floor(entry.contentRect.width));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width];
+}
+
+/** The edits that only make sense on the set's own running order. */
+export interface OrderEditing {
+  readonly move: (from: number, to: number, title: string) => void;
+  readonly remove: (slot: Slot) => void;
+  readonly insert: (trackId: string, index: number) => void;
+}
+
+/**
+ * The two decks against the clock, and everything done to them.
+ *
+ * Draws whatever running order it is handed: the open set, or a lone pair of
+ * tracks whose transition is not in it. It works out where things are and what
+ * a gesture means, and calls back with the edit; it changes nothing itself.
+ *
+ * The lanes come from `EDITOR_LANES` and every horizontal position from one
+ * `TimeScale`, so another layer needs only its lane, the scale and the clips.
+ */
+export function TimelineEditor({
+  slots,
+  links,
+  layout,
+  cuts,
+  total,
+  order,
+  draft,
+  onDraft,
+  onResize,
+  onStep,
+  onChooseTechnique,
+  describedBy,
+}: {
+  slots: readonly Slot[];
+  /** The transition out of each slot, with the length being dragged while it is. */
+  links: readonly (WorkspaceTransition | null)[];
+  layout: TimelineLayout;
+  /** Why each mix plays as a cut, or null where it does not. */
+  cuts: readonly (string | null)[];
+  /** Items in the running order, loaded or not. */
+  total: number;
+  /** Null for a lone pair, which has no order to change. */
+  order: OrderEditing | null;
+  draft: MixDraft | null;
+  onDraft: (draft: MixDraft | null) => void;
+  onResize: (span: MixSpan, bars: number) => void;
+  onStep: (span: MixSpan, direction: -1 | 1, stride: "bar" | "stop") => void;
+  /** True when it drew a transition where there was none. */
+  onChooseTechnique: (position: number, technique: string) => boolean;
+  /** Ids of the text that explains the reorder keys and the length keys. */
+  describedBy: { readonly clip: string; readonly mix: string };
+}) {
+  const overlayMetric = useWorkspace((state) => state.overlayMetric);
+  const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
+  const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
+  const selectTrack = useWorkspace((state) => state.selectTrack);
+  const selectTransition = useWorkspace((state) => state.selectTransition);
+  const announce = useWorkspace((state) => state.announce);
+  const zoom = useTimelineEditor((state) => state.zoom);
+  const setZoom = useTimelineEditor((state) => state.setZoom);
+
+  const [scrollerRef, scrollerWidth] = useElementWidth<HTMLDivElement>();
+  const lanesRef = useRef<HTMLDivElement | null>(null);
+
+  /* ------------------------------------------------------------ geometry -- */
+
+  const spans = useMemo(
+    () => mixSpans(layout, slots.map((slot) => slot.track.bpm)),
+    [layout, slots],
+  );
+  const viewport = scrollerWidth - GUTTER_WIDTH;
+  const fit = fitScale(layout.totalSeconds, viewport - LANE_PAD * 2, closestMixes(spans));
+  const pxPerSecond = draft?.pxPerSecond ?? drawnScale(zoom, fit);
+  const scale = useMemo(() => timeScale(pxPerSecond), [pxPerSecond]);
+  const width = laneWidth(layout, pxPerSecond);
+
+  const clips = useMemo(
+    () =>
+      timelineClips(
+        slots.map((slot) => ({ itemId: slot.itemId, trackId: slot.track.id })),
+        layout,
+      ),
+    [slots, layout],
+  );
+  const mixLane = transitionLane(LANES);
+  const blocks = spans.map((span) => spanBox(span.startSeconds, span.endSeconds, scale));
+  const controls = mixControls(
+    blocks,
+    spans.map((span) => mixLabelWidths(links[span.position] ?? null, cuts[span.position] != null)),
+  );
+
+  /*
+   * Holding the outgoing track's end moves that track, not the one after it:
+   * the incoming one stays where it is on screen and everything before the mix
+   * slides. In time it is the other way round — the set starts at 0:00 and
+   * only what follows can move — so the whole lane is drawn shifted by the
+   * difference for as long as the edge is held.
+   */
+  const held = draft === null ? undefined : spans[draft.position];
+  const shift =
+    draft?.edge === "end" && held
+      ? scale.toX(draft.originSeconds) - scale.toX(held.startSeconds)
+      : 0;
+
+  /* ---------------------------------------------------------------- zoom -- */
+
+  /** A moment to put back at the same place on screen once the scale has changed. */
+  const anchor = useRef<{ seconds: number; offset: number } | null>(null);
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (anchor.current === null || scroller === null) return;
+    const { seconds, offset } = anchor.current;
+    anchor.current = null;
+    scroller.scrollLeft = GUTTER_WIDTH + LANE_PAD + scale.toX(seconds) - offset;
+  });
+
+  /** Scales about a point in the window, or about what is being worked on. */
+  function zoomAbout(factor: number, clientX?: number): void {
+    const scroller = scrollerRef.current;
+    if (scroller === null || draft !== null) return;
+    const next = zoomBy(pxPerSecond, factor, fit);
+    if (next === zoom) return;
+
+    const left = scroller.scrollLeft;
+    let offset = GUTTER_WIDTH + viewport / 2;
+    if (clientX !== undefined) {
+      offset = Math.max(GUTTER_WIDTH, clientX - scroller.getBoundingClientRect().left);
+    } else {
+      const selected = spans.find((span) => links[span.position]?.id === selectedTransitionId);
+      const at =
+        selected === undefined || selectedTransitionId === null
+          ? null
+          : GUTTER_WIDTH + LANE_PAD + scale.toX(mixCentre(selected)) - left;
+      if (at !== null && at > GUTTER_WIDTH && at < scrollerWidth) offset = at;
+    }
+    anchor.current = {
+      seconds: (left + offset - GUTTER_WIDTH - LANE_PAD) / pxPerSecond,
+      offset,
+    };
+    setZoom(next);
+  }
+
+  function fitSet(): void {
+    if (draft === null) setZoom(null);
+  }
+
+  // One listener each for the life of the view, reading the latest closures:
+  // the wheel has to be bound outside React to be allowed to stop the browser
+  // zooming the page, and the keys work wherever focus is.
+  const zoomRef = useRef({ about: zoomAbout, fit: fitSet });
+  zoomRef.current = { about: zoomAbout, fit: fitSet };
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (scroller === null) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      zoomRef.current.about(wheelFactor(event.deltaY, event.deltaMode), event.clientX);
+    };
+    scroller.addEventListener("wheel", onWheel, { passive: false });
+    return () => scroller.removeEventListener("wheel", onWheel);
+  }, [scrollerRef]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // With a modifier these are the browser's own page zoom.
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
+      // Behind another tab, or under the booth.
+      if (scrollerRef.current?.closest("[inert]") !== null) return;
+      if (event.key === "+" || event.key === "=") zoomRef.current.about(ZOOM_STEP);
+      else if (event.key === "-" || event.key === "_") zoomRef.current.about(1 / ZOOM_STEP);
+      else if (event.key === "0") zoomRef.current.fit();
+      else return;
+      event.preventDefault();
+    };
+    // Capture, because React Aria stops every key on a control that listens
+    // for one, and the clips and the mixes both do.
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [scrollerRef]);
+
+  /* -------------------------------------------------------------- arrive -- */
+
+  /** The transition last selected, with enough to recognise it under a new id. */
+  const lastSelected = useRef<WorkspaceTransition | null>(null);
+  /** The selection this view made itself, which nobody has to be taken to. */
+  const own = useRef<string | null>(null);
+  /** A mix to bring on screen and give focus to, once it can be. */
+  const arriving = useRef<{ id: string; reframe: boolean } | null>(null);
+
+  useEffect(() => {
+    const { transitions } = useWorkspace.getState();
+    const selected = transitions.find((tx) => tx.id === selectedTransitionId) ?? null;
+    const previous = lastSelected.current;
+    lastSelected.current = selected;
+    const isOwn = own.current !== null && own.current === selectedTransitionId;
+    own.current = null;
+    if (selected === null || isOwn) return;
+    // The server's answer to a transition drawn a moment ago swaps its
+    // temporary id for a real one. It is the same transition, already here.
+    const isRenamed =
+      previous !== null &&
+      previous.id !== selected.id &&
+      previous.sourceTrackId === selected.sourceTrackId &&
+      previous.targetTrackId === selected.targetTrackId &&
+      !transitions.some((tx) => tx.id === previous.id);
+    if (isRenamed) return;
+    arriving.current = { id: selected.id, reframe: true };
+  }, [selectedTransitionId]);
+
+  // After every render, because arriving can take several: the first to be
+  // measured, another at a new zoom.
+  useEffect(() => {
+    const request = arriving.current;
+    const scroller = scrollerRef.current;
+    if (request === null || scroller === null || scrollerWidth === 0) return;
+    const position = links.findIndex((link) => link?.id === request.id);
+    const span = spans[position];
+    if (span === undefined) return;
+
+    const centre = GUTTER_WIDTH + LANE_PAD + scale.toX(mixCentre(span));
+    if (request.reframe) {
+      request.reframe = false;
+      const target = comfortableScale(pxPerSecond, span.endSeconds - span.startSeconds, viewport);
+      if (Math.abs(target - pxPerSecond) > 1e-6) {
+        anchor.current = { seconds: mixCentre(span), offset: GUTTER_WIDTH + viewport / 2 };
+        setZoom(target);
+        return;
+      }
+      scroller.scrollLeft = centre - GUTTER_WIDTH - viewport / 2;
+    } else if (centre < scroller.scrollLeft + GUTTER_WIDTH || centre > scroller.scrollLeft + scrollerWidth) {
+      scroller.scrollLeft = centre - GUTTER_WIDTH - viewport / 2;
+    }
+    arriving.current = null;
+    const takeFocus = () => {
+      // On a phone the timeline can be behind another tab, and taking focus
+      // from the tab bar would be stealing it.
+      if (scroller.closest("[inert]") !== null) return;
+      lanesRef.current
+        ?.querySelector<HTMLElement>(`[data-mix="${position}"] [data-mix-body]`)
+        ?.focus({ preventScroll: true });
+    };
+    // A command that brings this tab forward may do it just after selecting.
+    if (scroller.closest("[inert]") === null) takeFocus();
+    else requestAnimationFrame(takeFocus);
+  });
+
+  function pressMix(link: WorkspaceTransition): void {
+    if (link.id !== selectedTransitionId) own.current = link.id;
+    selectTransition(link.id);
+  }
+
+  function chooseTechnique(position: number, technique: string): void {
+    if (!onChooseTechnique(position, technique)) return;
+    // The slot has become a mix and taken the focused control with it. The
+    // store has selected the new transition, so go to it, where it already is.
+    const id = useWorkspace.getState().selectedTransitionId;
+    if (id === null) return;
+    own.current = id;
+    arriving.current = { id, reframe: false };
+  }
+
+  /* -------------------------------------------------------------- resize -- */
+
+  // Read by the pointer handlers, which can run twice between two renders.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const setDraft = (next: MixDraft | null) => {
+    draftRef.current = next;
+    onDraft(next);
+  };
+
+  function startResize(event: ReactPointerEvent<HTMLElement>, position: number, edge: MixEdge) {
+    if (event.button !== 0 || draftRef.current !== null) return;
+    const link = links[position];
+    const span = spans[position];
+    if (!link || !span) return;
+    // Or the browser starts selecting text under the pointer.
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDraft({
+      position,
+      edge,
+      bars: null,
+      originBars: Math.min(link.bars ?? 0, span.longestBars),
+      originX: event.clientX,
+      pxPerSecond,
+      originSeconds: span.startSeconds,
+    });
+  }
+
+  function moveResize(event: ReactPointerEvent<HTMLElement>) {
+    const current = draftRef.current;
+    const span = current === null ? undefined : spans[current.position];
+    if (current === null || span === undefined) return;
+    const moved = event.clientX - current.originX;
+    if (current.bars === null && Math.abs(moved) < DRAG_THRESHOLD_PX) return;
+    // Outwards is longer, whichever edge is held.
+    const outwards = current.edge === "start" ? -moved : moved;
+    const pxPerBar = span.secondsPerBar * current.pxPerSecond;
+    const bars = snapBars(current.originBars + outwards / pxPerBar, pxPerBar, span.longestBars);
+    if (bars !== current.bars) setDraft({ ...current, bars });
+  }
+
+  function endResize(isKept: boolean) {
+    const current = draftRef.current;
+    if (current === null) return;
+    const link = links[current.position];
+    const span = spans[current.position];
+    setDraft(null);
+    if (!isKept || !link || !span) return;
+    if (current.bars === null) {
+      pressMix(link);
+      return;
+    }
+    if (current.bars === current.originBars) return;
+    onResize(span, current.bars);
+    const scroller = scrollerRef.current;
+    if (current.edge === "end" && scroller !== null) {
+      // Scroll to where the shift had it, as far as there is anything to
+      // scroll, so letting go does not move the mix under the pointer.
+      anchor.current = {
+        seconds: span.startSeconds,
+        offset:
+          GUTTER_WIDTH + LANE_PAD + scale.toX(current.originSeconds) - scroller.scrollLeft,
+      };
+    }
+  }
+
+  const isResizing = draft !== null;
+  const endRef = useRef(endResize);
+  endRef.current = endResize;
+  useEffect(() => {
+    if (!isResizing) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      endRef.current(false);
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [isResizing]);
+
+  /* --------------------------------------------------------------- drops -- */
+
+  /** The set index of the clip being dragged, or null when it is not one of ours. */
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [target, setTarget] = useState<DropTarget | null>(null);
+
+  /** What the drag under the pointer would do here, or null when it can do nothing. */
+  function targetAt(event: DragEvent<HTMLElement>): DropTarget | null {
+    const lanes = lanesRef.current;
+    if (lanes === null) return null;
+    const seconds = scale.toSeconds(event.clientX - lanes.getBoundingClientRect().left);
+    const { types } = event.dataTransfer;
+    if (types.includes(TECHNIQUE_MIME)) {
+      const position = mixNear(spans, seconds, DROP_REACH_PX / pxPerSecond);
+      return position === null ? null : { kind: "mix", at: position };
+    }
+    if (order === null) return null;
+    // Only the library's payload and our own clips: accepting anything else
+    // would make a dragged text selection look droppable.
+    if (dragFrom === null && !types.includes(TRACK_MIME)) return null;
+    return { kind: "insert", at: insertionGap(layout, seconds) };
+  }
+
+  function onDragOver(event: DragEvent<HTMLElement>) {
+    const next = targetAt(event);
+    // This fires many times a second while the pointer is still.
+    setTarget((current) =>
+      current?.kind === next?.kind && current?.at === next?.at ? current : next,
+    );
+    if (next === null) return;
+    // Without this the browser refuses the drop outright.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = next.kind === "insert" && dragFrom !== null ? "move" : "copy";
+  }
+
+  function onDrop(event: DragEvent<HTMLElement>) {
+    const over = targetAt(event);
+    setTarget(null);
+    if (over === null) return;
+    event.preventDefault();
+    if (over.kind === "mix") {
+      const technique = event.dataTransfer.getData(TECHNIQUE_MIME);
+      if (technique) chooseTechnique(over.at, technique);
+      return;
+    }
+    if (order === null) return;
+    if (dragFrom !== null) {
+      const moving = slots.find((slot) => slot.index === dragFrom);
+      const to = reorderTarget(slots, dragFrom, over.at, total);
+      setDragFrom(null);
+      if (moving && to !== null) order.move(dragFrom, to, moving.track.title);
+      return;
+    }
+    const trackId = event.dataTransfer.getData(TRACK_MIME);
+    if (trackId) order.insert(trackId, setIndexForGap(slots, over.at, total));
+  }
+
+  /** Where the drag in flight would put a track, or null when it would change nothing. */
+  const insertion = (() => {
+    if (target?.kind !== "insert") return null;
+    const index =
+      dragFrom === null
+        ? setIndexForGap(slots, target.at, total)
+        : reorderTarget(slots, dragFrom, target.at, total);
+    return index === null
+      ? null
+      : { x: scale.toX(gapSeconds(layout, target.at)), place: index + 1 };
+  })();
+
+  /* ---------------------------------------------------------------- draw -- */
+
+  const domain = domainFor(
+    overlayMetric,
+    slots
+      .map((slot) => metricValue(slot.track, overlayMetric))
+      .filter((value): value is number => value !== null),
+  );
+  const axis = axisLabels(overlayMetric, domain);
+  const pressTechnique = (technique: string) => {
+    const position = links.findIndex(
+      (link) => link !== null && link.id === selectedTransitionId,
+    );
+    if (position === -1) {
+      announce("Select a mix first, or drag a technique onto one.");
+      return;
+    }
+    chooseTechnique(position, technique);
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="border-border-quiet flex shrink-0 items-start gap-2 border-b px-3 py-1.5">
+        <TechniquePalette
+          onPress={pressTechnique}
+          // Wherever the chip was let go, including somewhere that is not a mix.
+          onDragEnd={() => setTarget(null)}
+        />
+        <ZoomControls
+          isFitted={pxPerSecond <= fit}
+          canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
+          onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
+          onFit={fitSet}
+        />
+      </div>
+
+      <div
+        ref={scrollerRef}
+        data-testid="timeline-scroller"
+        className="min-h-0 min-w-0 flex-1 overflow-auto"
+        // Anything scrolled into view comes to rest clear of the gutter.
+        style={{ scrollPaddingLeft: GUTTER_WIDTH + LANE_PAD, scrollPaddingRight: LANE_PAD }}
+        onDragOver={onDragOver}
+        onDragLeave={(event) => {
+          // Ignore the crossings between children — only a departure from the
+          // scroller itself ends the drag.
+          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+          setTarget(null);
+        }}
+        onDrop={onDrop}
+      >
+        <div
+          className="relative flex min-h-full"
+          style={{ width: GUTTER_WIDTH + LANE_PAD * 2 + width }}
+        >
+          {/* Inside the scroller and held at its left edge, so the names stay
+              level with their lanes when a short window scrolls down too. */}
+          <div
+            aria-hidden="true"
+            className="border-border-quiet bg-surface text-ink-muted sticky left-0 z-30 shrink-0 border-r pt-2 pr-1.5 text-right"
+            style={{ width: GUTTER_WIDTH }}
+          >
+            {/* The metric's name sits in the ruler's row, directly over the
+                plot it names; the endpoints sit on the plot's own top and
+                bottom lines so a value can be read across. */}
+            <div
+              className="text-ink-subtle flex items-end justify-end pb-0.5 text-section tracking-wide uppercase"
+              style={{ height: RULER_HEIGHT }}
+            >
+              {metricLabel(overlayMetric)}
+            </div>
+            <div className="relative font-mono text-meta tabular-nums" style={{ height: CHART_HEIGHT }}>
+              <span className="absolute right-0" style={{ top: CHART_PAD - 7 }}>
+                {axis.top}
+              </span>
+              <span className="absolute right-0" style={{ top: CHART_HEIGHT - CHART_PAD - 7 }}>
+                {axis.bottom}
+              </span>
+            </div>
+            <div className="relative" style={{ marginTop: LANES_MARGIN, height: LANES.height }}>
+              {LANES.lanes.map((lane) => (
+                <span
+                  key={lane.id}
+                  className="text-ink-muted absolute right-0 flex items-center text-meta font-medium whitespace-nowrap"
+                  style={{ top: lane.top, height: lane.height }}
+                >
+                  {lane.label}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div
+            className="relative pt-2 pb-4"
+            style={{
+              width: width + LANE_PAD * 2,
+              paddingInline: LANE_PAD,
+              transform: shift === 0 ? undefined : `translateX(${shift}px)`,
+            }}
+          >
+            <TimeRuler layout={layout} scale={scale} canSeek={order !== null} />
+
+            <MetricCurve
+              entries={clips.map((clip) => ({
+                itemId: clip.itemId,
+                track: slots[clip.position]!.track,
+                x: scale.toX(clip.startSeconds + clip.durationSeconds / 2),
+              }))}
+              width={width}
+              height={CHART_HEIGHT}
+              metric={overlayMetric}
+              domain={domain}
+              selectedTrackId={selectedTrackId}
+              guides={spans.map((span) => scale.toX(mixCentre(span)))}
+              label={curveLabel(overlayMetric, slots.length, "against elapsed time")}
+            />
+
+            <div
+              ref={lanesRef}
+              className="relative"
+              style={{ marginTop: LANES_MARGIN, height: LANES.height, width }}
+            >
+              {LANES.lanes.map((lane) => (
+                <div
+                  key={lane.id}
+                  aria-hidden="true"
+                  data-lane={lane.id}
+                  className={cx(
+                    "absolute inset-x-0 rounded-md",
+                    lane.kind === "deck" && "bg-canvas",
+                  )}
+                  style={{ top: lane.top, height: lane.height }}
+                />
+              ))}
+
+              {/* An ordered list because the order is the content: a screen
+                  reader announces "list, 6 items" and each clip's position,
+                  and Tab goes through it in the order it plays, back and forth
+                  between the decks. */}
+              <ol
+                aria-label={order === null ? "The pair being edited" : "Running order"}
+                className="absolute inset-0"
+              >
+                {slots.map((slot, position) => {
+                  const clip = clips[position];
+                  if (clip === undefined) return null;
+                  const next = slots[position + 1];
+                  const span = spans[position];
+                  const block = blocks[position];
+                  const control = controls[position];
+                  const link = links[position] ?? null;
+                  const isDropTarget = target?.kind === "mix" && target.at === position;
+                  return (
+                    <li key={slot.itemId}>
+                      <TrackClip
+                        slot={slot}
+                        clip={clip}
+                        layout={layout}
+                        box={clipBox(clip, scale)}
+                        lane={deckLane(LANES, clip.deck)}
+                        total={total}
+                        hintId={order === null ? undefined : describedBy.clip}
+                        isSelected={slot.track.id === selectedTrackId}
+                        // The shift moves what sticks along with the rest.
+                        stickyLeft={GUTTER_WIDTH + 8 - shift}
+                        editing={
+                          order === null
+                            ? null
+                            : {
+                                isDragging: dragFrom === slot.index,
+                                onMove: (delta) =>
+                                  order.move(slot.index, slot.index + delta, slot.track.title),
+                                onRemove: () => order.remove(slot),
+                                dragProps: {
+                                  draggable: true,
+                                  onDragStart: (event) => {
+                                    event.dataTransfer.setData("text/plain", slot.track.title);
+                                    event.dataTransfer.effectAllowed = "move";
+                                    // The title alone: a clip can be wider
+                                    // than the window, and its picture would
+                                    // cover the mark it is being aimed at.
+                                    const title =
+                                      event.currentTarget.querySelector("[data-clip-title]");
+                                    if (title) event.dataTransfer.setDragImage(title, 8, 8);
+                                    setDragFrom(slot.index);
+                                  },
+                                  onDragEnd: () => {
+                                    setDragFrom(null);
+                                    setTarget(null);
+                                  },
+                                },
+                              }
+                        }
+                        onSelect={() => selectTrack(slot.track.id)}
+                      />
+                      {next && span && block && control &&
+                        (link === null ? (
+                          <EmptyMixSlot
+                            from={slot}
+                            to={next}
+                            position={position}
+                            control={control}
+                            lane={mixLane}
+                            isDropTarget={isDropTarget}
+                            onChooseTechnique={(technique) => chooseTechnique(position, technique)}
+                          />
+                        ) : (
+                          <TransitionBlock
+                            from={slot}
+                            to={next}
+                            transition={link}
+                            span={span}
+                            block={block}
+                            control={control}
+                            lane={mixLane}
+                            cut={cuts[position] ?? null}
+                            isSelected={link.id === selectedTransitionId}
+                            isDropTarget={isDropTarget}
+                            draggingEdge={draft?.position === position ? draft.edge : null}
+                            describedBy={describedBy.mix}
+                            drag={{
+                              onPointerDown: (event, edge) => startResize(event, position, edge),
+                              onPointerMove: moveResize,
+                              onPointerUp: () => endResize(true),
+                              onPointerCancel: () => endResize(false),
+                            }}
+                            onSelect={() => pressMix(link)}
+                            onChooseTechnique={(technique) => chooseTechnique(position, technique)}
+                            onStep={(direction, stride) => onStep(span, direction, stride)}
+                          />
+                        ))}
+                    </li>
+                  );
+                })}
+              </ol>
+
+              {/* The overlap, laid over the tail of one clip and the head of
+                  the next: the stretch where both are playing. Under the
+                  blocks, which are lifted above it. */}
+              {spans.map((span) => {
+                const link = links[span.position];
+                const block = blocks[span.position];
+                if (!link || !block || span.endSeconds <= span.startSeconds) return null;
+                return (
+                  <div
+                    key={span.position}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0"
+                    style={{
+                      left: block.x,
+                      width: block.width,
+                      background: `color-mix(in srgb, ${TECHNIQUE_COLOR[techniqueSpec(link.technique).family]} 12%, transparent)`,
+                    }}
+                  />
+                );
+              })}
+
+              {insertion !== null && (
+                <div
+                  aria-hidden="true"
+                  data-testid="insertion-mark"
+                  // Ink, not violet: this is where something would go, not a
+                  // selection.
+                  className="bg-ink pointer-events-none absolute -inset-y-1 z-20 w-0.5 rounded-full"
+                  style={{ left: insertion.x - 1 }}
+                >
+                  <span className="border-border bg-surface-overlay text-ink rounded-control absolute bottom-full left-1/2 mb-0.5 -translate-x-1/2 border px-1.5 py-0.5 text-meta font-medium whitespace-nowrap shadow-lg">
+                    Position {insertion.place}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {order !== null && <TimelinePlayhead pxPerSecond={pxPerSecond} offsetX={LANE_PAD} />}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+

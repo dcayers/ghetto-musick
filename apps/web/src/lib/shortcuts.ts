@@ -236,6 +236,39 @@ export function shortcutGroups(
       ],
     },
     {
+      // timeline/transition-block.tsx for the arrows, timeline-editor.tsx for
+      // the zoom keys and every drag.
+      id: "timeline",
+      title: "Timeline",
+      shortcuts: [
+        {
+          inputs: [chord("←"), chord("→")],
+          action: "Make the focused mix one bar shorter or longer",
+        },
+        {
+          inputs: [chord(names.shift, "←"), chord(names.shift, "→")],
+          action: "Take it to the next of 4, 8, 16 and 32 bars",
+        },
+        {
+          inputs: [gesture("Drag either edge of a mix")],
+          action: "Change its length",
+        },
+        {
+          inputs: [gesture("Drag a technique onto a mix")],
+          action: "Change its technique, or add a mix where there is none",
+        },
+        {
+          inputs: [gesture("Drag a track along the timeline")],
+          action: "Move it to another place in the set",
+        },
+        {
+          inputs: [chord("+"), chord("−"), chord(names.mod), gesture("scroll")],
+          action: "Zoom in or out",
+        },
+        { inputs: [chord("0")], action: "Fit the whole set" },
+      ],
+    },
+    {
       // set-list.tsx — the table's capture-phase key handler. Up and down
       // rather than the timeline's left and right, because the list runs
       // down the screen.
