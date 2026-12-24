@@ -695,15 +695,17 @@ const recovery: SpotifyRecovery = new SpotifyRecovery({
   onChange: (trouble) => useSpotifyDevices.setState({ trouble }),
 });
 
-onSpotifyDevices((list) => {
+onSpotifyDevices((list, before) => {
   const { chosen, playedOn } = useSpotifyDevices.getState();
   const active = usableDevices(list).find((device) => device.isActive);
   // While the set plays it stays where it is, whatever else is used meanwhile or
   // is not listed. Without it the next Play goes where the list says, and the
   // screen says so first.
   if (playedOn !== null && controller.snapshot().status !== "playing") {
-    if (active !== undefined && active.ref !== playedOn.ref) forgetPlayedOn();
-    else if (chosen === null && !isListed(list, playedOn.ref)) heardItHasGone(playedOn.ref);
+    const { ref } = playedOn;
+    const hasLeft = before !== null && isListed(before, ref) && !isListed(list, ref);
+    if (active !== undefined && active.ref !== ref) forgetPlayedOn();
+    else if (chosen === null && hasLeft) heardItHasGone(ref);
   }
   recovery.sawDevices(list);
 });

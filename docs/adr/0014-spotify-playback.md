@@ -713,7 +713,7 @@ A chosen phone that one list left out was "no longer open", the DJ was told to o
 | A list has it, and it takes no commands | "Spotify: Ada's phone cannot be used" | nowhere, and the DJ is told |
 
 - What was refused is closed until Spotify names it again, in a list or as the device it plays on.
-- **A device that nobody chose is given up for a list, while the set is not playing.** The transport then names the one that Play goes to instead. A web player that is loaded again is a new device to Spotify, and the first Play after it would be refused. A device that Spotify never lists loses out by this: after a pause and a look at the list, Play goes to the one on screen.
+- **A device that nobody chose is given up when it leaves the list while the set is not playing.** The transport then names the one that Play goes to instead. A web player that is loaded again is a new device to Spotify, and the first Play after it would be refused. It has left when the list before had it. A device that Spotify never lists stays the one that Play goes to, after a pause as well.
 - While the set plays, the transport names the device that the set goes to, listed or not. So a loop that is set behind the playhead goes there too. It went to another computer when one list had missed the device.
 - In the choice of devices, one that is not listed is shown with "Spotify does not list it right now. Play still goes there."
 

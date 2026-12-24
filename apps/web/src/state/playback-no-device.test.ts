@@ -752,9 +752,14 @@ describe("a set that comes to its first song on Spotify by itself", () => {
     await pass(4);
     state().pause();
     await pass(70);
+    // The window gets the focus, or the DJ opens the choice of devices.
+    world.devices = [MAC];
+    await readSpotifyDevices();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Living room TV");
     state().play();
     await pass(4);
     expect(state().status).toBe("playing");
+    expect(world.aimed.at(-1)).toBe("tv");
     expect(world.soundsOn?.ref).toBe("tv");
     expect(failures()).toEqual([]);
   });
@@ -1379,7 +1384,7 @@ describe("where the transport says Spotify plays", () => {
     expect(messages().some((said) => said.startsWith("Playing on"))).toBe(false);
   });
 
-  it("gives up a device that nobody chose and no list has, once the set is not playing", async () => {
+  it("gives up a device that nobody chose and that leaves the list, once the set is not playing", async () => {
     // A web player that is loaded again is another device, with the same name.
     await playingOnTheMac(10);
     state().pause();

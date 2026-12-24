@@ -21,8 +21,9 @@
  * A list that leaves a device out does not say that it has gone. Spotify leaves
  * some models out, and may be playing on one. So the screen goes on naming it,
  * and the set goes on going there, until Spotify refuses to play on it
- * (`goneRef`). Only a device that nobody chose is given up for a list, while
- * nothing plays: a web player that was loaded again is another device.
+ * (`goneRef`). Only a device that nobody chose is given up for a list, while the
+ * set is not playing, and only when the list before it had the device: a web
+ * player that was loaded again is another one.
  */
 
 import { create } from "zustand";
@@ -161,10 +162,10 @@ export function whereSpotifyPlays(state: Known & Pick<SpotifyDevicesState, "isRe
     : "Spotify: no device chosen";
 }
 
-type Listener = (list: SpotifyDeviceList) => void;
+type Listener = (list: SpotifyDeviceList, before: SpotifyDeviceList | null) => void;
 const listeners = new Set<Listener>();
 
-/** Told of every list that is read, whatever it was read for, and of it again after a choice. */
+/** Told of every list that is read, with the one before, and of it again after a choice. */
 export function onSpotifyDevices(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -204,7 +205,7 @@ export function learnSpotifyDevices(list: SpotifyDeviceList, isSaid = true): voi
               "If Spotify is closed on it, open it again or choose another device.",
       );
   }
-  for (const listener of listeners) listener(list);
+  for (const listener of listeners) listener(list, before.list);
 }
 
 /** When the DJ made the choice there is, on the clock of `elapsedMs`. */
@@ -389,7 +390,7 @@ export function chooseSpotifyDevice(ref: string): void {
   if (list === null || device === undefined || ref === chosen?.ref) return;
   chooseOfferedDevice({ ref, name: device.name });
   // What is open has not changed, and what it means for a Play that waits has.
-  for (const listener of listeners) listener(list);
+  for (const listener of listeners) listener(list, list);
 }
 
 /**
