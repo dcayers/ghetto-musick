@@ -126,7 +126,9 @@ export type CommandShortcutId =
   | "shortcut-reference"
   | "command-palette"
   | "edit-in-timeline"
-  | "hear-mix";
+  | "hear-mix"
+  | "play"
+  | "play-from-selected";
 
 export function commandShortcut(
   id: CommandShortcutId,
@@ -145,6 +147,10 @@ export function commandShortcut(
       return [chord(EDIT_IN_TIMELINE_KEY.toUpperCase())];
     case "hear-mix":
       return [chord(HEAR_MIX_KEY.toUpperCase())];
+    case "play":
+      return [chord("Space")];
+    case "play-from-selected":
+      return [chord(names.shift, "Space")];
   }
 }
 
@@ -242,13 +248,26 @@ export function shortcutGroups(
       ],
     },
     {
-      // timeline/transition-block.tsx for a mix's arrows, timeline-editor.tsx
-      // for the zoom keys and the drags of tracks, mixes and techniques,
-      // timeline/use-trim.ts for a track's in and out points, and
-      // timeline/use-effect-editing.ts for everything done to an effect.
+      // timeline/use-cursor.ts for the cursor, timeline/transition-block.tsx
+      // for a mix's arrows, timeline-editor.tsx for the zoom keys and the
+      // drags of tracks, mixes and techniques, timeline/use-trim.ts for a
+      // track's in and out points, and timeline/use-effect-editing.ts for
+      // everything done to an effect.
       id: "timeline",
       title: "Timeline",
       shortcuts: [
+        {
+          inputs: [gesture("Click the ruler"), gesture("drag along it")],
+          action: `Place the cursor, where Play starts; hold ${names.alt} to place it freely`,
+        },
+        {
+          inputs: [chord("←"), chord("→")],
+          action: "Move the cursor by a beat, from the ruler or the background",
+        },
+        {
+          inputs: [chord("Home"), chord("End")],
+          action: "Take the cursor to the start or the end of the set",
+        },
         {
           inputs: [chord("←"), chord("→")],
           action: "Make the focused mix one bar shorter or longer",
@@ -284,6 +303,10 @@ export function shortcutGroups(
         {
           inputs: [gesture("Drag an effect onto a song")],
           action: `Add it there, on the beat; hold ${names.alt} to place it freely`,
+        },
+        {
+          inputs: [gesture("Drag an effect onto a mix")],
+          action: `Lay it over the whole mix, on the song going out; hold ${names.shift} for the one coming in`,
         },
         {
           inputs: [gesture("Drag an effect, or either of its edges")],
@@ -380,11 +403,19 @@ export function shortcutGroups(
       ],
     },
     {
-      // booth-view.tsx, the reference's own listener, command-palette.tsx and
-      // inspector/transition-commands.ts.
+      // transport-keys.ts, booth-view.tsx, the reference's own listener,
+      // command-palette.tsx and inspector/transition-commands.ts.
       id: "general",
       title: "General",
       shortcuts: [
+        {
+          inputs: commandShortcut("play", names),
+          action: "Play from the cursor, or pause",
+        },
+        {
+          inputs: commandShortcut("play-from-selected", names),
+          action: "Play from the start of the selected song, mix or effect",
+        },
         {
           inputs: commandShortcut("hear-mix", names),
           action: "Hear the selected transition on its own, or stop it",

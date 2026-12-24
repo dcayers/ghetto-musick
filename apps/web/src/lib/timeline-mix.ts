@@ -72,7 +72,7 @@ const STOP_PULL_PX = 8;
  */
 const STOP_REACH = 0.375;
 
-const clampBars = (bars: number, longest: number): number =>
+export const clampBars = (bars: number, longest: number): number =>
   Math.max(MIN_BARS, Math.min(longest, MAX_BARS, bars));
 
 /**

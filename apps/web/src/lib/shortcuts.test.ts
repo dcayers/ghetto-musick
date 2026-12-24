@@ -83,6 +83,21 @@ describe("shortcutGroups", () => {
     expect(taken).toHaveLength(1);
   });
 
+  it("lists the keys that play, in the words the reference has for them", () => {
+    const names = modifierNames("Win32");
+    const general = shortcutGroups(TOOLS, names).find((group) => group.id === "general");
+    expect(general?.shortcuts.slice(0, 2)).toEqual([
+      {
+        inputs: [{ kind: "chord", keys: ["Space"] }],
+        action: "Play from the cursor, or pause",
+      },
+      {
+        inputs: [{ kind: "chord", keys: ["Shift", "Space"] }],
+        action: "Play from the start of the selected song, mix or effect",
+      },
+    ]);
+  });
+
   it("lists the key that opens the reference", () => {
     expect(keysOf(shortcutGroups(TOOLS, modifierNames("")))).toContain(
       SHORTCUT_REFERENCE_KEY,

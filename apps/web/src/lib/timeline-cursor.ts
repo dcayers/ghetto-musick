@@ -88,12 +88,13 @@ export function cursorSentence(seconds: number, clips: readonly CursorClip[]): s
  * Trimming the start of a song, or dragging the end of a mix, keeps the music
  * where it is on screen and moves the clocks. A cursor left on its old time
  * would slide away from the music it was put on, and an edge dragged to it
- * could never arrive. From `from` on it moves with what is there, and not to
- * before `floor`, where that music now begins.
+ * could never arrive. After `from` it moves with what is there, and not to
+ * before `floor`, where that music now begins. Exactly at `from` it is on the
+ * edge and stays on it, which keeps the start of the set the start of the set.
  */
 export function rippled(
   seconds: number,
   { from, by, floor = 0 }: { readonly from: number; readonly by: number; readonly floor?: number },
 ): number {
-  return seconds < from ? seconds : Math.max(floor, seconds + by);
+  return seconds <= from ? seconds : Math.max(floor, seconds + by);
 }

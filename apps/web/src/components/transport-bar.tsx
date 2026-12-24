@@ -1,25 +1,40 @@
 import { useState } from "react";
 import { Slider, SliderThumb, SliderTrack } from "react-aria-components";
-import { ExternalLink, Pause, Play, SkipBack, SkipForward, Square } from "lucide-react";
+import {
+  ChevronFirst,
+  ExternalLink,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  Square,
+} from "lucide-react";
 import { IconButton } from "./ui.js";
 import { cx, Truncate } from "./primitives.js";
+import { letGoOfKeyboard } from "./transport-keys.js";
 import {
   comingSkips,
   comingSkipsMessage,
+  playBlocker,
+  playBlockerFix,
   soundingAt,
   stepTarget,
 } from "../lib/playback/plan.js";
 import { formatDuration } from "../lib/workspace-data.js";
 import type { SpotifyNowPlaying } from "../lib/playback/spotify-remote.js";
 import { usePlayback } from "../state/playback.js";
+import { useWorkspace } from "../state/workspace.js";
 
 /**
  * The transport — where Play is in the set, and the way to move it.
  *
- * A strip under the top bar that exists only while something is playing or
- * paused. It is not part of any one view because Play is not: the graph, the
- * timeline and the list all show the same set, and the DJ should be able to
- * switch between them without losing the controls or the place.
+ * A strip under the top bar for as long as something is playing or paused. It
+ * is not part of any one view because Play is not: the graph, the timeline and
+ * the list all show the same set, and the DJ should be able to switch between
+ * them without losing the controls or the place.
+ *
+ * Over the Timeline it is there while nothing plays too, because the cursor
+ * is: it says where Play will start, and moves it.
  *
  * The position is the set clock's, so the time here and the time on the
  * Timeline view's ruler are the same number.
@@ -30,13 +45,13 @@ import { usePlayback } from "../state/playback.js";
  * times stay the set clock's when the mix is in the set.
  */
 export function TransportBar() {
-  const active = usePlayback((state) => state.status !== "stopped");
-  // Unmounted while stopped, so an idle workspace subscribes to nothing that
-  // ticks.
-  return active ? <ActiveTransport /> : null;
+  const isOn = usePlayback((state) => state.status !== "stopped");
+  const hasCursor = usePlayback((state) => state.plan.entries.length > 0);
+  const isTimeline = useWorkspace((state) => state.view === "timeline");
+  return isOn || (isTimeline && hasCursor) ? <Transport /> : null;
 }
 
-function ActiveTransport() {
+function Transport() {
   const status = usePlayback((state) => state.status);
   const audition = usePlayback((state) => state.audition);
   const setPosition = usePlayback((state) => state.positionSeconds);
@@ -52,6 +67,15 @@ function ActiveTransport() {
   const spotify = usePlayback((state) => state.spotify);
   // Only ever about songs played from a file: nothing is done to Spotify's.
   const doing = usePlayback((state) => state.soundingNow.names).join(" · ");
+  const isStopped = status === "stopped";
+  // As the top bar's Play: one that only Spotify's connection is stopping can
+  // be pressed, and says what to do.
+  const cannotPlay = usePlayback(
+    (state) =>
+      state.status === "stopped" &&
+      playBlocker(state.plan) !== null &&
+      playBlockerFix(state.plan) === null,
+  );
 
   /*
    * While the thumb is held the bar shows where it is being dragged to, and
@@ -90,13 +114,14 @@ function ActiveTransport() {
   const skipNote =
     audition === null ? comingSkipsMessage(comingSkips(plan, position)) : audition.note;
   // The track Spotify is playing, and what Spotify has said about it so far.
-  const onSpotify = current !== null && current.medium === "spotify";
+  const onSpotify = !isStopped && current !== null && current.medium === "spotify";
   const credit =
     onSpotify && spotify !== null && spotify.trackId === current.trackId ? spotify : null;
 
   return (
     <section
       aria-label="Playback"
+      onClickCapture={letGoOfKeyboard}
       // One row where there is room. In a narrow window a Spotify track's
       // details wrap onto a second row of their own (see below), so the strip
       // has a least height, not a fixed one.
@@ -112,6 +137,7 @@ function ActiveTransport() {
           icon={playing ? Pause : Play}
           label={playing ? "Pause" : "Play"}
           iconClassName="fill-current"
+          isDisabled={cannotPlay}
           onPress={toggle}
         />
         {audition === null && (
@@ -210,6 +236,8 @@ function ActiveTransport() {
                 (skipNote !== null || doing !== "") && "max-w-[55%]",
               )}
             >
+              {/* Nothing is on. This is what the cursor is over. */}
+              {isStopped && <span className="text-ink-muted shrink-0">Cursor in{" "}</span>}
               {outgoing !== null ? (
                 <>
                   <Truncate className="text-ink-muted">{outgoing.title}</Truncate>
@@ -245,9 +273,16 @@ function ActiveTransport() {
         {onSpotify && <SpotifyCredit title={current.title} now={credit} />}
       </div>
 
+      {/* The same button either way: Stop, and Stop again. */}
       <IconButton
-        icon={Square}
-        label={audition === null ? "Stop playback" : "Stop hearing this mix"}
+        icon={isStopped ? ChevronFirst : Square}
+        label={
+          isStopped
+            ? "Back to the start"
+            : audition === null
+              ? "Stop playback"
+              : "Stop hearing this mix"
+        }
         onPress={stop}
       />
     </section>

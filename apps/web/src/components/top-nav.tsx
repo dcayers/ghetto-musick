@@ -49,6 +49,7 @@ import { useRegisterCommands } from "../state/commands.js";
 import { usePlayback } from "../state/playback.js";
 import { useSpotifyAccess } from "../state/use-spotify-access.js";
 import { playBlocker, playBlockerFix } from "../lib/playback/plan.js";
+import { commandShortcut, currentPlatform, modifierNames } from "../lib/shortcuts.js";
 
 /**
  * Application top navigation.
@@ -137,6 +138,7 @@ export function TopNav() {
         group: "set" as const,
         keywords: ["play", "pause", "listen", "audio", "transport", "hear"],
         disabledReason: cannotPlay ? `Cannot play: ${playBlockedBy}` : null,
+        shortcut: commandShortcut("play", modifierNames(currentPlatform())),
         run: togglePlayback,
       },
     ],

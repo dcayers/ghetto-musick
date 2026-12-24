@@ -165,6 +165,36 @@ describe("playback, wired to the workspace", () => {
     expect(FakeAudio.made.every((audio) => audio.src === "")).toBe(true);
   });
 
+  it("keeps a cursor for each set, and starts a set opened fresh at zero", () => {
+    const friday = setOf("s4", "Friday", "a", "b");
+    const saturday = setOf("s5", "Saturday", "b", "a");
+    const tracks = [track("a"), track("b")];
+    open(friday, tracks);
+    usePlayback.getState().seek(120);
+
+    open(saturday, tracks);
+    expect(usePlayback.getState()).toMatchObject({ cursorSeconds: 0, positionSeconds: 0 });
+    usePlayback.getState().seek(30);
+
+    open(friday, tracks);
+    expect(usePlayback.getState()).toMatchObject({ cursorSeconds: 120, positionSeconds: 120 });
+    open(saturday, tracks);
+    expect(usePlayback.getState().cursorSeconds).toBe(30);
+  });
+
+  it("leaves a set that was playing with its cursor where Play started", () => {
+    const friday = setOf("s6", "Friday", "a", "b");
+    const tracks = [track("a"), track("b")];
+    open(friday, tracks);
+    usePlayback.getState().seek(50);
+    usePlayback.getState().play();
+    vi.advanceTimersByTime(3000);
+
+    open(setOf("s7", "Saturday", "b"), tracks);
+    open(friday, tracks);
+    expect(usePlayback.getState()).toMatchObject({ status: "stopped", cursorSeconds: 50 });
+  });
+
   it("will not start a set with nothing to play, and says why", () => {
     open(setOf("s3", "Streams", "a"), [track("a", "streaming")]);
 

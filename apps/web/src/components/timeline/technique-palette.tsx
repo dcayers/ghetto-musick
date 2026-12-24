@@ -1,10 +1,11 @@
-import { Maximize2, ZoomIn, ZoomOut } from "lucide-react";
+import { LocateFixed, Maximize2, ZoomIn, ZoomOut } from "lucide-react";
 
 import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
 import { TechniqueMark } from "../primitives.js";
 import { IconButton } from "../ui.js";
 import { ChipToolbar, type Chip } from "./chip-toolbar.js";
 import { TECHNIQUES } from "../../lib/workspace-data.js";
+import { useTimelineEditor } from "../../state/timeline-editor.js";
 
 const CHIPS: readonly Chip[] = Object.values(TECHNIQUES).map((spec) => ({
   id: spec.id,
@@ -35,6 +36,22 @@ export function TechniquePalette({
       onPress={onPress}
       onDragStart={(technique, event) => event.dataTransfer.setData(TECHNIQUE_MIME, technique)}
       onDragEnd={onDragEnd}
+    />
+  );
+}
+
+/**
+ * Whether the timeline goes along with Play. It stops by itself when the DJ
+ * scrolls away, and this is the way back.
+ */
+export function FollowToggle({ onPress }: { onPress: () => void }) {
+  const follow = useTimelineEditor((state) => state.follow);
+  return (
+    <IconButton
+      icon={LocateFixed}
+      label="Follow the playhead"
+      isActive={follow === "on"}
+      onPress={onPress}
     />
   );
 }

@@ -32,6 +32,17 @@ export function pageTo(x: number, { width, gutter }: TimelineWindow): number {
   return Math.max(0, Math.round(x - gutter - (width - gutter) * LEAD));
 }
 
+/**
+ * The scroll position that brings a moment that was moved by hand into sight,
+ * or null when it is there already. Going back it is put near the right, so
+ * that the next step back does not have to scroll again.
+ */
+export function pageToShow(x: number, view: TimelineWindow): number | null {
+  if (isInSight(x, view)) return null;
+  if (x > view.scrollLeft + view.width) return pageTo(x, view);
+  return Math.max(0, Math.round(x - view.gutter - (view.width - view.gutter) * (1 - LEAD)));
+}
+
 export type FollowMove =
   | { readonly kind: "stay" }
   | { readonly kind: "page"; readonly scrollLeft: number }

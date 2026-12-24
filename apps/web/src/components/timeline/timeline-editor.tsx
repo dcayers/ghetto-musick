@@ -12,12 +12,14 @@ import {
 import { isTypingTarget } from "../canvas-tools.js";
 import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
 import { CHART_PAD, MetricCurve, curveLabel } from "../metric-curve.js";
-import { TimelinePlayhead } from "../playback-marks.js";
+import { SnapGuide, TimelinePlayhead } from "../playback-marks.js";
 import { cx } from "../primitives.js";
 import { TRACK_MIME, type Slot } from "../set-lane.js";
+import { letGoOfKeyboard } from "../transport-keys.js";
 import { EffectClip } from "./effect-clip.js";
 import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
-import { TechniquePalette, ZoomControls } from "./technique-palette.js";
+import { snapSource } from "./snap-source.js";
+import { FollowToggle, TechniquePalette, ZoomControls } from "./technique-palette.js";
 import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
 import { TrackClip, TrimmedAway } from "./track-clip.js";
 import {
@@ -26,11 +28,19 @@ import {
   mixLabelWidths,
   type MixEdge,
 } from "./transition-block.js";
-import { useEffectEditing, useShownEffects } from "./use-effect-editing.js";
-import { fixedEdge, useTrim, type TrimDraft } from "./use-trim.js";
-import { placeEffects, type EffectSong } from "../../lib/set-effects-layout.js";
+import { CURSOR_KEYS, useCursor } from "./use-cursor.js";
+import {
+  useEffectEditing,
+  useShownEffects,
+  type LaidSong,
+  type MixPlace,
+} from "./use-effect-editing.js";
+import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
+import { fixedEdge, trimRipple, useTrim, type TrimDraft } from "./use-trim.js";
+import { placeEffects } from "../../lib/set-effects-layout.js";
 import { spanReadout, stepText } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
+import { rippled } from "../../lib/timeline-cursor.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
 import {
   clipBox,
@@ -38,6 +48,7 @@ import {
   outOf,
   editorLanes,
   effectsLane,
+  onSetClock,
   spanBox,
   stackLanes,
   timeScale,
@@ -48,6 +59,8 @@ import {
 } from "../../lib/timeline-lanes.js";
 import { laneWidth, type TimelineLayout } from "../../lib/timeline-layout.js";
 import {
+  barsReaching,
+  clampBars,
   mixCentre,
   mixControls,
   mixExtent,
@@ -55,6 +68,15 @@ import {
   snapBars,
   type MixSpan,
 } from "../../lib/timeline-mix.js";
+import {
+  edgeSnapPoints,
+  nearestBarText,
+  pointsNear,
+  snapReach,
+  snapTo,
+  withSnap,
+  type Snapped,
+} from "../../lib/timeline-snap.js";
 import { trimReadout } from "../../lib/timeline-trim.js";
 import {
   MAX_PX_PER_SECOND,
@@ -74,7 +96,7 @@ import {
 } from "../../lib/workspace-data.js";
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects } from "../../state/set-effects.js";
-import { useTimelineEditor } from "../../state/timeline-editor.js";
+import { hasShown, markShown, useTimelineEditor } from "../../state/timeline-editor.js";
 import { selectedSetItem, useIsItemSelected, useWorkspace } from "../../state/workspace.js";
 
 const CHART_HEIGHT = 88;
@@ -105,7 +127,18 @@ export interface MixDraft {
   readonly pxPerSecond: number;
   /** When the incoming track started before the drag. */
   readonly originSeconds: number;
+  /** What the edge is snapped to, or null when only the bars hold it. */
+  readonly snap: Snapped | null;
 }
+
+/** How an edit moves the clock under a cursor that is standing still. */
+type Ripple = Parameters<typeof rippled>[1];
+
+/** While a mix's end is held: what comes after it stays put, and its times do not. */
+const mixRipple = (
+  { originSeconds }: MixDraft,
+  incoming: { readonly startSeconds: number },
+): Ripple => ({ from: originSeconds, by: incoming.startSeconds - originSeconds });
 
 /** What a drag in flight would do if it were let go now. */
 interface DropTarget {
@@ -121,9 +154,12 @@ const isWhole = (clip: TimelineClip): boolean => outOf(clip) >= clip.audioSecond
 function useElementWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
   const ref = useRef<T | null>(null);
   const [width, setWidth] = useState(0);
-  useEffect(() => {
+  // Before the first paint, so that what is shown first is drawn at its own
+  // scale and scrolled to its own place.
+  useLayoutEffect(() => {
     const element = ref.current;
     if (element === null) return;
+    setWidth(element.clientWidth);
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setWidth(Math.floor(entry.contentRect.width));
     });
@@ -153,6 +189,7 @@ export interface OrderEditing {
  * them, which goes through their own store and not through the props here.
  */
 export function TimelineEditor({
+  viewKey,
   slots,
   links,
   layout,
@@ -168,6 +205,8 @@ export function TimelineEditor({
   onChooseTechnique,
   describedBy,
 }: {
+  /** What is shown, which keeps its own zoom and place: a set, or a pair. */
+  viewKey: string;
   slots: readonly Slot[];
   /** The transition out of each slot, with the length being dragged while it is. */
   links: readonly (WorkspaceTransition | null)[];
@@ -198,11 +237,12 @@ export function TimelineEditor({
   const selectSetItem = useWorkspace((state) => state.selectSetItem);
   const selectTransition = useWorkspace((state) => state.selectTransition);
   const announce = useWorkspace((state) => state.announce);
-  const zoom = useTimelineEditor((state) => state.zoom);
-  const setZoom = useTimelineEditor((state) => state.setZoom);
+  const zoom = useTimelineEditor((state) => state.zooms[viewKey] ?? null);
+  const setZoom = (next: number | null) => useTimelineEditor.getState().setZoom(viewKey, next);
 
   const [scrollerRef, scrollerWidth] = useElementWidth<HTMLDivElement>();
   const lanesRef = useRef<HTMLDivElement | null>(null);
+  const rulerRef = useRef<HTMLDivElement | null>(null);
 
   /* ------------------------------------------------------------ geometry -- */
 
@@ -266,6 +306,25 @@ export function TimelineEditor({
         : 0;
   const isEdgeHeld = draft !== null || trimDraft !== null;
 
+  /**
+   * How the edge in hand moves the clock under the cursor. What it is on stays
+   * where it is on screen, and so does the cursor; its time is what changes.
+   */
+  const ripple =
+    draft?.edge === "end" && held
+      ? mixRipple(draft, held)
+      : trimDraft !== null && trimmed
+        ? trimRipple(trimDraft, trimmed)
+        : null;
+
+  /** The same once the edit has been made, for good. */
+  function carryCursor(ripple: Ripple | null): void {
+    const { status, audition, cursorSeconds, seek } = usePlayback.getState();
+    if (ripple === null || status === "playing" || audition !== null) return;
+    const to = rippled(cursorSeconds, ripple);
+    if (to !== cursorSeconds) following.carry(() => seek(to));
+  }
+
   /* ---------------------------------------------------------------- zoom -- */
 
   /**
@@ -292,6 +351,9 @@ export function TimelineEditor({
     return inContent.find(({ x, width: wide }) => x + wide > left && x < left + viewport) ?? null;
   }
 
+  /** Where a moment is, from the start of what scrolls. */
+  const toContentX = (seconds: number) => GUTTER_WIDTH + LANE_PAD + scale.toX(seconds);
+
   /** A moment to put back at the same place on screen once the scale has changed. */
   const anchor = useRef<{
     seconds: number;
@@ -304,7 +366,7 @@ export function TimelineEditor({
     if (anchor.current === null || scroller === null) return;
     const { seconds, offset, holdsSelected } = anchor.current;
     anchor.current = null;
-    scroller.scrollLeft = GUTTER_WIDTH + LANE_PAD + scale.toX(seconds) - offset;
+    scroller.scrollLeft = toContentX(seconds) - offset;
     const box = holdsSelected === true ? selectedBox() : null;
     if (box !== null) {
       scroller.scrollLeft = scrollToHold(scroller.scrollLeft, box, GUTTER_WIDTH, scrollerWidth);
@@ -331,6 +393,13 @@ export function TimelineEditor({
         const to = Math.min(scrollerWidth, box.x + box.width - left);
         offset = (from + to) / 2;
         holdsSelected = true;
+      } else {
+        const cursorAt = cursorToZoomAbout(toContentX, {
+          scrollLeft: left,
+          width: scrollerWidth,
+          gutter: GUTTER_WIDTH,
+        });
+        if (cursorAt !== null) offset = toContentX(cursorAt) - left;
       }
     }
     anchor.current = {
@@ -392,13 +461,21 @@ export function TimelineEditor({
   const arriving = useRef<{ id: string; reframe: boolean } | null>(null);
 
   useEffect(() => {
-    const { transitions } = useWorkspace.getState();
+    const { transitions, broughtTransitionId } = useWorkspace.getState();
     const selected = transitions.find((tx) => tx.id === selectedTransitionId) ?? null;
     const previous = lastSelected.current;
     lastSelected.current = selected;
     const isOwn = own.current !== null && own.current === selectedTransitionId;
     own.current = null;
-    if (selected === null || isOwn) return;
+    if (selected === null) return;
+    // Opening on the transition it was left on is coming back to the stretch
+    // that was on screen, unless it was asked for by name.
+    const isBack =
+      previous === null && hasShown(selected.id) && broughtTransitionId !== selected.id;
+    markShown(selected.id);
+    // The same one again is React running the effect twice, as it does while
+    // developing.
+    if (isOwn || isBack || previous?.id === selected.id) return;
     // The server's answer to a transition drawn a moment ago swaps its
     // temporary id for a real one. It is the same transition, already here.
     const isRenamed =
@@ -421,7 +498,7 @@ export function TimelineEditor({
     const span = spans[position];
     if (span === undefined) return;
 
-    const centre = GUTTER_WIDTH + LANE_PAD + scale.toX(mixCentre(span));
+    const centre = toContentX(mixCentre(span));
     if (request.reframe) {
       request.reframe = false;
       const target = comfortableScale(pxPerSecond, span.endSeconds - span.startSeconds, viewport);
@@ -489,7 +566,41 @@ export function TimelineEditor({
       originX: event.clientX,
       pxPerSecond,
       originSeconds: span.startSeconds,
+      snap: null,
     });
+  }
+
+  /** The length that takes the held edge to something near it, or null. */
+  function snapResize(
+    { position, edge, originSeconds }: MixDraft,
+    overlapSeconds: number,
+    { secondsPerBar, longestBars }: MixSpan,
+  ): { readonly bars: number; readonly snap: Snapped } | null {
+    // The edge that is held is over the song that is alone there.
+    const clip = clips[edge === "start" ? position : position + 1];
+    if (clip === undefined) return null;
+    const song = {
+      ...clip,
+      startSeconds: edge === "start" ? clip.startSeconds : originSeconds,
+      playedSeconds: clip.durationSeconds,
+    };
+    const toOverlap = (seconds: number) =>
+      edge === "start" ? outOf(clip) - seconds : seconds - clip.inSeconds;
+    const edgeSeconds =
+      edge === "start" ? outOf(clip) - overlapSeconds : clip.inSeconds + overlapSeconds;
+    const near = pointsNear(
+      edgeSnapPoints(song, snapSource({ movesClocks: true })),
+      edgeSeconds,
+      // What this edge moves by is a bar, so that is its beat.
+      snapReach(pxPerSecond, 60 / secondsPerBar),
+    );
+    const found = snapTo(near, ({ seconds }) =>
+      barsReaching(toOverlap(seconds), secondsPerBar, longestBars),
+    );
+    if (found === null) return null;
+    const { placed, point } = found;
+    const text = placed.isExact ? point.text : nearestBarText(point);
+    return { bars: placed.bars, snap: { ...point, text, itemId: clip.itemId } };
   }
 
   function moveResize(event: ReactPointerEvent<HTMLElement>) {
@@ -501,8 +612,22 @@ export function TimelineEditor({
     // Outwards is longer, whichever edge is held.
     const outwards = current.edge === "start" ? -moved : moved;
     const pxPerBar = span.secondsPerBar * current.pxPerSecond;
-    const bars = snapBars(current.originBars + outwards / pxPerBar, pxPerBar, span.longestBars);
-    if (bars !== current.bars) setDraft({ ...current, bars });
+    const raw = current.originBars + outwards / pxPerBar;
+    // With Alt nothing holds it, not even the round numbers. A mix is still
+    // whole bars long.
+    const next = event.altKey
+      ? { bars: clampBars(Math.round(raw), span.longestBars), snap: null }
+      : (snapResize(current, raw * span.secondsPerBar, span) ?? {
+          bars: snapBars(raw, pxPerBar, span.longestBars),
+          snap: null,
+        });
+    if (
+      next.bars !== current.bars ||
+      next.snap?.text !== current.snap?.text ||
+      next.snap?.seconds !== current.snap?.seconds
+    ) {
+      setDraft({ ...current, ...next });
+    }
   }
 
   function endResize(isKept: boolean) {
@@ -518,6 +643,11 @@ export function TimelineEditor({
     }
     if (current.bars === current.originBars) return;
     onResize(span, current.bars);
+    if (current.edge === "end") {
+      // Asked of Play, which has the new clock already. This was drawn before.
+      const incoming = usePlayback.getState().plan.entries[current.position + 1];
+      if (incoming !== undefined && order !== null) carryCursor(mixRipple(current, incoming));
+    }
     const scroller = scrollerRef.current;
     if (current.edge === "end" && scroller !== null) {
       // Scroll to where the shift had it, as far as there is anything to
@@ -571,6 +701,15 @@ export function TimelineEditor({
           scroller.scrollLeft,
       };
     },
+    onTrimmed: (settled) => {
+      const entry = usePlayback
+        .getState()
+        .plan.entries.find(({ setItemId }) => setItemId === settled.itemId);
+      if (entry === undefined) return;
+      const { startSeconds, endSeconds } = entry;
+      const durationSeconds = endSeconds - startSeconds;
+      carryCursor(trimRipple(settled, { startSeconds, durationSeconds }));
+    },
   });
   const pickedId = useWorkspace((state) => selectedSetItem(state)?.id ?? null);
   /** The one clip being worked on, whose trimmed-off audio is hinted at. */
@@ -602,7 +741,7 @@ export function TimelineEditor({
 
   function onDragOver(event: DragEvent<HTMLElement>) {
     if (event.dataTransfer.types.includes(EFFECT_MIME)) {
-      if (order === null || !fx.hoverChip(event.clientX, event.clientY, event.altKey)) return;
+      if (order === null || !fx.hoverChip(event.clientX, event.clientY, event)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
       return;
@@ -659,19 +798,34 @@ export function TimelineEditor({
 
   /* ------------------------------------------------------------- effects -- */
 
-  const effectSongs = useMemo<readonly EffectSong[]>(
-    () =>
-      clips.map((clip) => ({
-        ...clip,
-        // To an effect a song's length is all of its audio, which is where one
-        // may be. The clip's is how long it plays.
-        durationSeconds: clip.audioSeconds,
-        playedSeconds: clip.durationSeconds,
-      })),
-    [clips],
-  );
+  const effectSongs = useMemo<readonly LaidSong[]>(() => {
+    const lengthOf = (span: MixSpan | undefined) =>
+      span === undefined ? 0 : span.endSeconds - span.startSeconds;
+    return clips.map((clip, position) => ({
+      ...clip,
+      // To an effect a song's length is all of its audio, which is where one
+      // may be. The clip's is how long it plays.
+      durationSeconds: clip.audioSeconds,
+      playedSeconds: clip.durationSeconds,
+      mixInSeconds: lengthOf(spans[position - 1]),
+      mixOutSeconds: lengthOf(spans[position]),
+    }));
+  }, [clips, spans]);
+  const mixes = spans.map((span, position): MixPlace | null => {
+    const [outgoing, incoming] = [clips[position], clips[position + 1]];
+    const control = controls[position];
+    if (!links[position] || !control || !outgoing || !incoming) return null;
+    return {
+      box: mixExtent(control),
+      startSeconds: span.startSeconds,
+      endSeconds: span.endSeconds,
+      out: outgoing.itemId,
+      in: incoming.itemId,
+    };
+  });
   const fx = useEffectEditing({
     songs: effectSongs,
+    mixes,
     scale,
     stack,
     lanesRef,
@@ -688,6 +842,33 @@ export function TimelineEditor({
         : null,
   );
   const sounding = usePlayback((state) => state.soundingNow.effectIds);
+
+  /** What is in hand is snapped to this, wherever its clip is just now. */
+  const snap = draft?.snap ?? trimDraft?.snap ?? fx.snap;
+  const snappedOn = snap === null ? undefined : clips.find((clip) => clip.itemId === snap.itemId);
+
+  /* -------------------------------------------------------------- cursor -- */
+
+  const cursor = useCursor({
+    clips,
+    totalSeconds: layout.totalSeconds,
+    scale,
+    rulerRef,
+    scrollerRef,
+    gutter: GUTTER_WIDTH,
+    isEnabled: order !== null,
+  });
+  const following = usePlayheadView({
+    viewKey,
+    scrollerRef,
+    width: scrollerWidth,
+    gutter: GUTTER_WIDTH,
+    toContentX,
+    pxPerSecond,
+    isEnabled: order !== null,
+    isHolding:
+      isEdgeHeld || fx.held !== null || fx.isChipDragged || dragFrom !== null || target !== null,
+  });
 
   /* ---------------------------------------------------------------- draw -- */
 
@@ -711,7 +892,10 @@ export function TimelineEditor({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-border-quiet flex shrink-0 items-start gap-2 border-b px-3 py-1.5">
+      <div
+        onClickCapture={letGoOfKeyboard}
+        className="border-border-quiet flex shrink-0 items-start gap-2 border-b px-3 py-1.5"
+      >
         <div className="flex min-w-0 flex-1 flex-col gap-x-4 md:flex-row md:flex-wrap">
           <TechniquePalette
             onPress={pressTechnique}
@@ -726,6 +910,7 @@ export function TimelineEditor({
             />
           )}
         </div>
+        {order !== null && <FollowToggle onPress={following.toggleFollow} />}
         <ZoomControls
           isFitted={pxPerSecond <= fit}
           canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
@@ -754,6 +939,7 @@ export function TimelineEditor({
           fx.leaveChip();
         }}
         onDrop={onDrop}
+        onScroll={following.onScroll}
       >
         <div
           className="relative flex min-h-full"
@@ -806,8 +992,19 @@ export function TimelineEditor({
           >
             {/* As tall as what is in it. The column around it is as tall as the
                 window, and the playhead would run on down past the lanes. */}
-            <div className="relative">
-              <TimeRuler layout={layout} scale={scale} canSeek={order !== null} />
+            <div
+              className="relative outline-none"
+              // A press on the ground between the clips gives it the cursor's
+              // keys. Not a tab stop: the ruler is one, and has the same.
+              {...(order === null ? {} : { ...CURSOR_KEYS, tabIndex: -1 })}
+            >
+              <TimeRuler
+                rulerRef={rulerRef}
+                layout={layout}
+                scale={scale}
+                clips={clips}
+                cursor={order === null ? null : cursor}
+              />
 
               <MetricCurve
                 entries={clips.map((clip) => ({
@@ -888,7 +1085,8 @@ export function TimelineEditor({
                     const block = blocks[position];
                     const control = controls[position];
                     const link = links[position] ?? null;
-                    const isDropTarget = target?.kind === "mix" && target.at === position;
+                    const isDropTarget =
+                      (target?.kind === "mix" && target.at === position) || fx.chipMix === position;
                     return (
                       <li key={slot.itemId} data-item={slot.itemId}>
                         <TrackClip
@@ -912,13 +1110,16 @@ export function TimelineEditor({
                                     order.move(slot.index, slot.index + delta, slot.track.title),
                                   onRemove: () => order.remove(slot),
                                   onAddEffect: (kind) =>
-                                    fx.addAtPlayhead(kind, effectSongs[position]!),
+                                    fx.addAtCursor(kind, effectSongs[position]!),
                                   trim: {
                                     isTrimmed: clip.inSeconds > 0 || !isWhole(clip),
                                     held: trimmed === clip ? trimDraft!.edge : null,
                                     readout:
                                       trimmed === clip && trimDraft!.points !== null
-                                        ? trimReadout(trimDraft!.edge, trimDraft!.stretch)
+                                        ? withSnap(
+                                            trimReadout(trimDraft!.edge, trimDraft!.stretch),
+                                            trimDraft!.snap?.text,
+                                          )
                                         : null,
                                     step: stepText(clip.bpm),
                                     actions: trimming.actionsFor(clip),
@@ -972,7 +1173,14 @@ export function TimelineEditor({
                                 planned={fx.planned.get(slot.itemId) ?? null}
                                 isGhost={isTrial}
                                 held={isHeld ? fx.held!.part : isTrial ? "body" : null}
-                                readout={isHeld || isTrial ? spanReadout(effect, bpm) : null}
+                                readout={
+                                  isHeld || isTrial
+                                    ? withSnap(
+                                        spanReadout(effect, bpm),
+                                        fx.chipMix === null ? fx.snap?.text : "over the mix",
+                                      )
+                                    : null
+                                }
                                 step={stepText(bpm)}
                                 stickyLeft={GUTTER_WIDTH + 8 - shift}
                                 describedBy={describedBy.effect}
@@ -1007,6 +1215,8 @@ export function TimelineEditor({
                               isSelected={link.id === selectedTransitionId}
                               isDropTarget={isDropTarget}
                               draggingEdge={draft?.position === position ? draft.edge : null}
+                              snappedTo={draft?.position === position ? (draft.snap?.text ?? null) : null}
+                              clearLeft={GUTTER_WIDTH + 8}
                               describedBy={describedBy.mix}
                               drag={{
                                 onPointerDown: (event, edge) => startResize(event, position, edge),
@@ -1016,6 +1226,11 @@ export function TimelineEditor({
                               }}
                               onSelect={() => pressMix(link)}
                               onChooseTechnique={(technique) => chooseTechnique(position, technique)}
+                              onAddEffect={
+                                order === null
+                                  ? null
+                                  : (kind, side) => fx.addOverMix(kind, position, side)
+                              }
                               onStep={(direction, stride) => onStep(span, direction, stride)}
                             />
                           ))}
@@ -1046,6 +1261,10 @@ export function TimelineEditor({
                   );
                 })}
 
+                {snap !== null && snappedOn !== undefined && (
+                  <SnapGuide x={scale.toX(onSetClock(snappedOn, snap.seconds))} text={snap.text} />
+                )}
+
                 {insertion !== null && (
                   <div
                     aria-hidden="true"
@@ -1062,7 +1281,13 @@ export function TimelineEditor({
                 )}
               </div>
 
-              {order !== null && <TimelinePlayhead pxPerSecond={pxPerSecond} />}
+              {order !== null && (
+                <TimelinePlayhead
+                  scale={scale}
+                  layout={layout}
+                  moved={ripple === null ? undefined : (seconds) => rippled(seconds, ripple)}
+                />
+              )}
             </div>
           </div>
         </div>

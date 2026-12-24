@@ -109,6 +109,8 @@ describe("an edit that moves the clock under it", () => {
 
   it("leaves it alone before the music that moved", () => {
     expect(rippled(50, { from: 90, by: -10 })).toBe(50);
+    // On the edge itself it stays on the edge.
+    expect(rippled(90, { from: 90, by: 10 })).toBe(90);
   });
 
   it("takes it to where the song now comes in when what it was on is trimmed off", () => {

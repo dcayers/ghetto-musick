@@ -5,6 +5,7 @@ import {
   isInSight,
   isScrolledAway,
   pageTo,
+  pageToShow,
   type TimelineWindow,
 } from "./timeline-follow.js";
 
@@ -34,6 +35,15 @@ describe("following the playhead", () => {
 
   it("pages back too, and never to before the start", () => {
     expect(followPlayhead(120, view(500), "on", false)).toEqual({ kind: "page", scrollLeft: 0 });
+  });
+
+  it("shows a cursor moved by hand, with room the way it was going", () => {
+    expect(pageToShow(600, view(0))).toBeNull();
+    expect(pageToShow(1010, view(0))).toBe(pageTo(1010, view(0)));
+    const back = pageToShow(1950, view(2000))!;
+    expect(isInSight(1950, view(back))).toBe(true);
+    expect(isInSight(1950 - 700, view(back))).toBe(true);
+    expect(pageToShow(120, view(500))).toBe(0);
   });
 
   it("goes nowhere once the DJ has scrolled away, or turned it off", () => {

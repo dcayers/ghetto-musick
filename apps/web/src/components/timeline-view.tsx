@@ -30,7 +30,6 @@ import {
   type WorkspaceSet,
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
-import { useTimelineEditor } from "../state/timeline-editor.js";
 import { useWorkspace } from "../state/workspace.js";
 
 /**
@@ -63,7 +62,6 @@ export function TimelineView() {
   const updateTransition = useWorkspace((state) => state.updateTransition);
   const addTrackToSet = useWorkspace((state) => state.addTrackToSet);
   const announce = useWorkspace((state) => state.announce);
-  const setZoom = useTimelineEditor((state) => state.setZoom);
 
   const setSlots = useSetSlots();
   const editing = useSetLaneEditing(setSlots);
@@ -284,8 +282,6 @@ export function TimelineView() {
     returning.current = true;
     leave();
     selectTransition(null);
-    // The zoom was chosen for two tracks. What was asked for is the set.
-    setZoom(null);
   }
 
   useEffect(() => {
@@ -369,6 +365,13 @@ export function TimelineView() {
               longer. Delete removes it. The menu after it copies it, and moves it to another song.
             </span>
             <TimelineEditor
+              // The set comes back as it was left, not at a zoom that was
+              // chosen for two tracks.
+              viewKey={
+                pair === null
+                  ? (setId ?? source)
+                  : `pair:${pair.sourceTrackId}:${pair.targetTrackId}`
+              }
               slots={slots}
               links={planned.links}
               layout={layout}

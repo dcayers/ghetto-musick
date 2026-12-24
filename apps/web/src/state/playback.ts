@@ -438,6 +438,18 @@ export function toggleAudition(transitionId: string): void {
   else hearMix(transitionId);
 }
 
+/**
+ * Plays the set on through a mix, from a few bars before it: where "Hear this
+ * mix" starts. One the set does not play is heard on its own.
+ */
+export function playFromMix(transitionId: string): void {
+  const { hearMix, playFrom, plan } = usePlayback.getState();
+  const transition = useWorkspace.getState().transitions.find((tx) => tx.id === transitionId);
+  const audition = transition === undefined ? null : planAudition(transition, plan);
+  if (audition?.inSet === true) playFrom(audition.startSeconds);
+  else hearMix(transitionId);
+}
+
 /** True while this is the mix being heard on its own, playing or paused. */
 export function useIsAuditioning(transitionId: string | null): boolean {
   return usePlayback(
