@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, getSession, signOut } from "./api.js";
+import { ApiError, api, getSession, signOut, updateTrack } from "./api.js";
 
-/**
+/*
  * The two better-auth calls the account menu makes.
  *
  * Both are plain fetches rather than generated-client calls (the auth routes
@@ -23,6 +23,7 @@ function respond(status: number, body: unknown) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("getSession", () => {
@@ -79,5 +80,57 @@ describe("signOut", () => {
     respond(403, { message: "Invalid origin" });
 
     await expect(signOut()).rejects.toMatchObject({ status: 403, message: "Invalid origin" });
+  });
+});
+
+describe("updateTrack", () => {
+  const answer = (status: number, body: { data?: unknown; error?: unknown }) =>
+    vi
+      .spyOn(api, "PATCH")
+      .mockResolvedValue({ ...body, response: new Response(null, { status }) } as never);
+
+  it("sends what it is given and nothing else", async () => {
+    const patch = answer(200, { data: { id: "t1", bpm: 128 } });
+
+    await expect(updateTrack("t1", { bpm: 128 })).resolves.toEqual({ id: "t1", bpm: 128 });
+    expect(patch).toHaveBeenCalledWith("/v1/tracks/{trackId}", {
+      params: { path: { trackId: "t1" } },
+      body: { bpm: 128 },
+    });
+  });
+
+  it("gives the reasons for a refusal, not that there was one", async () => {
+    answer(400, {
+      error: {
+        statusCode: 400,
+        message: "Validation failed for body",
+        details: {
+          errors: [
+            { path: "bpm", message: "A tempo is between 40 and 250 BPM" },
+            { path: "keySignature", message: "Expected Camelot notation, e.g. 8A or 12B" },
+          ],
+        },
+      },
+    });
+
+    await expect(updateTrack("t1", { bpm: 300, keySignature: "Am" })).rejects.toMatchObject({
+      status: 400,
+      message:
+        "A tempo is between 40 and 250 BPM. Expected Camelot notation, e.g. 8A or 12B.",
+    });
+  });
+
+  it("gives the server's message when it has no reasons beside it", async () => {
+    answer(404, { error: { statusCode: 404, message: "Track not found" } });
+
+    await expect(updateTrack("t1", { bpm: 128 })).rejects.toThrow(/^Track not found$/);
+  });
+
+  it("has words of its own for an answer with none", async () => {
+    answer(502, { error: "" });
+    await expect(updateTrack("t1", { bpm: 128 })).rejects.toThrow("The song could not be saved.");
+
+    answer(502, { error: {} });
+    await expect(updateTrack("t1", { bpm: 128 }, "No luck.")).rejects.toThrow("No luck.");
   });
 });
