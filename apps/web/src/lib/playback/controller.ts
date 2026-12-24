@@ -26,10 +26,34 @@
  * While that lasts, everything above goes by the audition's plan instead of
  * the set's. The set's place is kept aside, because losing it is the cost the
  * DJ would otherwise pay for checking a mix.
+ *
+ * ## The loop
+ *
+ * A stretch of the set that Play goes round and round in while it is on
+ * (`loop.ts`). It is on the set's clock, and the cursor and the playhead are
+ * what they are without it: Play starts at the cursor if that is in the loop,
+ * and at the loop's start if not. The playhead goes back when it runs into the
+ * loop's end, not whenever it is past it, so a DJ who goes somewhere after the
+ * loop hears what is there. A mix heard on its own has a loop of its own, and
+ * this one waits until that is over.
+ *
+ * An edit moves the loop with the music it is on. While the playhead is in the
+ * loop it goes along, or an edit to an earlier song would throw it out.
  */
 
 import { formatDuration } from "../workspace-data.js";
 import type { Audition } from "./audition.js";
+import {
+  carriedLoop,
+  carriedPlace,
+  cutToSet,
+  hasSpotify,
+  isInLoop,
+  isLoopHeard,
+  loopRefusal,
+  loopedPlan,
+  type LoopRegion,
+} from "./loop.js";
 import {
   EMPTY_PLAN,
   cutNotice,
@@ -66,6 +90,17 @@ export interface TransportSnapshot {
   readonly audition: AuditionNow | null;
   /** True when an audition starts over at its end instead of stopping. */
   readonly looping: boolean;
+  /** The stretch of the set that is played round and round. Null for none. */
+  readonly loop: LoopNow | null;
+}
+
+/** The loop, as it is drawn and said. The same object until any of it changes. */
+export interface LoopNow extends LoopRegion {
+  readonly isOn: boolean;
+  /** Why it is not looped though it is on: an edit has made it too short. */
+  readonly refusal: string | null;
+  /** Spotify plays some of it, so it comes round roughly on time. */
+  readonly isApproximate: boolean;
 }
 
 /** Where the set goes back to when a mix has been heard. */
@@ -90,6 +125,12 @@ export interface TransportEngine {
    * something else has to fall silent first. The clock waits with it.
    */
   readonly waiting?: boolean;
+  /**
+   * Where what is sounding has got to, on the clock of the plan, when the
+   * engine knows better than the wall clock: a loop of files runs on the audio
+   * clock. Null when it does not.
+   */
+  readonly heardAt?: number | null;
 }
 
 export interface TransportDeps {
@@ -102,6 +143,13 @@ export interface TransportDeps {
   readonly announceFailure: (message: string) => void;
   readonly onChange: (snapshot: TransportSnapshot) => void;
 }
+
+const NOTHING_IN_LOOP = "Nothing in the loop can be played. Move the loop, or turn it off.";
+/**
+ * A song that is over this soon after the loop's start had nothing there. More
+ * than the half second between two looks at whether it has run out.
+ */
+const SILENT_PASS_SECONDS = 1;
 
 /** How far into the outgoing song's own audio the hearing of a mix starts. */
 const windowInSong = ({ startSeconds, outgoingZeroSeconds }: Audition): number =>
@@ -124,6 +172,15 @@ export class TransportController {
   private audition: Audition | null = null;
   private place: Place = { status: "stopped", positionSeconds: 0 };
   private looping = false;
+  private loop: LoopNow | null = null;
+  /** The plan as the loop has it, kept until either changes. */
+  private looped: { of: PlaybackPlan; loop: LoopNow; plan: PlaybackPlan } | null = null;
+  /** What was last said to be passed over in the loop, which is said once and not at every pass. */
+  private saidInLoop: string | null = null;
+  /** Passes in a row in which a song was over before anything of it was heard. */
+  private silentPasses = 0;
+  /** Another set is being opened, whose songs are not where the last one's went. */
+  private isOpening = false;
   private lastTickAt = 0;
   /** The time since the last step was spent waiting, not playing. */
   private isWaiting = false;
@@ -132,12 +189,13 @@ export class TransportController {
   constructor(private readonly deps: TransportDeps) {}
 
   snapshot(): TransportSnapshot {
-    const { status, plan, audition, looping } = this;
+    const { status, plan, audition, looping, loop } = this;
     const cursorSeconds = this.cursor();
     return {
       status,
       plan,
       looping,
+      loop,
       cursorSeconds,
       positionSeconds: audition?.inSet === true ? this.position : cursorSeconds,
       audition: audition === null ? null : { ...audition, positionSeconds: this.position },
@@ -153,10 +211,26 @@ export class TransportController {
   /** What is being played: the set, or the one mix. `position` is on its clock. */
   private heard(): PlaybackPlan {
     const { audition } = this;
-    if (audition === null) return this.plan;
+    if (audition === null) return this.heardFrom(this.position);
     return this.looping
       ? { ...audition.plan, repeatFromSeconds: audition.startSeconds }
       : audition.plan;
+  }
+
+  /** The loop, when it is on and can be played. */
+  private loopNow(): LoopNow | null {
+    const { loop } = this;
+    return this.audition === null && loop?.isOn === true && loop.refusal === null ? loop : null;
+  }
+
+  /** The set as it goes on from a place in it: round the loop, unless that is behind. */
+  private heardFrom(positionSeconds: number): PlaybackPlan {
+    const loop = this.loopNow();
+    if (loop === null || positionSeconds >= loop.endSeconds) return this.plan;
+    if (this.looped?.of !== this.plan || this.looped.loop !== loop) {
+      this.looped = { of: this.plan, loop, plan: loopedPlan(this.plan, loop) };
+    }
+    return this.looped.plan;
   }
 
   private publish(): void {
@@ -194,8 +268,22 @@ export class TransportController {
    */
   private settleAt(position: number, lead = ""): boolean {
     if (this.audition !== null) return this.settleInMix(this.audition, position);
-    const settled = settle(this.plan, position);
-    const skipped = skippedMessage(settled.skipped);
+    const plan = this.heardFrom(position);
+    let settled = settle(plan, position);
+    // The rest of the loop is silent, so it comes round sooner.
+    if (settled.positionSeconds === null && plan.repeatFromSeconds !== undefined) {
+      settled = settle(plan, plan.repeatFromSeconds);
+    }
+    let skipped = skippedMessage(settled.skipped);
+    if (plan.isRegion === true && skipped !== null) {
+      if (skipped === this.saidInLoop) skipped = null;
+      else this.saidInLoop = skipped;
+    }
+    if (settled.positionSeconds === null && plan.isRegion === true) {
+      this.halt();
+      this.deps.announceFailure(NOTHING_IN_LOOP);
+      return false;
+    }
     if (settled.positionSeconds === null) {
       this.finish([lead, skipped].filter(Boolean).join(" "));
       return false;
@@ -276,8 +364,15 @@ export class TransportController {
    * null when there is no such mix any more. Not read while none is heard.
    */
   setPlan(plan: PlaybackPlan, setName: string, audition: Audition | null = null): void {
+    this.carry(plan, true);
+    this.replace(plan, setName, audition);
+  }
+
+  private replace(plan: PlaybackPlan, setName: string, audition: Audition | null): void {
     this.plan = plan;
     this.setName = setName;
+    this.isOpening = false;
+    if (this.loop !== null) this.loop = this.loopOf(this.loop, this.loop.isOn);
     if (this.audition !== null) {
       this.replan(this.audition, audition);
       return;
@@ -307,6 +402,7 @@ export class TransportController {
    */
   correctPlan(plan: PlaybackPlan, setName: string, audition: Audition | null = null): void {
     const before = this.plan;
+    this.carry(plan, false);
     this.origin = samePlace(before, plan, this.origin);
     if (this.audition === null) {
       this.position = samePlace(before, plan, this.position);
@@ -320,7 +416,94 @@ export class TransportController {
       // which has moved along that song by as much as its end has.
       if (audition !== null) this.position += windowInSong(audition) - windowInSong(this.audition);
     }
-    this.setPlan(plan, setName, audition);
+    this.replace(plan, setName, audition);
+  }
+
+  /* --------------------------------------------------------- the loop -- */
+
+  /** Takes the loop along with the music it is on, and the playhead that is in it. */
+  private carry(plan: PlaybackPlan, isEdit: boolean): void {
+    const { loop, plan: before } = this;
+    if (loop === null || this.isOpening || plan === before) return;
+    const isInside =
+      isEdit &&
+      this.status !== "stopped" &&
+      this.loopNow() !== null &&
+      isInLoop(loop, this.position);
+    const moved = carriedLoop(before, plan, loop, isEdit);
+    this.loop = moved === null ? null : { ...loop, ...moved };
+    if (!isInside) return;
+    if (isInLoop(loop, this.origin)) this.origin = carriedPlace(before, plan, this.origin);
+    this.position = carriedPlace(before, plan, this.position);
+    // What was playing has been trimmed off, or taken out.
+    if (moved !== null && !isInLoop(moved, this.position)) this.position = moved.startSeconds;
+  }
+
+  /** The same object when nothing in it is different. */
+  private loopOf(region: LoopRegion, isOn: boolean): LoopNow {
+    const { startSeconds, endSeconds } = region;
+    const refusal = loopRefusal(this.plan, region);
+    const isApproximate = hasSpotify(this.plan, region);
+    const { loop } = this;
+    return loop !== null &&
+      loop.startSeconds === startSeconds &&
+      loop.endSeconds === endSeconds &&
+      loop.isOn === isOn &&
+      loop.refusal === refusal &&
+      loop.isApproximate === isApproximate
+      ? loop
+      : { startSeconds, endSeconds, isOn, refusal, isApproximate };
+  }
+
+  /**
+   * Puts the loop round a stretch of the set, as much of it as the set has, or
+   * says why not and leaves the one there was. `isOn` is left as it is when it
+   * is not given, and a first loop is on.
+   */
+  setLoop(region: LoopRegion, isOn = this.loop?.isOn ?? true): string | null {
+    const cut = cutToSet(this.plan, region);
+    const refusal = loopRefusal(this.plan, cut);
+    if (refusal !== null) return refusal;
+    this.changeLoop(this.loopOf(cut, isOn));
+    return null;
+  }
+
+  turnLoop(isOn: boolean): void {
+    if (this.loop !== null) this.changeLoop(this.loopOf(this.loop, isOn));
+  }
+
+  clearLoop(): void {
+    this.changeLoop(null);
+  }
+
+  /**
+   * The playhead stays where it is, unless it was going round and the loop's
+   * end is now behind it, or the loop has just been turned on behind it. Then
+   * it would never come to the loop, and goes to its start.
+   */
+  private changeLoop(loop: LoopNow | null): void {
+    if (loop === this.loop) return;
+    const isPlaying = this.status === "playing" && this.audition === null;
+    if (isPlaying) this.advance();
+    const before = this.loopNow();
+    this.loop = loop;
+    this.saidInLoop = null;
+    const now = this.loopNow();
+    if (isPlaying) {
+      const isBehind = now !== null && this.position >= now.endSeconds;
+      if (isBehind && (before === null || this.position < before.endSeconds)) {
+        this.moveTo(now.startSeconds);
+        return;
+      }
+      this.syncEngine();
+    }
+    this.publish();
+  }
+
+  /** Round to the loop's start by as much as the clock has run past its end. */
+  private roundLoop(loop: LoopRegion, position: number): number {
+    const past = position - loop.endSeconds;
+    return loop.startSeconds + (past % (loop.endSeconds - loop.startSeconds));
   }
 
   /**
@@ -391,11 +574,22 @@ export class TransportController {
   /** From the cursor when stopped, and on from where it is when paused. */
   play(): void {
     if (this.status === "playing" || this.refused(this.heard())) return;
+    const loop = this.loopNow();
+    if (loop !== null) {
+      if (!isLoopHeard(this.plan, loop)) {
+        this.deps.announceFailure(NOTHING_IN_LOOP);
+        return;
+      }
+      if (!isInLoop(loop, this.position)) {
+        this.start(loop.startSeconds);
+        return;
+      }
+    }
     if (this.status === "stopped") {
       const from = this.cursor();
       // With only silence after the cursor, the press still has to play
       // something, and the set from its start is what Play has always been.
-      if (settle(this.plan, from).positionSeconds !== null) this.start(from);
+      if (loop !== null || settle(this.plan, from).positionSeconds !== null) this.start(from);
       else this.start(0, `Nothing plays after ${formatDuration(from)}.`);
       return;
     }
@@ -428,6 +622,7 @@ export class TransportController {
 
   private start(from: number, lead = ""): void {
     this.audition = null;
+    this.saidInLoop = null;
     this.origin = from;
     this.isPlaced = false;
     this.status = "playing";
@@ -498,10 +693,12 @@ export class TransportController {
   /**
    * Puts the cursor where it was left in a set that is being opened. Said
    * before `setPlan`, while the plan is still the set before it, so it is not
-   * held to that one's length.
+   * held to that one's length. The same goes for its loop.
    */
-  open(cursorSeconds: number): void {
+  open(cursorSeconds: number, loop: LoopNow | null = null): void {
     this.abandon();
+    this.loop = loop;
+    this.isOpening = true;
     this.origin = cursorSeconds;
     this.position = cursorSeconds;
   }
@@ -615,7 +812,22 @@ export class TransportController {
    */
   songEnded(positionSeconds: number): void {
     if (this.status === "stopped") return;
-    this.moveTo(positionSeconds);
+    const loop = this.loopNow();
+    const isRound =
+      loop !== null && this.position < loop.endSeconds && positionSeconds >= loop.endSeconds;
+    if (isRound) {
+      // The loop is past the end of the audio that the song really has. Going
+      // round it again would be silence for good, with Pause on the button.
+      const isSilent = this.position - loop.startSeconds < SILENT_PASS_SECONDS;
+      this.silentPasses = isSilent ? this.silentPasses + 1 : 0;
+      if (this.silentPasses > 1) {
+        this.silentPasses = 0;
+        this.halt();
+        this.deps.announceFailure(NOTHING_IN_LOOP);
+        return;
+      }
+    }
+    this.moveTo(isRound ? loop.startSeconds : positionSeconds);
   }
 
   /**
@@ -642,19 +854,25 @@ export class TransportController {
    */
   private advance(): void {
     const now = this.deps.now();
-    if (!this.isWaiting) this.position += Math.max(0, now - this.lastTickAt) / 1000;
+    const { heardAt = null } = this.deps.engine;
+    if (heardAt !== null) this.position = heardAt;
+    else if (!this.isWaiting) this.position += Math.max(0, now - this.lastTickAt) / 1000;
     this.lastTickAt = now;
   }
 
   tick(): void {
     if (this.status !== "playing") return;
+    const before = this.position;
     this.advance();
-    if (this.audition === null && this.position >= this.plan.totalSeconds) {
+    const advanced = this.position;
+    const loop = this.loopNow();
+    if (loop !== null && before < loop.endSeconds && advanced >= loop.endSeconds) {
+      this.position = this.roundLoop(loop, advanced);
+    } else if (this.audition === null && advanced >= this.plan.totalSeconds) {
       this.finish("");
       return;
     }
-    const advanced = this.position;
-    if (!this.settleAt(advanced)) return;
+    if (!this.settleAt(this.position)) return;
     // A settle that moved the position is a jump the decks should follow at
     // once; an ordinary tick lets them be.
     this.syncEngine(this.position !== advanced);

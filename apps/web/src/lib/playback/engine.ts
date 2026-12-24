@@ -87,6 +87,11 @@ export const CUE_AHEAD_SECONDS = 8;
 /** How long a sounding deck may have no audio before the track is given up on. */
 export const STALL_SECONDS = 8;
 
+/** How near the clock a deck has to be to take over from something else that is on it. */
+export const IN_STEP_SECONDS = 0.012;
+/** How much faster a rehearsing deck plays for each second that it is behind. */
+const CATCH_UP_RATE = 4;
+
 interface Slot {
   readonly deck: Deck;
   /** What the deck holds: one go of a song (`goOf`), or null when free. */
@@ -222,6 +227,10 @@ export class PlaybackEngine {
    * corrections and stalls. `jumped` says the position was moved on purpose
    * (a seek, a skip), so a deck that is out of place is put right at once
    * rather than at the next correction.
+   *
+   * `rehearsing` is for decks that cannot be heard yet and are about to be, in
+   * place of something else that is: they are brought into step with the clock
+   * by playing a little faster or slower, which would be heard otherwise.
    */
   sync(
     plan: PlaybackPlan,
@@ -229,6 +238,7 @@ export class PlaybackEngine {
     playing: boolean,
     nowSeconds: number,
     jumped = false,
+    rehearsing = false,
   ): void {
     const slots = this.decks();
     const sounding = soundingAt(plan, positionSeconds)
@@ -299,6 +309,10 @@ export class PlaybackEngine {
       }
 
       const adrift = Math.abs(deck.position - offset) > DRIFT_TOLERANCE_SECONDS;
+      if (rehearsing && deck.ready && !deck.paused && !adrift) {
+        const catchUp = (offset - deck.position) * CATCH_UP_RATE;
+        deck.setRate?.(want.sound.rate * (1 + Math.min(0.5, Math.max(-0.5, catchUp))));
+      }
       if (deck.ended && offset >= deck.position - DRIFT_TOLERANCE_SECONDS) {
         // The file ran out before the library's length for it did. There is
         // nothing more to play, and `play()` on an ended element would start
@@ -332,6 +346,35 @@ export class PlaybackEngine {
         this.fail(slot, want.entry.trackId, "stalled");
       }
     }
+  }
+
+  /**
+   * How far ahead of the clock what is heard from a deck is, by the song that
+   * came in last. Null while that cannot be told: none is, or its deck is not
+   * going yet.
+   */
+  leadOf(plan: PlaybackPlan, positionSeconds: number): number | null {
+    const leads = this.leads(plan, positionSeconds);
+    return leads[leads.length - 1] ?? null;
+  }
+
+  /** Whether every deck that should be heard is going, and is where the clock is. */
+  isInStep(plan: PlaybackPlan, positionSeconds: number): boolean {
+    return this.leads(plan, positionSeconds).every(
+      (lead) => lead !== null && Math.abs(lead) < IN_STEP_SECONDS,
+    );
+  }
+
+  private leads(plan: PlaybackPlan, positionSeconds: number): (number | null)[] {
+    return soundingAt(plan, positionSeconds)
+      .filter(({ entry }) => entry.medium === "file")
+      .map(({ entry }) => {
+        const key = goOf(plan, entry);
+        const deck = this.slots?.find((slot) => slot.key === key && slot.started)?.deck;
+        return deck === undefined || !deck.ready || deck.paused
+          ? null
+          : deck.position - soundAt(entry, positionSeconds).offsetSeconds;
+      });
   }
 
   /** Stops every deck and lets go of its file. */

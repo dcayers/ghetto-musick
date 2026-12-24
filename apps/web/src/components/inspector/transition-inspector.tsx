@@ -1,4 +1,4 @@
-import { useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import {
   Button,
   Input,
@@ -48,6 +48,7 @@ import {
   type CueBinding,
 } from "../../lib/workspace-data.js";
 import { secondsPerBar } from "../../lib/timeline-layout.js";
+import { useRemovalQuestion } from "../../state/removal-question.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 import { editInTimeline, showInGraph } from "../graph/timeline-link.js";
 import { HEADER_BUTTON, HearMix } from "./hear-mix.js";
@@ -144,6 +145,27 @@ function TransitionBody({
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [draftNotes, setDraftNotes] = useState("");
   const [isConfirmingRemove, setIsConfirmingRemove] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  // Asked for from somewhere else: Delete with the mix selected on the timeline.
+  const asked = useRemovalQuestion((state) => state.asked);
+  const onAnswer = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (asked?.transitionId !== transition.id) return;
+    onAnswer.current = asked.onAnswer;
+    useRemovalQuestion.setState({ asked: null });
+    setIsConfirmingRemove(true);
+    // It may be open already, and then nothing new appears to take the focus.
+    cancelRef.current?.focus();
+  }, [asked, transition.id]);
+  // Not by `autoFocus`: after a press made with Enter, React Aria puts that off
+  // until every transition on the page has ended, and it may never come.
+  useEffect(() => {
+    if (isConfirmingRemove) cancelRef.current?.focus();
+  }, [isConfirmingRemove]);
+  const answer = () => {
+    onAnswer.current?.();
+    onAnswer.current = null;
+  };
 
   const spec = techniqueSpec(transition.technique);
   // Two songs are connected once per technique, so one that another mix of
@@ -272,7 +294,9 @@ function TransitionBody({
                   >
                     <Input className="border-border bg-surface-raised text-ink focus:border-accent w-11 rounded border px-1 py-0.5 text-right font-mono text-label tabular-nums outline-none" />
                   </NumberField>
-                  <span className="text-ink-subtle text-meta">bars</span>
+                  <span className="text-ink-subtle text-meta">
+                    {transition.bars === 1 ? "bar" : "bars"}
+                  </span>
                 </span>
               }
             >
@@ -474,8 +498,11 @@ function TransitionBody({
                   confirmation exists to make the removal deliberate, and
                   pre-arming Confirm turns a stray Return into a deleted edge. */}
               <Button
-                autoFocus
-                onPress={() => setIsConfirmingRemove(false)}
+                ref={cancelRef}
+                onPress={() => {
+                  setIsConfirmingRemove(false);
+                  answer();
+                }}
                 className="border-border text-ink-muted hover:bg-surface-raised hover:text-ink rounded-md border px-2.5 py-1 text-label"
               >
                 Cancel
@@ -484,6 +511,7 @@ function TransitionBody({
                 onPress={() => {
                   removeTransition(transition.id);
                   announce(`Removed the transition from ${from.title} to ${to.title}.`);
+                  answer();
                 }}
                 className="border-danger text-danger hover:bg-danger/15 flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-label font-medium"
               >

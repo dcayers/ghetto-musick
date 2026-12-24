@@ -24,6 +24,7 @@ import { KEY_REST_MS, useSay } from "./use-say.js";
 import type { EffectKind, SetEffect } from "../../lib/set-effects-api.js";
 import {
   addedSpan,
+  type AtCursor,
   dragged,
   heldMoment,
   mixEffectSpan,
@@ -54,7 +55,7 @@ import {
   type LaneStack,
   type TimeScale,
 } from "../../lib/timeline-lanes.js";
-import { beatsOf } from "../../lib/song-grid.js";
+import { beatsOf, type Snap } from "../../lib/song-grid.js";
 import {
   effectCount,
   groupDraggedBy,
@@ -67,13 +68,14 @@ import {
   pointsNear,
   snapPoints,
   snapReach,
+  stepLineFor,
   type SnapPoint,
   type SnapSong,
   type Snapped,
 } from "../../lib/timeline-snap.js";
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects, withTrial, type NewEffect } from "../../state/set-effects.js";
-import { useTimelineEditor } from "../../state/timeline-editor.js";
+import { snapNow, snapStepLine, useTimelineEditor } from "../../state/timeline-editor.js";
 import { idNow, selectedSetItem, useWorkspace } from "../../state/workspace.js";
 
 /** A press that has moved less than this is a press, not a drag. */
@@ -124,10 +126,10 @@ interface Drag extends EffectGrab {
   readonly originY: number;
   /**
    * Alt means two things: held at the press it copies, held during the drag it
-   * places freely. A copy's Alt has to be let go once before it can mean the
-   * second, or no copy could ever land on a beat.
+   * turns snapping round. A copy's Alt has to be let go once before it can mean
+   * the second, or no copy could ever land on a beat.
    */
-  altIsFree: boolean;
+  altIsForSnap: boolean;
   hasMoved: boolean;
   itemId: string;
   /** How far a group has been taken. */
@@ -169,6 +171,7 @@ export function useEffectEditing({
   const selectEffect = useSetEffects((state) => state.selectEffect);
   const selectedIds = useSetEffects((state) => state.selectedEffectIds);
   const hasCopied = useTimelineEditor((state) => state.copied.length > 0);
+  const stepLine = useTimelineEditor((state) => stepLineFor(state.snap));
 
   const songOf = (itemId: string) => songs.find((song) => song.itemId === itemId);
 
@@ -308,13 +311,24 @@ export function useEffectEditing({
   const newEffect = (kind: EffectKind, song: EffectSong, span: EffectSpan): NewEffect =>
     ({ kind, params: DEFAULT_PARAMS[kind], setItemId: song.itemId, ...span }) as NewEffect;
 
-  /** At the cursor when it is on this song, and where the song comes in when it is not. */
-  function addAtCursor(kind: EffectKind, song: EffectSong): string | null {
+  /** The cursor, for something that is put on a song at it. */
+  function atCursor(song: EffectSong): AtCursor {
     const { status, audition, positionSeconds } = usePlayback.getState();
-    // While a mix is heard on its own the set's place stands still.
-    const isRunning = status === "playing" && audition === null;
-    return add(newEffect(kind, song, spanOf(addedSpan(song, positionSeconds, isRunning))));
+    const { effects } = useSetEffects.getState();
+    return {
+      seconds: positionSeconds,
+      // While a mix is heard on its own the set's place stands still.
+      isRunning: status === "playing" && audition === null,
+      snap: snapNow(),
+      places: snapPoints(song as LaidSong, { cursorSeconds: null, effects }),
+    };
   }
+
+  /** At the cursor when it is on this song, and where the song comes in when it is not. */
+  const addAtCursor = (kind: EffectKind, song: EffectSong): string | null =>
+    add(newEffect(kind, song, spanOf(addedSpan(song, atCursor(song)))));
+
+  const paste = (song: EffectSong) => showFirst(group.paste(song, atCursor(song)));
 
   /** An effect over the whole of a mix, on one of its two songs. */
   function overMix(kind: EffectKind, mix: MixPlace, side: MixSide): NewEffect | null {
@@ -359,7 +373,7 @@ export function useEffectEditing({
     const song = songOf(effect.setItemId);
     if (song === undefined) return;
     const label = `${EFFECT_LABEL[effect.kind]} on ${song.title}`;
-    const next = nudgeSpan(effect, direction, song);
+    const next = nudgeSpan(effect, direction, song, snapStepLine());
     if (next === null) {
       say(`${label} is already at the ${direction === 1 ? "end" : "start"} of it.`, KEY_REST_MS);
       return;
@@ -373,7 +387,7 @@ export function useEffectEditing({
     const song = songOf(effect.setItemId);
     if (song === undefined) return;
     const label = `${EFFECT_LABEL[effect.kind]} on ${song.title}`;
-    const next = growSpan(effect, direction, song);
+    const next = growSpan(effect, direction, song, snapStepLine());
     if (next === null) {
       say(
         direction === 1
@@ -401,7 +415,7 @@ export function useEffectEditing({
 
   function moveToSong(effect: SetEffect, song: EffectSong): void {
     // At the same place in the other song, or as near as it goes.
-    const span = moveSpan(effect, effect.startSeconds, song);
+    const span = moveSpan(effect, effect.startSeconds, song, snapNow());
     useSetEffects.getState().update(effect.id, { setItemId: song.itemId, ...span });
     tellMoved({ ...effect, ...span }, song);
     focusEffect(effect.id);
@@ -479,7 +493,7 @@ export function useEffectEditing({
     const count = selectedIds.includes(effect.id) ? selectedIds.length : 1;
     return {
       count,
-      step: stepText(own === undefined ? null : beatsOf(own)),
+      step: stepText(own === undefined ? null : beatsOf(own), stepLine),
       nudge: (direction) => nudgeAll(all(), effect, direction),
       // One at a time: there is no one length for several.
       grow: count > 1 ? null : (direction) => grow(effect, direction),
@@ -527,7 +541,7 @@ export function useEffectEditing({
       const song = pasteSong();
       if (!hasCopied) say("There is nothing to paste yet. Select effects and copy them first.");
       else if (song === undefined) say("Put the cursor on a song first, or select one.");
-      else showFirst(group.paste(song));
+      else paste(song);
     },
     selectAll: selectEvery,
     letGo: () => {
@@ -607,7 +621,7 @@ export function useEffectEditing({
     current: Drag,
     effects: readonly SetEffect[],
     place: PointerPlace,
-    isFree: boolean,
+    held: Snap,
   ): void {
     const { origin, isCopy } = current;
     const members = membersOf(effects, songs);
@@ -618,7 +632,7 @@ export function useEffectEditing({
       own,
       place.seconds - current.offsetSeconds,
       members,
-      isFree,
+      held,
       near(isCopy ? [] : members.map(({ effect }) => effect.id)),
     );
     current.bySeconds = seconds;
@@ -645,12 +659,12 @@ export function useEffectEditing({
       setHeld({ id: current.isCopy ? TRIAL_ID : current.origin.id, part: current.part });
       if (current.group === null) selectEffect(current.origin.id);
     }
-    if (!alt) current.altIsFree = true;
+    if (!alt) current.altIsForSnap = true;
     const place = placeAt(x, y);
     if (place === null) return;
-    const isFree = alt && current.altIsFree;
+    const held = snapNow(alt && current.altIsForSnap);
     if (current.group !== null) {
-      followGroup(current, current.group, place, isFree);
+      followGroup(current, current.group, place, held);
       return;
     }
     const next = dragged(
@@ -658,7 +672,7 @@ export function useEffectEditing({
       place,
       songs,
       current.itemId,
-      isFree,
+      held,
       // A copy can go right after the one it was made from.
       near(current.isCopy ? [] : [current.origin.id]),
     );
@@ -870,7 +884,7 @@ export function useEffectEditing({
       pointerId: event.pointerId,
       originX: event.clientX,
       originY: event.clientY,
-      altIsFree: !isCopy,
+      altIsForSnap: !isCopy,
       hasMoved: false,
       itemId: effect.setItemId,
     };
@@ -922,7 +936,7 @@ export function useEffectEditing({
   function hoverChip(
     clientX: number,
     clientY: number,
-    { altKey: isFree, shiftKey }: { readonly altKey: boolean; readonly shiftKey: boolean },
+    { altKey, shiftKey }: { readonly altKey: boolean; readonly shiftKey: boolean },
   ): boolean {
     const position = chip === null ? null : mixAt(clientX, clientY);
     const over =
@@ -942,7 +956,7 @@ export function useEffectEditing({
       putDown();
       return false;
     }
-    const { snap: point, ...span } = newSpan(song, place.seconds, isFree, near([]));
+    const { snap: point, ...span } = newSpan(song, place.seconds, snapNow(altKey), near([]));
     show(asTrial(newEffect(chip, song, span)), point);
     return true;
   }
@@ -987,7 +1001,7 @@ export function useEffectEditing({
     },
     selectAll,
     /** Puts what was copied on a song. Null while there is nothing to put there. */
-    pasteOn: hasCopied ? (song: EffectSong) => showFirst(group.paste(song)) : null,
+    pasteOn: hasCopied ? paste : null,
     addAtCursor: (kind: EffectKind, song: EffectSong) => {
       const id = addAtCursor(kind, song);
       if (id !== null) focusEffect(id);

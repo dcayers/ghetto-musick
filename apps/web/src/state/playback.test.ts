@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TRACKS, type WorkspaceSet, type WorkspaceTrack } from "../lib/workspace-data.js";
-import { trackAudioUrl, usePlayback } from "./playback.js";
+import { toggleLoop, trackAudioUrl, usePlayback } from "./playback.js";
 import { useWorkspace } from "./workspace.js";
 
 /**
@@ -193,6 +193,37 @@ describe("playback, wired to the workspace", () => {
     open(setOf("s7", "Saturday", "b"), tracks);
     open(friday, tracks);
     expect(usePlayback.getState()).toMatchObject({ status: "stopped", cursorSeconds: 50 });
+  });
+
+  it("keeps a loop for each set, and off where it was left off", () => {
+    const friday = setOf("s8", "Friday", "a", "b");
+    const saturday = setOf("s9", "Saturday", "b", "a");
+    const tracks = [track("a"), track("b")];
+    open(friday, tracks);
+    expect(usePlayback.getState().setLoop({ startSeconds: 120, endSeconds: 140 })).toBeNull();
+
+    open(saturday, tracks);
+    expect(usePlayback.getState().loop).toBeNull();
+    usePlayback.getState().setLoop({ startSeconds: 10, endSeconds: 20 });
+    toggleLoop();
+
+    open(friday, tracks);
+    expect(usePlayback.getState().loop).toMatchObject({ startSeconds: 120, isOn: true });
+    open(saturday, tracks);
+    expect(usePlayback.getState().loop).toMatchObject({ startSeconds: 10, isOn: false });
+  });
+
+  it("says what turning a loop on and off comes to", () => {
+    open(setOf("s10", "Friday", "a", "b"), [track("a"), track("b")]);
+    toggleLoop();
+    expect(announce).toHaveBeenLastCalledWith(expect.stringMatching(/^There is no loop yet\./));
+
+    usePlayback.getState().setLoop({ startSeconds: 80, endSeconds: 96 });
+    toggleLoop();
+    expect(announce).toHaveBeenLastCalledWith("Loop off.");
+    toggleLoop();
+    expect(announce).toHaveBeenLastCalledWith("Loop on, 1:20 to 1:36.");
+    expect(announceFailure).not.toHaveBeenCalled();
   });
 
   it("will not start a set with nothing to play, and says why", () => {

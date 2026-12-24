@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-24
-- **Amended:** 2026-12-24. One mix can be heard on its own (§7), which this record did not cover.
+- **Amended:** 2026-12-24. One mix can be heard on its own (§7), and a stretch of the set can be played round and round (§8). This record covered neither.
 - **Plan reference:** §10, §15.1
 - **Builds on:** ADR-0014 (Spotify playback), ADR-0015 (effect clips on set items)
 
@@ -108,6 +108,23 @@ A set that was playing is paused afterwards and not resumed: a DJ who has just h
 **A loop comes round without a gap where it can.** The engine cues the first song on the spare deck shortly before the window ends, as it does for the next song of a set. When that song is still on a deck, that deck is let go of first, so that it fades instead of stopping dead.
 
 **Spotify gets nothing new.** A mix with a Spotify song is still a cut at the middle, and hearing it sends what Play sends: play at a position, and pause. The end of the window is handled as the end of a set, with the same early pause. The inspector says that it will be a cut before the button is pressed, and names a song that cannot be played.
+
+### 8. A loop of files is played from memory, on the audio clock
+
+*Added 2026-12-24.* The DJ marks a stretch of the set on the Timeline's ruler and Play goes round it, to hear a mix or an effect again and again while adjusting it. A loop set on bar lines has to stay on them. An `<audio>` element cannot do that: it is told to go somewhere and gets there when it does, some tens of milliseconds later and never the same, and the step that tells it comes every 50 ms.
+
+So the loop's songs are decoded and played from memory. An `AudioBufferSourceNode` starts at a given moment of the audio clock, to the sample. Each pass is laid out up to 1.5 seconds ahead as "this song, from here in it, at this moment", and begins exactly one loop after the one before it. The timer only has to have said so before the moment comes, so a page that is slow or hidden loops as exactly as one that is not. Measured in Chromium, the sound of one pass and the next are the same, sample for sample.
+
+- **Only what is needed is held**: the stretch of each song that the loop has, and eight seconds either side so that its ends can be moved. At most five minutes of audio in all, about 115 MB. It is let go of when the loop is cleared or turned off, and kept through Stop, so that the next Play begins from memory.
+- **The first pass is the decks'.** Play starts at once, as always. While the pass plays the songs are decoded, and at the loop's end the decks are shut off on the audio clock at the moment the first pass from memory begins. When decoding takes longer than that, it is a later pass.
+- **Each pass has nodes of its own**, the chain of §1 behind a gate. At the jump one pass's gates close as the next one's open, over 3 ms. **Echo and reverb tails are cut there.** What rang past the end of a pass would be heard over the start of the next, where the set does not have it.
+- **The transport's clock follows the audio clock** while a loop is played from memory, and nothing drifts between them. It is the page's clock at all other times.
+- **An edit is heard as it is made.** Every setting is still worked out from the clock at each step (§2). A song whose place in the music has not changed plays on, even when the edit moved the whole stretch along the set.
+- **Turned off, the music plays on** without a gap: the decks are started again unheard, brought to within 12 ms of what is sounding by playing a little faster or slower, and take over.
+
+A loop goes round on the decks and the page's clock instead when it cannot be held: one with more than five minutes of audio, one with a Spotify song (ADR-0014) or a silent one in it, one with a file that will not decode, and any loop in a browser without Web Audio. Each jump is then heard as a small skip. It is not late by more from one pass to the next.
+
+This is the first of the two alternatives below that were turned down, taken for a case that is small enough: a stretch and not whole songs, and not in the way of Play.
 
 ## Consequences
 

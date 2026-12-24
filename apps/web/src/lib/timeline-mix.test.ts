@@ -5,7 +5,6 @@ import {
   COMPACT_LABEL_WIDTH,
   MAX_BARS,
   MIX_HANDLE_WIDTH,
-  barCount,
   barsReaching,
   cutReason,
   mixCentre,
@@ -17,6 +16,7 @@ import {
   stepBars,
   type MixControl,
 } from "./timeline-mix.js";
+import { barCount } from "./workspace-data.js";
 
 const track = (durationSeconds: number, mixBarsToNext: number | null, bpm = 120) => ({
   durationSeconds,

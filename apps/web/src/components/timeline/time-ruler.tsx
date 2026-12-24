@@ -1,7 +1,9 @@
 import type { ReactNode, RefObject } from "react";
 
 import { cx } from "../primitives.js";
+import { bothHandlers } from "./both-handlers.js";
 import { CURSOR_KEYS, type useCursor } from "./use-cursor.js";
+import type { useLoop } from "./use-loop.js";
 import { clockText } from "../../lib/set-clock.js";
 import { NEXT_CUE_KEY, PREVIOUS_CUE_KEY } from "../../lib/shortcuts.js";
 import { clipUnder, cursorClock, endOfSet, type CursorClip } from "../../lib/timeline-cursor.js";
@@ -30,6 +32,8 @@ export function TimeRuler({
   scale,
   clips,
   cursor,
+  loop,
+  children,
 }: {
   rulerRef: RefObject<HTMLDivElement | null>;
   layout: TimelineLayout;
@@ -37,6 +41,9 @@ export function TimeRuler({
   clips: readonly CursorClip[];
   /** Null where the times are not the set's, as they are not for a lone pair. */
   cursor: ReturnType<typeof useCursor> | null;
+  loop: ReturnType<typeof useLoop>;
+  /** What lies on it and has handles of its own. A slider can hold no other. */
+  children?: ReactNode;
 }) {
   const ticks = rulerTicks(layout.totalSeconds, scale.pxPerSecond);
   const size = { height: RULER_HEIGHT, width: laneWidth(layout, scale.pxPerSecond) };
@@ -77,14 +84,12 @@ export function TimeRuler({
     );
   }
   return (
-    <CursorSlider
-      rulerRef={rulerRef}
-      clips={clips}
-      cursor={cursor}
-      size={size}
-    >
-      {marks}
-    </CursorSlider>
+    <div className="relative">
+      <CursorSlider rulerRef={rulerRef} clips={clips} cursor={cursor} loop={loop} size={size}>
+        {marks}
+      </CursorSlider>
+      {children}
+    </div>
   );
 }
 
@@ -96,12 +101,14 @@ function CursorSlider({
   rulerRef,
   clips,
   cursor,
+  loop,
   size,
   children,
 }: {
   rulerRef: RefObject<HTMLDivElement | null>;
   clips: readonly CursorClip[];
   cursor: ReturnType<typeof useCursor>;
+  loop: ReturnType<typeof useLoop>;
   size: { readonly height: number; readonly width: number };
   children: ReactNode;
 }) {
@@ -136,12 +143,16 @@ function CursorSlider({
       aria-valuemax={toTenths(endOfSet(clips))}
       aria-valuenow={toTenths(seconds)}
       aria-valuetext={`${time}${song === null ? "" : `, in ${song}`}`}
-      title={isPlaying ? "Press to play from here" : "Press to put the cursor here"}
-      {...cursor.handlers}
+      title={`Press to ${isPlaying ? "play from here" : "put the cursor here"}. Hold Shift and drag to set a loop.`}
+      // The loop or the cursor has the pointer, and never both of them.
+      {...bothHandlers(cursor.handlers, loop.handlers)}
+      onPointerDown={(event) =>
+        event.shiftKey ? loop.onRulerPress(event) : cursor.handlers.onPointerDown(event)
+      }
       // `touch-pan-y`, or a finger along it scrolls the timeline instead.
       className={cx(
         "border-border-quiet hover:bg-surface-raised relative touch-pan-y border-b select-none",
-        cursor.isHeld ? "cursor-ew-resize" : "cursor-pointer",
+        cursor.isHeld || loop.isHeld ? "cursor-ew-resize" : "cursor-pointer",
       )}
       style={size}
     >
