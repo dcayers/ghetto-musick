@@ -1006,12 +1006,12 @@ connectEffectHistory({
     const { setId, status } = useSetEffects.getState();
     // They were never read in the first place, and that is what will do it.
     if (setId === null || status !== "ready") {
-      return { isNew: false, take: () => {}, isOn: () => true };
+      return { isNew: () => false, take: () => {}, isOn: () => true };
     }
     const items = await inTime(() => listSetEffects(setId));
     const isOpen = () => useSetEffects.getState().setId === setId;
     return {
-      isNew: isOpen() && !isAsShown(items),
+      isNew: () => isOpen() && !isAsShown(items),
       take: () => {
         // Those of a set that is not open any more are nobody's here.
         if (!isOpen()) return;
