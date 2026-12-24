@@ -49,16 +49,19 @@ function fakeRepository() {
     localFilesByHash: vi.fn(async () => new Map(filesByHash)),
 
     streamingTrackIndex: vi.fn(async () => {
-      const byExternalId = new Map<string, { id: string }>();
-      const byTitleArtist = new Map<string, { id: string }>();
-      for (const track of tracks.values()) {
-        if (track.hasFile) continue;
+      const byExternalId = new Map<string, FakeTrack>();
+      const byTitleArtist = new Map<string, FakeTrack[]>();
+      // As the real one does: every row under its title, oldest first. A map
+      // iterates in the order its rows were created. Each row is a copy, so
+      // the index stays what it was when read, as a query result would.
+      for (const stored of tracks.values()) {
+        if (stored.hasFile) continue;
+        const track = { ...stored };
         if (track.sourceProvider && track.sourceExternalId) {
-          byExternalId.set(externalKey(track.sourceProvider, track.sourceExternalId), {
-            id: track.id,
-          });
+          byExternalId.set(externalKey(track.sourceProvider, track.sourceExternalId), track);
         }
-        byTitleArtist.set(streamingKey(track.title, track.artist), { id: track.id });
+        const key = streamingKey(track.title, track.artist);
+        byTitleArtist.set(key, [...(byTitleArtist.get(key) ?? []), track]);
       }
       return { byExternalId, byTitleArtist };
     }),
@@ -200,6 +203,156 @@ describe("applyManifests", () => {
     ]);
 
     expect(tracks.size).toBe(2);
+  });
+
+  describe("recordings that share a title and artist", () => {
+    // A radio edit and an extended mix, say. The provider id is what tells
+    // them apart, and title and artist is only ever a guess. The guess is
+    // allowed when one side has no id to contradict it: an entry whose id
+    // could not be read, or a row first imported without one. It is never
+    // allowed to put one id's entry on another id's row.
+    const streamed = (
+      streamingId: string | null,
+      over: Partial<SeratoTrackManifest> = {},
+    ): SeratoTrackManifest =>
+      manifest({
+        filePath: null,
+        location: "streaming",
+        fileType: "streaming",
+        title: "Hummingbird",
+        artist: "Solomun",
+        streamingProvider: streamingId === null ? null : "spotify",
+        streamingId,
+        ...over,
+      });
+
+    /** Each stored row as "<row>: <provider id> @ <tempo>", oldest first. */
+    const rows = (tracks: Map<string, FakeTrack>): string[] =>
+      [...tracks.values()].map(
+        (track) => `${track.id}: ${track.sourceExternalId ?? "no id"} @ ${track.bpm}`,
+      );
+
+    it("adds a recording in a later run instead of writing it over the one stored", async () => {
+      // The case the single-run test above cannot see. `aaa` is stored; when
+      // `bbb` arrives no row holds its id, and the only row with its title
+      // is another recording's.
+      const { repository, tracks } = fakeRepository();
+      const edit = streamed("aaa", { bpm: 124 });
+      const extended = streamed("bbb", { bpm: 126 });
+
+      await service(repository).applyManifests("w1", [edit]);
+      const second = await service(repository).applyManifests("w1", [edit, extended]);
+
+      expect(second).toMatchObject({ tracksCreated: 1, tracksUpdated: 1 });
+      expect(rows(tracks)).toEqual(["track-1: aaa @ 124", "track-2: bbb @ 126"]);
+    });
+
+    it("attaches an id learned later to the row first imported without one", async () => {
+      const { repository, tracks } = fakeRepository();
+
+      await service(repository).applyManifests("w1", [streamed(null)]);
+      const second = await service(repository).applyManifests("w1", [streamed("aaa")]);
+
+      expect(second).toMatchObject({ tracksCreated: 0, tracksUpdated: 1 });
+      expect(rows(tracks)).toEqual(["track-1: aaa @ 124"]);
+    });
+
+    it("matches an entry with no id to the row that holds one", async () => {
+      // The id could not be read this time. The row is still the track, and
+      // it keeps the id it has.
+      const { repository, tracks } = fakeRepository();
+
+      await service(repository).applyManifests("w1", [streamed("aaa")]);
+      const second = await service(repository).applyManifests("w1", [streamed(null, { bpm: 126 })]);
+
+      expect(second).toMatchObject({ tracksCreated: 0, tracksUpdated: 1 });
+      expect(rows(tracks)).toEqual(["track-1: aaa @ 126"]);
+    });
+
+    it("gives a row with no id to one recording, not to both", async () => {
+      // Both ids could be the one this row never had. The first listed takes
+      // it; the second is a recording of its own, not a second write to the
+      // same row.
+      const { repository, tracks } = fakeRepository();
+      const both = [streamed("aaa", { bpm: 124 }), streamed("bbb", { bpm: 126 })];
+
+      await service(repository).applyManifests("w1", [streamed(null, { bpm: 120 })]);
+      const second = await service(repository).applyManifests("w1", both);
+
+      expect(second).toMatchObject({ tracksCreated: 1, tracksUpdated: 1 });
+      expect(rows(tracks)).toEqual(["track-1: aaa @ 124", "track-2: bbb @ 126"]);
+
+      // And it has settled: the same library again finds both by id.
+      const third = await service(repository).applyManifests("w1", both);
+      expect(third).toMatchObject({ tracksCreated: 0, tracksUpdated: 2 });
+      expect(tracks.size).toBe(2);
+    });
+
+    it.each(["first", "last"])(
+      "leaves a row with no id to the entry with no id, listed %s",
+      async (position) => {
+        // The entry with no id is the one that made this row. An entry with
+        // an id, in the same library, is a different entry: it does not get
+        // to take the row and send the first one looking for another.
+        const { repository, tracks } = fakeRepository();
+        const without = streamed(null, { bpm: 120 });
+        const withId = streamed("aaa", { bpm: 124 });
+        const library = position === "first" ? [without, withId] : [withId, without];
+
+        await service(repository).applyManifests("w1", [streamed(null, { bpm: 118 })]);
+        const second = await service(repository).applyManifests("w1", library);
+
+        expect(second).toMatchObject({ tracksCreated: 1, tracksUpdated: 1 });
+        expect(rows(tracks)).toEqual(["track-1: no id @ 120", "track-2: aaa @ 124"]);
+
+        const third = await service(repository).applyManifests("w1", library);
+        expect(third).toMatchObject({ tracksCreated: 0, tracksUpdated: 2 });
+        expect(rows(tracks)).toEqual(["track-1: no id @ 120", "track-2: aaa @ 124"]);
+      },
+    );
+
+    it.each(["first", "last"])(
+      "leaves a row to the entry that names its id, listed %s",
+      async (position) => {
+        // An exact match outranks a guess wherever the two are in the list.
+        // The entry with no id becomes a track of its own, and finds that
+        // track, not this one, on the next run.
+        const { repository, tracks } = fakeRepository();
+        const without = streamed(null, { bpm: 120 });
+        const withId = streamed("aaa", { bpm: 124 });
+        const library = position === "first" ? [withId, without] : [without, withId];
+
+        await service(repository).applyManifests("w1", [streamed("aaa", { bpm: 118 })]);
+        const second = await service(repository).applyManifests("w1", library);
+
+        expect(second).toMatchObject({ tracksCreated: 1, tracksUpdated: 1 });
+        expect(rows(tracks)).toEqual(["track-1: aaa @ 124", "track-2: no id @ 120"]);
+
+        const third = await service(repository).applyManifests("w1", library);
+        expect(third).toMatchObject({ tracksCreated: 0, tracksUpdated: 2 });
+        expect(rows(tracks)).toEqual(["track-1: aaa @ 124", "track-2: no id @ 120"]);
+      },
+    );
+
+    it("makes the same guess every run when several rows hold the title", async () => {
+      // Two recordings are stored and the library now lists the title with
+      // no id. Either row could be meant; what matters is that it is the
+      // same one each time, so no run adds a third.
+      const { repository, tracks } = fakeRepository();
+      await service(repository).applyManifests("w1", [
+        streamed("aaa", { bpm: 124 }),
+        streamed("bbb", { bpm: 126 }),
+      ]);
+
+      for (let run = 0; run < 3; run += 1) {
+        const counts = await service(repository).applyManifests("w1", [
+          streamed(null, { bpm: 120 }),
+        ]);
+        expect(counts).toMatchObject({ tracksCreated: 0, tracksUpdated: 1 });
+      }
+
+      expect(rows(tracks)).toEqual(["track-1: aaa @ 120", "track-2: bbb @ 126"]);
+    });
   });
 
   it("records the provider identity so the next run can match on it", async () => {

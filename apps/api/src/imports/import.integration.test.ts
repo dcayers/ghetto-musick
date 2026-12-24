@@ -308,6 +308,123 @@ describe("Serato import", () => {
     expect(await db().track.count({ where: { workspaceId } })).toBe(2);
   });
 
+  describe("recordings that share a title and artist", () => {
+    // The test above has both recordings arrive in a first run, where there
+    // is no stored row for either to be mistaken for. These start from a
+    // library that already holds one. Against the database because what
+    // matters is which row each statement wrote, and because the unique
+    // index on the provider id is what a wrong answer here runs into.
+    const hummingbird = (
+      streamingId: string | null,
+      over: Partial<SeratoTrackManifest> = {},
+    ): SeratoTrackManifest =>
+      streaming({
+        title: "Hummingbird",
+        streamingProvider: streamingId === null ? null : "spotify",
+        streamingId,
+        ...over,
+      });
+
+    /** Each stored track as its row, provider id and length, oldest first. */
+    const stored = async () =>
+      (
+        await db().track.findMany({
+          where: { workspaceId },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        })
+      ).map((track) => ({
+        id: track.id,
+        sourceExternalId: track.sourceExternalId,
+        durationSeconds: track.durationSeconds,
+      }));
+
+    it("adds a recording in a later run instead of writing it over the one stored", async () => {
+      // `aaa` is stored. `bbb` then turns up with the same title and artist:
+      // no row holds its id, and the one row with its title is `aaa`.
+      const edit = hummingbird("aaa", { durationSeconds: 215 });
+      const extended = hummingbird("bbb", { durationSeconds: 402 });
+
+      await service.applyManifests(workspaceId, [edit]);
+      const [first] = await stored();
+
+      const counts = await service.applyManifests(workspaceId, [edit, extended]);
+
+      expect(counts).toMatchObject({ tracksCreated: 1, tracksUpdated: 1 });
+      expect(await stored()).toEqual([
+        { id: first?.id, sourceExternalId: "aaa", durationSeconds: 215 },
+        { id: expect.any(String), sourceExternalId: "bbb", durationSeconds: 402 },
+      ]);
+    });
+
+    it("attaches an id learned later to the row first imported without one", async () => {
+      await service.applyManifests(workspaceId, [hummingbird(null)]);
+      const [first] = await stored();
+
+      const counts = await service.applyManifests(workspaceId, [hummingbird("aaa")]);
+
+      expect(counts).toMatchObject({ tracksCreated: 0, tracksUpdated: 1 });
+      expect(await stored()).toEqual([
+        { id: first?.id, sourceExternalId: "aaa", durationSeconds: 508 },
+      ]);
+      expect(await db().track.findFirstOrThrow({ where: { workspaceId } })).toMatchObject({
+        sourceProvider: "spotify",
+      });
+    });
+
+    it("gives a row with no id to one recording, not to both", async () => {
+      // Either id could be the one this row never had, and the row can only
+      // hold one. The first listed takes it and the second is added.
+      const both = [
+        hummingbird("aaa", { durationSeconds: 215 }),
+        hummingbird("bbb", { durationSeconds: 402 }),
+      ];
+      await service.applyManifests(workspaceId, [hummingbird(null)]);
+      const [first] = await stored();
+
+      const counts = await service.applyManifests(workspaceId, both);
+
+      expect(counts).toMatchObject({ tracksCreated: 1, tracksUpdated: 1 });
+      const after = [
+        { id: first?.id, sourceExternalId: "aaa", durationSeconds: 215 },
+        { id: expect.any(String), sourceExternalId: "bbb", durationSeconds: 402 },
+      ];
+      expect(await stored()).toEqual(after);
+
+      // Settled: the same library again finds each by its id.
+      const again = await service.applyManifests(workspaceId, both);
+      expect(again).toMatchObject({ tracksCreated: 0, tracksUpdated: 2 });
+      expect(await stored()).toEqual(after);
+    });
+
+    it("leaves a row to the entry that names its id when another could take it first", async () => {
+      // The entry with no id is listed first and would match this row on
+      // title and artist. The entry with the row's own id is in the same
+      // library, so the row is its, and the first entry is a track of its
+      // own. Had the row gone to the first, the second would have had to be
+      // inserted beside a row already holding its id.
+      const library = [
+        hummingbird(null, { durationSeconds: 402 }),
+        hummingbird("aaa", { durationSeconds: 215 }),
+      ];
+      await service.applyManifests(workspaceId, [hummingbird("aaa", { durationSeconds: 214 })]);
+      const [first] = await stored();
+
+      const counts = await service.applyManifests(workspaceId, library);
+
+      expect(counts).toMatchObject({ tracksCreated: 1, tracksUpdated: 1 });
+      const after = [
+        { id: first?.id, sourceExternalId: "aaa", durationSeconds: 215 },
+        { id: expect.any(String), sourceExternalId: null, durationSeconds: 402 },
+      ];
+      expect(await stored()).toEqual(after);
+
+      // Settled: the entry with no id finds the row it made, not the other.
+      const again = await service.applyManifests(workspaceId, library);
+      expect(again).toMatchObject({ tracksCreated: 0, tracksUpdated: 2 });
+      expect(await stored()).toEqual(after);
+    });
+  });
+
   it("treats null provider identities as distinct, as the unique index assumes", async () => {
     // The migration comment claims Postgres lets many rows share
     // (workspaceId, NULL, NULL) because nulls compare distinct. If that were
