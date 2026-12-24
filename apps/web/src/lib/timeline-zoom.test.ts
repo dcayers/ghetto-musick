@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import { layoutTimeline } from "./timeline-layout.js";
-import { mixSpans } from "./timeline-mix.js";
+import { COMPACT_LABEL_WIDTH, mixSpans } from "./timeline-mix.js";
 import {
   MAX_FIT,
   MAX_PX_PER_SECOND,
-  MIN_FIT,
+  MIN_CLIP_PX,
   ZOOM_STEP,
   closestMixes,
   comfortableScale,
   drawnScale,
   fitScale,
   scrollToHold,
+  typicalLength,
   wheelFactor,
   zoomBy,
 } from "./timeline-zoom.js";
@@ -25,34 +26,75 @@ const spansOf = (...durations: number[]) =>
   );
 
 describe("fitting the set", () => {
+  const scaleOf = (...args: Parameters<typeof fitScale>) => fitScale(...args).pxPerSecond;
+
   it("fills the room there is", () => {
-    expect(fitScale(1000, 500)).toBe(0.5);
+    expect(fitScale(1000, 500)).toEqual({ pxPerSecond: 0.5, isWhole: true });
   });
 
-  it("stops where a track would be too narrow to read, and where a lone one becomes a wall", () => {
-    expect(fitScale(36_000, 500)).toBe(MIN_FIT);
-    expect(fitScale(60, 1200)).toBe(MAX_FIT);
+  it("stops where the typical clip would be too narrow to name its song", () => {
+    // Forty songs of three minutes, into a laptop's window.
+    const fit = fitScale(40 * 180, 700, { typicalSongSeconds: 180 });
+    expect(fit.pxPerSecond * 180).toBeCloseTo(MIN_CLIP_PX);
+    expect(fit.isWhole).toBe(false);
+  });
+
+  it("has all of a set of twenty in the same window", () => {
+    const fit = fitScale(20 * 180 * 0.95, 700, { typicalSongSeconds: 180 });
+    expect(fit.isWhole).toBe(true);
+    expect(fit.pxPerSecond * 180).toBeGreaterThanOrEqual(MIN_CLIP_PX);
+  });
+
+  it("goes by the width of a clip and not the length of a set", () => {
+    const at = (typicalSongSeconds: number) =>
+      typicalSongSeconds * scaleOf(100_000, 700, { typicalSongSeconds });
+    expect(at(90)).toBeCloseTo(at(420));
+  });
+
+  it("fills the window with a short set, and does not make a wall of one song", () => {
+    // Four short songs, in the widest window the editor has at 1920.
+    expect(fitScale(262, 1200)).toEqual({ pxPerSecond: 1200 / 262, isWhole: true });
+    expect(scaleOf(60, 1200)).toBe(MAX_FIT);
   });
 
   it("has an answer before the window has been measured", () => {
-    expect(fitScale(1000, 0)).toBeGreaterThan(0);
-    expect(fitScale(1000, -84)).toBeGreaterThan(0);
-    expect(fitScale(0, 500)).toBeGreaterThan(0);
+    for (const [total, room] of [
+      [1000, 0],
+      [1000, -84],
+      [0, 500],
+    ] as const) {
+      const fit = fitScale(total, room);
+      expect(fit.pxPerSecond).toBeGreaterThan(0);
+      // Nothing to say about a set that is not on screen yet.
+      expect(fit.isWhole).toBe(true);
+    }
   });
 
   it("keeps two mixes either side of a short track apart", () => {
     const spans = spansOf(300, 200, 300);
-    expect(closestMixes(spans)).toBe(200);
-    expect(fitScale(100_000, 500, closestMixes(spans)) * 200).toBeGreaterThanOrEqual(32);
+    const closest = closestMixes(spans);
+    expect(closest).toBe(200);
+    expect(
+      scaleOf(100_000, 500, { closestMixSeconds: closest, typicalSongSeconds: 300 }) * 200,
+    ).toBeGreaterThanOrEqual(COMPACT_LABEL_WIDTH - 1e-9);
   });
 
   it("does not let one ten-second track stretch the whole set", () => {
-    expect(fitScale(100_000, 500, 10)).toBeLessThanOrEqual(0.3);
+    const typicalSongSeconds = 300;
+    expect(
+      scaleOf(100_000, 500, { closestMixSeconds: 10, typicalSongSeconds }),
+    ).toBeLessThanOrEqual((MIN_CLIP_PX / typicalSongSeconds) * 2);
   });
 
   it("has no closest pair with fewer than two mixes", () => {
     expect(closestMixes(spansOf(300, 300))).toBeNull();
     expect(closestMixes([])).toBeNull();
+  });
+
+  it("takes the middle length for the typical one, so that one long song is not it", () => {
+    expect(typicalLength([90, 3600, 100])).toBe(100);
+    expect(typicalLength([90, 100])).toBe(90);
+    expect(typicalLength([])).toBeNull();
   });
 });
 

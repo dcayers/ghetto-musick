@@ -63,6 +63,8 @@ export function EffectItems({
 
 /** What a clip's menu can do to it. Null where it cannot be done just now. */
 export interface EffectActions {
+  /** What one press moves it by: "a beat", or "half a second". */
+  readonly step: string;
   readonly nudge: (direction: -1 | 1) => void;
   readonly grow: (direction: -1 | 1) => void;
   readonly duplicate: () => void;
@@ -77,17 +79,28 @@ export interface EffectActions {
  */
 export function EffectMenu({
   label,
-  step,
   actions,
   children,
 }: {
   label: string;
-  /** What one press moves it by: "a beat", or "half a second". */
-  step: string;
   actions: EffectActions;
+  /** The trigger, a React Aria `Button`. */
   children: ReactNode;
 }) {
+  return (
+    <MenuTrigger>
+      {children}
+      <Popover placement="bottom end" className={MENU_POPOVER}>
+        <EffectActionItems label={label} actions={actions} />
+      </Popover>
+    </MenuTrigger>
+  );
+}
+
+/** The items themselves, for whichever of its triggers opened the menu. */
+export function EffectActionItems({ label, actions }: { label: string; actions: EffectActions }) {
   const names = modifierNames(currentPlatform());
+  const { step } = actions;
   const items: readonly (readonly { id: string; text: string; keys?: string; run: () => void }[])[] = [
     [
       { id: "earlier", text: `Move ${step} earlier`, keys: "←", run: () => actions.nudge(-1) },
@@ -114,31 +127,26 @@ export function EffectMenu({
   ];
 
   return (
-    <MenuTrigger>
-      {children}
-      <Popover placement="bottom end" className={MENU_POPOVER}>
-        <Menu aria-label={label} className="outline-none">
-          {items.flatMap((group, index) => [
-            ...(index === 0
-              ? []
-              : [<Separator key={`rule-${index}`} className="bg-border-quiet my-1 h-px" />]),
-            ...group.map((item) => (
-              <MenuItem
-                key={item.id}
-                id={item.id}
-                textValue={item.text}
-                onAction={item.run}
-                className={MENU_ITEM}
-              >
-                <span className="max-w-[16rem] flex-1 truncate">{item.text}</span>
-                {item.keys !== undefined && (
-                  <Keyboard className="text-ink-subtle font-mono text-meta">{item.keys}</Keyboard>
-                )}
-              </MenuItem>
-            )),
-          ])}
-        </Menu>
-      </Popover>
-    </MenuTrigger>
+    <Menu aria-label={label} className="outline-none">
+      {items.flatMap((group, index) => [
+        ...(index === 0
+          ? []
+          : [<Separator key={`rule-${index}`} className="bg-border-quiet my-1 h-px" />]),
+        ...group.map((item) => (
+          <MenuItem
+            key={item.id}
+            id={item.id}
+            textValue={item.text}
+            onAction={item.run}
+            className={MENU_ITEM}
+          >
+            <span className="max-w-[16rem] flex-1 truncate">{item.text}</span>
+            {item.keys !== undefined && (
+              <Keyboard className="text-ink-subtle font-mono text-meta">{item.keys}</Keyboard>
+            )}
+          </MenuItem>
+        )),
+      ])}
+    </Menu>
   );
 }

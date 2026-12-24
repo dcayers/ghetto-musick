@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  ACROSS_CLIP,
+  BUTTONS_CLIP,
+  GRIP_WIDTH,
+  HEADER_CLIP,
+  MENU_CLIP,
+  SPINE_CLIP,
+  WRAPPED_CLIP,
+  clipFace,
+  clipGrips,
+  gripsBeside,
+  roomBeside,
+} from "./timeline-clip-face.js";
+
+const ROOMY = { before: 400, after: 400 };
+
+describe("what a clip shows at its width", () => {
+  it("writes the title across, over lines, down the clip, and then not at all", () => {
+    expect(clipFace(300).title).toBe("header");
+    expect(clipFace(HEADER_CLIP).title).toBe("header");
+    expect(clipFace(HEADER_CLIP - 1).title).toBe("line");
+    expect(clipFace(ACROSS_CLIP - 1).title).toBe("wrapped");
+    expect(clipFace(WRAPPED_CLIP - 1).title).toBe("spine");
+    expect(clipFace(SPINE_CLIP - 1).title).toBe("none");
+  });
+
+  it("still names a song at the width twenty of them have in one window", () => {
+    expect(clipFace(40)).toEqual({
+      title: "spine",
+      hasReadings: true,
+      hasMenu: false,
+      hasButtons: false,
+    });
+  });
+
+  it("gives a clip a button of its own only where the title is written across", () => {
+    for (let width = 1; width < 400; width += 1) {
+      const { title, hasMenu, hasButtons } = clipFace(width);
+      if (hasMenu) expect(["header", "line"]).toContain(title);
+      // Removing the song is never the only button, or the first to appear.
+      if (hasButtons) expect(hasMenu).toBe(true);
+    }
+    expect(clipFace(MENU_CLIP).hasButtons).toBe(false);
+    expect(clipFace(BUTTONS_CLIP).hasButtons).toBe(true);
+  });
+});
+
+describe("a clip's grips", () => {
+  it("are inside its edges, with somewhere to press between them", () => {
+    for (let width = 28; width < 400; width += 1) {
+      const { start, end, isBeside } = clipGrips(width, { before: 0, after: 0 });
+      expect(isBeside).toBe(false);
+      expect(start!.x).toBe(0);
+      expect(end!.x + end!.width).toBe(width);
+      expect(end!.x - start!.width).toBeGreaterThanOrEqual(16);
+    }
+  });
+
+  it("are beside a clip too narrow to hold them", () => {
+    expect(clipGrips(20, ROOMY)).toEqual({
+      start: { x: -GRIP_WIDTH, width: GRIP_WIDTH },
+      end: { x: 20, width: GRIP_WIDTH },
+      isBeside: true,
+    });
+  });
+
+  it("take only what is free, and are left out where that is too little to hold", () => {
+    expect(gripsBeside(20, { before: 5.8, after: 3 })).toEqual({
+      start: { x: -5, width: 5 },
+      end: null,
+    });
+    expect(gripsBeside(20, { before: 0, after: 0 })).toEqual({ start: null, end: null });
+  });
+});
+
+describe("the room beside a clip", () => {
+  it("runs to the next one on its own lane, whatever is on the other", () => {
+    expect(
+      roomBeside([
+        { x: 0, width: 40, lane: "a" },
+        { x: 30, width: 40, lane: "b" },
+        { x: 60, width: 40, lane: "a" },
+      ]),
+    ).toEqual([
+      { before: Infinity, after: 20 },
+      { before: Infinity, after: Infinity },
+      { before: 20, after: Infinity },
+    ]);
+  });
+
+  it("is none between two that meet, or that lie over each other", () => {
+    const [first, second, third] = roomBeside([
+      { x: 0, width: 40, lane: "a0" },
+      { x: 40, width: 26, lane: "a0" },
+      { x: 50, width: 26, lane: "a0" },
+    ]);
+    expect(first!.after).toBe(0);
+    expect(second).toEqual({ before: 0, after: 0 });
+    expect(third!.before).toBe(0);
+  });
+});

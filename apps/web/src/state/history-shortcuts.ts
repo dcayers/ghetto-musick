@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { useBooth } from "./booth.js";
-import { useWorkspace } from "./workspace.js";
+import { historySettled, useWorkspace } from "./workspace.js";
 
 /**
  * Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, everywhere in the workspace.
@@ -68,6 +68,69 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
   return target.closest('[role="textbox"],[role="combobox"],[role="dialog"],[role="menu"]') !== null;
 }
 
+/** What was done, for the ear and for the toast: "Undid: trim Super Shy". */
+export function stepText(direction: HistoryDirection, label: string): string {
+  const done = direction === "undo" ? "Undid" : "Redid";
+  return `${done}: ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+}
+
+/** Steps that were asked for while another was on its way to the server. */
+const waiting: HistoryDirection[] = [];
+let stopListening: (() => void) | null = null;
+
+/** The entry a step moved from one stack to the other, or null when it moved none. */
+function steppedOver(
+  direction: HistoryDirection,
+  before: ReturnType<typeof useWorkspace.getState>,
+  after: ReturnType<typeof useWorkspace.getState>,
+): string | null {
+  const [from, to] = direction === "undo" ? (["past", "future"] as const) : (["future", "past"] as const);
+  const entry = before[from].at(-1);
+  if (entry === undefined || after[from].at(-1)?.id === entry.id) return null;
+  return after[to].at(-1)?.id === entry.id ? entry.label : null;
+}
+
+/**
+ * Undoes or redoes one step of the plan, and says which.
+ *
+ * What was undone is often somewhere that is not on screen: a song at the other
+ * end of the timeline, or an effect while the graph is showing. So it is said,
+ * once, wherever the step was asked for from. A step that is refused or fails
+ * says so itself, in the store.
+ *
+ * Steps go to the server one at a time. One that has to wait for the last is
+ * said when it happens, because until then which edit it will be is not known.
+ */
+export function stepPlan(direction: HistoryDirection): void {
+  const before = useWorkspace.getState();
+  const refusal = direction === "undo" ? before.undo() : before.redo();
+  if (refusal !== null) return;
+  const label = steppedOver(direction, before, useWorkspace.getState());
+  if (label !== null) {
+    before.announce(stepText(direction, label));
+    return;
+  }
+
+  waiting.push(direction);
+  if (stopListening !== null) return;
+  stopListening = useWorkspace.subscribe((after, previous) => {
+    const next = waiting[0];
+    // A step that failed is put back where it was, which from here looks like a
+    // step the other way. Only one that is setting out is being saved.
+    if (next === undefined || after.saveState !== "saving") return;
+    const stepped = steppedOver(next, previous, after);
+    if (stepped === null) return;
+    waiting.shift();
+    after.announce(stepText(next, stepped));
+  });
+  // A failure drops what was waiting behind it, so there may be some left.
+  void historySettled().then(() => {
+    stopListening?.();
+    stopListening = null;
+    waiting.length = 0;
+  });
+}
+
 /**
  * Steps whichever history the visible surface owns.
  *
@@ -85,16 +148,14 @@ export function runHistoryShortcut(direction: HistoryDirection): void {
     else booth.redo();
     return;
   }
-  if (direction === "undo") state.undo();
-  else state.redo();
+  stepPlan(direction);
 }
 
 /**
  * Binds the chords once for the app's lifetime.
  *
  * Mount it exactly once: two listeners would step the history twice per
- * press. The store announces its own refusals, so the returned reason is
- * dropped here as it is at the toolbar buttons.
+ * press.
  */
 export function useHistoryShortcuts(): void {
   useEffect(() => {

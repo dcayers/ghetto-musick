@@ -38,6 +38,7 @@ import {
   songAt,
   spanAfter,
   spanText,
+  stepText,
   type EffectSpan,
 } from "../../lib/set-effects.js";
 import {
@@ -326,6 +327,7 @@ export function useEffectEditing({
     const to = (song: EffectSong | undefined) =>
       song === undefined ? null : { title: song.title, run: () => moveToSong(effect, song) };
     return {
+      step: stepText(songs[at]?.bpm ?? null),
       nudge: (direction) => nudge(effect, direction),
       grow: (direction) => grow(effect, direction),
       duplicate: () => duplicate(effect),

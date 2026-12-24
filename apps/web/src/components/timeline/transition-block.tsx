@@ -176,7 +176,7 @@ function EdgeHandle({
       // `touch-none`, or a finger on the handle scrolls the timeline instead.
       className={cx(
         "group/edge absolute inset-y-0 z-10 flex cursor-ew-resize touch-none items-center",
-        !isBeside ? "justify-center" : edge === "start" ? "justify-end pr-1" : "justify-start pl-1",
+        !isBeside ? "justify-center" : edge === "start" ? "justify-end pr-px" : "justify-start pl-px",
       )}
       style={{ left: x, width: MIX_HANDLE_WIDTH }}
     >

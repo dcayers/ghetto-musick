@@ -1,4 +1,4 @@
-import { LocateFixed, Maximize2, ZoomIn, ZoomOut } from "lucide-react";
+import { LocateFixed, Maximize2, MoveHorizontal, ZoomIn, ZoomOut } from "lucide-react";
 
 import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
 import { TechniqueMark } from "../primitives.js";
@@ -56,14 +56,22 @@ export function FollowToggle({ onPress }: { onPress: () => void }) {
   );
 }
 
-/** Closer, further, and the whole set. The keys are `+`, `-` and `0`. */
+/**
+ * Closer, further, and the whole set. The keys are `+`, `-` and `0`.
+ *
+ * A long set does not fit at a size that can be read. The last button then
+ * says what it does do, and so does its mark.
+ */
 export function ZoomControls({
   isFitted,
+  isWhole,
   canZoomIn,
   onZoom,
   onFit,
 }: {
   isFitted: boolean;
+  /** False when the set is too long to be readable whole, and scrolls at its furthest out. */
+  isWhole: boolean;
   canZoomIn: boolean;
   onZoom: (direction: -1 | 1) => void;
   onFit: () => void;
@@ -77,7 +85,16 @@ export function ZoomControls({
         onPress={() => onZoom(-1)}
       />
       <IconButton icon={ZoomIn} label="Zoom in (+)" isDisabled={!canZoomIn} onPress={() => onZoom(1)} />
-      <IconButton icon={Maximize2} label="Fit the whole set (0)" isActive={isFitted} onPress={onFit} />
+      <IconButton
+        icon={isWhole ? Maximize2 : MoveHorizontal}
+        label={
+          isWhole
+            ? "Fit the whole set (0)"
+            : "Zoom all the way out (0). The set is too long to show whole, so it scrolls"
+        }
+        isActive={isFitted}
+        onPress={onFit}
+      />
     </div>
   );
 }

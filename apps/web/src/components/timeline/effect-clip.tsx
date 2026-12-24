@@ -10,6 +10,7 @@ import type { SetEffect } from "../../lib/set-effects-api.js";
 import type { EffectGrab, PlacedEffect } from "../../lib/set-effects-layout.js";
 import { effectDetail } from "../../lib/set-effect-text.js";
 import { EFFECT_LABEL, spanText } from "../../lib/set-effects.js";
+import { gripsBeside, type Grip, type Room } from "../../lib/timeline-clip-face.js";
 import { EFFECT_ROW_GAP, EFFECT_ROW_HEIGHT, type Lane } from "../../lib/timeline-lanes.js";
 
 /** An edge's grip. */
@@ -41,6 +42,7 @@ export type EffectGrabHandler = (
  */
 export function EffectClip({
   placed,
+  room,
   lane,
   songTitle,
   bpm,
@@ -50,15 +52,17 @@ export function EffectClip({
   isGhost = false,
   held = null,
   readout = null,
-  step,
   stickyLeft,
   describedBy,
   onGrab,
   actions,
+  onOpenMenu,
   onSelect,
   onKeyDown,
 }: {
   placed: PlacedEffect;
+  /** What is free in its row either side of it. */
+  room: Room;
   lane: Lane;
   songTitle: string;
   bpm: number | null;
@@ -72,12 +76,13 @@ export function EffectClip({
   held?: EffectGrab["part"] | null;
   /** Where it is, over it, while it is dragged. */
   readout?: string | null;
-  step: string;
   /** Where the sticky label comes to rest: just clear of the gutter. */
   stickyLeft: number;
   describedBy: string;
   onGrab: EffectGrabHandler;
   actions: EffectActions;
+  /** Opens its menu at a point of the window, or at the clip where there is none. */
+  onOpenMenu: (at: { readonly x: number; readonly y: number } | null) => void;
   onSelect: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
 }) {
@@ -98,14 +103,19 @@ export function EffectClip({
 
   const isWide = box.width >= HANDLES_INSIDE;
   // On a clip too small to hold them they are beside it, and only on the
-  // selected one: two short clips in a row would lay theirs over each other.
+  // selected one, in as much of the row as is free: the next clip along keeps
+  // all of itself to be pressed on.
   const hasHandles = !isGhost && (isWide || isSelected);
-  const isMenuInside = box.width >= MENU_INSIDE;
-  const hasMenu = !isGhost && (isMenuInside || isSelected);
-  const besideStart = isWide ? 0 : -HANDLE_WIDTH;
-  const besideEnd = isWide ? box.width - HANDLE_WIDTH : box.width;
+  const grips = isWide
+    ? {
+        start: { x: 0, width: HANDLE_WIDTH },
+        end: { x: box.width - HANDLE_WIDTH, width: HANDLE_WIDTH },
+      }
+    : gripsBeside(box.width, room);
+  // Narrower, its menu is on a right-click and in the timeline's toolbar.
+  const hasMenu = !isGhost && box.width >= MENU_INSIDE;
   const labelRoom =
-    box.width - (isWide ? HANDLE_WIDTH * 2 : 0) - (isMenuInside ? MENU_WIDTH : 0) - (isSilent ? 14 : 0);
+    box.width - (isWide ? HANDLE_WIDTH * 2 : 0) - (hasMenu ? MENU_WIDTH : 0) - (isSilent ? 14 : 0);
   const isLit = isSounding && !isGhost;
   const ink = isLit ? "text-black" : isSilent ? "text-ink-muted" : "text-ink";
 
@@ -182,7 +192,17 @@ export function EffectClip({
         aria-current={isSelected || undefined}
         tabIndex={isGhost ? -1 : undefined}
         onClick={onSelect}
-        onKeyDown={onKeyDown}
+        onKeyDown={(event) => {
+          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+            event.preventDefault();
+            onOpenMenu(null);
+          } else onKeyDown(event);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onOpenMenu({ x: event.clientX, y: event.clientY });
+        }}
+        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Delete Shift+F10"
         onPointerDown={(event) => onGrab(event, effect, "body")}
         className={cx(
           "rounded-control hover:outline-border-strong absolute inset-0 hover:outline-1",
@@ -195,7 +215,7 @@ export function EffectClip({
 
       <span
         className={cx("pointer-events-none absolute inset-0 flex items-center", !isWide && "justify-center")}
-        style={isWide ? { paddingInline: `${HANDLE_WIDTH + 1}px ${isMenuInside ? MENU_WIDTH + HANDLE_WIDTH : HANDLE_WIDTH}px` } : undefined}
+        style={isWide ? { paddingInline: `${HANDLE_WIDTH + 1}px ${hasMenu ? MENU_WIDTH + HANDLE_WIDTH : HANDLE_WIDTH}px` } : undefined}
         aria-hidden="true"
       >
         <span
@@ -220,44 +240,39 @@ export function EffectClip({
         </span>
       </span>
 
-      {hasHandles && (
-        <>
-          <EdgeHandle
-            edge="start"
-            x={besideStart}
-            isBeside={!isWide}
-            isLit={isLit}
-            isHeld={held === "start"}
-            effect={effect}
-            onGrab={onGrab}
-          />
-          <EdgeHandle
-            edge="end"
-            x={besideEnd}
-            isBeside={!isWide}
-            isLit={isLit}
-            isHeld={held === "end"}
-            effect={effect}
-            onGrab={onGrab}
-          />
-        </>
-      )}
+      {hasHandles &&
+        (["start", "end"] as const).map((edge) => {
+          const grip = grips[edge];
+          return (
+            grip !== null && (
+              <EdgeHandle
+                key={edge}
+                edge={edge}
+                grip={grip}
+                isBeside={!isWide}
+                isLit={isLit}
+                isHeld={held === edge}
+                effect={effect}
+                onGrab={onGrab}
+              />
+            )
+          );
+        })}
 
       {hasMenu && (
         <span
           className="absolute inset-y-0 flex items-center"
-          style={{ left: isMenuInside ? box.width - HANDLE_WIDTH - MENU_WIDTH : besideEnd + HANDLE_WIDTH }}
+          style={{ left: box.width - HANDLE_WIDTH - MENU_WIDTH }}
           title="Move, copy or remove this effect"
         >
-          <EffectMenu label={`${word} on ${songTitle}`} step={step} actions={actions}>
+          <EffectMenu label={`${word} on ${songTitle}`} actions={actions}>
             <Button
               aria-label={`Change the ${word} on ${songTitle}`}
               className={cx(
                 "rounded-control grid h-5 place-items-center outline-none transition-colors",
-                isLit && isMenuInside
+                isLit
                   ? "text-black hover:bg-black/15"
                   : "text-ink-muted hover:bg-surface-hover hover:text-ink",
-                !isMenuInside && "border-border bg-surface border",
               )}
               style={{ width: MENU_WIDTH }}
             >
@@ -274,7 +289,7 @@ export function EffectClip({
 
 function EdgeHandle({
   edge,
-  x,
+  grip,
   isBeside,
   isLit,
   isHeld,
@@ -282,7 +297,7 @@ function EdgeHandle({
   onGrab,
 }: {
   edge: "start" | "end";
-  x: number;
+  grip: Grip;
   /** True when it is next to a clip too small to hold it. */
   isBeside: boolean;
   isLit: boolean;
@@ -300,7 +315,7 @@ function EdgeHandle({
       onPointerDown={(event) => onGrab(event, effect, edge)}
       // `touch-none`, or a finger on the grip scrolls the timeline instead.
       className="group/edge absolute inset-y-0 flex cursor-ew-resize touch-none items-center justify-center"
-      style={{ left: x, width: HANDLE_WIDTH }}
+      style={{ left: grip.x, width: grip.width }}
     >
       <span
         className={cx(

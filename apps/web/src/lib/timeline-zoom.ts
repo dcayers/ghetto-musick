@@ -6,24 +6,40 @@
  * (null) and worked out when it is drawn.
  */
 
-import type { MixSpan } from "./timeline-mix.js";
+import { COMPACT_LABEL_WIDTH, type MixSpan } from "./timeline-mix.js";
 
 /**
- * The narrowest a fitted set is drawn: a five-minute track is 36px, which is
- * its number and its tempo. A longer set scrolls.
+ * How wide the set's typical song is drawn at the furthest out: its number, and
+ * its title written down it. Twenty songs of a real set fit a laptop's window
+ * at this; forty do not, and scroll. Any narrower and what is on screen is a
+ * row of numbers, which is not worth having the whole set in view for.
+ *
+ * Counted in the width of a clip, not in pixels per second, because that is
+ * what can and cannot be read. A set of ninety-second edits needs four times
+ * the scale that a set of six-minute songs does to be as legible.
  */
-export const MIN_FIT = 0.12;
-/** The widest: a lone track does not become a wall. */
-export const MAX_FIT = 1.5;
+export const MIN_CLIP_PX = 36;
+/**
+ * The closest a fitted set is drawn, one step out from `MAX_PX_PER_SECOND`. A
+ * set of four or five minutes fills a wide window at this. One song on its own
+ * does not become a wall, and there is still somewhere to zoom to.
+ */
+export const MAX_FIT = 5;
 /** As close as it goes: a bar at club tempo is about 15px. */
 export const MAX_PX_PER_SECOND = 8;
 /** One press of a zoom control. */
 export const ZOOM_STEP = 1.5;
 
-/** The least distance between two mixes that keeps their controls apart. */
-const MIX_SPACING_PX = 32;
-/** The most one very short track may stretch a fitted set for that. */
-const MAX_SPACING_FLOOR = 0.3;
+/**
+ * The least distance between two mixes, which has their labels side by side.
+ * No more than that: a gap between the two closest would push the last song of
+ * twenty out of a laptop's window.
+ */
+const MIX_SPACING_PX = COMPACT_LABEL_WIDTH;
+/** The most one very short song may stretch a fitted set for that. */
+const MAX_SPACING_STRETCH = 2;
+/** A song's length, for a set that has none to go by. */
+const TYPICAL_SECONDS = 300;
 
 /** The least time between two neighbouring mixes, or null with fewer than two. */
 export function closestMixes(spans: readonly MixSpan[]): number | null {
@@ -37,18 +53,47 @@ export function closestMixes(spans: readonly MixSpan[]): number | null {
   return closest;
 }
 
-/** The scale that fits a set into `availablePx`, within the bounds above. */
+/** The middle one of the lengths played, or null with no songs. */
+export function typicalLength(playedSeconds: readonly number[]): number | null {
+  if (playedSeconds.length === 0) return null;
+  const sorted = [...playedSeconds].sort((a, b) => a - b);
+  return sorted[Math.floor((sorted.length - 1) / 2)]!;
+}
+
+/** What is in a set, as far as it decides how far out the set may be drawn. */
+export interface FitContent {
+  readonly closestMixSeconds?: number | null;
+  readonly typicalSongSeconds?: number | null;
+}
+
+/** The furthest out a set is ever drawn, in pixels per second. */
+function furthestOut({ closestMixSeconds, typicalSongSeconds }: FitContent): number {
+  const typical = typicalSongSeconds || TYPICAL_SECONDS;
+  const forClips = Math.min(MAX_FIT, MIN_CLIP_PX / typical);
+  if (!closestMixSeconds || closestMixSeconds <= 0) return forClips;
+  return Math.min(
+    MAX_FIT,
+    Math.max(forClips, Math.min(forClips * MAX_SPACING_STRETCH, MIX_SPACING_PX / closestMixSeconds)),
+  );
+}
+
+/**
+ * The scale that fits a set into `availablePx`, within the bounds above. A set
+ * too long to be read at that is drawn as far out as it can be, and scrolls:
+ * `isWhole` says which.
+ */
 export function fitScale(
   totalSeconds: number,
   availablePx: number,
-  closestMixSeconds: number | null = null,
-): number {
-  const floor =
-    closestMixSeconds !== null && closestMixSeconds > 0
-      ? Math.max(MIN_FIT, Math.min(MAX_SPACING_FLOOR, MIX_SPACING_PX / closestMixSeconds))
-      : MIN_FIT;
-  if (totalSeconds <= 0 || availablePx <= 0) return floor;
-  return Math.min(MAX_FIT, Math.max(floor, availablePx / totalSeconds));
+  content: FitContent = {},
+): { readonly pxPerSecond: number; readonly isWhole: boolean } {
+  const furthest = furthestOut(content);
+  if (totalSeconds <= 0 || availablePx <= 0) return { pxPerSecond: furthest, isWhole: true };
+  const fitted = availablePx / totalSeconds;
+  return {
+    pxPerSecond: Math.min(MAX_FIT, Math.max(furthest, fitted)),
+    isWhole: fitted >= furthest,
+  };
 }
 
 /** The scale drawn: the zoom chosen, but never further out than the whole set. */

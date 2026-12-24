@@ -197,6 +197,29 @@ test.describe("effects in a published version", () => {
     await closeHistory();
   });
 
+  test("exporting the set as it is says the same of its effects, and of its trims", async () => {
+    const dialog = page.getByRole("dialog", { name: "Export to Serato" });
+    const setPath = effectsPath.replace(/\/effects$/, "");
+    const { items } = await call<{ items: { id: string }[] }>("get", setPath);
+    await call("patch", `${setPath}/items/${items[1]!.id}`, { inSeconds: 30 });
+    await page.reload();
+
+    await page.getByRole("button", { name: "Export set to Serato" }).click();
+    // It opens on the newest version, which was published before the trim.
+    await expect(dialog.getByText(/so this version’s 3 effects will not be in it/)).toBeVisible();
+    await expect(dialog.getByText(/trim/i)).toHaveCount(0);
+
+    await dialog.getByRole("button", { name: /export from/i }).click();
+    await page.getByRole("option", { name: /^live set/i }).click();
+    await expect(
+      dialog.getByText(
+        "A crate only lists tracks, so this set’s 3 effects and the trim on 1 track will not be in it. That track plays whole in Serato.",
+      ),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+  });
+
   test("nothing on the way logged an error that was not expected", () => {
     expect(consoleErrors.filter((text) => !UNAUTHORISED.test(text) && !CONFLICT.test(text))).toEqual(
       [],

@@ -10,7 +10,7 @@ import type { TrimActions } from "./clip-menu.js";
 import { snapSource } from "./snap-source.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import { playedPart } from "../../lib/set-effects-layout.js";
-import { EFFECT_LABEL } from "../../lib/set-effects.js";
+import { EFFECT_LABEL, stepText } from "../../lib/set-effects.js";
 import { outOf, type TimelineClip } from "../../lib/timeline-lanes.js";
 import {
   edgeSnapPoints,
@@ -366,6 +366,7 @@ export function useTrim({
     start,
     handlers,
     actionsFor: (clip: TrimClip): TrimActions => ({
+      step: stepText(clip.bpm),
       nudge: (edge, direction) => nudge(clip, edge, direction),
       reset: isTrimmed(storedPoints(clip.itemId)) ? () => reset(clip) : null,
     }),

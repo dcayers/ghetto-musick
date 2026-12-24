@@ -390,7 +390,8 @@ test.describe("effects on the Timeline", () => {
   test("removing the song takes its effects, and undoing that brings them back", async () => {
     await expect(page.locator("[data-effect]")).toHaveCount(2);
     const gone = landed(page, "DELETE", SET_ITEM);
-    await order().getByRole("button", { name: `Remove ${LOW.title} from the set` }).click();
+    await song(LOW.title).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Remove from the set" }).click();
     await gone;
     await expect(page.locator("[data-effect]")).toHaveCount(0);
 
@@ -428,7 +429,8 @@ test.describe("effects on the Timeline", () => {
 
     // The way to do it without a drag.
     const added = landed(page, "POST", EFFECTS);
-    await order().getByRole("button", { name: `Add an effect to ${STREAMED}` }).click();
+    await song(STREAMED).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Add an effect" }).click();
     await page.getByRole("menuitem", { name: "Echo" }).click();
     await added;
 

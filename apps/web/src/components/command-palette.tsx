@@ -22,6 +22,7 @@ import {
   modifierNames,
 } from "../lib/shortcuts.js";
 import { useRegisterCommands, useRegisteredCommands } from "../state/commands.js";
+import { stepPlan } from "../state/history-shortcuts.js";
 import {
   useCanRedo,
   useCanUndo,
@@ -311,7 +312,7 @@ function useHistoryCommands() {
         ...(canUndo && undoLabel ? { detail: undoLabel } : {}),
         disabledReason: canUndo ? null : "Nothing to undo",
         shortcut: commandShortcut("undo", names),
-        run: () => void useWorkspace.getState().undo(),
+        run: () => stepPlan("undo"),
       },
       {
         id: "redo",
@@ -320,7 +321,7 @@ function useHistoryCommands() {
         ...(canRedo && redoLabel ? { detail: redoLabel } : {}),
         disabledReason: canRedo ? null : "Nothing to redo",
         shortcut: commandShortcut("redo", names),
-        run: () => void useWorkspace.getState().redo(),
+        run: () => stepPlan("redo"),
       },
     ];
   }, [canUndo, canRedo, undoLabel, redoLabel]);
