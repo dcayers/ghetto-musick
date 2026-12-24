@@ -44,7 +44,7 @@ import {
   type SaveState,
   type ViewMode,
 } from "../state/workspace.js";
-import { useHistoryShortcuts } from "../state/history-shortcuts.js";
+import { stepPlan, useHistoryShortcuts } from "../state/history-shortcuts.js";
 import { useRegisterCommands } from "../state/commands.js";
 import { usePlayback } from "../state/playback.js";
 import { useSpotifyAccess } from "../state/use-spotify-access.js";
@@ -102,8 +102,6 @@ export function TopNav() {
   const setView = useWorkspace((state) => state.setView);
   const saveState = useWorkspace((state) => state.saveState);
 
-  const undo = useWorkspace((state) => state.undo);
-  const redo = useWorkspace((state) => state.redo);
   const canUndo = useCanUndo();
   const canRedo = useCanRedo();
   const undoLabel = useUndoLabel();
@@ -279,25 +277,19 @@ export function TopNav() {
             the way to the tutorials and sign-out are the four controls here
             that actually do something, and PRODUCT.md §9.9 makes undo a requirement rather than
             a convenience. Undo and redo name their target, because "Undo"
-            alone does not say what is about to change. The store announces its
-            own refusals, so the returned string is deliberately dropped —
-            re-announcing it here would say it twice. */}
+            alone does not say what is about to change. */}
         <div className="flex items-center gap-0.5">
           <IconButton
             icon={Undo2}
             label={canUndo && undoLabel ? `Undo ${undoLabel}` : "Undo — nothing to undo"}
             isDisabled={!canUndo}
-            onPress={() => {
-              undo();
-            }}
+            onPress={() => stepPlan("undo")}
           />
           <IconButton
             icon={Redo2}
             label={canRedo && redoLabel ? `Redo ${redoLabel}` : "Redo — nothing to redo"}
             isDisabled={!canRedo}
-            onPress={() => {
-              redo();
-            }}
+            onPress={() => stepPlan("redo")}
           />
           {/* A link, not a view: tutorial mode is its own page (see
               main.tsx). It sits in the cluster that stays at every width, so
