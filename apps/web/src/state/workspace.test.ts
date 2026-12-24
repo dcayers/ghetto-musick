@@ -687,7 +687,7 @@ describe("undo and redo against the server", () => {
     await vi.runAllTimersAsync();
     const afterRemoval = useWorkspace.getState().transitions;
 
-    api.createTransition.mockRejectedValueOnce(new ApiError("Failed to create transition", 500));
+    api.createTransition.mockRejectedValueOnce(new ApiError("Failed to create transition", 422));
     useWorkspace.getState().undo();
     await historySettled();
 
@@ -725,7 +725,7 @@ describe("undo and redo against the server", () => {
     removeNode("node-opus", "Opus");
     await vi.runAllTimersAsync();
 
-    api.addNode.mockRejectedValueOnce(new ApiError("Failed to place track", 500));
+    api.addNode.mockRejectedValueOnce(new ApiError("Failed to place track", 422));
     useWorkspace.getState().undo();
     useWorkspace.getState().undo();
     await historySettled();

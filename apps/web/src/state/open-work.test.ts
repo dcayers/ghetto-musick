@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api.js";
 import * as api from "../lib/api.js";
 import * as graphApi from "../lib/graph-api.js";
+import { GraphConflictError } from "../lib/graph-api.js";
 import * as setApi from "../lib/set-api.js";
 import * as effectsApi from "../lib/set-effects-api.js";
 import { DEFAULT_PARAMS } from "../lib/set-effects.js";
@@ -84,6 +85,8 @@ let nodes: { id: string; trackId: string; x: number; y: number }[] = [];
 let mixes: Mix[] = [];
 /** The energy ratings that are not 2, which is what every song has to begin with. */
 let ratings = new Map<string, number | null>();
+/** Of the graph, which only a layout that is saved moves on. */
+let graphVersion = 1;
 let made = 0;
 
 interface Call {
@@ -93,9 +96,15 @@ interface Call {
   /** Does what was asked for and answers. */
   readonly answer: () => Promise<void>;
   readonly refuse: (error?: Error) => Promise<void>;
+  /** Does what was asked for, and what comes back does not say so. */
+  readonly garble: (instead?: Error) => Promise<void>;
   /** Does what was asked for. The answer never comes. */
   readonly doSilently: () => void;
 }
+
+/** What comes back in place of an answer. Whether anything was done is not said. */
+const GATEWAY = new ApiError("Bad gateway.", 502);
+const DROPPED = new TypeError("Failed to fetch");
 
 /** The requests that are still open, oldest first. */
 let open: Call[] = [];
@@ -126,6 +135,11 @@ function serve<Args extends unknown[], Answer>(
         of: args[0],
         answer: () => finish(() => void doIt().then(resolve, reject)),
         refuse: (error = new ApiError("The server said no.", 422)) => finish(() => reject(error)),
+        garble: (instead = GATEWAY) =>
+          finish(() => {
+            void doIt().catch(() => {});
+            reject(instead);
+          }),
         doSilently: () => void doIt().catch(() => {}),
       };
       open.push(call);
@@ -172,7 +186,7 @@ const otherSetDto = () => ({
   ],
 });
 const graphDto = () => ({
-  graph: { id: "g1", version: 1 },
+  graph: { id: "g1", version: graphVersion },
   nodes: nodes.map((node) => ({ ...node, track: trackDto(node.trackId) })),
   transitions: mixes.map(mixDto),
 });
@@ -196,7 +210,18 @@ function serveEverything(): void {
   serve(graph.removeNode as never, "removeNode", (_id, id) => {
     nodes = nodes.filter((row) => row !== rowOf(nodes, id));
   });
-  serve(graph.saveLayout as never, "saveLayout", (_id, version) => (version as number) + 1);
+  serve(graph.removeNodes as never, "removeNodes", (_id, ids) => {
+    nodes = nodes.filter((row) => !(ids as string[]).includes(row.id));
+  });
+  serve(graph.saveLayout as never, "saveLayout", (_id, version, positions) => {
+    if (version !== graphVersion) throw new GraphConflictError("The graph has changed.");
+    for (const { id, x, y } of positions as { id: string; x: number; y: number }[]) {
+      const here = nodes.find((row) => row.id === id);
+      if (here !== undefined) Object.assign(here, { x, y });
+    }
+    graphVersion += 1;
+    return graphVersion;
+  });
   serve(graph.getGraph as never, "getGraph", graphDto);
   serve(graph.createTransition as never, "createTransition", (input) => {
     made += 1;
@@ -263,7 +288,7 @@ function serveEverything(): void {
   });
   serve(vi.mocked(api).api.GET as never, "readTrack", (_path, { params }) => {
     const { trackId } = (params as { path: { trackId: string } }).path;
-    return { data: { ...trackDto(trackId), energy: ratings.get(trackId) ?? 2 } };
+    return { data: { ...trackDto(trackId), energy: ratings.has(trackId) ? ratings.get(trackId) : 2 } };
   });
 }
 
@@ -321,6 +346,7 @@ async function openWorkspace(): Promise<void> {
   ];
   clips = [];
   ratings = new Map();
+  graphVersion = 1;
   isAnswering = true;
   state().hydrateLive({
     graph: {
@@ -1107,6 +1133,78 @@ describe("a rating the server did not answer for", () => {
   });
 });
 
+describe.each([
+  ["a gateway's error", GATEWAY],
+  ["a dropped connection", DROPPED],
+])("a rating whose answer is %s", (_what, instead) => {
+  const energy = () => state().tracks.find((track) => track.id === "a")!.energy;
+  const energyThere = () => ratings.get("a") ?? 2;
+
+  it("is read again before it is said to be saved", async () => {
+    await openWorkspace();
+    state().setTrackEnergy("a", 5);
+    await flush();
+    await request("updateTrackEnergy").garble(instead);
+
+    expect(energy()).toBe(2);
+    expect(state().saveState).not.toBe("saved");
+    expect(hasOpenWork()).toBe(true);
+    await answerAll();
+    expect([energy(), energyThere()]).toEqual([5, 5]);
+    expect(state().saveState).toBe("saved");
+    expect(failures().at(-1)).toContain("Song A");
+    expect(lies).toEqual([]);
+  });
+
+  it("is back to what it was when the server never had it", async () => {
+    await openWorkspace();
+    state().setTrackEnergy("a", 5);
+    await flush();
+    await request("updateTrackEnergy").refuse(instead);
+    expect(state().saveState).not.toBe("saved");
+    await answerAll();
+
+    expect([energy(), energyThere()]).toEqual([2, 2]);
+    expect(failures()).toHaveLength(1);
+    expect(state().saveState).toBe("saved");
+  });
+
+  it.each([3, 2])("gives way to one that was asked for since: %i", async (next) => {
+    for (const isDone of [true, false]) {
+      await openWorkspace();
+      state().setTrackEnergy("a", 5);
+      await flush();
+      state().setTrackEnergy("a", next);
+      if (isDone) await request("updateTrackEnergy").garble(instead);
+      else await request("updateTrackEnergy").refuse(instead);
+      expect(energy()).toBe(next);
+      await answerAll();
+      expect([energy(), energyThere()]).toEqual([next, next]);
+      expect(failures()).toEqual([]);
+      expect(state().saveState).toBe("saved");
+      state().closeWorkspace();
+    }
+  });
+});
+
+describe("a set that is gone by the time it is read again", () => {
+  it("is closed, though its effects cannot be read either", async () => {
+    await openWorkspace();
+    const gone = new ApiError("Set not found", 404);
+    state().addTrackToSet("d");
+    await flush();
+    await request("addSetItem").refuse(GATEWAY);
+    await request("listSetEffects").refuse(gone);
+    await request("getSet").refuse(gone);
+    await wait(60_000);
+
+    expect(state().setId).toBeNull();
+    expect(failures().at(-1)).toContain("Friday is no longer there");
+    expect(state().saveState).toBe("saved");
+    expect(open).toEqual([]);
+  });
+});
+
 describe("a workspace that is closed with work still open", () => {
   /** What somebody who signs in again gets: the same set, as the server has it. */
   it("leaves nothing behind for the next one to wait for", async () => {
@@ -1168,5 +1266,143 @@ describe("a workspace that is closed with work still open", () => {
     await request("reorderSetItem").answer();
     expect(order()).toBe("a b c");
     expect(orderOnServer()).toBe("a b c");
+  });
+});
+
+/**
+ * A DJ who does a bit of everything, over a line that does not always say what
+ * became of it. Whatever it was, "Saved" has to mean that the server has what is
+ * on screen, and undo has to go on doing what it says.
+ *
+ * Each seed is one DJ, and a seed that fails here fails every time.
+ */
+describe("any run of all kinds of edits", () => {
+  const SEEDS = 60;
+
+  /** A small seeded generator (mulberry32), so that a run can be repeated. */
+  function dice(seed: number) {
+    let a = seed;
+    const roll = () => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    return { chance: (odds: number) => roll() < odds, below: (n: number) => Math.floor(roll() * n) };
+  }
+
+  /** What was done and how it was answered, for a run that fails. */
+  let did: string[] = [];
+
+  /** Ratings, songs on the canvas, mixes, the set and its effects, in that order. */
+  const onScreen = () => [
+    state().tracks.map(({ id, energy }) => `${id} ${energy}`).join(),
+    state().nodes.map(({ id, trackId, x, y }) => `${id} ${trackId} ${x},${y}`).sort().join(),
+    state()
+      .transitions.map((mix) => `${mix.id} ${mix.sourceTrackId}-${mix.targetTrackId} ${mix.technique} ${mix.bars}`)
+      .sort()
+      .join(),
+    state()
+      .set.items.map((item) => `${item.id} ${item.inSeconds ?? null}-${item.outSeconds ?? null}`)
+      .join(),
+    effectsState().effects.map((clip) => `${clip.setItemId} ${clip.startSeconds}`).sort().join(),
+  ];
+  const onServer = () => [
+    state().tracks.map(({ id }) => `${id} ${ratings.has(id) ? ratings.get(id) : 2}`).join(),
+    nodes.map(({ id, trackId, x, y }) => `${id} ${trackId} ${x},${y}`).sort().join(),
+    mixes
+      .map((mix) => `${mix.id} ${mix.fromTrackId}-${mix.toTrackId} ${mix.technique} ${mix.bars}`)
+      .sort()
+      .join(),
+    songs.map((song) => `${song.id} ${song.inSeconds}-${song.outSeconds}`).join(),
+    clips.map((clip) => `${clip.setItemId} ${clip.startSeconds}`).sort().join(),
+  ];
+  function expectSaved(): void {
+    expect(state().saveState, did.join("\n")).toBe("saved");
+    expect(hasOpenWork(), did.join("\n")).toBe(false);
+    expect(onScreen(), did.join("\n")).toEqual(onServer());
+    expect(lies, did.join("\n")).toEqual([]);
+  }
+
+  async function work(seed: number, { refusals = 0, unsaid = 0, losses = 0 }): Promise<void> {
+    const { chance, below } = dice(seed);
+    await openWorkspace();
+    did = [`seed ${seed}`];
+    for (let turn = 0; turn < 16; turn += 1) {
+      const kind = below(11);
+      const trackId = "abcde"[below(5)]!;
+      const item = state().set.items[below(state().set.items.length)];
+      const node = state().nodes[below(state().nodes.length)];
+      const mix = state().transitions[below(state().transitions.length)];
+      const clip = effectsState().effects[below(effectsState().effects.length)];
+      if (kind <= 2) state().setTrackEnergy(trackId, chance(0.1) ? null : 1 + below(5));
+      else if (kind === 3) state().addTrackToGraph(trackId, below(20) * 10, below(20) * 10);
+      else if (kind === 4 && node) state().removeNode(node.id, node.trackId);
+      else if (kind === 5 && node) state().moveNode(node.id, below(20) * 10, below(20) * 10);
+      else if (kind === 6 && mix) state().updateTransition(mix.id, { bars: 1 + below(64) });
+      else if (kind === 7) void state().createTransition("b", "c", chance(0.5) ? "cut" : "blend");
+      else if (kind === 8 && item) {
+        const [inSeconds, outSeconds] = [below(10) * 5, chance(0.5) ? null : 200 + below(10) * 5];
+        state().trimSetItem(item.id, { inSeconds, outSeconds });
+      } else if (kind === 9 && clip) effectsState().update(clip.id, { startSeconds: below(20) * 5 });
+      else if (kind === 9 && item) effectsState().create(echoOn(item.id));
+      else if (kind === 10 && chance(0.6)) state().undo();
+      else if (kind === 10) state().redo();
+      did.push(`${kind}: ${onScreen().join(" | ")}`);
+
+      if (chance(0.4)) await flush();
+      if (chance(0.4)) await wait(700);
+      while (open.length > 0 && chance(0.6)) {
+        const call = open[below(open.length)]!;
+        const [isDone, isLost] = [chance(0.7), chance(losses)];
+        const instead = chance(0.5) ? GATEWAY : DROPPED;
+        did.push(`${call.name} ${String(call.of)}, ${isLost ? "lost" : ""} ${isDone} ${instead.message}`);
+        if (isLost) {
+          if (isDone) call.doSilently();
+          open = open.filter((other) => other !== call);
+        } else if (chance(refusals)) {
+          did.push("refused");
+          await call.refuse();
+        } else if (chance(unsaid)) {
+          if (isDone) await call.garble(instead);
+          else await call.refuse(instead);
+        } else {
+          did.push("answered");
+          await call.answer();
+        }
+      }
+    }
+    isAnswering = true;
+    while (open.length > 0) await open[0]!.answer();
+    for (let minute = 0; minute < 6; minute += 1) await wait(WRITE_LIMIT_MS);
+  }
+
+  it.each([
+    ["when all of it is answered", {}],
+    ["when some of it is refused", { refusals: 0.3 }],
+    ["when some answers do not say what was done", { unsaid: 0.4 }],
+    ["when none of them does", { unsaid: 1 }],
+    ["when all of that happens and more", { refusals: 0.15, unsaid: 0.2, losses: 0.1 }],
+  ])("is saved when it says so, %s", async (_when, how) => {
+    for (let seed = 1; seed <= SEEDS; seed += 1) {
+      await work(seed, how);
+      expectSaved();
+      if (Object.keys(how).length === 0) {
+        const wrong = failures().filter((said) => /^Could not|server/.test(said));
+        expect(wrong, did.join("\n")).toEqual([]);
+      }
+      // Every step that is still offered can be taken, and is saved as well.
+      for (const step of [() => state().undo(), () => state().redo()]) {
+        for (let steps = 0; steps < 16; steps += 1) {
+          step();
+          await wait(1_000);
+          did.push(`stepped: ${onScreen().join(" | ")}`);
+          expectSaved();
+        }
+      }
+      isAnswering = false;
+      state().closeWorkspace();
+      useWorkspace.setState({ messages: [] });
+    }
   });
 });

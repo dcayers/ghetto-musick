@@ -892,7 +892,7 @@ const unwanted = new Set<string>();
 
 /** Notes what is off the screen already of what has just been given up on. */
 function noteUnwanted(error: unknown, about: readonly string[], shown: readonly string[]): void {
-  if (!(error instanceof NoAnswerError)) return;
+  if (!mayBeDone(error)) return;
   for (const one of about) if (!shown.includes(one)) unwanted.add(one);
 }
 
@@ -1023,8 +1023,8 @@ const asStored = (row: WorkspaceTransition, here: WorkspaceTransition): Workspac
  * where that is what had been confirmed. Otherwise a change that was undone
  * would come back a minute later.
  *
- * For an edit to the set, the same goes for an answer that says nothing about
- * what became of it: see `mayBeDone`.
+ * All of it goes for an answer that says nothing about what became of the
+ * request, too: see `mayBeDone`.
  */
 
 /**
@@ -1053,6 +1053,11 @@ export const mayBeDone = (error: unknown): boolean =>
 
 const isNotFound = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 404;
+
+function nullIfGone(error: unknown): null {
+  if (isNotFound(error)) return null;
+  throw error;
+}
 
 /** The rating is that of the track with this id. */
 type InDoubt = "set" | "graph" | `rating ${string}`;
@@ -1131,7 +1136,7 @@ export function inTime<Answer>(
       (answer) => hear(() => resolve(answer)),
       (error: unknown) =>
         hear(() => {
-          if (about === "set" && mayBeDone(error)) doubt();
+          if (mayBeDone(error)) doubt();
           reject(error);
         }),
     );
@@ -1259,13 +1264,35 @@ function readAgain(): void {
 async function readSetAgain(): Promise<() => void> {
   const { setId } = useWorkspace.getState();
   if (setId === null) return () => {};
+  const reading = inTime(() => getSet(setId)).then(adaptSet);
+  // Without the set there are no effects to read either.
   const [read, effects] = await Promise.all([
-    inTime(() => getSet(setId)).then(adaptSet),
-    effectHistory?.readAgain() ?? null,
+    reading.catch(nullIfGone),
+    effectHistory?.readAgain().catch(async (error: unknown) => {
+      if ((await reading.catch(nullIfGone)) === null) return null;
+      throw error;
+    }) ?? null,
   ]);
   return () => {
     const { setId: openId, set, past, future } = useWorkspace.getState();
     if (openId !== setId) return;
+    if (read === null) {
+      closeSet();
+      useWorkspace
+        .getState()
+        .announceFailure(
+          `${set.name} is no longer there: it has been deleted, so it was closed. Open another set, or create one.`,
+        );
+      return;
+    }
+    if (read.set.name !== set.name) {
+      applySetName(setId, read.set.name);
+      useWorkspace
+        .getState()
+        .announceFailure(
+          `The server has this set under the name ${read.set.name}, so that is what it is called here now.`,
+        );
+    }
     const leftOver = halvesLeftOver(read.set.items, (id) => effects?.isOn(id) ?? false);
     const items = read.set.items.filter((item) => !leftOver.includes(item));
     for (const half of leftOver) trackSetWrite(takeOffQuietly(setId, read.set.items, half));
@@ -1633,14 +1660,21 @@ async function flushLayout(): Promise<void> {
         refusal = error;
       }
     }
-    if (refused.length > 0) await takeBackPositions(graphId, refused, refusal);
+    if (refused.length > 0) {
+      await takeBackPositions(graphId, refused, refusal);
+      // One that is being taken off by now comes back where it was dragged to,
+      // if the server will not have it off either.
+      const { nodes } = useWorkspace.getState();
+      const isShown = ({ id }: NodePosition) => nodes.some((node) => node.id === id);
+      if (!refused.every(isShown)) inDoubt.add("graph");
+    }
   } finally {
     layoutInFlight = false;
     if (pendingPositions.size > 0) {
       // Sooner if something is dragged before that.
       const wait = READ_AGAIN_MS.first * 2 ** (layoutTries - 1);
       scheduleLayoutFlush(layoutTries === 0 ? undefined : Math.min(wait, READ_AGAIN_MS.most));
-    }
+    } else layoutTries = 0;
     settleSaveState();
   }
 }
@@ -1676,6 +1710,7 @@ async function sendLayout(
   };
   try {
     knowVersion(await saveLayoutRequest(graphId, graphVersion, batch));
+    layoutTries = 0;
     return { next: "saved", error: null };
   } catch (error) {
     if (isRefusedForGood(error)) return { next: "never", error };
@@ -1692,9 +1727,9 @@ async function sendLayout(
       return { next: (await hearOfLayout(graphId)) ? "again" : "later", error };
     }
     sayLayoutWaits(error);
-    if (!(error instanceof NoAnswerError)) return { next: "later", error };
-    unheardLayouts.push(batch);
-    return { next: "again", error };
+    if (mayBeDone(error)) unheardLayouts.push(batch);
+    // One that was not answered has taken a minute as it is.
+    return { next: error instanceof NoAnswerError ? "again" : "later", error };
   }
 }
 
@@ -1704,7 +1739,6 @@ const CHANGED_ELSEWHERE = "The graph changed in another window — reloaded.";
 function knowVersion(graphVersion: number): void {
   useWorkspace.setState({ graphVersion });
   unheardLayouts = [];
-  layoutTries = 0;
 }
 
 /** Says that a layout is not saved yet: once, however often it is tried again. */
@@ -1756,6 +1790,11 @@ async function hearOfLayout(graphId: string): Promise<boolean> {
     return false;
   }
   knowVersion(read.graphVersion);
+  // What it has already is not sent again. Where it never says that it has
+  // saved a layout, that would go on for good.
+  for (const position of [...pendingPositions.values()]) {
+    if (places.has(position.id) && isThere(position)) pendingPositions.delete(position.id);
+  }
   return true;
 }
 
@@ -1825,11 +1864,12 @@ function takeBackPosition({ id, x, y }: NodePosition, there: NodePosition): void
 
 /**
  * What is said of a write that did not go through. The server's own words when
- * it refused. It has none when it did not answer, so `attempt` says what it was
- * that was not saved.
+ * it refused. It has none when it did not answer, and those of a gateway or of
+ * the browser do not name anything, so `attempt` says what it was that was not
+ * saved.
  */
 function failureText(error: unknown, attempt: string): string {
-  if (error instanceof NoAnswerError) return `${attempt} ${error.message}`;
+  if (mayBeDone(error)) return `${attempt}${reasonOf(error)}`;
   return error instanceof Error ? error.message : attempt;
 }
 
@@ -2124,12 +2164,10 @@ async function sendMixChanges(id: string, save: MixSave): Promise<void> {
     const error = await sendMixFields(id, save, fields);
     if (error === null || error === NOT_YET) continue;
     // One of them may be all that is wrong with it, a technique that is taken
-    // for instance, and that is no reason to lose the others.
+    // for instance, and that is no reason to lose the others. Where nobody can
+    // say what became of them, it is not one of them that is wrong.
     const isWorthSplitting =
-      ofStep.length === 0 &&
-      fields.length > 1 &&
-      error instanceof ApiError &&
-      error.status !== 404;
+      ofStep.length === 0 && fields.length > 1 && !mayBeDone(error) && !isNotFound(error);
     if (!isWorthSplitting) {
       refuseMixFields(id, save, fields, valuesOf(here), error);
       continue;
@@ -2333,7 +2371,7 @@ async function sendMixFields(
     }
     return null;
   } catch (error) {
-    if (error instanceof NoAnswerError) {
+    if (mayBeDone(error)) {
       const now = mixById(id);
       for (const field of fields) {
         if (now?.[field] !== sent[field]) save.unheard.set(field, sent[field]);
@@ -5297,7 +5335,7 @@ async function flushTrackEnergy(trackId: string): Promise<void> {
     ).energy;
   } catch (error) {
     // The server may have it all the same, so one asked for since is sent.
-    if (error instanceof NoAnswerError && write.wanted !== sending) {
+    if (mayBeDone(error) && write.wanted !== sending) {
       await flushTrackEnergy(trackId);
       return;
     }
@@ -5353,6 +5391,10 @@ async function readRatingAgain(trackId: string): Promise<() => void> {
     );
   };
 }
+
+/** Whether the server says that there is no such set. Not where it says nothing. */
+const isSetGone = (setId: string): Promise<boolean> =>
+  inTime(() => getSet(setId)).then(() => false, isNotFound);
 
 /** Writes a set's new name into the open set. */
 function applySetName(setId: string, name: string): void {
@@ -6461,9 +6503,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     let created: Awaited<ReturnType<typeof createSetRequest>>;
     try {
-      created = await createSetRequest({ name: trimmed });
+      created = await inTime(() => createSetRequest({ name: trimmed }));
     } catch (error) {
-      get().announceFailure(error instanceof Error ? error.message : "Could not create the set.");
+      get().announceFailure(
+        mayBeDone(error)
+          ? `It is not known whether ${trimmed} was created.${reasonOf(error)} Look for ${trimmed} in the list of sets before you create it again.`
+          : failureText(error, "Could not create the set."),
+      );
       return null;
     }
 
@@ -6500,17 +6546,25 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       get().announceFailure("A set needs a name.");
       return false;
     }
-    if (trimmed === state.set.name) return true;
+    // Unless the server may have another by now, after a rename it did not
+    // answer for.
+    if (trimmed === state.set.name && !inDoubt.has("set")) return true;
 
-    try {
-      const updated = await renameSetRequest(setId, trimmed);
-      applySetName(setId, updated.name);
-      get().announce(`Renamed the set to ${updated.name}.`);
-      return true;
-    } catch (error) {
-      get().announceFailure(error instanceof Error ? error.message : "Could not rename the set.");
-      return false;
-    }
+    set({ saveState: "saving" });
+    const rename = async (): Promise<boolean> => {
+      try {
+        const updated = await answered(() => renameSetRequest(setId, trimmed), "set");
+        applySetName(setId, updated.name);
+        get().announce(`Renamed the set to ${updated.name}.`);
+        return true;
+      } catch (error) {
+        get().announceFailure(failureText(error, "Could not rename the set."));
+        return false;
+      }
+    };
+    const isRenamed = rename();
+    trackSetWrite(isRenamed.then(() => {}));
+    return isRenamed;
   },
 
   deleteSet: async (setId) => {
@@ -6526,11 +6580,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // before deciding to delete.
     await setWritesSettled();
     try {
-      await deleteSetRequest(setId);
+      const isOpen = get().setId === setId;
+      await answered(() => deleteSetRequest(setId), isOpen ? "set" : null);
     } catch (error) {
-      // Already gone, deleted in another window, is the outcome asked for.
-      if (!(error instanceof ApiError && error.status === 404)) {
-        get().announceFailure(error instanceof Error ? error.message : "Could not delete the set.");
+      // Already gone, deleted in another window, is the outcome asked for. So
+      // it is when nobody has said that it was this request that did it.
+      const isGone = isNotFound(error) || (mayBeDone(error) && (await isSetGone(setId)));
+      if (!isGone) {
+        get().announceFailure(failureText(error, `Could not delete ${name}.`));
+        settleSaveState();
         return false;
       }
     }

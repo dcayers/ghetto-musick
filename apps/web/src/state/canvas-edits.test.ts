@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { adaptTransition } from "../lib/adapt.js";
 import { ApiError } from "../lib/api.js";
 import * as graphApi from "../lib/graph-api.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
@@ -23,8 +24,9 @@ vi.mock("../lib/graph-api.js", async (importOriginal) => ({
  * another window.
  *
  * `graph-edits.test.ts` holds answers back; here a request can also be late on
- * the way there, so that a later one is done first, and an answer can be lost
- * after the server has done what was asked. The server is as strict as the real
+ * the way there, so that a later one is done first, and an answer can be lost,
+ * or be one that says nothing, after the server has done what was asked. The
+ * server is as strict as the real
  * one about the two things that matter for it: a layout is only taken for the
  * version it was made against, and holds 500 positions at the most.
  */
@@ -63,6 +65,12 @@ let placed: NodeRow[] = [];
 let mixes: MixRow[] = [];
 let made = 0;
 
+/** The server has looked at a request and will not have it. */
+const REFUSED = new ApiError("The server said no.", 422);
+/** What comes back in place of an answer. Whether it was done is not said. */
+const GATEWAY = new ApiError("Bad gateway.", 502);
+const DROPPED = new TypeError("Failed to fetch");
+
 /** A request the server has been sent. It may not have got there yet. */
 interface Call {
   readonly name: Request;
@@ -74,6 +82,8 @@ interface Call {
   readonly answer: () => Promise<void>;
   /** It is refused without having been looked at. One that has arrived is not. */
   readonly refuse: (error?: Error) => Promise<void>;
+  /** What it asks for is done, and what gets back does not say so. */
+  readonly garble: (instead?: Error) => Promise<void>;
   /** The connection is gone: nothing is heard of it again. */
   readonly lose: () => void;
 }
@@ -122,10 +132,16 @@ function serve<Args extends unknown[]>(
           arrive().end().then(resolve, reject);
           await flush();
         },
-        refuse: async (error = new ApiError("The server said no.", 500)) => {
+        refuse: async (error = REFUSED) => {
           if (outcome !== null) throw new Error(`${name} has been done already`);
           close();
           reject(error);
+          await flush();
+        },
+        garble: async (instead = GATEWAY) => {
+          arrive();
+          close();
+          reject(instead);
           await flush();
         },
         lose: close,
@@ -494,6 +510,245 @@ describe("a layout that was saved and not answered for", () => {
   });
 });
 
+/** The ways in which nobody is told that something has been done. */
+const unsaid: [string, Error][] = [
+  ["a gateway's error", GATEWAY],
+  ["a dropped connection", DROPPED],
+];
+
+describe.each(unsaid)("a layout whose answer is %s", (_what, instead) => {
+  it("keeps what has been dragged since, and the steps back", async () => {
+    openGraph(["a", "b"]);
+    drag("a", 40, 40);
+    await pause();
+    await request("saveLayout").garble(instead);
+    drag("b", 500, 90);
+    await pause();
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 40,40", "b 500,90"]);
+    expectAgreement();
+    expect(labels()).toEqual(["Move Song A", "Move Song B"]);
+    expect(said().join()).not.toContain("another window");
+    expect(failures()).toHaveLength(1);
+    expect(lies).toEqual([]);
+  });
+
+  it("is sent again when the server never had it", async () => {
+    openGraph(["a", "b"]);
+    drag("a", 40, 40);
+    await pause();
+    await request("saveLayout").refuse(instead);
+    drag("b", 500, 90);
+    await pause();
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 40,40", "b 500,90"]);
+    expectAgreement();
+    expect(labels()).toEqual(["Move Song A", "Move Song B"]);
+  });
+
+  it("goes back where a step has put it back since", async () => {
+    openGraph(["a", "b"]);
+    drag("a", 40, 40);
+    await pause();
+    await request("saveLayout").garble(instead);
+    state().undo();
+    await pause();
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 0,0", "b 320,0"]);
+    expectAgreement();
+    expect(state().future.map((entry) => entry.label)).toEqual(["Move Song A"]);
+  });
+
+  it("can be answered like that again and again, and is said once", async () => {
+    openGraph(["a", "b"]);
+    for (let turn = 1; turn <= 4; turn += 1) {
+      drag("a", 40 * turn, 40);
+      await wait(30_000);
+      if (open.some(({ name }) => name === "getGraph")) await request("getGraph").answer();
+      await request("saveLayout").garble(instead);
+    }
+    await wait(30_000);
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 160,40", "b 320,0"]);
+    expectAgreement();
+    expect(labels()).toHaveLength(4);
+    expect(failures()).toHaveLength(1);
+  });
+
+  it("is not sent again when the server has it", async () => {
+    openGraph(["a", "b"]);
+    drag("a", 40, 40);
+    await pause();
+    await request("saveLayout").garble(instead);
+    // Not at once: a server that is in trouble is given a moment.
+    await wait(1_000);
+    expect(open).toEqual([]);
+    await wait(2_000);
+    await request("getGraph").answer();
+    expect(open).toEqual([]);
+    expect(state().saveState).toBe("saved");
+    expectAgreement();
+
+    // The next time is another matter, and is said again.
+    drag("b", 500, 90);
+    await pause();
+    await request("saveLayout").garble(instead);
+    expect(failures()).toHaveLength(2);
+  });
+
+  it("does not hold up what is dragged while it is sent again", async () => {
+    openGraph(["a", "b"]);
+    drag("a", 40, 40);
+    await pause();
+    for (let tries = 0; tries < 3; tries += 1) {
+      await request("saveLayout").refuse(instead);
+      await wait(30_000);
+      await request("getGraph").answer();
+    }
+    drag("b", 500, 90);
+    await request("saveLayout").answer();
+    await pause();
+    await request("saveLayout").answer();
+    expect(state().saveState).toBe("saved");
+    expectAgreement();
+  });
+
+  it("does not write over what another window has done since", async () => {
+    openGraph(["a", "b"]);
+    drag("a", 40, 40);
+    await pause();
+    await request("saveLayout").garble(instead);
+    inAnotherWindow("a", 900, 900);
+    await wait(30_000);
+    await answerAll();
+
+    expect(onScreen()).toEqual(["a 900,900", "b 320,0"]);
+    expectAgreement();
+    expect(said().join()).toContain("changed in another window");
+  });
+});
+
+describe.each(unsaid)("an edit to the canvas whose answer is %s", (_what, instead) => {
+  /** a, b and c in a row, with a mix from a to b. */
+  const openMixed = () => {
+    openGraph(["a", "b", "c"]);
+    const [from, to] = ["a", "b"];
+    const row = { id: "mix-ab", technique: "blend", bars: 16, notes: null };
+    mixes = [{ ...row, fromTrackId: from, toTrackId: to, isDeleted: false }];
+    useWorkspace.setState({ transitions: [adaptTransition(mixDto(mixes[0]!) as never)] });
+  };
+  const mixOnScreen = () => state().transitions.map(({ technique, bars }) => `${technique} ${bars}`);
+
+  /** What is done, which request that is, and what is there when it has been. */
+  const edits: [string, Request, () => void, () => boolean][] = [
+    ["placing a song", "addNode", () => state().addTrackToGraph("d", 40, 90), () => nodeOf("d") !== undefined],
+    [
+      "placing several",
+      "addNodes",
+      () =>
+        void state().addTracksToGraph([
+          { trackId: "d", x: 40, y: 90 },
+          { trackId: "e", x: 40, y: 180 },
+        ]),
+      () => nodeOf("d") !== undefined && nodeOf("e") !== undefined,
+    ],
+    ["taking a song off", "removeNode", () => state().removeNode("node-c", "Song C"), () => nodeOf("c") === undefined],
+    [
+      "drawing a mix",
+      "createTransition",
+      () => void state().createTransition("b", "c", "cut"),
+      () => mixOnScreen().includes("cut null"),
+    ],
+    [
+      "changing a mix",
+      "updateTransition",
+      () => state().updateTransition("mix-ab", { bars: 32 }),
+      () => mixOnScreen().join() === "blend 32",
+    ],
+    [
+      "taking a mix out",
+      "deleteTransition",
+      () => state().removeTransition("mix-ab"),
+      () => mixOnScreen().length === 0,
+    ],
+  ];
+
+  it.each(edits)("is shown as the server has it: %s", async (_edit, name, edit, isThere) => {
+    openMixed();
+    edit();
+    await pause();
+    expect(isThere()).toBe(true);
+    await request(name).garble(instead);
+    // Nobody knows yet, and it is not called saved until somebody does.
+    expect(state().saveState).not.toBe("saved");
+    expect(hasOpenWork()).toBe(true);
+    await answerAll();
+
+    expect(isThere()).toBe(true);
+    expectAgreement();
+    expect(lies).toEqual([]);
+  });
+
+  it.each(edits)("is taken back when it was not done: %s", async (_edit, name, edit, isThere) => {
+    openMixed();
+    edit();
+    await pause();
+    await request(name).refuse(instead);
+    expect(state().saveState).not.toBe("saved");
+    await answerAll();
+
+    expect(isThere()).toBe(false);
+    expectAgreement();
+    expect(labels()).toEqual([]);
+    expect(failures()).toHaveLength(1);
+    expect(said().join()).not.toContain("read again");
+  });
+
+  it.each(edits)("does not come back when it was undone meanwhile: %s", async (_edit, name, edit, isThere) => {
+    openMixed();
+    edit();
+    await pause();
+    // One that has no row yet is taken back by taking it out again.
+    const rows = [...state().nodes, ...state().transitions].filter(({ id }) => id.startsWith("pending-"));
+    if (rows.length === 0) state().undo();
+    for (const { id } of rows) {
+      if (name === "createTransition") state().removeTransition(id);
+      else state().removeNode(id);
+    }
+    await flush();
+    expect(isThere()).toBe(false);
+    await request(name).garble(instead);
+    await answerAll();
+
+    expect(isThere()).toBe(false);
+    expectAgreement();
+    expect(said().join()).not.toContain("read again");
+  });
+
+  it.each(edits)("and so is a step back that is: %s", async (_edit, name, edit, isThere) => {
+    openMixed();
+    edit();
+    await pause();
+    await answerAll();
+    expect(isThere()).toBe(true);
+    state().undo();
+    await flush();
+    expect(isThere()).toBe(false);
+    expect(open.map((call) => call.name)).not.toContain(name === "updateTransition" ? "" : name);
+    await open[0]!.garble(instead);
+    expect(state().saveState).not.toBe("saved");
+    await answerAll();
+
+    expect(isThere()).toBe(false);
+    expectAgreement();
+    expect(lies).toEqual([]);
+  });
+});
+
 describe("a graph that is read again while songs are going on and off the canvas", () => {
   /** Another window has laid out the graph, so the layout from here is refused. */
   const overtake = async () => {
@@ -819,12 +1074,32 @@ describe("a layout the server will not have", () => {
     expectAgreement();
   });
 
+  it.each(["before", "after"])(
+    "is not forgotten for a song that is taken off %s that is said, and stays after all",
+    async (when) => {
+      openGraph(["a", "b"]);
+      drag("b", 100, 70);
+      if (when === "before") state().removeNode("node-b", "Song B");
+      await pause();
+      await request("saveLayout").refuse();
+      if (when === "after") state().removeNode("node-b", "Song B");
+      if (when === "after") await request("getGraph").answer();
+      await request("removeNode").refuse();
+      await answerAll();
+
+      expect(onScreen()).toEqual(["a 0,0", "b 320,0"]);
+      expectAgreement();
+    },
+  );
+
   it("is tried again while the server is only out of order, and said once", async () => {
     openGraph(["a", "b"]);
     drag("a", 40, 40);
     for (let turn = 0; turn < 4; turn += 1) {
       await wait(30_000);
-      await request("saveLayout").refuse();
+      // It may have saved the one before, so it is asked that first.
+      if (turn > 0) await request("getGraph").answer();
+      await request("saveLayout").refuse(GATEWAY);
     }
     expect(hasOpenWork()).toBe(true);
     expect(failures()).toHaveLength(1);
@@ -1006,7 +1281,10 @@ describe("any run of edits to the canvas", () => {
   const TECHNIQUES = ["blend", "cut", "echo-out"] as const;
   const PAIRS = [["a", "b"], ["b", "c"], ["c", "d"], ["a", "b"]] as const;
 
-  async function work(seed: number, { losses = 0, others = 0, refusals = 0 }): Promise<void> {
+  async function work(
+    seed: number,
+    { losses = 0, others = 0, refusals = 0, unsaid = 0 },
+  ): Promise<void> {
     const { chance, below } = dice(seed);
     openGraph(["a", "b"]);
     did = [];
@@ -1057,6 +1335,12 @@ describe("any run of edits to the canvas", () => {
         } else if (!hasArrived.has(call) && chance(refusals)) {
           await call.refuse();
           did.push(`${call.name} refused`);
+        } else if (unsaid > 0 && chance(unsaid)) {
+          const instead = chance(0.5) ? GATEWAY : DROPPED;
+          const isDone = hasArrived.has(call) || chance(0.7);
+          if (isDone) await call.garble(instead);
+          else await call.refuse(instead);
+          did.push(`${call.name} ${isDone ? "" : "not "}done, and answered: ${instead.message}`);
         } else if (Date.now() - call.at < WRITE_LIMIT_MS && chance(0.3)) {
           call.arrive();
           hasArrived.add(call);
@@ -1080,12 +1364,46 @@ describe("any run of edits to the canvas", () => {
     did.push(`said: ${said().join(" / ")}`);
   }
 
+  /** What there is, without the ids: a row that is put back can have another. */
+  const view = () =>
+    [
+      ...onScreen(),
+      ...state()
+        .transitions.map((tx) => `${tx.sourceTrackId}-${tx.targetTrackId} ${tx.technique} ${tx.bars}`)
+        .sort(),
+    ].join(", ");
+
+  /**
+   * Whether a step did something to the songs on the canvas that its label does
+   * not say, or did not do what it says. `without` and `made` are what there is
+   * when it is undone and when it is done. One can have nothing to do where a
+   * request was refused, or may have been.
+   */
+  function broken(label: string, without: readonly string[], made: readonly string[]): boolean {
+    const only = (songs: readonly string[], others: readonly string[]) =>
+      songs.filter((song) => !others.includes(song)).map((song) => song[0]!);
+    const [gone, come] = [only(without, made), only(made, without)];
+    if (gone.length + come.length === 0 && failures().length > 0) return false;
+    const is = (songs: readonly string[], one: string) => songs.every((song) => song === one);
+    const [, verb, name = ""] = /^(Move|Place|Remove) (?:Song )?(\w)$/.exec(label) ?? [];
+    const one = name.toLowerCase();
+    const isThere = (songs: readonly string[]) => songs.some((song) => song[0] === one);
+    if (verb === "Move") return !is([...gone, ...come], one) || isThere(without) !== isThere(made);
+    if (verb === "Place") return !is([...gone, ...come], one) || !isThere(made) || isThere(without);
+    if (verb === "Remove") return !is([...gone, ...come], one) || isThere(made) || !isThere(without);
+    // Several songs, or a mix that can bring some along.
+    if (/^(Place|Draw)/.test(label)) return gone.length > 0;
+    return gone.length + come.length > 0;
+  }
+
   it.each([
     ["when requests overtake each other", {}],
     ["when some are refused", { refusals: 0.3 }],
     ["when answers are lost", { losses: 0.25 }],
+    ["when answers do not say what was done", { unsaid: 0.3 }],
+    ["when those are all there is", { unsaid: 1 }],
     ["when another window is at the same graph", { others: 0.25 }],
-    ["when all of that happens", { losses: 0.15, others: 0.15, refusals: 0.15 }],
+    ["when all of that happens", { losses: 0.1, others: 0.1, refusals: 0.1, unsaid: 0.15 }],
   ])("ends with the screen and the server saying the same %s", async (_when, how) => {
     for (let seed = 1; seed <= SEEDS; seed += 1) {
       await work(seed, how);
@@ -1096,14 +1414,36 @@ describe("any run of edits to the canvas", () => {
         expect(said().join(), run).not.toMatch(/another window|read again/);
       }
 
-      // Every step that is still offered can be taken, and leaves the same on both sides.
+      // Every step that is still offered can be taken, does what it says, and
+      // leaves the same on both sides. So can it be again.
       isAnswering = true;
+      const views: string[] = [];
       for (let steps = state().past.length; steps > 0; steps -= 1) {
-        const label = labels().at(-1);
+        const label = labels().at(-1)!;
+        const [before, songs, taken] = [view(), onScreen(), state().future.length];
         state().undo();
         await wait(1_000);
         did.push(`undid ${label}: ${said().join(" / ")}`);
-        expectAgreement(`seed ${seed}\n${did.join("\n")}`);
+        const all = `seed ${seed}\n${did.join("\n")}`;
+        expectAgreement(all);
+        // One about a song that is gone is let go of, and changes nothing.
+        const isTaken = state().future.length > taken;
+        if (isTaken) views.push(before);
+        expect(isTaken ? broken(label, onScreen(), songs) : view() !== before, all).toBe(false);
+      }
+      for (const before of views.reverse()) {
+        const label = state().future.at(-1)?.label;
+        // Read again since, for what another window has done.
+        if (label === undefined) break;
+        const songs = onScreen();
+        state().redo();
+        await wait(1_000);
+        did.push(`did ${label} again: ${said().join(" / ")}`);
+        const all = `seed ${seed}\n${did.join("\n")}`;
+        expectAgreement(all);
+        expect(broken(label, songs, onScreen()), all).toBe(false);
+        // Where nothing went wrong, that is what there was before.
+        if (Object.keys(how).length === 0) expect(view(), all).toBe(before);
       }
       isAnswering = false;
       expect(lies, run).toEqual([]);
