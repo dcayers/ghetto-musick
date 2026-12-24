@@ -31,7 +31,7 @@ const MAC: SpotifyOpenDevice = {
 const PHONE: SpotifyOpenDevice = { ...MAC, ref: "phone", name: "Ada's phone", type: "Smartphone" };
 const NOTHING_OPEN: NoDevice = { devices: [], problem: "no-device", triedRef: null };
 const MAC_ASLEEP: NoDevice = { devices: [MAC], problem: "no-active-device", triedRef: "mac" };
-const RAN_OUT = "Stopped waiting for Spotify after 3 minutes.";
+const RAN_OUT = "Stopped waiting for Spotify after 3 minutes. Press Try again to play the set.";
 const listOf = (...devices: SpotifyOpenDevice[]): SpotifyDeviceList => ({
   devices,
   defaultRef: devices[0]?.ref ?? null,
@@ -551,12 +551,12 @@ describe("what the message promises", () => {
 });
 
 describe("a device that comes and goes, and does not start", () => {
-  it("is tried less and less often, until a press", async () => {
+  it("is tried every ten seconds for as long as the message says that it starts by itself", async () => {
     const h = harness();
     h.fail();
     h.state.open = listOf(MAC);
     const tries: number[] = [];
-    for (let second = 1; second <= 100; second += 1) {
+    for (let second = 1; second <= 200; second += 1) {
       const before = h.starts.length;
       await h.pass(1);
       if (h.starts.length === before) continue;
@@ -566,7 +566,11 @@ describe("a device that comes and goes, and does not start", () => {
         name: MAC.name,
       });
     }
-    expect(tries).toEqual([5, 15, 35, 75]);
+    expect(tries).toEqual(Array.from({ length: 18 }, (_, index) => 5 + index * 10));
+    expect(h.trouble()).toMatchObject({
+      phase: "resting",
+      note: "Stopped waiting for Spotify after 3 minutes. Press Try again to play the set.",
+    });
   });
 
   it("is tried at once when the DJ chooses it", async () => {
@@ -682,7 +686,7 @@ describe("the device it starts on", () => {
     h.state.open = listOf({ ...PHONE, isActive: true });
     await h.pass(5);
     expect(troubleNews(open, h.trouble())).toEqual([
-      "Ada's phone is in use. Play there?",
+      "Ada's phone is active in Spotify. Play there?",
       // A computer that opens now would not be started on.
       "Waiting for Spotify. The song starts on the device you choose.",
     ]);

@@ -285,8 +285,8 @@ export class SpotifyRateLimitedError extends SpotifyError {
   ) {
     super(
       quotaExceeded
-        ? "The Spotify app has used up its request quota"
-        : "Spotify is limiting requests right now",
+        ? "The Spotify app has used up its request quota."
+        : "Spotify is limiting requests right now.",
       answer,
     );
   }

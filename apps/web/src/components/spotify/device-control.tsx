@@ -14,7 +14,7 @@ import { Check, ChevronDown, MonitorSpeaker } from "lucide-react";
 import { SPOTIFY_APP_URL, SPOTIFY_WEB_PLAYER_URL } from "../../lib/open-spotify.js";
 import {
   chooseSpotifyDevice,
-  chosenProblem,
+  isListed,
   playsOn,
   refreshSpotifyDevices,
   usableDevices,
@@ -42,6 +42,8 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
   const devices = state.list?.devices ?? [];
   const usable = usableDevices(state.list);
   const { chosen } = state;
+  const wanted = chosen ?? target;
+  const isUnlisted = wanted !== null && state.list !== null && !isListed(state.list, wanted.ref);
 
   return (
     <MenuTrigger onOpenChange={(isOpen) => isOpen && refreshSpotifyDevices(true)}>
@@ -71,9 +73,18 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
             <Header className="text-ink-subtle px-2 py-1 text-label">
               {state.failure ?? (devices.length === 0 ? `${label}.` : "Play Spotify on")}
             </Header>
-            {chosen !== null && chosenProblem(state) === "gone" && (
-              <MenuItem id={chosen.ref} textValue={chosen.name} isDisabled className={MENU_ITEM}>
-                <DeviceItem name={chosen.name} isChosen note="Spotify is not open on it." />
+            {isUnlisted && (
+              <MenuItem id={wanted.ref} textValue={wanted.name} isDisabled className={MENU_ITEM}>
+                <DeviceItem
+                  name={wanted.name}
+                  isChosen={chosen !== null}
+                  isDefault={chosen === null}
+                  note={
+                    target === null
+                      ? "Spotify is not open on it."
+                      : "Spotify does not list it right now. Play still goes there."
+                  }
+                />
               </MenuItem>
             )}
             <Collection

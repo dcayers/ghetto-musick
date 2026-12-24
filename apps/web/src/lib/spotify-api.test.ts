@@ -11,6 +11,7 @@ import {
   readSpotifyOutcome,
   spotifyAccessOf,
   spotifyFailureMessage,
+  SpotifyLimitError,
   type SpotifyConnection,
   type SpotifyImportResult,
 } from "./spotify-api.js";
@@ -202,6 +203,19 @@ describe("spotifyFailureMessage", () => {
     expect(spotifyFailureMessage(new ApiError("Authentication required", 401))).toBe(
       "You are signed out of FlowGraph. Sign in and press Play.",
     );
+  });
+
+  it("says when to press Play again after one that came at a limit, and only after a Play", () => {
+    const limit = (seconds: number) =>
+      new SpotifyLimitError("Spotify is limiting requests right now.", 503, seconds);
+    const said = (seconds: number) => spotifyFailureMessage(limit(seconds), true);
+    expect(said(30)).toBe(
+      "Spotify is limiting requests right now. Wait a minute, then press Play again.",
+    );
+    expect(said(61)).toContain("Wait 2 minutes, then");
+    expect(said(5_400)).toContain("Wait 90 minutes, then");
+    expect(said(5_401)).toContain("Wait 2 hours, then");
+    expect(spotifyFailureMessage(limit(30))).toBe("Spotify is limiting requests right now.");
   });
 
   it("says the server was not reached instead of the browser's own error", () => {

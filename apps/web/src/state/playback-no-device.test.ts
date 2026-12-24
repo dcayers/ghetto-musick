@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FakeSpotify, TimedAudioElement } from "../lib/playback/fake-listening.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
-import type {
-  SpotifyDeviceProblem,
-  SpotifyOpenDevice,
-  SpotifyStartReason,
+import {
+  SpotifyLimitError,
+  type SpotifyDeviceProblem,
+  type SpotifyOpenDevice,
+  type SpotifyStartReason,
 } from "../lib/spotify-api.js";
 import { TRACKS, type WorkspaceSet, type WorkspaceTrack } from "../lib/workspace-data.js";
 import {
@@ -59,6 +60,8 @@ const world = vi.hoisted(() => ({
   aimed: [] as (string | null)[],
   /** What each of them came from. */
   startedBy: [] as SpotifyStartReason[],
+  /** What a Play is answered with, when that is not about a device. */
+  playError: null as Error | null,
   /** Where the listener puts music on just before the song that has waited is sent. */
   lateMusicOn: null as SpotifyOpenDevice | null,
   looks: 0,
@@ -77,6 +80,7 @@ vi.mock("../lib/spotify-api.js", async (original) => {
     ) => {
       world.aimed.push(deviceRef);
       world.startedBy.push(startedBy);
+      if (world.playError !== null) throw world.playError;
       const { devices, readError, lateMusicOn } = world;
       const active = [...devices, ...world.unlisted].find((device) => device.isActive);
       const computers = devices.filter((device) => device.type === "Computer");
@@ -227,6 +231,7 @@ beforeEach(() => {
   world.problem = "no-device";
   world.aimed = [];
   world.startedBy = [];
+  world.playError = null;
   world.lateMusicOn = null;
   world.looks = 0;
   forgetSpotifyDevices();
@@ -491,6 +496,7 @@ describe("the device that was chosen", () => {
     expect(failures()).toEqual([`${GONE} FlowGraph is connected as Ada Vale.`]);
     // Said on the card, and not a second time beside it.
     expect(messages()).toEqual(failures());
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify is not open on Ada's phone");
     expect(trouble()).toMatchObject({
       phase: "waiting",
       note: "Waiting for Ada's phone. The song starts by itself when it is ready.",
@@ -504,6 +510,28 @@ describe("the device that was chosen", () => {
     // And so do the songs after it.
     expect(world.aimed).toEqual(["phone", "speaker", "speaker"]);
     expect(useSpotifyDevices.getState().chosen?.ref).toBe("speaker");
+  });
+
+  it("is where the set goes on when a list leaves it out, and nothing says that it is closed", async () => {
+    world.devices = [MAC, PHONE];
+    await readSpotifyDevices();
+    chooseSpotifyDevice("phone");
+    open(onSpotify("s"), file("f"), onSpotify("t"));
+    state().playFrom(90);
+    await pass(30);
+    // It is open, and Spotify plays on it. Only its list does not have it.
+    world.unlisted = [PHONE];
+    world.devices = [MAC];
+    await readSpotifyDevices();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's phone");
+    expect(messages().at(-1)).toBe(
+      "Spotify does not list Ada's phone right now. The set still goes there. " +
+        "If Spotify is closed on it, open it again or choose another device.",
+    );
+    await pass(90);
+    expect(world.aimed).toEqual(["phone", "phone"]);
+    expect(world.soundsOn).toBe(PHONE);
+    expect(messages().filter((said) => said.includes("not open") || said.includes("no longer"))).toEqual([]);
   });
 
   it("is the one of the moment a device appears, not of the moment Play was pressed", async () => {
@@ -655,7 +683,7 @@ describe("a set that comes to its first song on Spotify by itself", () => {
     expect([world.aimed, world.startedBy]).toEqual([["mac"], ["set"]]);
   });
 
-  it("goes where the screen says when its device has closed on the way", async () => {
+  it("goes to the computer that is left when its device has closed on the way", async () => {
     world.devices = [{ ...PHONE, isActive: true }];
     await readSpotifyDevices();
     open(file("f"), onSpotify("s"));
@@ -663,9 +691,12 @@ describe("a set that comes to its first song on Spotify by itself", () => {
     await pass(5);
     world.devices = [MAC];
     await readSpotifyDevices();
-    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's MacBook");
+    // Not listed is not closed. That is for Spotify to say, when it is asked to play there.
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's phone");
     await pass(7);
+    expect(world.aimed).toEqual(["phone"]);
     expect(world.soundsOn).toBe(MAC);
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's MacBook");
   });
 
   it("does not go by where an earlier set was, once Play was pressed with that closed", async () => {
@@ -727,9 +758,14 @@ describe("a set that comes to its first song on Spotify by itself", () => {
     await pass(4);
     state().pause();
     await pass(70);
+    // The window gets the focus, or the DJ opens the choice of devices.
+    world.devices = [MAC];
+    await readSpotifyDevices();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Living room TV");
     state().play();
     await pass(4);
     expect(state().status).toBe("playing");
+    expect(world.aimed.at(-1)).toBe("tv");
     expect(world.soundsOn?.ref).toBe("tv");
     expect(failures()).toEqual([]);
   });
@@ -1263,6 +1299,30 @@ describe("where the transport says Spotify plays", () => {
     expect(world.aimed).toEqual(["mac", "mac", "phone"]);
   });
 
+  it("does not take it for a move when the look before the song had named that device", async () => {
+    world.devices = [{ ...MAC, isActive: true }, PHONE];
+    await readSpotifyDevices();
+    chooseSpotifyDevice("mac");
+    open(onSpotify("s"), file("f"), onSpotify("t"));
+    state().playFrom(90);
+    // The DJ plays something of their own on the phone during the file, and pauses
+    // it. No list says so.
+    await pass(15);
+    world.soundsOn = PHONE;
+    world.spotify.listenerPlays("own-song");
+    await pass(5);
+    world.spotify.listenerPauses();
+    await pass(90.5);
+    expect(world.aimed).toEqual(["mac", "mac"]);
+    world.soundsOn = PHONE;
+    await pass(3);
+    world.soundsOn = MAC;
+    await pass(10);
+    expect(useSpotifyDevices.getState().chosen?.ref).toBe("mac");
+    expect(useSpotifyDevices.getState().playedOn?.isMovedTo).toBeUndefined();
+    expect(messages().filter((said) => said.startsWith("Playing on"))).toEqual([]);
+  });
+
   it("knows a player that is behind after two starts in a second, too", async () => {
     // No list says that the MacBook is the active one.
     world.devices = [MAC, PHONE];
@@ -1283,6 +1343,46 @@ describe("where the transport says Spotify plays", () => {
     await pass(1);
     expect(world.aimed).toEqual(["mac", "phone", "phone", "phone"]);
     expect(messages()).not.toContain("Playing on Ada's MacBook.");
+  });
+
+  it("knows one that still names the device of a start that no look has seen", async () => {
+    world.devices = [MAC, PHONE];
+    await readSpotifyDevices();
+    open(onSpotify("s"));
+    state().play();
+    await pass(1);
+    // Not there: the DJ picks another at once.
+    chooseSpotifyDevice("phone");
+    state().playFrom(5);
+    await pass(1);
+    world.soundsOn = MAC;
+    await pass(2.5);
+    world.soundsOn = PHONE;
+    await pass(10);
+    expect(world.aimed).toEqual(["mac", "phone"]);
+    expect(useSpotifyDevices.getState().chosen?.ref).toBe("phone");
+    expect(messages()).not.toContain("Playing on Ada's MacBook.");
+  });
+
+  it("takes it for one when it goes back to where the set was played long ago", async () => {
+    world.devices = [{ ...PHONE, isActive: true }, MAC];
+    world.soundsOn = PHONE;
+    await readSpotifyDevices();
+    open(onSpotify("s"));
+    state().play();
+    await pass(10);
+    state().stop();
+    await pass(300);
+    moveTo(MAC);
+    await readSpotifyDevices();
+    state().play();
+    await pass(1);
+    moveTo(PHONE);
+    await pass(3);
+    expect(messages()).toContain("Playing on Ada's phone.");
+    state().playFrom(30);
+    await pass(1);
+    expect(world.aimed).toEqual(["phone", "mac", "phone"]);
   });
 
   it("does not take it for one when the server has gone elsewhere with the song", async () => {
@@ -1334,6 +1434,56 @@ describe("where the transport says Spotify plays", () => {
     expect(messages().some((said) => said.startsWith("Playing on"))).toBe(false);
   });
 
+  it("gives up a device that nobody chose and that leaves the list, once the set is not playing", async () => {
+    // A web player that is loaded again is another device, with the same name.
+    await playingOnTheMac(10);
+    state().pause();
+    await pass(2);
+    world.devices = [{ ...MAC, ref: "mac-again" }];
+    await readSpotifyDevices();
+    state().play();
+    await pass(1);
+    expect(world.aimed).toEqual(["mac", "mac-again"]);
+    expect(failures()).toEqual([]);
+
+    // With nothing open at all, that is what the screen says.
+    state().pause();
+    await pass(2);
+    world.devices = [];
+    await readSpotifyDevices();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify is not open");
+  });
+
+  it("gives it up at Stop as well, when it has left the list during a file", async () => {
+    world.devices = [{ ...MAC, isActive: true }, OFFICE];
+    world.soundsOn = MAC;
+    await readSpotifyDevices();
+    open(onSpotify("s"), file("f"), onSpotify("t"));
+    state().playFrom(90);
+    await pass(15);
+    // Closed there. The DJ comes back to the window while the file plays.
+    world.devices = [OFFICE];
+    world.soundsOn = null;
+    await readSpotifyDevices();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's MacBook");
+    state().stop();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Office iMac");
+    state().play();
+    await pass(1);
+    expect(world.aimed).toEqual(["mac", "office"]);
+    expect(failures()).toEqual([]);
+  });
+
+  it("does not give up the device that the DJ chose, when that leaves the list", async () => {
+    await playingOnTheMac(10);
+    chooseSpotifyDevice("mac");
+    state().pause();
+    await pass(2);
+    world.devices = [OFFICE];
+    await readSpotifyDevices();
+    expect(whereSpotifyPlays(useSpotifyDevices.getState())).toBe("Spotify: Ada's MacBook");
+  });
+
   it("goes by what is used in Spotify once the set is not playing any more", async () => {
     await playingOnTheMac(10);
     state().pause();
@@ -1378,6 +1528,37 @@ describe("the DJ's own music", () => {
     expect(world.spotify.heard).toBe("sp-s");
     expect(trouble()).toBeNull();
   });
+
+  it("is played over on the computer that the card names, listed or not", async () => {
+    world.devices = [{ ...MAC, isActive: true }, OFFICE];
+    world.soundsOn = MAC;
+    await readSpotifyDevices();
+    open(onSpotify("s"));
+    state().play();
+    await pass(10);
+    state().pause();
+    await pass(5);
+    world.devices = [];
+    state().play();
+    await pass(4);
+    world.spotify.listenerPlays("own-song");
+    world.devices = [{ ...MAC, isActive: true }, OFFICE];
+    await pass(30);
+    expect(trouble()).toMatchObject({
+      phase: "resting",
+      update:
+        "Spotify is ready on Ada's MacBook and is playing something else. Press Try again to play the set.",
+    });
+
+    // One list has missed it, and the card still names it.
+    world.devices = [OFFICE];
+    world.unlisted = [{ ...MAC, isActive: true }];
+    await readSpotifyDevices();
+    world.aimed = [];
+    trySpotifyAgain();
+    await pass(1);
+    expect(world.aimed).toEqual(["mac"]);
+  });
 });
 
 describe("a wait that a night's sleep is in", () => {
@@ -1395,7 +1576,7 @@ describe("a wait that a night's sleep is in", () => {
       expect(world.aimed).toEqual([null]);
       expect(trouble()).toMatchObject({
         phase: "resting",
-        note: "Stopped waiting for Spotify after 3 minutes.",
+        note: "Stopped waiting for Spotify after 3 minutes. Press Try again to play the set.",
       });
     },
   );
@@ -1427,5 +1608,22 @@ describe("an error that is not about a device", () => {
     const looks = world.looks;
     await pass(60);
     expect(world.looks).toBe(looks);
+  });
+
+  it("names the press when Spotify takes no more requests, until the set plays", async () => {
+    world.devices = [MAC];
+    world.playError = new SpotifyLimitError("Spotify is limiting requests right now.", 503, 100);
+    open(onSpotify("s"));
+    state().play();
+    await pass(1);
+    expect(failures()).toEqual([
+      "Spotify is limiting requests right now. Wait 2 minutes, then press Play again.",
+    ]);
+
+    world.playError = null;
+    state().play();
+    await pass(1);
+    expect(state().status).toBe("playing");
+    expect(failures()).toEqual([]);
   });
 });

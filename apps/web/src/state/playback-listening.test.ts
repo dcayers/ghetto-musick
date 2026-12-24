@@ -22,13 +22,21 @@ import { useWorkspace } from "./workspace.js";
  * asserted is what somebody in the room would hear.
  */
 
-const world = vi.hoisted(() => ({ spotify: null as unknown as FakeSpotify }));
+const world = vi.hoisted(() => ({
+  spotify: null as unknown as FakeSpotify,
+  /** Each time the list of devices was asked for, and whether from Spotify itself. */
+  lists: [] as boolean[],
+}));
 
 vi.mock("../lib/spotify-api.js", async (original) => ({
   ...(await original<typeof SpotifyApi>()),
   playOnSpotify: (trackId: string, positionMs: number) => world.spotify.play(trackId, positionMs),
   pauseSpotify: () => world.spotify.pause(),
   getSpotifyPlayer: () => world.spotify.look(),
+  listSpotifyDevices: (isFresh?: boolean) => {
+    world.lists.push(isFresh === true);
+    return Promise.reject(new Error("Nobody asks for them here."));
+  },
 }));
 
 const announce = vi.fn();
@@ -135,6 +143,7 @@ beforeEach(() => {
   TimedAudioElement.loadMs = 0;
   TimedAudioElement.started = [];
   world.spotify = new FakeSpotify();
+  world.lists.length = 0;
   together = 0;
   announce.mockClear();
   announceFailure.mockClear();
@@ -1323,6 +1332,75 @@ describe("a set that comes to a song on Spotify by itself", () => {
       await skip(2);
       expect(world.spotify.heard).toBe("sp-s");
       expect(state().status).toBe("playing");
+    });
+  });
+
+  describe("the message it is held with", () => {
+    const shown = () => useWorkspace.getState().messages.map(({ message }) => message);
+    beforeEach(() => {
+      announceFailure.mockImplementation(showFailure);
+    });
+    afterEach(() => {
+      announceFailure.mockReset();
+      useWorkspace.setState({ messages: [] });
+    });
+
+    async function held(): Promise<string> {
+      const setId = open([file("f"), onSpotify("s"), file("g")]);
+      state().playFrom(90);
+      world.spotify.listenerPlays("own-1");
+      await skip(12);
+      expect(shown()).toEqual([TAKEN]);
+      return setId;
+    }
+
+    it.each<[string, (setId: string) => void]>([
+      ["Stop is pressed", () => state().stop()],
+      ["Next is pressed", () => state().step(1)],
+      ["the song is taken out", (setId) => open([file("f"), file("g")], { setId })],
+      ["a file is put in its place", (setId) => open([file("f"), file("h"), file("g")], { setId })],
+      ["another set is opened", () => open([onSpotify("s"), file("g")])],
+    ])("goes when %s", async (_name, act) => {
+      act(await held());
+      await pass(0.1);
+      expect(shown()).toEqual([]);
+    });
+
+    it("stays when the DJ goes to another place in the song", async () => {
+      await held();
+      state().seek(130);
+      expect(shown()).toEqual([TAKEN]);
+      state().play();
+      expect(shown()).toEqual([]);
+    });
+
+    it("has the devices looked at, for Play to go to the right one", async () => {
+      await held();
+      expect(world.lists).toEqual([true]);
+    });
+
+    it("goes for a song that did not start as well", async () => {
+      open([onSpotify("s"), file("g")]);
+      world.spotify.refuses = { play: "Spotify could not find this track." };
+      state().play();
+      await pass(1);
+      expect(shown()).toEqual(["Spotify could not find this track."]);
+      state().step(1);
+      expect(shown()).toEqual([]);
+    });
+
+    it("stays after a Stop when it says that Spotify plays on", async () => {
+      open([onSpotify("s"), file("g")], { trims: { s: { outSeconds: 60 } } });
+      state().playFrom(50);
+      await skip(4);
+      world.spotify.refuses = { pause: "Spotify is not listening." };
+      await skip(8);
+      const [message] = shown();
+      expect(message).toMatch(/^Spotify did not pause\./);
+      state().stop();
+      await pass(1);
+      expect(shown()).toEqual([message]);
+      expect(world.spotify.heard).toBe("sp-s");
     });
   });
 
