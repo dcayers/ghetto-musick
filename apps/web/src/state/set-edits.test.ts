@@ -2675,6 +2675,17 @@ describe("two parts of a song joined", () => {
         "deleteSetEffect",
         (id, other) => effectsState().removeAll([other, id], "Remove"),
       ],
+      // Or it would be put back there by what is refused after the join.
+      ["changed", "updateSetEffect", (id) => effectsState().update(id, { startSeconds: 90 })],
+      [
+        "changed with another that is not answered for",
+        "updateSetEffect",
+        (id, other) =>
+          effectsState().updateAll([
+            { effectId: other, patch: { startSeconds: 12 } },
+            { effectId: id, patch: { startSeconds: 90 } },
+          ]),
+      ],
     ])("while an effect on the second part is being %s", async (_how, request, change) => {
       await openParts();
       const id = effectsState().effects.find((effect) => effect.startSeconds === 80)!.id;
@@ -2688,6 +2699,22 @@ describe("two parts of a song joined", () => {
       expect(join()).toBe(true);
       await settled();
       expectJoined();
+    });
+
+    it("only for as long as that is about the second part", async () => {
+      await openParts();
+      const answer = hold("updateSetEffect");
+      const onOthers = effectsState().effects.filter((effect) => effect.setItemId !== "part-2");
+      effectsState().updateAll(
+        onOthers.map(({ id }) => ({ effectId: id, patch: { startSeconds: 20 } })),
+      );
+      await flush();
+      expect(join()).toBe(true);
+      await answer();
+      await settled();
+      expect(onScreen()).toBe("a b");
+      expectAgreement();
+      expect(failures()).toEqual([]);
     });
 
     it("before the effects are known", async () => {
@@ -2936,6 +2963,42 @@ describe("two parts of a song joined", () => {
         await outlast();
         expectParts();
       });
+    });
+
+    it("waits until it is known that no effect is on the second part unseen", async () => {
+      await openParts();
+      const id = effectsState().effects.find((effect) => effect.setItemId === "part-1")!.id;
+      // It was moved there, and as that was not said it is shown where it was.
+      garble("updateSetEffect");
+      const read = holdRead();
+      effectsState().update(id, { setItemId: "part-2" });
+      await flush();
+      expect(onScreen()).toBe("a[-60] a[60] b");
+      expect(clips.find((clip) => clip.id === id)!.setItemId).toBe("part-2");
+      expect(join()).toBe(false);
+      expect(failures().at(-1)).toBe("The last step is still being saved — try again in a moment.");
+
+      await read();
+      await outlast();
+      expect(join()).toBe(true);
+      await flush();
+      expect(onScreen()).toBe("a b");
+      expect(clips).toHaveLength(5);
+      expectAgreement();
+    });
+
+    it("does not wait for anything else that nobody can say was done", async () => {
+      await openParts();
+      garble("trimSetItem");
+      const read = holdRead();
+      trim("b", 5);
+      await flush();
+      expect(join()).toBe(true);
+      await read();
+      await outlast();
+      // The trim was done, as it turns out.
+      expect(onScreen()).toBe("a b[5]");
+      expectAgreement();
     });
 
     it("is shown with its second part when that cannot be taken out at all", async () => {

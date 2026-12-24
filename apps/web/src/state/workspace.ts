@@ -3687,10 +3687,15 @@ export interface EffectHistory {
     atSeconds: number,
   ) => readonly EffectOp[];
   /**
-   * Whether an effect has been taken off a song without the server having
-   * agreed to it yet. Refused, it is back on that song.
+   * Whether the server has yet to agree to an edit to an effect on a song, or
+   * to one that took an effect off it. Refused, that is on the song as it was.
    */
-  readonly isComingOff: (itemId: string) => boolean;
+  readonly isSavingOn: (itemId: string) => boolean;
+  /**
+   * Whether there is an effect that the server may have in another place than
+   * it is shown in, or did when the set was last read.
+   */
+  readonly isAnyUnheard: () => boolean;
   /**
    * What making one song of two parts does to the effects on the second: they
    * go to the first, at the same times.
@@ -4416,6 +4421,15 @@ function refuseStep({ direction, entry, change, since, isNew }: Step, error: unk
         : "What you have done since is kept.";
   announceFailure(`Could not ${direction} ${entry.label}.${reason} ${next}`);
 }
+
+/**
+ * Whether there may be an effect on a song that is not shown on it, or that will
+ * be put back on it: an edit to one has not been answered, or was given up on
+ * and the set has not been read since. It would be lost with the song.
+ */
+const mayHoldEffects = (itemId: string): boolean =>
+  effectHistory !== null &&
+  (effectHistory.isSavingOn(itemId) || (inDoubt.has("set") && effectHistory.isAnyUnheard()));
 
 /** Whether a step cuts a song in two, or makes one of two parts. See `runSplit`. */
 const isSplitOrJoin = ({ kind }: HistoryEntry): boolean =>
@@ -6211,15 +6225,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     if (before.source === "live") {
       if (before.setId === null) return false;
-      const isUnsure =
-        stepInFlight !== null ||
-        // One without a row yet may turn out never to get one, and the other
-        // part would be left with music that is not its own.
-        isTempId(first.id) ||
-        isTempId(second.id) ||
-        // An effect can still go back to the second part, which is to go.
-        (effectHistory?.isComingOff(second.id) ?? false);
-      if (isUnsure) {
+      // One without a row yet may turn out never to get one, and the other part
+      // would be left with music that is not its own.
+      const isBeingMade = isTempId(first.id) || isTempId(second.id);
+      if (stepInFlight !== null || isBeingMade || mayHoldEffects(second.id)) {
         get().announceFailure("The last step is still being saved — try again in a moment.");
         return false;
       }
