@@ -1,6 +1,12 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, basename, extname } from "node:path";
 import { parseLibrary, parseCrate, type SeratoLibrary, type SeratoCrate } from "./library.js";
+import {
+  STREAMING_METADATA_DIRS,
+  parseStreamingMetadata,
+  type SeratoStreamingCacheEntry,
+  type SeratoStreamingMetadata,
+} from "./streaming-metadata.js";
 
 /**
  * Read-only filesystem access — ADR-0010.
@@ -59,6 +65,65 @@ export function readCrate(cratePath: string): SeratoCrate {
   // records it.
   const name = basename(cratePath, extname(cratePath));
   return parseCrate(toBytes(readFileSync(cratePath)), name);
+}
+
+/**
+ * The metadata files observed are about 6 KB. Anything past this is not one,
+ * and reading an arbitrarily large file into memory because of where it sits
+ * is not a risk worth taking for a secondary source.
+ */
+const MAX_STREAMING_METADATA_BYTES = 1024 * 1024;
+
+/**
+ * A provider track id as a filename: Spotify's are base-62.
+ *
+ * Also what keeps macOS's `._<name>.xml` companion files out, which appear
+ * beside every file on a drive that is not APFS or HFS+.
+ */
+const STREAMING_TRACK_ID = /^[A-Za-z0-9]+$/;
+
+/**
+ * Reads Serato's per-track streaming metadata — `Metadata/Spotify/<id>.xml`.
+ *
+ * Returns an empty list when the folder is absent, which it is for a library
+ * that has never streamed. A file that cannot be read or is not a metadata
+ * document is skipped: this is a second source beside `database V2`, and one
+ * bad file in it must not fail an import the database could have completed.
+ */
+export function readStreamingCache(root: string): SeratoStreamingCacheEntry[] {
+  const entries: SeratoStreamingCacheEntry[] = [];
+
+  for (const [directory, provider] of Object.entries(STREAMING_METADATA_DIRS)) {
+    const dir = join(root, "Metadata", directory);
+
+    let names: string[];
+    try {
+      names = readdirSync(dir).sort();
+    } catch {
+      continue; // absent or unreadable — nothing cached for this provider
+    }
+
+    for (const name of names) {
+      if (extname(name).toLowerCase() !== ".xml") continue;
+      const id = basename(name, extname(name));
+      if (!STREAMING_TRACK_ID.test(id)) continue;
+
+      const metadata = readStreamingMetadataFile(join(dir, name));
+      if (metadata !== null) entries.push({ provider, id, metadata });
+    }
+  }
+
+  return entries;
+}
+
+function readStreamingMetadataFile(path: string): SeratoStreamingMetadata | null {
+  try {
+    const stats = statSync(path);
+    if (!stats.isFile() || stats.size > MAX_STREAMING_METADATA_BYTES) return null;
+    return parseStreamingMetadata(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 
 function toBytes(buffer: Buffer): Uint8Array {

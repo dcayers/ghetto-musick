@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  mergeStreamingCache,
   normalizeSeratoPath,
   parseBpm,
   parseDurationSeconds,
+  streamingCacheToManifests,
   toManifest,
 } from "./manifest.js";
 import type { SeratoTrackEntry } from "./library.js";
+import type { SeratoStreamingCacheEntry } from "./streaming-metadata.js";
 
 const entry = (over: Partial<SeratoTrackEntry> = {}): SeratoTrackEntry => ({
   filePath: "Users/dj/Music/Awake.mp3",
@@ -192,5 +195,138 @@ describe("toManifest", () => {
     // §12.4 requires re-import to be idempotent, which starts with the same
     // bytes producing the same manifest.
     expect(toManifest(entry())).toEqual(toManifest(entry()));
+  });
+});
+
+const cached = (
+  id: string,
+  over: Partial<SeratoStreamingCacheEntry["metadata"]> = {},
+): SeratoStreamingCacheEntry => ({
+  provider: "spotify",
+  id,
+  metadata: {
+    title: "Strobe",
+    artist: "deadmau5",
+    album: "For Lack of a Better Name",
+    genre: "",
+    bpm: "128.00",
+    key: "8A",
+    length: "03:07.60",
+    unmappedElements: [],
+    ...over,
+  },
+});
+
+describe("streamingCacheToManifests", () => {
+  it("makes a streaming manifest carrying the provider id from the filename", () => {
+    expect(streamingCacheToManifests([cached("4uLU6hMCjMI75M1A2tKUQC")])).toEqual([
+      {
+        filePath: null,
+        location: "streaming",
+        fileType: "streaming",
+        streamingProvider: "spotify",
+        streamingId: "4uLU6hMCjMI75M1A2tKUQC",
+        title: "Strobe",
+        artist: "deadmau5",
+        album: "For Lack of a Better Name",
+        genre: null,
+        bpm: 128,
+        key: "8A",
+        durationSeconds: 188,
+      },
+    ]);
+  });
+
+  it("reads the same values the way the database reader does", () => {
+    // One track can be in both places. Given the same strings the two readers
+    // must agree, or a track would change shape the day Serato moved it from
+    // one to the other. (Serato's own values can differ: the one track seen in
+    // both had a running time a second apart.)
+    const fromDatabase = toManifest(
+      entry({
+        filePath: "4uLU6hMCjMI75M1A2tKUQC.spotify",
+        fileType: "streaming",
+        title: "Strobe",
+        artist: "deadmau5",
+        album: "For Lack of a Better Name",
+        genre: undefined,
+        bpm: "128.00",
+        key: "8A",
+        length: "03:07.60",
+      }),
+    );
+
+    expect(streamingCacheToManifests([cached("4uLU6hMCjMI75M1A2tKUQC")])).toEqual([fromDatabase]);
+  });
+
+  it("nulls what Serato has not analysed yet", () => {
+    const [manifest] = streamingCacheToManifests([
+      cached("a1", { bpm: "", key: undefined, length: "", album: "  " }),
+    ]);
+
+    expect(manifest).toMatchObject({ bpm: null, key: null, durationSeconds: null, album: null });
+  });
+
+  it("names a missing artist rather than leaving the row blank", () => {
+    expect(streamingCacheToManifests([cached("a1", { artist: "" })])[0]?.artist).toBe(
+      "Unknown artist",
+    );
+  });
+
+  it("leaves out a file with no title", () => {
+    // Nobody could recognise it in a list, and a cache file is evidence of a
+    // file, not of a track the DJ chose to keep.
+    expect(
+      streamingCacheToManifests([cached("a1", { title: undefined }), cached("a2", { title: "  " })]),
+    ).toEqual([]);
+  });
+});
+
+describe("mergeStreamingCache", () => {
+  const fromLibrary = (id: string, title: string) =>
+    toManifest(entry({ filePath: `${id}.spotify`, fileType: "streaming", title }));
+  const fromCache = (id: string, title: string) =>
+    streamingCacheToManifests([cached(id, { title })])[0]!;
+
+  it("adds the cached tracks the library does not hold, after the library's own", () => {
+    const merged = mergeStreamingCache(
+      [toManifest(entry()), fromLibrary("aaa", "In the library")],
+      [fromCache("bbb", "Only cached"), fromCache("ccc", "Also only cached")],
+    );
+
+    expect(merged.map((manifest) => manifest.title)).toEqual([
+      "Awake",
+      "In the library",
+      "Only cached",
+      "Also only cached",
+    ]);
+  });
+
+  it("lets the library win for a track both know", () => {
+    const merged = mergeStreamingCache(
+      [fromLibrary("aaa", "Library title")],
+      [fromCache("aaa", "Cache title")],
+    );
+
+    expect(merged.map((manifest) => manifest.title)).toEqual(["Library title"]);
+  });
+
+  it("keeps one of a track cached twice", () => {
+    const merged = mergeStreamingCache([], [fromCache("aaa", "First"), fromCache("aaa", "Second")]);
+
+    expect(merged.map((manifest) => manifest.title)).toEqual(["First"]);
+  });
+
+  it("leaves local files and unidentified streaming entries untouched", () => {
+    const local = toManifest(entry());
+    const unidentified = toManifest(entry({ filePath: undefined, fileType: "streaming" }));
+
+    expect(mergeStreamingCache([local, unidentified], [])).toEqual([local, unidentified]);
+  });
+
+  it("returns the library unchanged when nothing is cached", () => {
+    const library = [toManifest(entry()), fromLibrary("aaa", "A")];
+
+    expect(mergeStreamingCache(library, [])).toEqual(library);
   });
 });

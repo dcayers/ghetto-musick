@@ -5,7 +5,10 @@ import { createHash } from "node:crypto";
 import {
   defaultSeratoRoots,
   locateLibrary,
+  mergeStreamingCache,
   readLibrary,
+  readStreamingCache,
+  streamingCacheToManifests,
   toManifests,
   type SeratoTrackManifest,
 } from "@flowgraph/serato";
@@ -139,6 +142,13 @@ export class LocalSeratoSource implements SeratoSource {
     if (location.databasePath === undefined) throw new SeratoRootNotFoundError(chosen);
 
     const library = readLibrary(location.databasePath);
-    return { root: chosen, tracks: toManifests(library.tracks) };
+
+    // `database V2` first, then the streaming tracks Serato has metadata for
+    // but no longer lists there. Serato keeps a streaming track in the
+    // database only for a while; the metadata file it wrote on first load
+    // stays, and without it a library played mostly from Spotify imports as a
+    // handful of tracks (ADR-0010, "S1 addendum").
+    const cached = streamingCacheToManifests(readStreamingCache(chosen));
+    return { root: chosen, tracks: mergeStreamingCache(toManifests(library.tracks), cached) };
   }
 }

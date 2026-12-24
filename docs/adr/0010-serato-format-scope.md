@@ -287,6 +287,91 @@ Crate export shipped as "write a new `.crate` file, nothing else":
   package's reader and match a hand-assembled fixture; whether Serato opens
   them is the remaining check, and it needs a real library.
 
+### S1 addendum (2026-12-24): streaming tracks outlive their database entry
+
+The S1 import read `database V2` and nothing else. Against the reference
+library it found **two tracks**. That was a complete reading of the file and a
+poor reading of the library, and the gap is a third location this ADR did not
+know about:
+
+```
+_Serato_/Metadata/Spotify/<spotify track id>.xml    title, artist, album, length, BPM, key,
+                                                    cue markers, loops, beat grid
+_Serato_/Metadata/Spotify/<spotify track id>.jpg    artwork
+_Serato_/Metadata/Spotify/<spotify track id>.ovb    waveform overview
+```
+
+Serato writes these the first time a Spotify track is loaded onto a deck. The
+`.xml` is plain text: one `SSLMetadata` element holding a flat list of fields,
+then nested `Markers`, `Loops` and `BeatGrid`. Like a crate's name, the track's
+id is **only in the filename**.
+
+**What the reference library showed** (Serato DJ Pro 3.3.5):
+
+| Source | Spotify tracks |
+|---|---|
+| `Metadata/Spotify/*.xml` | 9 |
+| `database V2` | 1 |
+| `History/Sessions/*.session`, loaded at some point | 9 |
+
+Serato does not keep a streaming entry in the database for good. In August the
+database held five, the same number its history marks as played in the session
+before; by December those five were gone and one new one had appeared. Their
+metadata files were all still there. What removes an entry was not determined —
+no log line records it.
+
+Two further facts, both from file times rather than documentation:
+
+- `database V2` is **written when Serato quits**. Its modification time matched
+  the end of the last session's log to the second, and it did not change during
+  a later session that ran for two days and loaded several streaming tracks. An
+  import while Serato is open reads the library as of the last quit.
+- The metadata files are written **while Serato runs**, so they are current
+  when the database is not.
+
+**Decision.** The import reads both. Every entry in `database V2` is imported
+as before; a metadata file adds a streaming track only when the database does
+not already hold that provider id. The database wins where both know a track.
+A metadata file with no title is left out.
+
+This stays inside the blast-radius rule above: the folder is sidecar data, the
+reader opens it read-only, and nothing is written. The byte-for-byte gate was
+re-run with the new reader and passed. Reading is in `read.ts`, the module
+that already reads the `_Serato_` folder, with its `node:fs` imports unchanged;
+parsing is in `streaming-metadata.ts`, which imports no filesystem API and is
+on the read-only test's list.
+
+**What is read and what is not.**
+
+- Read: `Name`, `Artist`, `Album`, `Genre`, `Length`, `BPM`, `Key` — direct
+  children of `SSLMetadata` only. `BPM` recurs inside every beat-grid marker
+  and `Label` inside every cue, so a first-match reader is wrong whenever the
+  track's own value is absent.
+- Seen and not interpreted: `Markers`, `Loops`, `BeatGrid`, `AlbumArt`,
+  `AutoGain`, `PlayCount` and others, reported as `unmappedElements`. **Cue
+  points for streaming tracks live here**, not in an audio file, which changes
+  the premise of the deferred S3: reading them needs no GEOB parsing, and
+  writing them would touch a sidecar, not music. Neither is in scope now.
+- A hand-written reader, not an XML dependency, for the reason given for the
+  TLV parser. It decodes the five named entities and numeric references, skips
+  comments, and never throws.
+
+**Coverage gaps.**
+
+- Nine files, all ASCII. A title outside ASCII has not been seen, so whether
+  Serato writes it as UTF-8 or as numeric references is unverified; both are
+  handled.
+- Only `Metadata/Spotify` has been seen. The folder list is closed, like the
+  `pfil` extension list: a `Metadata/Tidal` would be ignored until someone has
+  one to look at.
+- The one track present in both places agreed on everything except its running
+  time, which was a second apart (`01:35.00` in the metadata). The database
+  wins, so the visible effect is a duration that moves by a second when Serato
+  lists the track again.
+- A cached track is not a library track by Serato's own account: two of the
+  nine had been loaded and never played. The import does not distinguish them.
+  If that turns out to matter, `PlayCount` is in the file.
+
 ## Consequences
 
 **Positive**

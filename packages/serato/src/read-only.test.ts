@@ -168,7 +168,13 @@ describe("read-only invariant", () => {
   it("keeps the parsers and the encoder free of any filesystem import", () => {
     // tlv.ts and library.ts take bytes and return data. With no file handle
     // to misuse, the invariant holds by construction rather than by care.
-    for (const name of ["tlv.ts", "library.ts", "manifest.ts", "crate.ts"]) {
+    for (const name of [
+      "tlv.ts",
+      "library.ts",
+      "manifest.ts",
+      "crate.ts",
+      "streaming-metadata.ts",
+    ]) {
       const source = readFileSync(join(HERE, name), "utf8");
       expect(source).not.toMatch(/node:fs/);
     }
