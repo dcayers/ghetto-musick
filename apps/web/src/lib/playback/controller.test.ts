@@ -42,14 +42,17 @@ function harness(plan: PlaybackPlan = TWO) {
   const failures: string[] = [];
   const syncs: Array<{ position: number; playing: boolean; jumped: boolean }> = [];
   const plans: PlaybackPlan[] = [];
+  /** Of each sync, whether the set moved by itself. */
+  const bySet: boolean[] = [];
   let resets = 0;
   const engine = { waiting: false };
   const snapshots: TransportSnapshot[] = [];
 
   const controller = new TransportController({
     engine: {
-      sync: (heard, position, playing, _now, jumped = false) => {
+      sync: (heard, position, playing, _now, jumped = false, isBySet = false) => {
         plans.push(heard);
+        bySet.push(isBySet);
         syncs.push({ position, playing, jumped });
       },
       reset: () => {
@@ -80,6 +83,7 @@ function harness(plan: PlaybackPlan = TWO) {
     failures,
     syncs,
     plans,
+    bySet,
     snapshots,
     resets: () => resets,
     ticking: () => ticking,
@@ -1235,5 +1239,39 @@ describe("hearing one mix", () => {
       controller.play();
       expect(state()).toMatchObject({ status: "playing", audition: { positionSeconds: 92 } });
     });
+  });
+});
+
+describe("TransportController: who moved it", () => {
+  /** The first song would not play any more. */
+  const FAILED = planOf(entry(0, 0, 100, STREAMING), entry(1, 100, 200));
+
+  it.each([
+    ["a song that failed", (c: TransportController) => c.setPlan(FAILED, "Friday")],
+    ["a length that was found out", (c: TransportController) => c.correctPlan(FAILED, "Friday")],
+    ["a song that ran out", (c: TransportController) => c.songEnded(100)],
+  ])("says that nobody pressed for %s", (_name, move) => {
+    const { controller, bySet, state, pass } = harness();
+    controller.play();
+    pass(40);
+    move(controller);
+    expect(state().positionSeconds).toBe(100);
+    expect(bySet.at(-1)).toBe(true);
+    // The clock going on is not a move.
+    pass(0.05);
+    expect(bySet.at(-1)).toBe(false);
+  });
+
+  it.each([
+    ["Next", (c: TransportController) => c.step(1)],
+    ["a press on the ruler", (c: TransportController) => c.seek(100)],
+    ["Play from there", (c: TransportController) => c.playFrom(100)],
+  ])("does not say so of %s", (_name, press) => {
+    const { controller, bySet, state, pass } = harness();
+    controller.play();
+    pass(40);
+    press(controller);
+    expect(state().positionSeconds).toBe(100);
+    expect(bySet).not.toContain(true);
   });
 });

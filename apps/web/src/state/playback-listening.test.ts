@@ -33,6 +33,8 @@ vi.mock("../lib/spotify-api.js", async (original) => ({
 
 const announce = vi.fn();
 const announceFailure = vi.fn();
+/** Puts it on screen, where the mocks only listen. */
+const showFailure = useWorkspace.getState().announceFailure;
 
 const track = (id: string, over: Partial<WorkspaceTrack>): WorkspaceTrack => ({
   ...TRACKS[0]!,
@@ -977,6 +979,266 @@ describe("a loop with Spotify in it", () => {
     expect(state().positionSeconds).toBeGreaterThan(80);
     expect(state().positionSeconds).toBeLessThan(84);
     expect(commands()).toEqual(["play short 80", "play short 80"]);
+  });
+});
+
+describe("a set that comes to a song on Spotify by itself", () => {
+  const TAKEN = "Spotify is playing something else. Press Play to play Title s there.";
+  /** When the song after a file of a hundred seconds was sent for, by the set's clock. */
+  const lateBy = (startedAt: number) => world.spotify.playsAt.at(-1)! - startedAt - 100;
+
+  it("does not play over what the listener has put on during the file", async () => {
+    open([file("f"), onSpotify("s")]);
+    state().play();
+    await skip(40);
+    world.spotify.listenerPlays("own-1");
+    await skip(70);
+
+    expect(world.spotify.heard).toBe("own-1");
+    expect(world.spotify.commands).toEqual([]);
+    expect(state().status).toBe("paused");
+    expect(state().positionSeconds).toBeCloseTo(100, 0);
+    expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
+
+    // Their word that the song may have Spotify now, which is not asked about.
+    const { looks } = world.spotify;
+    state().play();
+    expect(world.spotify.commands).toEqual(["play s 0"]);
+    expect(world.spotify.looks).toBe(looks);
+    await pass(1);
+    expect(world.spotify.heard).toBe("sp-s");
+    expect(state().status).toBe("playing");
+  });
+
+  it("plays the file to its end before it stops for that", async () => {
+    open([file("f"), onSpotify("s")]);
+    state().play();
+    world.spotify.listenerPlays("own-1");
+    await skip(99.9);
+    expect(files()).toEqual(["f"]);
+    expect(state().status).toBe("playing");
+    await pass(0.3);
+    expect(files()).toEqual([]);
+    expect(state().status).toBe("paused");
+  });
+
+  it.each([
+    ["nothing was on", () => undefined],
+    [
+      "their music is paused",
+      () => {
+        world.spotify.listenerPlays("own-1");
+        world.spotify.listenerPauses();
+      },
+    ],
+  ])("asks once and is on time when %s", async (_name, listener) => {
+    open([file("f"), onSpotify("s")]);
+    state().play();
+    const startedAt = performance.now() / 1000;
+    listener();
+    await skip(100.2);
+    expect(world.spotify.commands).toEqual(["play s 0"]);
+    expect(world.spotify.looks).toBe(1);
+    expect(lateBy(startedAt)).toBeLessThan(0.06);
+    await pass(1);
+    expect(world.spotify.heard).toBe("sp-s");
+  });
+
+  it.each([
+    ["is refused", { refuses: { look: "Spotify wants to be left alone." } }],
+    ["gets lost", { loses: { look: "before it landed" as const } }],
+    ["is not answered in time", { answersMs: 6000 }],
+  ])("starts the song on time when the question %s", async (_name, trouble) => {
+    open([file("f"), onSpotify("s")]);
+    state().play();
+    const startedAt = performance.now() / 1000;
+    Object.assign(world.spotify, trouble);
+    await skip(101);
+    expect(world.spotify.commands).toEqual(["play s 0"]);
+    expect(world.spotify.looks).toBe(1);
+    expect(lateBy(startedAt)).toBeLessThan(0.11);
+    expect(world.spotify.heard).toBe("sp-s");
+    expect(state().status).toBe("playing");
+    expect(announceFailure).not.toHaveBeenCalled();
+  });
+
+  it("asks a slow Spotify that much sooner, once it is known to be slow", async () => {
+    world.spotify.answersMs = 4000;
+    open([file("f"), onSpotify("s"), file("g"), onSpotify("t")]);
+    state().play();
+    await skip(250);
+    world.spotify.listenerPlays("own-1");
+    await skip(60);
+    expect(world.spotify.heard).toBe("own-1");
+    expect(state().status).toBe("paused");
+    expect(state().positionSeconds).toBeCloseTo(300, 0);
+  });
+
+  it.each([
+    ["Next", () => state().step(1)],
+    ["a place in the song", () => state().seek(130)],
+    ["Play at the song", () => state().playFrom(100)],
+    [
+      "Play after a pause at the song",
+      () => {
+        state().pause();
+        state().seek(100);
+        state().play();
+      },
+    ],
+  ])("does not ask when it is pressed for: %s", async (_name, press) => {
+    open([file("f"), onSpotify("s")]);
+    state().play();
+    await skip(40);
+    world.spotify.listenerPlays("own-1");
+    press();
+    expect(world.spotify.commands).toHaveLength(1);
+    expect(world.spotify.looks).toBe(0);
+    await pass(1);
+    expect(world.spotify.heard).toBe("sp-s");
+  });
+
+  it("asks before a song in a mix that is heard on its own", async () => {
+    const songs = [file("f"), onSpotify("s")];
+    open(songs, { transitions: [mix("f", "s", 4)] });
+    world.spotify.listenerPlays("own-1");
+    state().hearMix("fs");
+    expect(state().audition).not.toBeNull();
+    await skip(30);
+    expect(world.spotify.heard).toBe("own-1");
+    expect(world.spotify.commands).toEqual([]);
+    expect(state().status).toBe("paused");
+    expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
+    state().play();
+    await pass(1);
+    expect(world.spotify.heard).toBe("sp-s");
+  });
+
+  it("does when the file is over sooner than the library says", async () => {
+    TimedAudioElement.lengths.set(trackAudioUrl("f"), 60);
+    open([file("f"), onSpotify("s")]);
+    state().play();
+    await skip(20);
+    world.spotify.listenerPlays("own-1");
+    await skip(60);
+    expect(world.spotify.heard).toBe("own-1");
+    expect(world.spotify.commands).toEqual([]);
+    expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
+  });
+
+  it("does when the file is taken out of the set while it plays", async () => {
+    const setId = open([file("f"), onSpotify("s")]);
+    state().play();
+    await skip(20);
+    world.spotify.listenerPlays("own-1");
+    open([onSpotify("s")], { setId });
+    await skip(5);
+    expect(world.spotify.heard).toBe("own-1");
+    expect(world.spotify.commands).toEqual([]);
+    expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
+  });
+
+  it("says what to press for as long as it is held, and not after the press", async () => {
+    announceFailure.mockImplementation(showFailure);
+    const shown = () => useWorkspace.getState().messages.map(({ message }) => message);
+    try {
+      open([file("f"), onSpotify("s")]);
+      state().play();
+      await skip(20);
+      world.spotify.listenerPlays("own-1");
+      await skip(200);
+      expect(shown()).toEqual([TAKEN]);
+      state().play();
+      expect(shown()).toEqual([]);
+
+      // Nor any other message of this kind.
+      await skip(20);
+      world.spotify.isOpen = false;
+      await skip(20);
+      expect(state().status).toBe("paused");
+      expect(shown()).toEqual([expect.stringMatching(/Open it, then press Play\.$/)]);
+      world.spotify.isOpen = true;
+      state().play();
+      expect(shown()).toEqual([]);
+    } finally {
+      announceFailure.mockReset();
+      useWorkspace.setState({ messages: [] });
+    }
+  });
+
+  it("leaves a song of the set alone that they have put on again themselves", async () => {
+    open([onSpotify("s"), file("f"), onSpotify("t")], {
+      trims: { s: { outSeconds: 40 } },
+    });
+    state().play();
+    await skip(90);
+    expect(world.spotify.commands).toEqual(["play s 0", "pause"]);
+    world.spotify.listenerResumes();
+    await skip(55);
+    expect(world.spotify.heard).toBe("sp-s");
+    expect(world.spotify.commands).toEqual(["play s 0", "pause"]);
+    expect(state().status).toBe("paused");
+  });
+
+  it("asks before each, and not more than thirteen times in any minute", async () => {
+    const songs = [1, 2, 3, 4, 5, 6].flatMap((n) => [
+      file(`f${n}`, { durationSeconds: 5 * n }),
+      onSpotify(`s${n}`, { durationSeconds: 12 }),
+    ]);
+    const askedAt: number[] = [];
+    const { look } = world.spotify;
+    Object.assign(world.spotify, {
+      look: () => {
+        askedAt.push(performance.now() / 1000);
+        return look();
+      },
+    });
+    open(songs);
+    state().play();
+    await skip(176);
+    expect(state().status).toBe("playing");
+    expect(world.spotify.playsAt).toHaveLength(6);
+    for (const playedAt of world.spotify.playsAt) {
+      const before = askedAt.filter((at) => at < playedAt && at >= playedAt - 2.1);
+      expect(before).toHaveLength(1);
+    }
+    const inAMinute = askedAt.map((from) => askedAt.filter((at) => at >= from && at < from + 60));
+    expect(Math.max(...inAMinute.map(({ length }) => length))).toBeLessThanOrEqual(13);
+    expect(announceFailure).not.toHaveBeenCalled();
+    expect(together).toBe(0);
+  });
+
+  /*
+   * What cannot be helped: between the look and the song the listener can still
+   * put something on. ADR-0014 has this number.
+   */
+  it.each([
+    { answersMs: 300, seesMs: 150, landsMs: 200 },
+    { answersMs: 1000, seesMs: 500, landsMs: 500 },
+    { answersMs: 1800, seesMs: 100, landsMs: 500 },
+  ])("plays over them only from the look until the song has landed: %o", async (is) => {
+    const STEP = 0.2;
+    const gap = 2 - is.seesMs / 1000 + is.landsMs / 1000;
+    let replaced = 0;
+    for (let at = 96; at < 101.5; at += STEP) {
+      opened += 1;
+      world.spotify = new FakeSpotify();
+      Object.assign(world.spotify, is);
+      open([file("f"), onSpotify(`s${opened}`)]);
+      state().playFrom(94);
+      await skip(at - 94);
+      // It lands on what they do. It was sent before that, and they can see it.
+      const isSent = world.spotify.commands.length > 0;
+      if (isSent && !world.spotify.isBeingStarted) break;
+      world.spotify.listenerPlays("own-1");
+      await skip(100 - at + 2);
+      if (world.spotify.heard !== "own-1") replaced += STEP;
+      state().stop();
+      state().stop();
+      await skip(1);
+    }
+    expect(replaced).toBeGreaterThan(0);
+    expect(replaced).toBeLessThan(gap + 2 * STEP);
   });
 });
 

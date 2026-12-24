@@ -217,7 +217,8 @@ Inside the loop the set sends what it always sends there. Setting, moving, turni
 - The question is sent as long before the jump as the quickest of the last five answers took, so the answer is there just after the clock reaches the loop's end. Until it is, the clock stands still at the loop's start and Spotify plays on a little past the end. An answer from before that is not gone by, and Spotify is asked again. The same goes for one that took over a second longer than the last, but only once: the second answer after the jump was due counts however long it took. How late that makes a pass is in the table below.
 - When Spotify cannot be asked, it is asked once more, a second later: a connection that goes for a moment is back by then. When that fails too, nothing is sent and the transport holds: "The loop is paused, because Spotify could not be asked whether it is still playing the set. It may still be playing there. Press Play to go on." The same happens when there is no answer at all for 8 seconds, and then it says that Spotify "has not said". It may still be playing, because no pause was sent either, for the music could be the listener's.
 - When the loop comes round before Spotify has answered for a pause just before its end, the play waits for that answer instead, and the pause is not needed any more.
-- What the DJ presses in FlowGraph is sent at once, as before. So is every command of a set that does not repeat. A mix heard on its own with its loop on does repeat, and asks.
+- After a file in the loop, music that is not ours is found by the same question. The transport then says what to press, as in a set (the amendment after this one), and one press of Play starts the song.
+- What the DJ presses in FlowGraph is sent at once, as before. So is every command of a set that does not repeat, but for a song that comes after a file (the amendment after this one). A mix heard on its own with its loop on does repeat, and asks.
 - In a loop, Spotify is not put back in its place (§5) in the 10 seconds before a jump. The jump does that.
 
 **How late the loop comes round.** Measured on the real transport against a stand-in for Spotify, for loops of 10 to 30 seconds. "Late" is by how much a pass was longer than the loop.
@@ -290,6 +291,39 @@ A loop of files alone is on the audio clock and is exact (ADR-0016 §8). A loop 
 - A pause that is undone, for as long in each pass as the table above says.
 - With answers now quick and now slow, a loop is late by about as much as they differ.
 
+## Amendment (2026-12-25): a set that comes to Spotify from a file
+
+While a song of ours is on, Spotify is looked at every five seconds (§5), and a listener who takes over is found. While a file played it was not looked at at all. A DJ who put on their own music in Spotify during a file had it replaced when the set came to its next Spotify song, and nobody had pressed anything. FlowGraph never replaces music it did not start. The rules below are decisions the owner may change.
+
+**Before a song that the set starts by itself, after a stretch with none of ours on Spotify, the player is looked at once.**
+
+| The player | What happens |
+|---|---|
+| Nothing is playing, or Spotify is not open | The song is sent for, as before |
+| Our own song from before the file, which was paused less than five seconds ago | The same: Spotify can be late to say that it stopped |
+| Anything else is playing | No play is sent. The file plays to its end, and the set is held at the start of the song: "Spotify is playing something else. Press Play to play Night Drive there." |
+| The look failed, or was not answered in time | The song is sent for. A set that was playing from files does not stop because Spotify could not be asked. |
+
+- **Play is the DJ's word.** It starts the song at once, over whatever is on. No press is ever asked about: not Play, not Next, not a place on the ruler.
+- **The message stays up while the set is held**, because nobody pressed anything and it must not be missed. It goes when the set plays again, and so does every other message that the transport is held with.
+- **A song that the listener has put on again is theirs**, also when the set played it before the file. When it is the very song that is due, the message is "Night Drive is already on in Spotify, and the set did not start it. Press Play to go on with the set there."
+- **The song is not late for it.** The look goes out two seconds ahead, or half a second more than the slowest of the last five answers took when that is longer, and eight seconds at the most. The answer is there by then, or it is not waited for.
+- **Without a warning the song waits for the answer**, for the same two seconds at the most. A file that fails in the middle, or that is taken out while it plays, has the set at the next song at once. The transport knows that nobody pressed for that, and says so (`isBySet`).
+- It goes for a mix that is heard once on its own, too. A loop, and a mix that repeats, ask before every command already, and hold when Spotify cannot be asked. That has not changed.
+- Between two songs on Spotify nothing was added. The look every five seconds is what there is.
+
+**What it costs** is one read for each change from a file to Spotify. A set that is all files sends none. In 1,800 random sets of files and Spotify songs of 3 to 60 seconds there were never more than 13 reads in a minute, and there had been as many before.
+
+**What is left.** The listener can still put something on after the look. That is replaced, once, by the song. It takes the two seconds, less the time until Spotify looks at its player, and then the time until the song is there. The tests hold it to that (`playback-listening.test.ts`):
+
+| Spotify looks after | A play gets there in | Their music is replaced during |
+|---|---|---|
+| 0.15 s | 0.2 s | 2.1 s |
+| 0.5 s | 0.5 s | 2.0 s |
+| 0.1 s | 0.5 s | 2.4 s |
+
+A loop has a gap like this at every pass, and there it is worth asking as late as can be. Here there is one for a whole song, and being ready for a slow first answer is worth more: after a long stretch of files the server may have to renew its access first. When that answer takes longer than two seconds all the same, the song is sent for without it, and the next look goes out that much earlier.
+
 ## Amendment (2026-12-24): devices, and a Play that has none
 
 The first Play on a real account failed four times with "Spotify is not open anywhere on this account", and nobody could tell why. Four different situations ended in that sentence, and nothing was written down about which it had been. The DJ believed they were connected, and they were: the connection and the open app are two things, and the sentence did not say so.
@@ -302,7 +336,7 @@ This is all of it. Nothing else goes to Spotify for playback.
 |---|---|---|
 | Sent | play this track from this position, optionally on a named device | Play, and every jump, change of song or pass of a loop that lands on a Spotify song |
 | Sent | pause | Pause, Stop, the end of a set, a file that is due |
-| Read | the player's state | §5; and before a song starts by itself on a device that has been waited for, by the app and again by the server (the last amendment) |
+| Read | the player's state | §5; and before a song starts by itself on a device that has been waited for, by the app and again by the server (the last amendment); and once before a song that a set comes to after a file (the amendment before this one) |
 | Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play that names a device Spotify has not spoken of for a minute; before a Play that names none, to decide where it goes |
 
 Nothing moves playback from one device to another, changes the volume, or touches the queue. No scope was added.
@@ -583,7 +617,7 @@ The listener can put something on between the app's look at the player and the s
 2. When the device was already the active one, somebody has just used it. The app reads the player again a second and a half later.
 3. The server reads it once more, after the device list and right before the song. When something is on it answers `in-use` with the device it is on, and the DJ is told as after the first look.
 
-When one of them fails, nothing is started. The gap that is left is one request to Spotify, and it cannot be closed from outside. This is for the wait only. A set that goes on from one song on Spotify to the next has its own look (§5). One that comes from a file has none: music that the listener has put on by then can be replaced by the song. That is still open.
+When one of them fails, nothing is started. The gap that is left is one request to Spotify, and it cannot be closed from outside. This is for the wait only. A set that goes on from one song on Spotify to the next has its own look (§5). One that comes from a file had none, and music that the listener had put on by then could be replaced by the song. The engine looks there now ("a set that comes to Spotify from a file", above).
 
 ### Many tabs ask Spotify once
 

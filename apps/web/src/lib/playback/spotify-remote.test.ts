@@ -1283,9 +1283,14 @@ describe("SpotifyRemote: round and round", () => {
     expect(h.calls).toEqual(["look"]);
     h.state.seen = playing({ progressSeconds: 5 }, { spotifyId: "own-choice" });
     await h.answer("look");
-    expect(h.interruptions).toEqual(["replaced"]);
+    expect(h.failures).toEqual([
+      "Spotify is playing something else. Press Play to play Track 0 there.",
+    ]);
     h.remote.sync(plan, 80, false, 25.1);
     expect(h.commands()).toEqual([]);
+    // Their word that the song may have Spotify now.
+    h.remote.sync(plan, 80, true, 30);
+    expect(h.commands()).toEqual(["play t0 80000"]);
   });
 
   it("does not put Spotify back in its place when the jump is about to", async () => {
@@ -1296,5 +1301,200 @@ describe("SpotifyRemote: round and round", () => {
     await h.answer("look");
     expect(h.commands()).toEqual(["play t0 40000"]);
     expect(h.interruptions).toEqual([]);
+  });
+});
+
+describe("SpotifyRemote: a song that a set comes to after a file", () => {
+  /** A file of a hundred seconds, then a song on Spotify. */
+  const FILE_FIRST = planOf(entry(0, 0, 100, { medium: "file" }), entry(1, 100, 200));
+  /** A song, a file of so many seconds, and another song. */
+  const between = (seconds: number) =>
+    planOf(
+      entry(0, 0, 100),
+      entry(1, 100, 100 + seconds, { medium: "file" }),
+      entry(2, 100 + seconds, 200 + seconds),
+    );
+  const OWN = playing({ progressSeconds: 5 }, { spotifyId: "own-choice" });
+  const QUIET = playing({ isPlaying: false });
+
+  /** The clock goes from one place to another, twenty times a second. */
+  function run(h: ReturnType<typeof harness>, plan: PlaybackPlan, from: number, until: number) {
+    for (let at = from; at <= until + 0.001; at += 0.05) h.at(plan, at);
+  }
+
+  it("asks two seconds ahead, once, and starts it on time", async () => {
+    const h = harness();
+    run(h, FILE_FIRST, 90, 97.9);
+    expect(h.calls).toEqual([]);
+    run(h, FILE_FIRST, 97.95, 98.05);
+    expect(h.calls).toEqual(["look"]);
+    h.state.seen = QUIET;
+    await h.answer("look");
+    run(h, FILE_FIRST, 98.1, 99.95);
+    expect(h.calls).toEqual(["look"]);
+    expect(h.remote.blocking).toBe(false);
+    h.at(FILE_FIRST, 100.02);
+    expect(h.calls).toEqual(["look", "play t1 20"]);
+    expect(h.remote.blocking).toBe(false);
+  });
+
+  it("holds at the song, and not before, when something else is on", async () => {
+    const h = harness();
+    run(h, FILE_FIRST, 97, 98.05);
+    h.state.seen = OWN;
+    await h.answer("look");
+    run(h, FILE_FIRST, 98.1, 99.95);
+    expect(h.failures).toEqual([]);
+    h.at(FILE_FIRST, 100.02);
+    expect(h.remote.blocking).toBe(true);
+    h.runDeferred();
+    expect(h.failures).toEqual([
+      "Spotify is playing something else. Press Play to play Track 1 there.",
+    ]);
+    // Held by the transport, and then played by the DJ.
+    h.at(FILE_FIRST, 100.02, false);
+    expect(h.remote.blocking).toBe(false);
+    expect(h.commands()).toEqual([]);
+    h.at(FILE_FIRST, 100.02);
+    expect(h.calls).toEqual(["look", "play t1 20"]);
+  });
+
+  it("says so when it is the song itself that they have put on", async () => {
+    const h = harness();
+    run(h, FILE_FIRST, 97, 98.05);
+    h.state.seen = playing({}, { spotifyId: "sp-t1", title: "Track 1", artist: "" });
+    await h.answer("look");
+    h.at(FILE_FIRST, 100);
+    h.runDeferred();
+    expect(h.commands()).toEqual([]);
+    expect(h.failures).toEqual([
+      "Track 1 is already on in Spotify, and the set did not start it. Press Play to go on with the set there.",
+    ]);
+  });
+
+  it.each(["fails", "is not answered"])("starts it on time when the question %s", async (how) => {
+    const h = harness();
+    run(h, FILE_FIRST, 97, 98.05);
+    if (how === "fails") await h.answer("look", new Error("Failed to fetch"));
+    run(h, FILE_FIRST, 98.1, 100.1);
+    expect(h.commands()).toHaveLength(1);
+    expect(h.commands()[0]).toMatch(/^play t1 \d\d?$/);
+    expect(h.calls.filter((call) => call === "look")).toHaveLength(1);
+    expect(h.failures).toEqual([]);
+  });
+
+  it("goes by no answer that comes after the song was sent", async () => {
+    const h = harness();
+    run(h, FILE_FIRST, 97, 100.1);
+    h.state.seen = OWN;
+    await h.answer("look");
+    await h.answer("play");
+    expect([h.failures, h.interruptions]).toEqual([[], []]);
+    // And the song is looked at like any other.
+    h.state.seen = playing({ progressSeconds: 2 }, { spotifyId: "sp-t1" });
+    run(h, FILE_FIRST, 100.15, 102.3);
+    expect(h.calls.at(-1)).toBe("look");
+  });
+
+  it.each([
+    ["Next", 60, 100],
+    ["a place in the song", 60, 130],
+    ["Next just before the song", 99.5, 100],
+  ])("does not ask when it is pressed for (%s)", async (_name, from, to) => {
+    const h = harness();
+    h.at(FILE_FIRST, from);
+    h.calls.length = 0;
+    h.remote.sync(FILE_FIRST, to, true, from + 0.05);
+    expect(h.calls).toEqual([`play t1 ${(to - 100) * 1000}`]);
+  });
+
+  it("does not ask when Play is pressed at the song", () => {
+    const h = harness();
+    h.at(FILE_FIRST, 100, false);
+    h.at(FILE_FIRST, 100);
+    expect(h.calls).toEqual(["play t1 0"]);
+  });
+
+  it("asks when the set goes there by itself before the file was to end", async () => {
+    const h = harness();
+    h.at(FILE_FIRST, 60);
+    // The file would not play any more.
+    h.remote.sync(FILE_FIRST, 100, true, 60.05, true);
+    expect(h.calls).toEqual(["look"]);
+    expect(h.remote.blocking).toBe(true);
+    h.remote.sync(FILE_FIRST, 100, true, 60.1);
+    h.state.seen = QUIET;
+    await h.answer("look");
+    expect(h.calls).toEqual(["look", "play t1 0"]);
+    expect(h.remote.blocking).toBe(false);
+  });
+
+  it("waits two seconds there and no longer", () => {
+    const h = harness();
+    h.at(FILE_FIRST, 60);
+    h.remote.sync(FILE_FIRST, 100, true, 60.05, true);
+    for (let now = 60.1; now < 61.9; now += 0.05) h.remote.sync(FILE_FIRST, 100, true, now);
+    expect(h.calls).toEqual(["look"]);
+    h.remote.sync(FILE_FIRST, 100, true, 62.05);
+    expect(h.calls).toEqual(["look", "play t1 0"]);
+  });
+
+  it("goes where the DJ goes while it waits there", () => {
+    const h = harness();
+    h.at(FILE_FIRST, 60);
+    h.remote.sync(FILE_FIRST, 100, true, 60.05, true);
+    h.remote.sync(FILE_FIRST, 120, true, 60.1);
+    expect(h.calls).toEqual(["look", "play t1 20000"]);
+  });
+
+  it("asks again when the clock was put back since", async () => {
+    const h = harness();
+    run(h, FILE_FIRST, 97, 98.05);
+    h.state.seen = OWN;
+    await h.answer("look");
+    h.remote.sync(FILE_FIRST, 50, true, 98.1);
+    for (let late = 0.05; late < 48.2; late += 0.05) {
+      h.remote.sync(FILE_FIRST, 50 + late, true, 98.1 + late);
+    }
+    expect(h.calls).toEqual(["look", "look"]);
+  });
+
+  it("does not ask between two songs on Spotify, which is looked at already", async () => {
+    const h = harness();
+    await h.started(TWO);
+    h.calls.length = 0;
+    h.at(TWO, 100.02);
+    expect(h.calls).toEqual(["play t1 20"]);
+  });
+
+  it("takes the song it has just paused for its own, though Spotify is late to say so", async () => {
+    const plan = between(3);
+    const h = harness();
+    await h.started(plan);
+    h.at(plan, 99.5);
+    await h.answer("pause");
+    run(h, plan, 100, 101.5);
+    h.state.seen = playing({ progressSeconds: 99 });
+    await h.answer("look");
+    run(h, plan, 101.55, 103.05);
+    expect(h.failures).toEqual([]);
+    expect(h.commands()).toEqual(["play t0 0", "pause", expect.stringMatching(/^play t2 /)]);
+  });
+
+  it("takes it for theirs when they have put it on again", async () => {
+    const plan = between(60);
+    const h = harness();
+    await h.started(plan);
+    h.at(plan, 99.5);
+    await h.answer("pause");
+    run(h, plan, 100, 158.5);
+    h.state.seen = playing({ progressSeconds: 20 });
+    await h.answer("look");
+    run(h, plan, 158.55, 160);
+    h.runDeferred();
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+    expect(h.failures).toEqual([
+      "Spotify is playing something else. Press Play to play Track 2 there.",
+    ]);
   });
 });

@@ -362,6 +362,16 @@ export class FakeSpotify {
     this.isPlaying = false;
   }
 
+  /** The listener presses play there, and what was paused goes on. It is their doing now. */
+  listenerResumes(): void {
+    const now = this.now();
+    if (now === null || now.isPlaying) return;
+    const { spotifyId, seconds: fromSeconds } = now;
+    this.sound = { spotifyId, fromSeconds, since: performance.now(), isOurs: false };
+    this.isPlaying = true;
+    this.hasRunOut = false;
+  }
+
   /** The listener puts on something of their own. Name it `own-…`. */
   listenerPlays(spotifyId: `own-${string}`): void {
     this.sound = { spotifyId, fromSeconds: 0, since: performance.now(), isOurs: false };

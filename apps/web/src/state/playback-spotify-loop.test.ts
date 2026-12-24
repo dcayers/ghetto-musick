@@ -304,6 +304,35 @@ describe("the look before a jump", () => {
     );
   });
 
+  it.each([300, 2000])(
+    "does not play over what they put on during a file in the loop (answers take %i ms)",
+    async (answersMs) => {
+      const s = fresh("s");
+      world.spotify.answersMs = answersMs;
+      open([onSpotify(s), file("f")]);
+      loop(84, 120);
+      state().play();
+      // In the file of the second pass, when it is known how long an answer takes.
+      await pass(36 + 26);
+      expect(plays()).toHaveLength(2);
+      const sent = world.spotify.commands.length;
+      world.spotify.listenerPlays("own-choice");
+      await pass(16);
+      expect(world.spotify.commands).toHaveLength(sent);
+      expect(world.spotify.heard).toBe("own-choice");
+      expect(state().status).toBe("paused");
+      expect(state().positionSeconds).toBeCloseTo(84, 0);
+      expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+        `Spotify is playing something else. Press Play to play Title ${s} there.`,
+      );
+      // One press is enough.
+      state().play();
+      expect(plays()).toHaveLength(3);
+      await pass(3);
+      expect(world.spotify.heard).toBe(`sp-${s}`);
+    },
+  );
+
   it("goes before the pause for a file too, so that their own music is not stopped", async () => {
     open([onSpotify(fresh("s")), file("f")]);
     loop(84, 104);
