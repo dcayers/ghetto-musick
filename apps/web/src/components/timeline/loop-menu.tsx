@@ -3,7 +3,7 @@ import { Keyboard, Menu, MenuItem, MenuTrigger, Popover } from "react-aria-compo
 import { Repeat } from "lucide-react";
 
 import { IconButton } from "../ui.js";
-import { afterMenu } from "./after-menu.js";
+import { letGoAfterMenu } from "./after-menu.js";
 import { MENU_ITEM, MENU_POPOVER } from "./effect-menu.js";
 import type { useLoop } from "./use-loop.js";
 import { LOOP_END_KEY, LOOP_START_KEY } from "../../lib/shortcuts.js";
@@ -53,7 +53,7 @@ export function LoopMenu({ loop }: { loop: ReturnType<typeof useLoop> }) {
         onOpenChange={(isOpen) => {
           if (isOpen) isPointed.current = false;
           // Or Space would open it again, where it should play.
-          else if (isPointed.current) afterMenu(() => box.current?.querySelector("button")?.blur());
+          else if (isPointed.current) letGoAfterMenu(box.current?.querySelector("button"));
         }}
       >
         <IconButton icon={Repeat} label="Loop from or to the cursor" />

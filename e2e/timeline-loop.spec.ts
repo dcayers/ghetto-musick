@@ -2,6 +2,7 @@ import {
   expect,
   test,
   type BrowserContext,
+  type Locator,
   type Page,
   type Request,
   type Route,
@@ -357,6 +358,14 @@ test.describe("snapping and looping on the Timeline", () => {
     await press("ArrowRight");
     expect(await cursorAt()).toBeCloseTo(6.8, 3);
 
+    // Space plays after a choice made with the pointer, and does not open the menu again.
+    await snapMenu().click();
+    await choice("Off").click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await press("Space");
+    await expect.poll(async () => (await transport()).status).toBe("playing");
+    await press("Space");
+
     // It is there after a reload, and N goes back to bars.
     await page.reload();
     await view("Timeline").click();
@@ -555,18 +564,36 @@ test.describe("snapping and looping on the Timeline", () => {
     await press("Escape");
   });
 
-  test("it can be set without a keyboard, from the loop menu", async () => {
+  test("it can be set with a finger, from the loop menu", async () => {
     await open([LOW.title, HIGH.title]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("tab", { name: "Timeline" }).click();
+    const finger = await context.newCDPSession(page);
+    const tapAt = async (x: number, y: number) => {
+      await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const tap = async (target: Locator) => {
+      const { x, y, width, height } = (await target.boundingBox())!;
+      await tapAt(x + width / 2, y + height / 2);
+    };
+    const menu = page.getByRole("button", { name: "Loop from or to the cursor" });
     const choose = async (name: string) => {
-      await page.getByRole("button", { name: "Loop from or to the cursor" }).click();
+      await tap(menu);
+      // It grows as it opens, and a finger lands where it was aimed.
+      const item = page.getByRole("menuitem", { name });
+      await item.click({ trial: true });
       await shot(`loop-menu-${name.replaceAll(" ", "-").toLowerCase()}`);
-      await page.getByRole("menuitem", { name }).click();
+      await tap(item);
       await expect(page.getByRole("menu")).toHaveCount(0);
     };
-    await placeCursor(4);
+    const mark = page.getByTestId("loop-mark");
+
+    await tapAt(await xOf(4), await rulerY());
     await choose("Loop from here");
     await expect(said(/^Loop start at 0:04\./)).toBeVisible();
-    await placeCursor(12);
+    await expect(mark).toBeVisible();
+    await tapAt(await xOf(12), await rulerY());
     await choose("Loop to here");
     expect(await loop()).toEqual([4, 12, true]);
     // Space is for playing, and not for the menu again.
@@ -575,11 +602,16 @@ test.describe("snapping and looping on the Timeline", () => {
     await press("Space");
 
     // Half a loop can be taken back as well, which is Escape by key.
-    await control().getByRole("button", { name: "Clear the loop" }).click();
+    await tap(control().getByRole("button", { name: "Clear the loop" }));
+    await expect(control()).toHaveCount(0);
     await choose("Loop to here");
-    await expect(page.getByTestId("loop-mark")).toBeVisible();
+    await expect(mark).toBeVisible();
     await choose("Take the loop end away");
-    await expect(page.getByTestId("loop-mark")).toHaveCount(0);
+    await expect(mark).toHaveCount(0);
+    expect(await loop()).toBeNull();
+
+    await finger.detach();
+    await page.setViewportSize({ width: 1400, height: 900 });
     expect(sent).toEqual([]);
   });
 
