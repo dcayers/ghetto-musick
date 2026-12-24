@@ -37,9 +37,17 @@ export function numberIn(text: string): number | null {
   return /^(\d+\.?\d*|\.\d+)$/.test(typed) ? Number(typed) : null;
 }
 
-/** A tempo as it is typed: "128", "127.5" or "127,5". */
-export function readTempo(text: string): Entry {
-  if (text.trim() === "") return entered(null);
+/**
+ * A tempo as it is typed: "128", "127.5" or "127,5". `isImported` is for a song
+ * whose tempo no hand has set: what an import said can be put right, but it is
+ * not the DJ's to take away.
+ */
+export function readTempo(text: string, isImported = false): Entry {
+  if (text.trim() === "") {
+    return isImported
+      ? wrong("This tempo came with the song. Type another one to change it.")
+      : entered(null);
+  }
   const bpm = numberIn(text);
   if (bpm === null) return wrong("Type the tempo as a number, like 128 or 127.5.");
   if (/[.,]\d{3,}$/.test(text.trim())) return wrong("A tempo has at most two decimal places.");

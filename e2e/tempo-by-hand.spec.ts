@@ -6,9 +6,13 @@ import { swapInAudioLibrary } from "./fixture-library.js";
  * A tempo, a key and a first beat that the DJ sets (ADR-0019).
  *
  * One journey: from the Library's list of songs with no tempo, through the
- * dialog, and back to see that it was kept. What taps come to is unit-tested
- * in `apps/web/src/lib/tap-tempo.test.ts`. Here they are made against a clock
- * that stands still in between, so that what comes out is one number.
+ * dialog, to the beats and bars that the Timeline then has, and back to see
+ * that it was all kept. What taps come to is unit-tested in
+ * `apps/web/src/lib/tap-tempo.test.ts`, and what a first beat does to the grid
+ * in `hand-grid.test.ts`. Here most taps are made against a clock that stands
+ * still in between, so that what comes out is one number.
+ *
+ * The set has two songs of a minute each with a mix of eight bars between them.
  */
 
 const ACCOUNT = {
@@ -22,6 +26,9 @@ const TIMED = "Already Counted";
 const FILE = "Bare File";
 const STREAMED = "Cloud Song";
 
+/** At the closest zoom. */
+const PX_PER_SECOND = 8;
+
 const PLAYBACK = "/src/state/playback.ts";
 const TRACK = /^\/v1\/tracks\/[^/]+$/;
 
@@ -31,6 +38,7 @@ test.describe("a tempo set by hand", () => {
   let context: BrowserContext;
   let page: Page;
   let trackIds: ReadonlyMap<string, string>;
+  let setId: string;
   let restoreLibrary: () => void = () => undefined;
   const consoleErrors: string[] = [];
   /** What the dialog has asked the server to change. */
@@ -55,12 +63,68 @@ test.describe("a tempo set by hand", () => {
     await expect(dialog()).toBeHidden();
   };
 
-  /** How far into the set the transport is. */
-  const playedSeconds = () =>
+  /** How far into a song its player is, or null while it is not being heard. */
+  const heardAt = (title: string) =>
     page.evaluate(
-      async (path) => (await import(path)).usePlayback.getState().positionSeconds as number,
-      PLAYBACK,
+      async ([path, id]) => (await import(path)).songNow(id) as number | null,
+      [PLAYBACK, trackIds.get(title)!] as const,
     );
+  const transport = () =>
+    page.evaluate(async (path) => {
+      const { cursorSeconds, loop } = (await import(path)).usePlayback.getState();
+      return {
+        cursor: cursorSeconds as number,
+        loop: loop === null ? null : ([loop.startSeconds, loop.endSeconds] as [number, number]),
+      };
+    }, PLAYBACK);
+
+  const order = () => page.getByRole("list", { name: "Running order" });
+  const clip = (position: number) =>
+    order().getByRole("button", { name: new RegExp(`^Position ${position} of 2, `) });
+  const clipBody = (position: number) =>
+    order().locator("li[data-item]").nth(position - 1).locator("[data-clip-body]");
+  const inspector = () =>
+    page
+      .locator("section")
+      .filter({ has: page.getByRole("heading", { name: "Inspector", exact: true }) });
+  /** The bar lines drawn on a clip: where the first is and how far apart, in seconds. */
+  const barsOn = (position: number) =>
+    clipBody(position).evaluate((body, pxPerSecond) => {
+      const lines = body.querySelector("[data-bars-by-hand]");
+      if (lines === null) return null;
+      const style = getComputedStyle(lines);
+      const stops = [...style.backgroundImage.matchAll(/([\d.]+)px/g)].map(([, px]) => Number(px));
+      const left =
+        lines.getBoundingClientRect().left -
+        body.getBoundingClientRect().left +
+        Number.parseFloat(style.backgroundPositionX);
+      return {
+        first: (left + stops[0]!) / pxPerSecond,
+        bar: (stops[3]! - stops[0]!) / pxPerSecond,
+      };
+    }, PX_PER_SECOND);
+  /** When a clip comes in on the set's clock, by where it is drawn. */
+  const startOf = async (position: number) => {
+    const from = (await clipBody(1).boundingBox())!.x;
+    return ((await clipBody(position).boundingBox())!.x - from) / PX_PER_SECOND;
+  };
+  const openTimeline = async () => {
+    await page.getByRole("radio", { name: "Timeline" }).click();
+    await expect(clip(1)).toBeVisible();
+    const closer = page.getByRole("button", { name: "Zoom in (+)" });
+    await expect(async () => {
+      if (await closer.isEnabled()) await closer.click();
+      await expect(closer).toBeDisabled({ timeout: 100 });
+    }).toPass();
+  };
+  /** Everything the set keeps of its songs and what is done to them. */
+  const savedEdits = async () => {
+    const { items } = await call<{ items: Record<string, unknown>[] }>("get", `/v1/sets/${setId}`);
+    return {
+      trims: items.map(({ id, inSeconds, outSeconds }) => ({ id, inSeconds, outSeconds })),
+      effects: await call<unknown>("get", `/v1/sets/${setId}/effects`),
+    };
+  };
 
   /** Taps with the T key at these gaps, with the page's clock stopped in between. */
   const tapAt = async (gapsMs: readonly number[]) => {
@@ -126,8 +190,28 @@ test.describe("a tempo set by hand", () => {
       "/v1/tracks?limit=100",
     );
     trackIds = new Map(items.map(({ id, title }) => [title, id]));
-    const { id: setId } = await call<{ id: string }>("post", "/v1/sets", { name: "Friday" });
+    const mix = await call<{ id: string }>("post", "/v1/transitions", {
+      fromTrackId: trackIds.get(FILE),
+      toTrackId: trackIds.get(STREAMED),
+      technique: "blend",
+    });
+    await call("patch", `/v1/transitions/${mix.id}`, { bars: 8 });
+    setId = (await call<{ id: string }>("post", "/v1/sets", { name: "Friday" })).id;
     await call("post", `/v1/sets/${setId}/items`, { trackId: trackIds.get(FILE) });
+    await call("post", `/v1/sets/${setId}/items`, { trackId: trackIds.get(STREAMED) });
+    // Something to be moved by mistake: an end cut off one, an effect on the other.
+    const { items: placed } = await call<{ items: { id: string }[] }>("get", `/v1/sets/${setId}`);
+    await call("patch", `/v1/sets/${setId}/items/${placed[1]!.id}`, {
+      inSeconds: null,
+      outSeconds: 50,
+    });
+    await call("post", `/v1/sets/${setId}/effects`, {
+      setItemId: placed[0]!.id,
+      kind: "gain",
+      startSeconds: 20.42,
+      durationSeconds: 16,
+      params: { from: 1, to: 0.5 },
+    });
     await page.reload();
     await expect(row(TIMED)).toBeVisible();
   });
@@ -243,24 +327,37 @@ test.describe("a tempo set by hand", () => {
     await expect(row(FILE)).toBeFocused();
 
     await onlyWithout().click();
-    await expect(row(STREAMED)).toHaveAccessibleName(/125 BPM, Camelot key 9A/);
+    await expect(row(STREAMED)).toHaveAccessibleName(
+      /125 BPM, set by hand, Camelot key 9A, set by hand/,
+    );
+    // The one that came with its song is not marked.
+    await expect(row(TIMED)).toHaveAccessibleName(/174 BPM, Camelot key 8A, /);
+    await expect(row(STREAMED).locator("[data-by-hand]")).toHaveCount(2);
+    await expect(row(TIMED).locator("[data-by-hand]")).toHaveCount(0);
   });
 
   test("tapping along to a song that plays here sets its first beat too", async () => {
     await openFor(FILE);
     await button("Play the song").click();
     await expect(button("Pause the song")).toBeVisible();
-    // Under way, and not only asked for: a file has to load first.
-    await expect.poll(playedSeconds).toBeGreaterThan(0.2);
+    await expect.poll(() => heardAt(FILE)).toBeGreaterThan(0.2);
 
-    await tapAt([500, 500, 500, 500, 500]);
-    await expect(tempo()).toHaveValue("120");
+    // In real time, as the audio runs: what the page's clock is told would be
+    // no time at all to the player.
+    const from = (await heardAt(FILE))!;
+    for (let count = 0; count < 6; count += 1) {
+      await page.keyboard.press("t");
+      await page.waitForTimeout(500);
+    }
+    await expect(tapped()).toHaveText(/^1[012]\d(\.\d)? BPM from 6 taps$/);
     await expect(firstBeat()).toHaveValue(/^0:0\d\.\d{3}$/);
     await expect(dialog()).toContainText("Taken from your first tap");
     const taken = await firstBeat().inputValue();
-    await page.clock.resume();
+    // Where the song was at the first of them.
+    expect(Math.abs(Number(taken.slice(2)) - from)).toBeLessThan(0.15);
     await button("Pause the song").click();
     await expect(button("Play the song")).toBeVisible();
+    await tempo().fill("120");
 
     // One that is typed is the DJ's, and the taps only offer another.
     await firstBeat().fill("0:00.42");
@@ -269,18 +366,92 @@ test.describe("a tempo set by hand", () => {
     expect(await stored(FILE)).toMatchObject({ bpm: 120, firstBeatSeconds: 0.42 });
   });
 
+  test("the Timeline counts beats and bars from the first beat", async () => {
+    await openTimeline();
+    await expect(clip(1)).toHaveAccessibleName(/tempo set by hand/);
+    await expect(clip(2)).toHaveAccessibleName(/tempo set by hand, key set by hand/);
+    const bars = await barsOn(1);
+    expect(bars!.first).toBeCloseTo(0.42, 2);
+    expect(bars!.bar).toBeCloseTo(2, 2);
+    // Eight of its bars before the end of the first song.
+    expect(await startOf(2)).toBeCloseTo(44, 1);
+
+    const ruler = page.getByTestId("time-ruler");
+    const box = (await ruler.boundingBox())!;
+    const at = (seconds: number) => [box.x + seconds * PX_PER_SECOND, box.y + 6] as const;
+    await page.mouse.click(...at(21));
+    expect((await transport()).cursor).toBeCloseTo(20.92, 3);
+    await page.getByRole("button", { name: /, what to snap to$/ }).click();
+    await page.getByRole("menuitemradio", { name: /^Bars/ }).click();
+    await page.mouse.click(...at(21));
+    expect((await transport()).cursor).toBeCloseTo(20.42, 3);
+
+    // And a loop over it, from bar to bar.
+    await page.keyboard.down("Shift");
+    await page.mouse.move(...at(8.1));
+    await page.mouse.down();
+    await page.mouse.move(...at(11), { steps: 3 });
+    await page.mouse.move(...at(14.2), { steps: 3 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    const { loop } = await transport();
+    expect(loop![0]).toBeCloseTo(8.42, 3);
+    expect(loop![1]).toBeCloseTo(14.42, 3);
+  });
+
+  test("another tempo lays the Timeline out again, and moves nothing that is saved", async () => {
+    const before = await savedEdits();
+    expect(before.trims[1]).toMatchObject({ outSeconds: 50 });
+    expect(JSON.stringify(before.effects)).toContain('"startSeconds":20.42');
+    await clip(1).click();
+    await expect(inspector().getByText("Set by hand", { exact: true })).toHaveCount(2);
+    await expect(inspector()).toContainText("First beat");
+    await expect(inspector()).toContainText("0:00.420");
+
+    const change = inspector().getByRole("button", { name: "Set tempo and key…" });
+    await change.click();
+    await expect(firstBeat()).toHaveValue("0:00.420");
+    await tempo().fill("96");
+    await save();
+    expect(sent).toEqual([{ bpm: 96 }]);
+    await expect(change).toBeFocused();
+
+    // Two and a half seconds a bar, from the same first beat.
+    await expect.poll(async () => (await barsOn(1))?.bar).toBeCloseTo(2.5, 2);
+    expect((await barsOn(1))!.first).toBeCloseTo(0.42, 2);
+    await expect.poll(() => startOf(2)).toBeCloseTo(40, 1);
+    expect(await savedEdits()).toEqual(before);
+  });
+
   test("what was set is kept, and an import does not take it", async () => {
     await call("post", "/v1/imports/serato", {});
     await page.reload();
-    await expect(row(STREAMED)).toHaveAccessibleName(/125 BPM, Camelot key 9A/);
-    await expect(row(FILE)).toHaveAccessibleName(/120 BPM/);
+    await expect(row(STREAMED)).toHaveAccessibleName(
+      /125 BPM, set by hand, Camelot key 9A, set by hand/,
+    );
+    await expect(row(FILE)).toHaveAccessibleName(/96 BPM, set by hand/);
     // Every song has a tempo now, so there is nothing to offer.
     await expect(onlyWithout()).toHaveCount(0);
+    await openTimeline();
+    expect((await barsOn(1))!.first).toBeCloseTo(0.42, 2);
+    await openFor(STREAMED);
+    await expect(firstBeat()).toHaveValue("0:01.250");
+    await button("Cancel").click();
   });
 
-  test("clearing it brings the way to set it back", async () => {
+  test("a tempo that came with its song can be changed and not taken away", async () => {
+    await openFor(TIMED);
+    await tempo().fill("");
+    await button("Save").click();
+    await expect(dialog()).toContainText("This tempo came with the song.");
+    await button("Cancel").click();
+    expect(sent).toEqual([]);
+  });
+
+  test("clearing it brings the ways to set it back", async () => {
     await openFor(STREAMED);
     await expect(tempo()).toHaveValue("124.5");
+    await expect(dialog()).toContainText("Set by hand. Empty the field to take it back.");
     await tempo().fill("");
     await save();
     expect(sent).toEqual([{ bpm: null }]);
@@ -288,6 +459,25 @@ test.describe("a tempo set by hand", () => {
       row(STREAMED).getByRole("button", { name: `Set the tempo of ${STREAMED}` }),
     ).toBeVisible();
     await expect(onlyWithout()).toHaveText(/1$/);
+    // Without a tempo there is nothing to count from the first beat.
+    await expect.poll(() => barsOn(2)).toBeNull();
+  });
+
+  test("a clip and the inspector offer it for a song with no tempo", async () => {
+    await clip(2).click();
+    await inspector().getByRole("button", { name: `Set the tempo of ${STREAMED}` }).click();
+    await expect(dialog()).toContainText(STREAMED);
+    await button("Cancel").click();
+
+    await clipBody(2).getByRole("button", { name: `Set the tempo of ${STREAMED}` }).click();
+    await expect(tempo()).toHaveValue("");
+    // The first beat is still there, and counts again with a tempo to count at.
+    await expect(firstBeat()).toHaveValue("0:01.250");
+    await tempo().fill("100");
+    await save();
+    await expect.poll(async () => (await barsOn(2))?.first).toBeCloseTo(1.25, 2);
+    // The button is gone, and the keyboard is on the clip that had it.
+    await expect(clip(2)).toBeFocused();
   });
 
   test("the page reported no errors", () => {

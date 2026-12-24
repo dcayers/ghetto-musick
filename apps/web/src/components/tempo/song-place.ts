@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import {
   isAudible,
@@ -7,7 +7,7 @@ import {
   type PlaybackEntry,
   type PlaybackPlan,
 } from "../../lib/playback/plan.js";
-import { usePlayback, type PlaybackState } from "../../state/playback.js";
+import { songNow, usePlayback, type PlaybackState } from "../../state/playback.js";
 
 /**
  * Where a song is while FlowGraph plays it, for a tap to be a place in it.
@@ -21,26 +21,6 @@ type Playing = Pick<PlaybackState, "status" | "plan" | "positionSeconds" | "audi
 /** The clock that is running: that of a mix heard on its own, or the set's. */
 const running = ({ plan, positionSeconds, audition }: Playing) =>
   audition ?? { plan, positionSeconds };
-
-/**
- * How far into the song the transport is, so long after its clock was read.
- * Null while the song is not being heard.
- */
-export function placeInSong(
-  playing: Playing,
-  trackId: string,
-  sinceReadSeconds: number,
-): number | null {
-  if (playing.status !== "playing") return null;
-  const { plan, positionSeconds } = running(playing);
-  const at = positionSeconds + sinceReadSeconds;
-  // Spotify starts late by as much as a network does, and is let drift by
-  // seconds before it is put right. The set's clock is no place in its song.
-  return (
-    soundingAt(plan, at).find(({ entry }) => entry.trackId === trackId && entry.medium === "file")
-      ?.offsetSeconds ?? null
-  );
-}
 
 const isHeard = (playing: Playing, trackId: string): boolean => {
   if (playing.status !== "playing") return false;
@@ -86,18 +66,6 @@ export function useSongPlace(trackId: string): SongPlace {
   const entry = usePlayback((state) => playedEntry(state.plan, trackId));
   const [cursorSeconds] = useState(() => cursorInSong(usePlayback.getState(), trackId));
 
-  // The transport says where it is twenty times a second, also while its clock
-  // waits for something, and a beat is only half a second long. So how old the
-  // last word is counts as well.
-  const readAt = useRef(performance.now());
-  useEffect(
-    () =>
-      usePlayback.subscribe(() => {
-        readAt.current = performance.now();
-      }),
-    [],
-  );
-
   return {
     isHeard: heard,
     play:
@@ -105,8 +73,7 @@ export function useSongPlace(trackId: string): SongPlace {
         ? null
         : () => usePlayback.getState().playFrom(entry.startSeconds + entry.fadeInSeconds),
     pause: () => usePlayback.getState().pause(),
-    now: () =>
-      placeInSong(usePlayback.getState(), trackId, (performance.now() - readAt.current) / 1000),
+    now: () => songNow(trackId),
     cursorSeconds,
   };
 }

@@ -21,5 +21,22 @@ export const useSetTempo = create<SetTempoState>((set) => ({
   close: () => set({ trackId: null }),
 }));
 
+/**
+ * Opens it from a control that is gone once the tempo is saved, and gives the
+ * focus to something that is not. React Aria looks for the control first, and
+ * leaves the focus nowhere when it cannot find it.
+ */
+export function openSetTempoFrom(trackId: string, instead: () => HTMLElement | null): void {
+  useSetTempo.getState().open(trackId);
+  const stop = useSetTempo.subscribe((state) => {
+    if (state.trackId === trackId) return;
+    stop();
+    if (state.trackId !== null) return;
+    window.setTimeout(() => {
+      if (document.activeElement === document.body) instead()?.focus();
+    }, 50);
+  });
+}
+
 export const DEMO_TEMPO_HINT =
   "The demo workspace is a fixed snapshot — sign in to a workspace of your own to set a tempo.";

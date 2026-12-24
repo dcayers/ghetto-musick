@@ -62,7 +62,7 @@ import {
   pruneSelection,
   selectedTracks,
 } from "../../lib/library-selection.js";
-import { peaksAreInvented } from "../../lib/workspace-data.js";
+import { byHandClause, peaksAreInvented } from "../../lib/workspace-data.js";
 import { MAX_LIBRARY_TRACKS } from "../../lib/track-paging.js";
 import type { WorkspaceTrack } from "../../lib/workspace-data.js";
 import { DEMO_IMPORT_HINT, useSeratoImport } from "../../state/use-serato-import.js";
@@ -76,8 +76,8 @@ import {
   sortTracks,
   type SortField,
 } from "../../lib/library-sort.js";
+import { ByHand } from "../tempo/by-hand.js";
 import { DEMO_TEMPO_HINT, useSetTempo } from "../tempo/set-tempo.js";
-import { SetTempoHost } from "../tempo/set-tempo-dialog.js";
 import { settleLibraryRequest, useLibraryRequest } from "./library-commands.js";
 import { useNoTempoFilter } from "./no-tempo-filter.js";
 import { SpotifyImportButton } from "./spotify-import.js";
@@ -194,8 +194,12 @@ const OVERSCAN = 5;
  */
 function rowLabel(track: WorkspaceTrack): string {
   const parts = [`${track.title} by ${track.artist}`];
-  if (track.bpm !== null) parts.push(`${Math.round(track.bpm)} BPM`);
-  if (track.keySignature) parts.push(`Camelot key ${track.keySignature}`);
+  if (track.bpm !== null) {
+    parts.push(`${Math.round(track.bpm)} BPM${byHandClause(track, "bpm")}`);
+  }
+  if (track.keySignature) {
+    parts.push(`Camelot key ${track.keySignature}${byHandClause(track, "keySignature")}`);
+  }
   // EnergyDots' own wording and rounding, so the count a reader hears and the
   // count a reader sees can never disagree.
   if (track.energy !== null) parts.push(`energy ${Math.round(track.energy)} of 5`);
@@ -446,9 +450,13 @@ function LibraryRow({
                 </Button>
               </Hint>
             ) : (
-              <Bpm value={track.bpm} />
+              <ByHand track={track} field="bpm">
+                <Bpm value={track.bpm} />
+              </ByHand>
             )}
-            <CamelotKey value={track.keySignature} />
+            <ByHand track={track} field="keySignature">
+              <CamelotKey value={track.keySignature} />
+            </ByHand>
           </span>
           <span className="flex items-center gap-1.5">
             <EnergyDots value={track.energy} size="5px" />
@@ -1233,7 +1241,6 @@ export function LibraryPanel() {
             crates live (ADR-0013). */}
         <SpotifyImportButton className={IMPORT_BUTTON_CLASS} />
       </div>
-      <SetTempoHost />
     </Panel>
   );
 }

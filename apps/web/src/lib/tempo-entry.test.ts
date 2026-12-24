@@ -36,6 +36,14 @@ describe("readTempo", () => {
   });
 });
 
+describe("a tempo that came with the song", () => {
+  it("can be changed, and not taken away", () => {
+    expect(readTempo("", true).problem).toMatch(/Type another one/);
+    expect(readTempo("127.5", true)).toEqual({ value: 127.5, problem: null });
+    expect(readTempo("")).toEqual({ value: null, problem: null });
+  });
+});
+
 describe("readFirstBeat", () => {
   it("reads a time as the inspector does, to the millisecond", () => {
     expect(readFirstBeat("0:00.42", 300)).toEqual({ value: 0.42, problem: null });

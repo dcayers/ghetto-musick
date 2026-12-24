@@ -16,6 +16,7 @@ import { BoothView } from "./booth-view.js";
 import { CommandPalette } from "./command-palette.js";
 import { SpotifyImportHost } from "./library/spotify-import.js";
 import { ShortcutReferenceHost } from "./shortcut-reference.js";
+import { SetTempoHost } from "./tempo/set-tempo-dialog.js";
 import { useTransportKeys } from "./transport-keys.js";
 import {
   MESSAGE_TTL_MS,
@@ -164,6 +165,7 @@ export function WorkspaceLayout({
       {/* Here for the same reason, and one more: the library panel that holds
           its button comes and goes with the layout, and the dialog must not. */}
       <SpotifyImportHost />
+      <SetTempoHost />
     </div>
   );
 }

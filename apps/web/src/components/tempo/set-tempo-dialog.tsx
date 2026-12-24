@@ -51,8 +51,9 @@ import {
   tempoText,
   type SongFacts,
 } from "../../lib/tempo-entry.js";
-import type { WorkspaceTrack } from "../../lib/workspace-data.js";
+import { isSetByHand, type WorkspaceTrack } from "../../lib/workspace-data.js";
 import { useWorkspace } from "../../state/workspace.js";
+import { useTrackBeats } from "../timeline/use-song-marks.js";
 
 const TAP_KEY = "t";
 
@@ -110,8 +111,11 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
   const [before] = useState<SongFacts>(() => ({
     bpm: track.bpm,
     keySignature: track.keySignature,
-    firstBeatSeconds: null,
+    firstBeatSeconds: track.firstBeatSeconds ?? null,
   }));
+  const [isTempoByHand] = useState(() => isSetByHand(track, "bpm"));
+  const [isKeyByHand] = useState(() => isSetByHand(track, "keySignature"));
+  const hasOwnGrid = useTrackBeats(track)?.isRead === true;
   const [tempo, setTempo] = useState<Draft>({ text: tempoText(before.bpm), isDone: false });
   const [firstBeat, setFirstBeat] = useState<Draft>({
     text: firstBeatText(before.firstBeatSeconds),
@@ -122,7 +126,7 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
   const [refusal, setRefusal] = useState<string | null>(null);
 
   const tempoEntry = readUnless(tempo.text === tempoText(before.bpm), before.bpm, () =>
-    readTempo(tempo.text),
+    readTempo(tempo.text, before.bpm !== null && !isTempoByHand),
   );
   const firstBeatEntry = readUnless(
     firstBeat.text === firstBeatText(before.firstBeatSeconds),
@@ -154,7 +158,7 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
     if (now === null) return;
     setTempo({ text: tempoText(now.bpm), isDone: true });
     const { firstBeatSeconds } = now;
-    if (firstBeatSeconds === null) return;
+    if (firstBeatSeconds === null || hasOwnGrid) return;
     // One the DJ typed is theirs. The taps then only offer another.
     setFirstBeat((was) =>
       was.text === "" || was.isTapped
@@ -245,7 +249,7 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
                 Press the button or the T key on every beat, and start on the first beat of a bar. A
                 tapped tempo is approximate: the longer you tap, the closer it gets.
               </p>
-              <Listening place={place} isDisabled={isSaving} />
+              <Listening place={place} setsFirstBeat={!hasOwnGrid} isDisabled={isSaving} />
             </div>
 
             <TextField
@@ -277,6 +281,11 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
                 </ChangeTempo>
                 <RoundTempo from={typedTempo} isDisabled={isSaving} onChange={change} />
               </div>
+              {isTempoByHand && (
+                <Text slot="description" className="text-ink-subtle text-label">
+                  Set by hand. Empty the field to take it back.
+                </Text>
+              )}
               <Problem text={tempo.isDone ? tempoEntry.problem : null} />
             </TextField>
 
@@ -311,16 +320,14 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
                 </PlaceButton>
               </div>
               <Text slot="description" className="text-ink-subtle text-label">
-                {firstBeat.isTapped
-                  ? "Taken from your first tap, so it is approximate too. Beats and bars are counted from here."
-                  : "A time in the song, like 0:00.42. Beats and bars are counted from here."}
+                {firstBeatHint(hasOwnGrid, firstBeat.isTapped === true)}
               </Text>
               <Problem text={firstBeat.isDone ? firstBeatEntry.problem : null} />
             </TextField>
 
             <KeyPicker
               value={key}
-              canClear={before.keySignature === null}
+              empty={isKeyByHand ? "Not set by hand" : before.keySignature === null ? "Not known" : null}
               isDisabled={isSaving}
               onChange={setKey}
             />
@@ -351,6 +358,15 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
       </Modal>
     </ModalOverlay>
   );
+}
+
+function firstBeatHint(hasOwnGrid: boolean, isTapped: boolean): string {
+  if (hasOwnGrid) {
+    return "This song's file has a beat grid of its own, and beats and bars are counted from that.";
+  }
+  return isTapped
+    ? "Taken from your first tap, so it is approximate too. Beats and bars are counted from here."
+    : "A time in the song, like 0:00.42. Beats and bars are counted from here.";
 }
 
 /** What the song is now, for the status line. The saved row is in the library by then. */
@@ -412,7 +428,15 @@ function useTapKey(dialogRef: RefObject<HTMLElement | null>, tap: () => void): v
 }
 
 /** Playing the song from here, and what tapping along to it will do. */
-function Listening({ place, isDisabled }: { place: SongPlace; isDisabled: boolean }) {
+function Listening({
+  place,
+  setsFirstBeat,
+  isDisabled,
+}: {
+  place: SongPlace;
+  setsFirstBeat: boolean;
+  isDisabled: boolean;
+}) {
   const { isHeard, play, pause } = place;
   if (!isHeard && play === null) {
     return (
@@ -432,11 +456,13 @@ function Listening({ place, isDisabled }: { place: SongPlace; isDisabled: boolea
         {isHeard ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />}
         {isHeard ? "Pause the song" : "Play the song"}
       </Button>
-      <p className="text-ink-subtle min-w-0 text-label">
-        {isHeard
-          ? "Your first tap sets the first beat as well."
-          : "Tap while it plays here to set the first beat as well."}
-      </p>
+      {setsFirstBeat && (
+        <p className="text-ink-subtle min-w-0 text-label">
+          {isHeard
+            ? "Your first tap sets the first beat as well."
+            : "Tap while it plays here to set the first beat as well."}
+        </p>
+      )}
     </div>
   );
 }
@@ -521,17 +547,18 @@ const NO_KEY = "none";
 
 function KeyPicker({
   value,
-  canClear,
+  empty,
   isDisabled,
   onChange,
 }: {
   value: string | null;
-  canClear: boolean;
+  /** What it is to choose none of them. Null when an import gave one, which stays. */
+  empty: string | null;
   isDisabled: boolean;
   onChange: (key: string | null) => void;
 }) {
   const keys = [
-    ...(canClear || value === null ? [{ id: NO_KEY, label: "Not known" }] : []),
+    ...(empty === null ? [] : [{ id: NO_KEY, label: empty }]),
     // An import may have left a key that is no Camelot code. It is shown as it
     // is everywhere else, and any other can be chosen in its place.
     ...(value !== null && !CAMELOT_KEYS.includes(value) ? [{ id: value, label: value }] : []),

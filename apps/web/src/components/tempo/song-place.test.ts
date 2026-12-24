@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cursorInSong, placeInSong } from "./song-place.js";
+import { cursorInSong } from "./song-place.js";
 import { buildPlan, type PlaybackPlan } from "../../lib/playback/plan.js";
 import { TRACKS, type WorkspaceSet, type WorkspaceTrack } from "../../lib/workspace-data.js";
 
@@ -37,25 +37,6 @@ const plan: PlaybackPlan = buildPlan(
   new Map(),
   "ready",
 );
-
-const playing = (positionSeconds: number) =>
-  ({ status: "playing", plan, positionSeconds, audition: null }) as const;
-
-describe("placeInSong", () => {
-  it("is how far into the song the set has come, and how long ago that was", () => {
-    expect(placeInSong(playing(12), "file", 0)).toBeCloseTo(12);
-    expect(placeInSong(playing(12), "file", 0.03)).toBeCloseTo(12.03);
-  });
-
-  it("counts from where the clip comes in", () => {
-    expect(placeInSong(playing(61), "trimmed", 0)).toBeCloseTo(11);
-  });
-
-  it("is not known for a song that is not the one playing, or while nothing plays", () => {
-    expect(placeInSong(playing(12), "trimmed", 0)).toBeNull();
-    expect(placeInSong({ ...playing(12), status: "paused" }, "file", 0)).toBeNull();
-  });
-});
 
 describe("cursorInSong", () => {
   const cursor = (cursorSeconds: number, status: "stopped" | "playing" | "paused" = "stopped") => ({
