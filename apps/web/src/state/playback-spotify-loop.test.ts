@@ -378,6 +378,75 @@ describe("a loop from a Spotify song into a file while Spotify cannot be asked",
   });
 });
 
+describe("a loop that is paused because Spotify could not be asked", () => {
+  /** A file, and a song on Spotify at each side of it. */
+  async function held(): Promise<string> {
+    const [s, t] = [fresh("s"), fresh("t")];
+    for (const id of [s, t]) world.spotify.lengths.set(`sp-${id}`, 300);
+    open([onSpotify(s), file("f"), onSpotify(t)]);
+    loop(90, 210);
+    state().play();
+    state().seek(201);
+    await pass(5);
+    Object.assign(world.spotify, DOWN);
+    await pass(8);
+    expect(state().status).toBe("paused");
+    expect(world.spotify.heard).toBe(`sp-${t}`);
+    return t;
+  }
+
+  it.each([
+    ["Next", () => state().step(1)],
+    ["a click on it", () => state().seek(150)],
+  ])("does not start a file at the next Play, after %s", async (_name, go) => {
+    await held();
+    // Nothing has been said of a file, or of pausing Spotify first.
+    expect(announceFailure).toHaveBeenCalledTimes(1);
+    expect(announceFailure.mock.lastCall![0]).toMatch(/^The loop is paused.* Press Play to go on\.$/);
+    go();
+    expect(state().positionSeconds).toBeGreaterThanOrEqual(100);
+    expect(state().positionSeconds).toBeLessThan(200);
+    state().play();
+    expect(await heardTogether(5)).toBe(0);
+    expect(TimedAudioElement.heard()).toEqual([]);
+    expect(state().status).toBe("paused");
+    expect(announceFailure.mock.lastCall![0]).toMatch(/Pause it there, then press Play\.$/);
+
+    world.spotify.listenerPauses();
+    state().play();
+    await pass(1);
+    expect(TimedAudioElement.heard()).toHaveLength(1);
+  });
+
+  it("does not say that it may be playing the set when it has not been told to", async () => {
+    open([file("f"), onSpotify(fresh("s"))]);
+    loop(90, 115);
+    state().play();
+    await pass(8);
+    Object.assign(world.spotify, DOWN);
+    await pass(5);
+    expect(world.spotify.commands).toEqual([]);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      "The loop is paused, because Spotify could not be asked what it is playing. " +
+        "Press Play to go on.",
+    );
+  });
+
+  it("does not say so either when it is the one that paused it", async () => {
+    const s = fresh("s");
+    open([onSpotify(s), file("f")]);
+    loop(85, 115);
+    state().play();
+    await pass(25);
+    expect(world.spotify.commands).toEqual([`play ${s} 85`, "pause"]);
+    world.spotify.answersMs = 60_000;
+    await pass(15);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      "The loop is paused, because Spotify has not said what it is playing. Press Play to go on.",
+    );
+  });
+});
+
 describe("a loop when Spotify is slower than it was", () => {
   it.each([1000, 1500, 2000, 3000, 5000, 7000])(
     "goes on by an answer that takes %i ms, when it says that the music is ours",

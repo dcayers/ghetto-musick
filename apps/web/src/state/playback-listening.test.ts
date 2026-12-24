@@ -418,6 +418,106 @@ describe("a pause that fails after the DJ has pressed Play again", () => {
   });
 });
 
+describe("a pause ahead of a file that fails", () => {
+  const LOST = "FlowGraph's server could not be reached, so Spotify was not told.";
+  const NOT_PAUSED = `Spotify did not pause. ${LOST} Pause it there, then press Play.`;
+  const COULD_NOT_ASK = `Spotify may still be playing, and could not be asked. ${LOST} Pause it there, then press Play.`;
+  /** A song that is cut for a file, and that goes on by itself if it is left to. */
+  function start(next: WorkspaceTrack[] = [file("f")]): void {
+    world.spotify.lengths.set("sp-long", 300);
+    open([onSpotify("long", { durationSeconds: 300 }), ...next], {
+      trims: { long: { outSeconds: 10 } },
+    });
+    state().play();
+  }
+  const down = () =>
+    Object.assign(world.spotify, {
+      loses: { play: "before it landed", pause: "before it landed", look: "before it landed" },
+      failsMs: 20,
+    });
+  afterEach(() => (world.spotify.failsMs = null));
+
+  it("holds before the file is due, and says what to do before Play", async () => {
+    start();
+    await pass(8);
+    down();
+    await pass(4);
+    expect(state().status).toBe("paused");
+    expect(state().positionSeconds).toBeLessThan(10);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(NOT_PAUSED);
+
+    // Done as told, so the next press of Play is their word that it is quiet.
+    world.spotify.listenerPauses();
+    state().play();
+    await pass(3);
+    expect(files()).toEqual(["f"]);
+    expect(together).toBe(0);
+    expect(announceFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take Play for their word when they were told nothing of it", async () => {
+    // Paused by the DJ. Nothing was to come in, so there was nothing to do first.
+    start();
+    await pass(5);
+    down();
+    state().pause();
+    await pass(1);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(`Spotify did not pause. ${LOST}`);
+
+    state().step(1);
+    state().play();
+    await pass(3);
+    expect(files()).toEqual([]);
+    expect(together).toBe(0);
+    expect(state().status).toBe("paused");
+    expect(announceFailure).toHaveBeenLastCalledWith(COULD_NOT_ASK);
+  });
+
+  it("says nothing of a Play at the end of the set, where nothing is to come", async () => {
+    start([]);
+    await pass(8);
+    down();
+    await pass(4);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(`Spotify did not pause. ${LOST}`);
+  });
+
+  it("is said once when it takes long to fail, and Play then goes by what Spotify says", async () => {
+    start();
+    await pass(8);
+    world.spotify.refuses = { pause: "Spotify took too long to answer." };
+    world.spotify.failsMs = 15_000;
+    await pass(12);
+    const said = "Spotify did not pause. It has not answered. Pause it there, then press Play.";
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(said);
+    await pass(10);
+    expect(state().status).toBe("paused");
+    expect(announceFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start the file for a Play that is pressed before it has failed", async () => {
+    start();
+    await pass(8);
+    world.spotify.refuses = { pause: "Spotify took too long to answer." };
+    world.spotify.failsMs = 15_000;
+    await pass(12);
+    // Without having paused it there. Spotify says so, and it is told once more.
+    state().play();
+    world.spotify.failsMs = 300;
+    await pass(6);
+    expect(files()).toEqual([]);
+    expect(together).toBe(0);
+    expect(state().status).toBe("paused");
+    expect(announceFailure).toHaveBeenLastCalledWith(
+      "Spotify did not pause. Spotify took too long to answer. Pause it there, then press Play.",
+    );
+    // And no more than that: neither asked nor told again and again.
+    const { looks, commands } = world.spotify;
+    const before = [looks, commands.length];
+    await pass(10);
+    expect([world.spotify.looks, world.spotify.commands.length]).toEqual(before);
+  });
+});
+
 describe("opening another set", () => {
   /** A song without a length in the library, whose length this page has learned. */
   let learned: WorkspaceTrack;
