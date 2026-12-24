@@ -27,8 +27,14 @@ import {
   type CratePreview,
   type ExportSource,
 } from "../lib/export-api.js";
-import { listSetVersions, setVersionsQueryKey, type SetVersionSummary } from "../lib/set-version-api.js";
-import { effectCountText } from "../lib/set-effect-text.js";
+import {
+  getSetVersion,
+  listSetVersions,
+  setVersionsQueryKey,
+  type SetVersionSummary,
+} from "../lib/set-version-api.js";
+import { leftOutOfCrate, trimmedCount } from "../lib/crate-notes.js";
+import { useSetEffects } from "../state/set-effects.js";
 import { useWorkspace } from "../state/workspace.js";
 import { useRegisterCommands } from "../state/commands.js";
 
@@ -140,6 +146,39 @@ function defaultName(
   if (source === "live") return setName;
   const version = versions.find((candidate) => candidate.number === source);
   return `${version?.name ?? setName} v${source}`;
+}
+
+/** What the crate will be without: the effects and trims of what is being exported. */
+function useLeftOut(
+  setId: string,
+  source: ExportSource,
+  versions: readonly SetVersionSummary[],
+): string | null {
+  const items = useWorkspace((state) => state.set.items);
+  const liveEffects = useSetEffects((state) =>
+    state.setId === setId && state.status === "ready" ? state.effects.length : null,
+  );
+  // The list of versions has a count of each one's effects and nothing of its
+  // trims. Under the key the versions view reads it by, so it is fetched once.
+  const detail = useQuery({
+    queryKey: ["set-version", setId, source],
+    queryFn: () => getSetVersion(setId, Number(source)),
+    enabled: source !== "live",
+    // A version never changes, so a fetched one never goes stale.
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  if (source === "live") {
+    return leftOutOfCrate({
+      subject: "this set",
+      effects: liveEffects,
+      trimmed: trimmedCount(items),
+    });
+  }
+  return leftOutOfCrate({
+    subject: "this version",
+    effects: versions.find((version) => version.number === source)?.effectCount ?? null,
+    trimmed: trimmedCount(detail.data?.items ?? []),
+  });
 }
 
 /** Identifies one preview request, so a result can be matched to what is on screen. */
@@ -338,6 +377,7 @@ function ExportCrateForm({
     }
   };
 
+  const leftOut = useLeftOut(setId, source, versions);
   const busy = phase.kind === "writing";
   const done = phase.kind === "done";
   const close = () => onClose(done);
@@ -387,12 +427,7 @@ function ExportCrateForm({
       )}
 
       {preview && (
-        <EntryList
-          preview={preview}
-          effects={effectCountText(
-            versions.find((version) => version.number === source)?.effectCount ?? null,
-          )}
-        />
+        <EntryList preview={preview} leftOut={leftOut} />
       )}
       {phase.kind === "loading" && (
         <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
@@ -526,11 +561,11 @@ function Destination({ preview }: { preview: CratePreview }) {
 
 function EntryList({
   preview,
-  effects,
+  leftOut,
 }: {
   preview: CratePreview;
-  /** "2 effects" when the version being exported has some. */
-  effects: string | null;
+  /** What the crate will be without, when what is being exported has some. */
+  leftOut: string | null;
 }) {
   const left = preview.skippedCount;
   const summary = [
@@ -544,11 +579,7 @@ function EntryList({
   return (
     <div className="mt-3 flex min-h-0 flex-col">
       <p className="text-ink-subtle text-section font-medium uppercase">{summary}</p>
-      {effects !== null && (
-        <p className="text-ink-muted mt-1 text-body">
-          A crate only lists tracks, so this version’s {effects} will not be in it.
-        </p>
-      )}
+      {leftOut !== null && <p className="text-ink-muted mt-1 text-body">{leftOut}</p>}
       {preview.entries.length === 0 ? (
         <p className="text-ink-muted mt-2 text-body">This set has no tracks yet.</p>
       ) : (
