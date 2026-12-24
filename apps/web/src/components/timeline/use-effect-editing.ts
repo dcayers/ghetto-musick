@@ -10,11 +10,13 @@ import {
 } from "react";
 
 import { afterMenu } from "./after-menu.js";
-import { isTypingTarget } from "../canvas-tools.js";
+import { groupEditing, movedSentence, selectedSentence, shifted } from "./effect-group.js";
 import type { EffectActions } from "./effect-menu.js";
 import type { EffectGrabHandler } from "./effect-clip.js";
 import { snapSource } from "./snap-source.js";
 import { useEdgeScroll } from "./use-edge-scroll.js";
+import { isAdding } from "./use-effect-box.js";
+import { letGoOfText, withItsGroup, type EffectKeyActions } from "./use-effect-keys.js";
 import { takesHold } from "./use-hold.js";
 import { usePlannedOnly } from "./use-planned-only.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
@@ -52,6 +54,13 @@ import {
 } from "../../lib/timeline-lanes.js";
 import { beatsOf } from "../../lib/song-grid.js";
 import {
+  effectCount,
+  groupDraggedBy,
+  membersOf,
+  songsAt,
+  type Member,
+} from "../../lib/timeline-group.js";
+import {
   pointsNear,
   snapPoints,
   snapReach,
@@ -61,6 +70,7 @@ import {
 } from "../../lib/timeline-snap.js";
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects, withTrial, type NewEffect } from "../../state/set-effects.js";
+import { useTimelineEditor } from "../../state/timeline-editor.js";
 import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
 
 /** A press that has moved less than this is a press, not a drag. */
@@ -69,6 +79,8 @@ const DRAG_THRESHOLD_PX = 3;
 const DROP_REACH_PX = 24;
 /** The id of a clip that is being tried out and has not been made. */
 const TRIAL_ID = "trial-effect";
+/** The same for the others of a group that is being copied. */
+const otherTrialId = (index: number): string => `${TRIAL_ID}-${index + 1}`;
 
 /** Whether a song is on at a moment of the set. */
 const plays = (song: EffectSong, seconds: number): boolean =>
@@ -92,14 +104,20 @@ export interface MixPlace {
   readonly in: string;
 }
 
-/** Every effect on a song in the set, with the one being dragged where it is held. */
+/** Every effect on a song in the set, with those being dragged where they are held. */
 export function useShownEffects(isShown: boolean): readonly SetEffect[] {
   const effects = useSetEffects((state) => state.effects);
   const trial = useSetEffects((state) => state.trial);
-  return useMemo(() => (isShown ? withTrial(effects, trial) : []), [isShown, effects, trial]);
+  const trialOthers = useSetEffects((state) => state.trialOthers);
+  return useMemo(
+    () => (isShown ? withTrial({ effects, trial, trialOthers }) : []),
+    [isShown, effects, trial, trialOthers],
+  );
 }
 
 interface Drag extends EffectGrab {
+  /** The whole group in hand, where it is of one that is selected together. */
+  readonly group: readonly Member[] | null;
   /** The clip stays where it is and a copy of it is what moves. */
   readonly isCopy: boolean;
   readonly pointerId: number;
@@ -113,6 +131,8 @@ interface Drag extends EffectGrab {
   altIsFree: boolean;
   hasMoved: boolean;
   itemId: string;
+  /** How far a group has been taken. */
+  bySeconds: number;
 }
 
 /**
@@ -130,7 +150,6 @@ export function useEffectEditing({
   lanesRef,
   scrollerRef,
   gutter,
-  isEnabled,
 }: {
   /** In playing order. */
   songs: readonly LaidSong[];
@@ -142,13 +161,13 @@ export function useEffectEditing({
   scrollerRef: RefObject<HTMLElement | null>;
   /** Pixels at the left of the window that the lanes' names cover. */
   gutter: number;
-  /** False for a lone pair, which has no set to lay an effect in. */
-  isEnabled: boolean;
 }) {
   const say = useSay();
   const planned = usePlannedOnly();
   const tryOut = useSetEffects((state) => state.tryOut);
   const selectEffect = useSetEffects((state) => state.selectEffect);
+  const selectedIds = useSetEffects((state) => state.selectedEffectIds);
+  const hasCopied = useTimelineEditor((state) => state.copied.length > 0);
 
   const songOf = (itemId: string) => songs.find((song) => song.itemId === itemId);
 
@@ -191,6 +210,84 @@ export function useEffectEditing({
   const focusEffect = (effectId: string) => {
     focusNext.current = `[data-effect="${CSS.escape(effectId)}"] [data-effect-body]`;
   };
+
+  const focusSong = (itemId: string) => {
+    focusNext.current = `[data-item="${CSS.escape(itemId)}"] button`;
+  };
+
+  /* --------------------------------------------------------------- group -- */
+
+  const group = groupEditing({ songs, say, plannedNote });
+
+  /** Shows what an edit left to be shown: the first of what it made. */
+  function showFirst(effectId: string | null): void {
+    if (effectId !== null) focusEffect(effectId);
+  }
+
+  /**
+   * Gives the keyboard to one of what is selected, where it is, so that the
+   * arrow keys are for the effects and not for the cursor.
+   */
+  function focusSelected(): void {
+    const { selectedEffectId } = useSetEffects.getState();
+    if (selectedEffectId === null) return;
+    lanesRef.current
+      ?.querySelector<HTMLElement>(
+        `[data-effect="${CSS.escape(selectedEffectId)}"] [data-effect-body]`,
+      )
+      ?.focus({ preventScroll: true });
+  }
+
+  /**
+   * How many are selected, as it was last said. Heard and not shown: the clips
+   * are lit and the inspector has the count, which a message for every press
+   * would only cover. `turn` tells one from the next that says the same.
+   */
+  const [heard, setHeard] = useState({ turn: 0, text: "" });
+  const sayCount = (count: number) =>
+    setHeard(({ turn }) => ({ turn: turn + 1, text: selectedSentence(count) }));
+
+  function selectAll(effectIds: readonly string[]): void {
+    letGoOfText();
+    useSetEffects.getState().selectEffects(effectIds, effectIds[0]);
+    sayCount(effectIds.length);
+    focusSelected();
+  }
+
+  function toggle(effectId: string): void {
+    useSetEffects.getState().toggleEffect(effectId);
+    sayCount(useSetEffects.getState().selectedEffectIds.length);
+  }
+
+  /** Every effect on the selected song, or in the set where none is, or all of its own are. */
+  function selectEvery(): void {
+    const { effects, selectedEffectIds } = useSetEffects.getState();
+    const idsOf = (members: readonly Member[]) => members.map(({ effect }) => effect.id);
+    const every = idsOf(membersOf(effects, songs));
+    const own = new Set(withItsGroup(null).map(({ setItemId }) => setItemId));
+    const song = own.size > 1 ? undefined : selectedSong();
+    if (song === undefined) {
+      if (every.length === 0) say("There are no effects in this set yet.");
+      else selectAll(every);
+      return;
+    }
+    const onSong = idsOf(
+      membersOf(effects.filter(({ setItemId }) => setItemId === song.itemId), songs),
+    );
+    if (onSong.length === 0) say(`There are no effects on ${song.title}.`);
+    else selectAll(onSong.every((id) => selectedEffectIds.includes(id)) ? every : onSong);
+  }
+
+  /**
+   * The song a paste is for: the one the cursor is in, and in a mix the
+   * selected one of the two, or the one coming in. The selected song where the
+   * cursor is in none.
+   */
+  function pasteSong(): EffectSong | undefined {
+    const under = songsAt(songs, usePlayback.getState().positionSeconds);
+    const selected = selectedSong();
+    return under.find((song) => song === selected) ?? under.at(-1) ?? selected;
+  }
 
   /* --------------------------------------------------------------- edits -- */
 
@@ -328,75 +425,123 @@ export function useEffectEditing({
     useSetEffects.getState().remove(effect.id);
     say(`${EFFECT_LABEL[effect.kind]} removed from ${song?.title ?? "its song"}.`);
     // Its button has gone and focus with it: on to the song it was on.
-    if (hadFocus) focusNext.current = `[data-item="${CSS.escape(effect.setItemId)}"] button`;
+    if (hadFocus) focusSong(effect.setItemId);
+  }
+
+  /**
+   * Each of these is for one effect or for several. One says where it went and
+   * how long it is; several say how many they are.
+   */
+  function nudgeAll(effects: readonly SetEffect[], held: SetEffect, direction: -1 | 1): void {
+    if (effects.length < 2) nudge(held, direction);
+    else {
+      group.nudge(effects, held, direction);
+      reveal(held.id);
+    }
+  }
+
+  function duplicateAll(effects: readonly SetEffect[]): void {
+    if (effects.length === 1) duplicate(effects[0]!);
+    else showFirst(group.duplicate(effects));
+  }
+
+  function moveAllToSong(effects: readonly SetEffect[], held: SetEffect, song: EffectSong): void {
+    if (effects.length < 2) {
+      moveToSong(held, song);
+      return;
+    }
+    group.moveToSong(effects, song);
+    focusEffect(held.id);
+  }
+
+  /** Takes them off. The focus goes with the one that has it, and on to its song. */
+  function removeAll(
+    effects: readonly SetEffect[],
+    { isFromMenu = false, isCut = false } = {},
+  ): void {
+    if (effects.length === 1 && !isCut) {
+      remove(effects[0]!, isFromMenu);
+      return;
+    }
+    const focused = document.activeElement?.closest("[data-effect]")?.getAttribute("data-effect");
+    const next =
+      effects.find(({ id }) => id === focused) ??
+      (isFromMenu
+        ? (effects.find(({ id }) => id === useSetEffects.getState().selectedEffectId) ?? effects[0])
+        : undefined);
+    if (isCut ? group.cut(effects) : (group.remove(effects), true)) {
+      if (next !== undefined) focusSong(next.setItemId);
+    }
   }
 
   function actionsFor(effect: SetEffect): EffectActions {
     const own = songOf(effect.setItemId);
     const at = songs.findIndex((song) => song.itemId === effect.setItemId);
+    // Asked again as each is run: a menu stays open while the server answers.
+    const all = () => withItsGroup(effect.id);
     const to = (song: EffectSong | undefined) =>
-      song === undefined ? null : { title: song.title, run: () => moveToSong(effect, song) };
+      song === undefined
+        ? null
+        : { title: song.title, run: () => moveAllToSong(all(), effect, song) };
+    const count = selectedIds.includes(effect.id) ? selectedIds.length : 1;
     return {
+      count,
       step: stepText(own === undefined ? null : beatsOf(own)),
-      nudge: (direction) => nudge(effect, direction),
-      grow: (direction) => grow(effect, direction),
-      duplicate: () => duplicate(effect),
+      nudge: (direction) => nudgeAll(all(), effect, direction),
+      // One at a time: there is no one length for several.
+      grow: count > 1 ? null : (direction) => grow(effect, direction),
+      copy: () => group.copy(all()),
+      cut: () => removeAll(all(), { isFromMenu: true, isCut: true }),
+      duplicate: () => duplicateAll(all()),
       toPrevious: to(songs[at - 1]),
       toNext: to(songs[at + 1]),
-      remove: () => remove(effect, true),
+      remove: () => removeAll(all(), { isFromMenu: true }),
     };
   }
 
   /* ---------------------------------------------------------------- keys -- */
 
   function onClipKeyDown(event: ReactKeyboardEvent<HTMLElement>, effect: SetEffect): void {
+    if (event.key === "Enter" && !event.altKey && isAdding(event)) {
+      // What Shift and a press do. By itself it is a press, which selects one.
+      event.preventDefault();
+      if (!event.repeat) toggle(effect.id);
+      return;
+    }
     if (event.altKey || event.metaKey || event.ctrlKey) return;
     const direction = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (direction === 0) return;
     // The browser would scroll the timeline instead.
     event.preventDefault();
-    selectEffect(effect.id);
+    const effects = withItsGroup(effect.id);
+    if (event.shiftKey || effects.length < 2) selectEffect(effect.id);
     if (event.shiftKey) grow(effect, direction);
-    else nudge(effect, direction);
+    else nudgeAll(effects, effect, direction);
   }
 
-  /** The clip a key is for: the one with focus, or the selected one. */
-  function keyTarget(): SetEffect | undefined {
-    const { effects, selectedEffectId } = useSetEffects.getState();
-    const focused = document.activeElement?.closest("[data-effect]")?.getAttribute("data-effect");
-    const id = focused ?? selectedEffectId;
-    return effects.find((effect) => effect.id === id);
-  }
-
-  const keys = useRef({ keyTarget, duplicate, remove });
-  keys.current = { keyTarget, duplicate, remove };
-  useEffect(() => {
-    if (!isEnabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
-      if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
-      // Behind another tab, or under the booth.
-      if (scrollerRef.current?.closest("[inert]") !== null) return;
-      // An open menu or dialog has the keyboard.
-      if (document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]')) {
-        return;
-      }
-      const isMod = event.metaKey || event.ctrlKey;
-      const isRemove = !isMod && (event.key === "Delete" || event.key === "Backspace");
-      const isDuplicate = isMod && event.key.toLowerCase() === "d";
-      if (!isRemove && !isDuplicate) return;
-      const effect = keys.current.keyTarget();
-      if (effect === undefined) return;
-      // The browser would bookmark the page, or go back one.
-      event.preventDefault();
-      if (isRemove) keys.current.remove(effect);
-      else if (!event.repeat) keys.current.duplicate(effect);
-    };
-    // Capture, for the reason the zoom keys are: a control that listens for
-    // one key stops all of them.
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [isEnabled, scrollerRef]);
+  /** What the keys do to the effects they are for. See `useEffectKeys`. */
+  const keyActions: EffectKeyActions = {
+    remove: (effects) => removeAll(effects),
+    duplicate: duplicateAll,
+    copy: (effects) => {
+      if (!group.copy(effects)) say("Select an effect first, then copy it.");
+    },
+    cut: (effects) => {
+      if (effects.length === 0) say("Select an effect first, then cut it.");
+      else removeAll(effects, { isCut: true });
+    },
+    paste: () => {
+      const song = pasteSong();
+      if (!hasCopied) say("There is nothing to paste yet. Select effects and copy them first.");
+      else if (song === undefined) say("Put the cursor on a song first, or select one.");
+      else showFirst(group.paste(song));
+    },
+    selectAll: selectEvery,
+    letGo: () => {
+      selectEffect(null);
+      sayCount(0);
+    },
+  };
 
   /* ------------------------------------------------------------ dragging -- */
 
@@ -427,7 +572,7 @@ export function useEffectEditing({
   }
 
   /** What there is to snap to, for a clip that is not somewhere to snap to itself. */
-  function near(except: string | null): SnapsNear {
+  function near(except: readonly string[]): SnapsNear {
     const source = snapSource();
     return (song, seconds) =>
       pointsNear(
@@ -438,7 +583,11 @@ export function useEffectEditing({
   }
 
   /** Shows a clip where it is held. Called for every movement, so only for a change. */
-  function show(effect: SetEffect, point: SnapPoint | undefined, mix: number | null = null): void {
+  function show(
+    effect: SetEffect,
+    point: SnapPoint | undefined,
+    { mix = null, others }: { mix?: number | null; others?: readonly SetEffect[] } = {},
+  ): void {
     setSnap((current) =>
       point === undefined
         ? null
@@ -457,7 +606,28 @@ export function useEffectEditing({
       trial.setItemId === effect.setItemId &&
       trial.startSeconds === effect.startSeconds &&
       trial.durationSeconds === effect.durationSeconds;
-    if (!isSame) tryOut(effect);
+    if (!isSame) tryOut(effect, others);
+  }
+
+  /** A group where it is held: all of them as far along as the one in hand. */
+  function followGroup(current: Drag, members: readonly Member[], place: PointerPlace, isFree: boolean) {
+    const { origin, isCopy } = current;
+    const own = members.find(({ effect }) => effect.id === origin.id)!;
+    const { seconds, snap: point } = groupDraggedBy(
+      own,
+      place.seconds - current.offsetSeconds,
+      members,
+      isFree,
+      near(isCopy ? [] : members.map(({ effect }) => effect.id)),
+    );
+    current.bySeconds = seconds;
+    const carried = members.map(({ effect }, index) => ({
+      ...effect,
+      ...(isCopy ? { id: effect.id === origin.id ? TRIAL_ID : otherTrialId(index) } : {}),
+      startSeconds: shifted(effect, seconds),
+    }));
+    const inHand = carried.find(({ id }) => id === (isCopy ? TRIAL_ID : origin.id))!;
+    show(inHand, point, { others: carried.filter((effect) => effect !== inHand) });
   }
 
   function follow(): void {
@@ -472,19 +642,24 @@ export function useEffectEditing({
       // gone. Before now it is a press, and the press is the clip's.
       lanesRef.current?.setPointerCapture(current.pointerId);
       setHeld({ id: current.isCopy ? TRIAL_ID : current.origin.id, part: current.part });
-      selectEffect(current.origin.id);
+      if (current.group === null) selectEffect(current.origin.id);
     }
     if (!alt) current.altIsFree = true;
     const place = placeAt(x, y);
     if (place === null) return;
+    const isFree = alt && current.altIsFree;
+    if (current.group !== null) {
+      followGroup(current, current.group, place, isFree);
+      return;
+    }
     const next = dragged(
       current,
       place,
       songs,
       current.itemId,
-      alt && current.altIsFree,
+      isFree,
       // A copy can go right after the one it was made from.
-      near(current.isCopy ? null : current.origin.id),
+      near(current.isCopy ? [] : [current.origin.id]),
     );
     if (next === null) return;
     current.itemId = next.setItemId;
@@ -513,6 +688,10 @@ export function useEffectEditing({
 
     const song = songOf(trial.setItemId);
     if (song === undefined) return;
+    if (current.group !== null) {
+      letGoOfGroup(current, current.group, song);
+      return;
+    }
     if (current.isCopy) {
       const id = add({ ...copyOf(trial), setItemId: trial.setItemId } as NewEffect);
       if (id !== null) focusEffect(id);
@@ -529,6 +708,38 @@ export function useEffectEditing({
     tellMoved(trial, song);
     // Under another song it is another element, and the old one had focus.
     focusEffect(trial.id);
+  }
+
+  function letGoOfGroup(
+    { origin, isCopy, bySeconds }: Drag,
+    members: readonly Member[],
+    song: EffectSong,
+  ): void {
+    const { createAll, selectEffects, updateAll } = useSetEffects.getState();
+    const effects = members.map(({ effect }) => effect);
+    const now = { ...origin, startSeconds: shifted(origin, bySeconds) };
+    if (isCopy) {
+      const ids = createAll(
+        effects.map((effect) => ({ ...copyOf(effect), startSeconds: shifted(effect, bySeconds) })),
+        "Copy",
+      );
+      const inHand = ids[effects.findIndex(({ id }) => id === origin.id)];
+      // None is a refusal, which the store has explained.
+      if (inHand === undefined) return;
+      selectEffects(ids, inHand);
+      focusEffect(inHand);
+      say(
+        `${effectCount(ids.length)} copied. ${EFFECT_LABEL[origin.kind]} on ${song.title}: ${spanText(now, beatsOf(song))}.`,
+      );
+      return;
+    }
+    const isChanged = updateAll(
+      effects.map((effect) => ({
+        effectId: effect.id,
+        patch: { startSeconds: shifted(effect, bySeconds) },
+      })),
+    );
+    if (isChanged) say(movedSentence(effects, now, song));
   }
 
   const latest = useRef({ follow, letGo });
@@ -560,12 +771,30 @@ export function useEffectEditing({
   // Leaving the view with a clip in hand puts it down where it was.
   useEffect(() => () => useSetEffects.getState().tryOut(null), []);
 
+  /** A press on a clip with Shift or Cmd/Ctrl: it joins what is selected, or leaves it. */
+  function pressWithGroup(effectId: string): void {
+    toggle(effectId);
+    // One that has left has the focus from being pressed, and the arrow keys
+    // would be for it alone.
+    if (!useSetEffects.getState().selectedEffectIds.includes(effectId)) focusSelected();
+  }
+
   const grab: EffectGrabHandler = (event, effect, part) => {
     if (!takesHold(event) || drag.current !== null) return;
+    letGoOfText();
+    if (isAdding(event)) {
+      // This press is about what is selected, and never the start of a drag. On
+      // the clip it is the click that does it, and an edge has none.
+      if (part === "body") return;
+      event.preventDefault();
+      pressWithGroup(effect.id);
+      return;
+    }
     // A finger on a clip that is not selected pans the timeline. Selecting it
     // is what makes it something to drag.
-    const { selectedEffectId } = useSetEffects.getState();
-    if (event.pointerType === "touch" && part === "body" && selectedEffectId !== effect.id) return;
+    const { selectedEffectIds } = useSetEffects.getState();
+    const isSelected = selectedEffectIds.includes(effect.id);
+    if (event.pointerType === "touch" && part === "body" && !isSelected) return;
     const song = songOf(effect.setItemId);
     const place = placeAt(event.clientX, event.clientY);
     if (song === undefined || place === null) return;
@@ -575,9 +804,13 @@ export function useEffectEditing({
     event.currentTarget.setPointerCapture(event.pointerId);
     pointer.current = { x: event.clientX, y: event.clientY, alt: event.altKey };
     const isCopy = part === "body" && event.altKey;
+    const members = part === "body" ? membersOf(withItsGroup(effect.id), songs) : [];
     drag.current = {
       part,
       origin: effect,
+      // An edge is of one effect, whatever else is selected.
+      group: members.length > 1 ? members : null,
+      bySeconds: 0,
       offsetSeconds: place.seconds - heldMoment(part, effect, song),
       isCopy,
       pointerId: event.pointerId,
@@ -643,7 +876,7 @@ export function useEffectEditing({
         ? null
         : overMix(chip, mixes[position]!, shiftKey ? "in" : "out");
     if (over !== null) {
-      show(asTrial(over), undefined, position);
+      show(asTrial(over), undefined, { mix: position });
       return true;
     }
     const place = placeAt(clientX, clientY);
@@ -655,7 +888,7 @@ export function useEffectEditing({
       putDown();
       return false;
     }
-    const { snap: point, ...span } = newSpan(song, place.seconds, isFree, near(null));
+    const { snap: point, ...span } = newSpan(song, place.seconds, isFree, near([]));
     show(asTrial(newEffect(chip, song, span)), point);
     return true;
   }
@@ -672,6 +905,8 @@ export function useEffectEditing({
   return {
     planned,
     held,
+    /** How many are selected, for a reader to be told each time that changes. */
+    heard,
     /** What the clip in hand is snapped to, or null when it is on the beat or free. */
     snap,
     /** The position of the mix a chip is over, and would be laid over. */
@@ -679,12 +914,26 @@ export function useEffectEditing({
     /** True while something is in hand, and the lanes should say where it can go. */
     isPlacing: chip !== null || isHeld,
     isChipDragged: chip !== null,
-    isTrial: (effect: SetEffect) => effect.id === TRIAL_ID,
+    isTrial: (effect: SetEffect) => effect.id.startsWith(TRIAL_ID),
+    /** Whether it is the one in hand, of all those that are being carried along. */
+    isInHand: (effect: SetEffect) => effect.id === TRIAL_ID || effect.id === held?.id,
     grab,
     lanesHandlers,
     onClipKeyDown,
+    keyActions,
     actionsFor,
-    select: selectEffect,
+    /** A press on a clip: that one, or with Shift or Cmd/Ctrl that one as well. */
+    press: (event: Parameters<typeof isAdding>[0], effect: SetEffect) => {
+      if (isAdding(event)) pressWithGroup(effect.id);
+      else selectEffect(effect.id);
+    },
+    /** For its menu, which is for all that are selected where it is one of them. */
+    selectForMenu: (effectId: string) => {
+      if (!useSetEffects.getState().selectedEffectIds.includes(effectId)) selectEffect(effectId);
+    },
+    selectAll,
+    /** Puts what was copied on a song. Null while there is nothing to put there. */
+    pasteOn: hasCopied ? (song: EffectSong) => showFirst(group.paste(song)) : null,
     addAtCursor: (kind: EffectKind, song: EffectSong) => {
       const id = addAtCursor(kind, song);
       if (id !== null) focusEffect(id);

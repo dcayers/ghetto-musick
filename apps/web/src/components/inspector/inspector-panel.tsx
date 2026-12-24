@@ -1,7 +1,8 @@
 import { MousePointerSquareDashed, PanelRightClose } from "lucide-react";
 import { Panel, EmptyState } from "../primitives.js";
 import { IconButton } from "../ui.js";
-import { EffectInspector, useSelectedEffect } from "./effect-inspector.js";
+import { EffectGroupInspector } from "./effect-group-inspector.js";
+import { EffectInspector, useSelectedEffects } from "./effect-inspector.js";
 import { TrackInspector } from "./track-inspector.js";
 import { TransitionInspector } from "./transition-inspector.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
@@ -13,7 +14,9 @@ import { useTrackById, useWorkspace } from "../../state/workspace.js";
  * a section (§10) — a transition is a different subject, not an attribute of
  * the track, and showing both at once is what makes an inspector feel like a
  * dump rather than a view of the thing you selected. An effect on the timeline
- * is a third such subject, and choosing one lets go of the other two.
+ * is a third such subject, and choosing one lets go of the other two. Several
+ * effects are a subject of their own: what they are set to differs, and what
+ * can be done to them does not.
  *
  * There is no loading state here on purpose. `LiveWorkspace` holds the whole
  * shell back until the store actually holds live data, so by the time this
@@ -30,7 +33,8 @@ export function InspectorPanel() {
     ? (transitions.find((tx) => tx.id === selectedTransitionId) ?? null)
     : null;
   const track = useTrackById(selectedTrackId);
-  const effect = useSelectedEffect();
+  const effects = useSelectedEffects();
+  const [effect] = effects;
 
   return (
     <Panel
@@ -47,7 +51,9 @@ export function InspectorPanel() {
         />
       }
     >
-      {effect ? (
+      {effects.length > 1 ? (
+        <EffectGroupInspector effects={effects} />
+      ) : effect ? (
         <EffectInspector effect={effect} />
       ) : transition ? (
         <TransitionInspector transition={transition} />

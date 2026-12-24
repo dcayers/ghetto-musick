@@ -142,6 +142,7 @@ export function TrackClip({
   total,
   hintId,
   isSelected,
+  isCurrent,
   clearLeft,
   shift,
   editing,
@@ -160,6 +161,8 @@ export function TrackClip({
   /** The one shared description of the clip's keys; absent when they do nothing. */
   hintId: string | undefined;
   isSelected: boolean;
+  /** Selected, and the one of its song that is meant. */
+  isCurrent: boolean;
   /** Just clear of the gutter, in pixels from the window's left edge. */
   clearLeft: number;
   /** How far the lanes are drawn from where they are, while an edge is held. */
@@ -245,7 +248,7 @@ export function TrackClip({
             onPress={onSelect}
             aria-label={cardLabel(track, index + 1, total, extra)}
             {...(hintId === undefined ? {} : { "aria-describedby": hintId })}
-            {...(isSelected ? { "aria-current": "true" as const } : {})}
+            {...(isCurrent ? { "aria-current": "true" as const } : {})}
             onKeyDown={(event) => {
               if (editing === null) return;
               // The browser has a menu key of its own on some platforms, and

@@ -4,7 +4,7 @@ import { cx } from "../primitives.js";
 import { CURSOR_KEYS, type useCursor } from "./use-cursor.js";
 import { clockText } from "../../lib/set-clock.js";
 import { NEXT_CUE_KEY, PREVIOUS_CUE_KEY } from "../../lib/shortcuts.js";
-import { clipUnder, type CursorClip } from "../../lib/timeline-cursor.js";
+import { clipUnder, cursorClock, endOfSet, type CursorClip } from "../../lib/timeline-cursor.js";
 import type { TimeScale } from "../../lib/timeline-lanes.js";
 import { laneWidth, rulerTicks, type TimelineLayout } from "../../lib/timeline-layout.js";
 import { formatDuration } from "../../lib/workspace-data.js";
@@ -79,7 +79,6 @@ export function TimeRuler({
   return (
     <CursorSlider
       rulerRef={rulerRef}
-      totalSeconds={layout.totalSeconds}
       clips={clips}
       cursor={cursor}
       size={size}
@@ -89,31 +88,41 @@ export function TimeRuler({
   );
 }
 
+/** To the tenth, which is as much of a time as is ever shown. */
+const toTenths = (seconds: number): number => Math.round(seconds * 10) / 10;
+
 /** Its own component for its value, which moves once a second under Play. */
 function CursorSlider({
   rulerRef,
-  totalSeconds,
   clips,
   cursor,
   size,
   children,
 }: {
   rulerRef: RefObject<HTMLDivElement | null>;
-  totalSeconds: number;
   clips: readonly CursorClip[];
   cursor: ReturnType<typeof useCursor>;
   size: { readonly height: number; readonly width: number };
   children: ReactNode;
 }) {
   const isPlaying = usePlayback((state) => state.status === "playing");
-  const position = usePlayback((state) =>
-    Math.floor(state.audition === null ? state.positionSeconds : state.cursorSeconds),
+  const isHearingMix = usePlayback((state) => state.audition !== null);
+  // The song is asked of the moment itself: at a join, a time that has been
+  // rounded can be in the one before.
+  const position = usePlayback((state) => {
+    const seconds = state.audition === null ? state.positionSeconds : state.cursorSeconds;
+    return state.status === "playing" && state.audition === null ? Math.round(seconds) : seconds;
+  });
+  const playingIn = usePlayback((state) =>
+    state.status === "playing" ? (clipUnder(clips, state.positionSeconds)?.title ?? null) : null,
   );
-  const scrub = useTimelineEditor((state) =>
-    state.scrubSeconds === null ? null : Math.floor(state.scrubSeconds),
-  );
+  const scrub = useTimelineEditor((state) => state.scrubSeconds);
   const seconds = scrub ?? position;
-  const song = clipUnder(clips, seconds);
+  // As the cursor's own line has it: seconds while it runs along, and tenths
+  // where it was put.
+  const isRunning = isPlaying && !isHearingMix && scrub === null;
+  const time = isRunning ? formatDuration(seconds) : cursorClock(seconds, endOfSet(clips));
+  const song = isRunning ? playingIn : (clipUnder(clips, seconds)?.title ?? null);
   return (
     <div
       ref={rulerRef}
@@ -124,9 +133,9 @@ function CursorSlider({
       aria-label="Cursor"
       aria-keyshortcuts={`ArrowLeft ArrowRight Home End ${PREVIOUS_CUE_KEY} ${NEXT_CUE_KEY}`}
       aria-valuemin={0}
-      aria-valuemax={Math.floor(totalSeconds)}
-      aria-valuenow={seconds}
-      aria-valuetext={`${formatDuration(seconds)}${song === null ? "" : `, in ${song.title}`}`}
+      aria-valuemax={toTenths(endOfSet(clips))}
+      aria-valuenow={toTenths(seconds)}
+      aria-valuetext={`${time}${song === null ? "" : `, in ${song}`}`}
       title={isPlaying ? "Press to play from here" : "Press to put the cursor here"}
       {...cursor.handlers}
       // `touch-pan-y`, or a finger along it scrolls the timeline instead.

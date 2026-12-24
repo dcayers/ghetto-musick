@@ -255,8 +255,9 @@ export function shortcutGroups(
       // timeline/use-cursor.ts for the cursor, timeline/transition-block.tsx
       // for a mix's arrows, timeline-editor.tsx for the zoom keys and the
       // drags of tracks, mixes and techniques, timeline/use-trim.ts for a
-      // track's in and out points, and timeline/use-effect-editing.ts for
-      // everything done to an effect.
+      // track's in and out points, and timeline/use-effect-editing.ts,
+      // use-effect-box.ts and use-effect-keys.ts for everything done to
+      // effects.
       id: "timeline",
       title: "Timeline",
       shortcuts: [
@@ -329,12 +330,37 @@ export function shortcutGroups(
           action: "Copy it",
         },
         {
+          inputs: [chord(names.shift), gesture("click"), chord(names.mod), gesture("click")],
+          action: "Select an effect together with others, or let go of it",
+        },
+        {
+          inputs: [chord(names.shift, "Enter")],
+          action: "The same for the focused effect",
+        },
+        {
+          inputs: [gesture("Drag over the empty part of an effects lane")],
+          action: `Select every effect the box touches; hold ${names.shift} to keep what is selected`,
+        },
+        {
+          inputs: [chord(names.mod, "A")],
+          action: "Select every effect on the selected song, and again for every effect in the set",
+        },
+        { inputs: [chord("Esc")], action: "Let go of the selected effects" },
+        {
+          inputs: [chord(names.mod, "C"), chord(names.mod, "X")],
+          action: "Copy or cut the selected effects",
+        },
+        {
+          inputs: [chord(names.mod, "V")],
+          action: "Paste them at the cursor, on the song it is in",
+        },
+        {
           inputs: [chord(names.mod, "D")],
-          action: "Copy the selected effect to right after itself",
+          action: "Copy the selected effects to right after themselves",
         },
         {
           inputs: [chord("←"), chord("→")],
-          action: "Move the focused effect by a beat",
+          action: "Move the focused effect by a beat, and all that are selected with it",
         },
         {
           inputs: [chord(names.shift, "←"), chord(names.shift, "→")],
@@ -342,7 +368,7 @@ export function shortcutGroups(
         },
         {
           inputs: [chord("Delete"), chord("Backspace")],
-          action: "Remove the selected effect, or the selected track from the set (with undo)",
+          action: "Remove the selected effects, or the selected track from the set (with undo)",
         },
         {
           inputs: [chord(names.shift, "F10"), gesture("Right-click")],

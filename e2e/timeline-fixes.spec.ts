@@ -111,14 +111,6 @@ test.describe("the timeline while something else happens", () => {
     await expect.poll(width).toBeCloseTo(before, 0);
   };
 
-  /** What has the focus, by what it is called or what is written on it. */
-  const focused = () =>
-    page.evaluate(() => {
-      const { activeElement } = document;
-      if (activeElement === null || activeElement === document.body) return "nothing";
-      return activeElement.getAttribute("aria-label") ?? activeElement.textContent ?? "";
-    });
-
   async function call<T>(method: "get" | "post" | "patch", path: string, data?: unknown): Promise<T> {
     const response = await page.request[method](path, data === undefined ? {} : { data });
     expect(response.ok(), `${method} ${path}: ${response.status()}`).toBe(true);
@@ -545,8 +537,8 @@ test.describe("the timeline while something else happens", () => {
     await page.keyboard.press("Enter");
     await removed;
     await expect(button).toHaveCount(0);
-    // What is left of the inspector, from its top.
-    await expect.poll(focused).toBe("Metadata");
+    // Where Delete on the clip takes it: to the one next to it.
+    await expect(clip(1)).toBeFocused();
 
     // The only song there is, with nothing beside it to go on to.
     await clip(1).click();

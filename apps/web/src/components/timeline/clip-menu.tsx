@@ -42,6 +42,8 @@ export interface TrimActions {
 /** Everything that can be done to a clip. */
 export interface ClipActions extends TrimActions {
   readonly addEffect: (kind: EffectKind) => void;
+  /** Null while no effects have been copied. */
+  readonly pasteEffects: (() => void) | null;
   /** To the place before in the set. Null for the first. */
   readonly moveEarlier: (() => void) | null;
   readonly moveLater: (() => void) | null;
@@ -138,8 +140,8 @@ function CueItems({
 
 /** The items themselves, for whichever of its triggers opened the menu. */
 export function ClipItems({ label, actions }: { label: string; actions: ClipActions }) {
-  const { shift, alt } = modifierNames(currentPlatform());
-  const { step, nudge, reset, moveEarlier, moveLater } = actions;
+  const { shift, alt, mod } = modifierNames(currentPlatform());
+  const { step, nudge, reset, moveEarlier, moveLater, pasteEffects } = actions;
   const cues = actions.cues?.() ?? null;
   const trims: readonly Item[] = [
     { id: "in-earlier", text: `Come in ${step} earlier`, keys: "←", run: () => nudge("in", -1) },
@@ -173,6 +175,16 @@ export function ClipItems({ label, actions }: { label: string; actions: ClipActi
           "Add an effect",
           <EffectItems label={`${label}: add an effect`} onChoose={actions.addEffect} />,
         ),
+        ...(pasteEffects === null
+          ? []
+          : [
+              draw({
+                id: "paste-effects",
+                text: "Paste effects here",
+                keys: `${mod} V`,
+                run: pasteEffects,
+              }),
+            ]),
         <Separator key="trim-rule" className="bg-border-quiet my-1 h-px" />,
         ...trims.map(draw),
         ...(cues === null

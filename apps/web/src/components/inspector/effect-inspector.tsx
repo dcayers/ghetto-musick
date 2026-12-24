@@ -9,8 +9,11 @@ import {
 } from "react-aria-components";
 import { Scissors, Trash2, VolumeX } from "lucide-react";
 
+import { useShallow } from "zustand/react/shallow";
+
 import { Artwork, Truncate, cx } from "../primitives.js";
 import { EFFECT_COLOR, EffectMark, EffectShape } from "../timeline/effect-mark.js";
+import { focusClip } from "../timeline/focus-clip.js";
 import { usePlannedOnly } from "../timeline/use-planned-only.js";
 import { useTrackBeats } from "../timeline/use-song-marks.js";
 import { usePlayedSlot } from "../use-played-slot.js";
@@ -29,12 +32,14 @@ import type { WorkspaceTrack } from "../../lib/workspace-data.js";
 import { useSetEffects, withTrial } from "../../state/set-effects.js";
 import { useWorkspace } from "../../state/workspace.js";
 
-/** The selected effect, as it is being dragged or adjusted, or null. */
-export function useSelectedEffect(): SetEffect | null {
-  return useSetEffects(({ selectedEffectId, effects, trial }) =>
-    selectedEffectId === null
-      ? null
-      : (withTrial(effects, trial).find((effect) => effect.id === selectedEffectId) ?? null),
+/** The selected effects, as they are being dragged or adjusted. */
+export function useSelectedEffects(): readonly SetEffect[] {
+  return useSetEffects(
+    useShallow((state) =>
+      state.selectedEffectIds.length === 0
+        ? []
+        : withTrial(state).filter(({ id }) => state.selectedEffectIds.includes(id)),
+    ),
   );
 }
 
@@ -153,6 +158,8 @@ function EffectInspectorBody({ effect, track }: { effect: SetEffect; track: Work
           onPress={() => {
             useSetEffects.getState().remove(effect.id);
             announce(`${word} removed from ${track.title}.`);
+            // This goes with the effect, and the focus goes on to its song.
+            focusClip(effect.setItemId);
           }}
           className="border-border text-ink-muted hover:border-danger/40 hover:text-danger flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-label"
         >

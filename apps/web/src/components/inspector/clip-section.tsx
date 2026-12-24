@@ -1,8 +1,9 @@
-import { useRef, useState, type FocusEvent, type PointerEvent } from "react";
+import { useState, type FocusEvent } from "react";
 import { Button, Input, TextField } from "react-aria-components";
 import { RotateCcw, X } from "lucide-react";
 
 import { Field, Section } from "../ui.js";
+import { focusClip } from "../timeline/focus-clip.js";
 import { useTrackBeats } from "../timeline/use-song-marks.js";
 import { usePlayedSlot } from "../use-played-slot.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
@@ -139,16 +140,17 @@ function ClipSectionBody({
       {/* On the timeline this is a key and an item of the clip's menu, because
           most clips are too narrow for a button that is not in the way. */}
       <Button
-        onPress={({ target }) => {
-          const sections = target.closest("section")?.parentElement;
+        onPress={() => {
+          const { items } = useWorkspace.getState().set;
+          const at = items.findIndex(({ id }) => id === item.id);
+          const beside = items[at + 1] ?? items[at - 1];
           removeSetItem(item.id);
+          // Refused, which has been said, it is still there and so is this.
+          if (useWorkspace.getState().set.items.some(({ id }) => id === item.id)) return;
           announce(`${track.title} removed from position ${position} of the set.`);
-          // This goes with the clip, and the focus would go with it: on to the
-          // first of what the inspector still has to say about the track.
-          requestAnimationFrame(() => {
-            if (target.isConnected) return;
-            sections?.querySelector<HTMLElement>(":scope > section button")?.focus();
-          });
+          // This goes with the clip, and the focus goes where Delete on the
+          // clip takes it: to the one next to it, or the empty set.
+          focusClip(beside?.id ?? null);
         }}
         className="border-border text-ink-muted hover:border-danger hover:text-danger rounded-control mt-2 flex items-center gap-1 border px-2 py-1 text-label transition-colors"
       >
@@ -183,20 +185,15 @@ function TimeField({
    * Coming to the field selects the time in it, so that typing one replaces it
    * rather than being added to it. The browser does this for Tab. A click it
    * does not: letting go of the button puts the caret where the pointer is and
-   * the selection is gone, so for a click it is made again after that. Only
-   * for the click that came to the field, and only while nothing was dragged
-   * over: a second one puts the caret in the text, to correct a digit.
+   * the selection is gone, so for a click it is made again after that. For
+   * every click, on a field that has the focus already as well, and only while
+   * nothing was dragged over: that is a selection of its own.
    */
-  const isArriving = useRef(false);
   const selection = {
-    onPointerDown: (event: PointerEvent<HTMLInputElement>) => {
-      isArriving.current = document.activeElement !== event.currentTarget;
-    },
     onFocus: (event: FocusEvent<HTMLInputElement>) => event.currentTarget.select(),
     onClick: ({ currentTarget }: { readonly currentTarget: HTMLInputElement }) => {
       const { selectionStart, selectionEnd } = currentTarget;
-      if (isArriving.current && selectionStart === selectionEnd) currentTarget.select();
-      isArriving.current = false;
+      if (selectionStart === selectionEnd) currentTarget.select();
     },
   };
 

@@ -67,7 +67,7 @@ function EffectButton({
   name: string;
   isPlannedOnly: boolean;
 }) {
-  const isSelected = useSetEffects((state) => state.selectedEffectId === effect.id);
+  const isSelected = useSetEffects((state) => state.selectedEffectIds.includes(effect.id));
   const isSounding = usePlayback((state) => state.soundingNow.effectIds.includes(effect.id));
 
   return (

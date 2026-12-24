@@ -99,10 +99,10 @@ function cursorPoints(song: PlainSong, cursorSeconds: number | null): SnapPoint[
 function effectPoints(
   song: PlainSong,
   effects: SnapSource["effects"],
-  except: string | null,
+  except: readonly string[],
 ): SnapPoint[] {
   return effects
-    .filter((effect) => effect.setItemId === song.itemId && effect.id !== except)
+    .filter((effect) => effect.setItemId === song.itemId && !except.includes(effect.id))
     .flatMap(({ kind, startSeconds, durationSeconds }) => [
       { seconds: startSeconds, text: `start of ${EFFECT_LABEL[kind]}` },
       { seconds: startSeconds + durationSeconds, text: `end of ${EFFECT_LABEL[kind]}` },
@@ -112,12 +112,13 @@ function effectPoints(
 /**
  * Everything on a song for an effect to snap to, the likeliest to be meant
  * first: two at one moment are one place, and the first gives it its name.
- * `except` is the effect in hand, which is not somewhere to put itself.
+ * `except` is what is in hand, one effect or several, which is not somewhere to
+ * put itself.
  */
 export function snapPoints(
   song: SnapSong,
   { cursorSeconds, effects }: SnapSource,
-  except: string | null = null,
+  except: string | readonly string[] | null = null,
 ): SnapPoint[] {
   const { inSeconds, mixInSeconds, mixOutSeconds } = song;
   const outSeconds = inSeconds + song.playedSeconds;
@@ -135,7 +136,7 @@ export function snapPoints(
     ...mix(outSeconds - mixOutSeconds, mixOutSeconds),
     { seconds: inSeconds, text: `where ${song.title} comes in` },
     { seconds: outSeconds, text: `where ${song.title} goes out` },
-    ...effectPoints(song, effects, except),
+    ...effectPoints(song, effects, except === null ? [] : [except].flat()),
   ];
 }
 
@@ -151,7 +152,7 @@ export function edgeSnapPoints(
   return [
     ...cuePoints(song),
     ...cursorPoints(song, cursorSeconds),
-    ...effectPoints(song, effects, null),
+    ...effectPoints(song, effects, []),
   ];
 }
 
