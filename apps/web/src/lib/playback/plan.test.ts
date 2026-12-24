@@ -6,6 +6,7 @@ import {
   comingSkipsMessage,
   cutNotice,
   gainAt,
+  goOf,
   hasAudio,
   heardSeconds,
   nextAudible,
@@ -14,6 +15,7 @@ import {
   playBlocker,
   playBlockerFix,
   playability,
+  runOf,
   samePlace,
   settle,
   silentReason,
@@ -1148,5 +1150,145 @@ describe("trimmed songs in the plan", () => {
       [90, 10],
       [0, 110],
     ]);
+  });
+});
+
+describe("a song that was split", () => {
+  type Points = { inSeconds?: number; outSeconds?: number };
+  /** Songs of 100 s, by "track" and where it comes in and goes out. */
+  function setWith(...items: readonly [string, Points?][]): WorkspaceSet {
+    return {
+      ...setOf(),
+      items: items.map(([trackId, points], at) => ({
+        id: `item-${at}`,
+        trackId,
+        notes: null,
+        inSeconds: null,
+        outSeconds: null,
+        ...points,
+      })),
+    };
+  }
+  const tracks = [track("a"), track("b"), track("c")];
+  const echo = (id: string, setItemId: string, startSeconds: number, durationSeconds: number) =>
+    ({
+      id,
+      setItemId,
+      kind: "echo",
+      startSeconds,
+      durationSeconds,
+      params: { beats: 1, feedback: 0.5, mix: 0.5 },
+    }) as PlaybackEffect;
+  const goes = (plan: PlaybackPlan) => plan.entries.map((entry) => goOf(plan, entry));
+
+  it("is one go of the song, however many cuts are in it", () => {
+    const plan = buildPlan(
+      setWith(
+        ["a"],
+        ["b", { outSeconds: 30 }],
+        ["b", { inSeconds: 30, outSeconds: 60.5 }],
+        ["b", { inSeconds: 60.5 }],
+        ["c"],
+      ),
+      tracks,
+      [mix("a", "b", 5), mix("b", "c", 5)],
+    );
+    expect(goes(plan)).toEqual(["0:a", "0:b", "0:b", "0:b", "0:c"]);
+    expect(runOf(plan, plan.entries[2]!).map(({ index }) => index)).toEqual([1, 2, 3]);
+    expect(runOf(plan, plan.entries[0]!).map(({ index }) => index)).toEqual([0]);
+  });
+
+  it("keeps the set as long as it was, and the mixes either side of it", () => {
+    const whole = buildPlan(setWith(["a"], ["b"], ["c"]), tracks, [mix("a", "b", 5), mix("b", "c", 5)]);
+    const split = buildPlan(
+      setWith(["a"], ["b", { outSeconds: 30 }], ["b", { inSeconds: 30 }], ["c"]),
+      tracks,
+      [mix("a", "b", 5), mix("b", "c", 5)],
+    );
+    expect(split.totalSeconds).toBe(whole.totalSeconds);
+    const levels = (plan: PlaybackPlan) =>
+      Array.from({ length: plan.totalSeconds }, (_, at) =>
+        soundingAt(plan, at).map(({ entry, offsetSeconds, gain }) => [
+          entry.trackId,
+          offsetSeconds,
+          gain,
+        ]),
+      );
+    expect(levels(split)).toEqual(levels(whole));
+  });
+
+  it("is another go where it comes in anywhere else, or is played again later", () => {
+    const jumps = buildPlan(setWith(["a", { outSeconds: 30 }], ["a", { inSeconds: 31 }]), tracks, []);
+    expect(goes(jumps)).toEqual(["0:a", "1:a"]);
+    const again = buildPlan(
+      setWith(["a", { outSeconds: 30 }], ["b"], ["a", { inSeconds: 30 }]),
+      tracks,
+      [],
+    );
+    expect(goes(again)).toEqual(["0:a", "0:b", "1:a"]);
+  });
+
+  it("does not change what the songs after it are known by", () => {
+    const before = buildPlan(setWith(["a"], ["b"], ["a"]), tracks, []);
+    const after = buildPlan(
+      setWith(["a", { outSeconds: 30 }], ["a", { inSeconds: 30 }], ["b"], ["a"]),
+      tracks,
+      [],
+    );
+    expect(goes(before)).toEqual(["0:a", "0:b", "1:a"]);
+    expect(goes(after)).toEqual(["0:a", "0:a", "0:b", "1:a"]);
+  });
+
+  it("is not something to get ready for: the song after it is", () => {
+    const plan = buildPlan(
+      setWith(["a", { outSeconds: 95 }], ["a", { inSeconds: 95 }], ["b"]),
+      tracks,
+      [],
+    );
+    expect(nextThrough(plan, 94, "file")!.trackId).toBe("b");
+    // On the way to it, the first half is.
+    expect(nextThrough(plan, 0, "file")!.index).toBe(0);
+  });
+
+  it("goes on ringing past the cut as it did before there was one", () => {
+    const whole = buildPlan(setWith(["a"]), tracks, [], undefined, undefined, [
+      echo("e1", "item-0", 20, 9),
+      echo("e2", "item-0", 32, 4),
+    ]);
+    const split = buildPlan(
+      setWith(["a", { outSeconds: 30 }], ["a", { inSeconds: 30 }]),
+      tracks,
+      [],
+      undefined,
+      undefined,
+      [echo("e1", "item-0", 20, 9), echo("e2", "item-1", 32, 4)],
+    );
+    const settings = (plan: PlaybackPlan, at: number) =>
+      [...soundAt(soundingAt(plan, at)[0]!.entry, at).effects.echoes].sort((x, y) =>
+        x.id.localeCompare(y.id),
+      );
+    for (let at = 15; at < 60; at += 0.25) expect(settings(split, at)).toEqual(settings(whole, at));
+    // Set up before the cut, and still ringing after it.
+    expect(settings(split, 30.5).map(({ id, send }) => [id, send])).toEqual([
+      ["e1", 0],
+      ["e2", 0],
+    ]);
+    expect(soundingNow(split, 30.5, true).effectIds).toEqual([]);
+  });
+
+  it("does not hear on one half what is past the cut on the other", () => {
+    const plan = buildPlan(
+      setWith(["a", { outSeconds: 30 }], ["a", { inSeconds: 30 }]),
+      tracks,
+      [],
+      undefined,
+      undefined,
+      // Trimmed off the first half by the cut, all of it and the end of it.
+      [echo("gone", "item-0", 40, 9), echo("cut", "item-0", 25, 20)],
+    );
+    const at = (seconds: number) => soundAt(soundingAt(plan, seconds)[0]!.entry, seconds).effects;
+    expect(at(29).echoes).toEqual([expect.objectContaining({ id: "cut", send: 1 })]);
+    expect(at(31).echoes).toEqual([expect.objectContaining({ id: "cut", send: 0 })]);
+    expect(at(42).echoes).toEqual([]);
   });
 });
