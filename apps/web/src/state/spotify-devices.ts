@@ -109,22 +109,28 @@ type Known = Pick<SpotifyDevicesState, "list" | "chosen" | "playedOn" | "goneRef
 export function playsOn(state: Known): ChosenDevice | null {
   const { list, chosen, playedOn } = state;
   const wanted = chosen ?? playedOn;
-  if (wanted !== null && whyNotOn(state, wanted.ref) === null) return wanted;
+  if (wanted !== null) {
+    const problem = problemWith(state, wanted);
+    if (problem === null || problem === "unlisted") return wanted;
+  }
   if (chosen !== null) return null;
   const device = usableDevices(list).find((each) => each.ref === list?.defaultRef);
   return device === undefined ? null : { ref: device.ref!, name: device.name };
 }
 
-/** Why Play cannot go to this device, by what Spotify has said of it. */
-function whyNotOn({ list, goneRef }: Known, ref: string): "gone" | "restricted" | null {
+/** What is the matter with this device. One that is only `unlisted` is played on all the same. */
+function problemWith(
+  { list, goneRef }: Known,
+  { ref }: ChosenDevice,
+): "gone" | "restricted" | "unlisted" | null {
   if (ref === goneRef) return "gone";
-  return isListed(list, ref) && !usableDevices(list).some((each) => each.ref === ref)
-    ? "restricted"
-    : null;
+  const device = list?.devices.find((each) => each.ref === ref);
+  if (device !== undefined) return device.isControllable ? null : "restricted";
+  return list === null ? null : "unlisted";
 }
 
-export function isListed(list: SpotifyDeviceList | null, ref: string): boolean {
-  return list?.devices.some((device) => device.ref === ref) === true;
+export function isListed(list: SpotifyDeviceList, ref: string): boolean {
+  return list.devices.some((device) => device.ref === ref);
 }
 
 /**
@@ -136,21 +142,13 @@ export function refToPlayOn(state: Known): string | null {
   return state.chosen?.ref ?? playsOn(state)?.ref ?? null;
 }
 
-/** What is the matter with the chosen device. One that is only `unlisted` is played on all the same. */
-export function chosenProblem(state: Known): "gone" | "restricted" | "unlisted" | null {
-  const { list, chosen } = state;
-  if (chosen === null) return null;
-  const isUnlisted = list !== null && !isListed(list, chosen.ref);
-  return whyNotOn(state, chosen.ref) ?? (isUnlisted ? "unlisted" : null);
-}
-
-/** The same, in words. */
+/** Where the next Play goes, in words. */
 export function whereSpotifyPlays(state: Known & Pick<SpotifyDevicesState, "isReading">): string {
   const device = playsOn(state);
   if (device !== null) return `Spotify: ${device.name}`;
   if (state.chosen !== null) {
     const { name } = state.chosen;
-    return chosenProblem(state) === "gone"
+    return problemWith(state, state.chosen) === "gone"
       ? `Spotify is not open on ${name}`
       : `Spotify: ${name} cannot be used`;
   }
@@ -194,9 +192,9 @@ export function learnSpotifyDevices(list: SpotifyDeviceList, isSaid = true): voi
   if (isPressedBlind) goWithShownDevice(false);
 
   const { chosen, trouble } = now;
-  const problem = chosenProblem(now);
-  const isNews = problem !== null && problem !== chosenProblem(before);
-  if (chosen !== null && isNews && isSaid && trouble === null) {
+  const problem = chosen && problemWith(now, chosen);
+  const isNews = chosen !== null && problem !== null && problem !== problemWith(before, chosen);
+  if (isNews && isSaid && trouble === null) {
     useWorkspace
       .getState()
       .announce(

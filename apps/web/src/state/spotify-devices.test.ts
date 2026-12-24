@@ -11,7 +11,6 @@ import {
 import {
   chooseOfferedDevice,
   chooseSpotifyDevice,
-  chosenProblem,
   forgetSpotifyDevices,
   goWithShownDevice,
   heardItHasGone,
@@ -169,7 +168,6 @@ describe("a chosen device", () => {
   it("is still where the set goes when a list leaves it out, and that is said once", () => {
     learnSpotifyDevices(listOf("mac", MAC));
     expect(playsOn(state())?.ref).toBe("phone");
-    expect(chosenProblem(state())).toBe("unlisted");
     expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
     expect(said()).toEqual([
       "Spotify does not list The phone right now. The set still goes there. " +
