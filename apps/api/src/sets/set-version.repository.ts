@@ -55,6 +55,8 @@ export interface SnapshotContent {
     readonly position: number;
     readonly trackId: string;
     readonly notes: string | null;
+    readonly inSeconds: number | null;
+    readonly outSeconds: number | null;
     readonly title: string;
     readonly artist: string;
     readonly album: string | null;

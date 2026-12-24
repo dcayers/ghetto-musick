@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { uuidSchema } from "./ids.js";
+import { MAX_EFFECT_SECONDS, MIN_EFFECT_DURATION_SECONDS } from "./set-effect.js";
 import { trackSchema } from "./track.js";
 
 /**
@@ -90,6 +91,52 @@ export const setSummaryListSchema = z.object({
   items: z.array(setSummarySchema),
 });
 
+// --- Trim -------------------------------------------------------------------
+
+/**
+ * Where one occurrence of a track comes in and goes out — ADR-0018.
+ *
+ * In the track's own time, seconds from the start of its audio, as an effect's
+ * times are. Null leaves that end where the audio has it, so an item with both
+ * null plays whole.
+ */
+export interface SetItemTrim {
+  readonly inSeconds: number | null;
+  readonly outSeconds: number | null;
+}
+
+/** A time as it is stored: to the millisecond. */
+export function toStoredSeconds(seconds: number): number {
+  return Math.round(seconds * 1000) / 1000;
+}
+
+/**
+ * Whether the points leave anything to play: at least the shortest stretch an
+ * effect may cover, which is the shortest that can be stored. A point that is
+ * null, or that a request left out, is that end of the audio.
+ *
+ * Counted in whole milliseconds. In seconds, 1.001 less 1 comes out a hair
+ * under a millisecond, and two points a hair apart are one point once stored.
+ */
+export function trimLeavesAudio(trim: {
+  readonly inSeconds?: number | null | undefined;
+  readonly outSeconds?: number | null | undefined;
+}): boolean {
+  if (trim.outSeconds == null) return true;
+  const played = Math.round(trim.outSeconds * 1000) - Math.round((trim.inSeconds ?? 0) * 1000);
+  return played >= MIN_EFFECT_DURATION_SECONDS * 1000;
+}
+
+export const TRIM_ORDER_MESSAGE = "The out point must come after the in point";
+
+const trimOrder = { message: TRIM_ORDER_MESSAGE, path: ["outSeconds"] };
+
+// The bounds an effect's times have, so that an effect can be laid over any part
+// of a track that can be played. Not checked against the track's length, for the
+// reason effects are not: the library's is a whole number of seconds, or missing.
+const inSecondsSchema = z.number().min(0).max(MAX_EFFECT_SECONDS);
+const outSecondsSchema = z.number().min(MIN_EFFECT_DURATION_SECONDS).max(MAX_EFFECT_SECONDS);
+
 // --- Items ------------------------------------------------------------------
 
 export const setItemSchema = z.object({
@@ -101,6 +148,10 @@ export const setItemSchema = z.object({
    */
   rank: z.string(),
   notes: z.string().nullable(),
+  /** Seconds from the start of the track's audio. Null: from its first moment. */
+  inSeconds: z.number().nullable(),
+  /** Seconds from the start of the track's audio. Null: to its last moment. */
+  outSeconds: z.number().nullable(),
   track: trackSchema,
 });
 
@@ -111,12 +162,42 @@ export const setItemSchema = z.object({
  * is the only coordinate the timeline actually has. Out-of-range values clamp
  * rather than fail: a drop at the end of a list that grew underneath you is
  * still obviously a request to append.
+ *
+ * The in and out points are taken here as well as by the update, so that undoing
+ * a removal puts a trimmed item back in one request. Null is accepted for the
+ * same reason: it is what an untrimmed item says, and it can be sent back as it
+ * was read.
  */
-export const addSetItemSchema = z.object({
-  trackId: uuidSchema,
-  position: z.number().int().min(0).optional(),
-  notes: z.string().trim().max(2000).optional(),
-});
+export const addSetItemSchema = z
+  .object({
+    trackId: uuidSchema,
+    position: z.number().int().min(0).optional(),
+    notes: z.string().trim().max(2000).optional(),
+    inSeconds: inSecondsSchema.nullish(),
+    outSeconds: outSecondsSchema.nullish(),
+  })
+  .refine(trimLeavesAudio, trimOrder);
+
+/**
+ * Changes one item where it stands. A field left out stays as it is, and null
+ * clears it.
+ *
+ * A point sent alone also has to agree with the one already stored, which this
+ * schema cannot see and the server checks. The track is not here: another track
+ * is another item. Nor is the position, which `reorderSetItemSchema` moves.
+ */
+export const updateSetItemSchema = z
+  .object({
+    notes: z.string().trim().max(2000).nullish(),
+    inSeconds: inSecondsSchema.nullish(),
+    outSeconds: outSecondsSchema.nullish(),
+  })
+  // As `updateSetSchema`: an empty PATCH would bump the set's version for
+  // nothing.
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "Provide at least one field to update",
+  })
+  .refine(trimLeavesAudio, trimOrder);
 
 /**
  * Moves one item to an index.
@@ -138,6 +219,7 @@ export const setDetailSchema = z.object({
 export type CreateSetInput = z.infer<typeof createSetSchema>;
 export type UpdateSetInput = z.infer<typeof updateSetSchema>;
 export type AddSetItemInput = z.infer<typeof addSetItemSchema>;
+export type UpdateSetItemInput = z.infer<typeof updateSetItemSchema>;
 export type ReorderSetItemInput = z.infer<typeof reorderSetItemSchema>;
 export type SetDto = z.infer<typeof setSchema>;
 export type SetSummaryDto = z.infer<typeof setSummarySchema>;

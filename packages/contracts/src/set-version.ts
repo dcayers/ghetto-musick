@@ -13,10 +13,11 @@ import { trackSourceSchema } from "./track.js";
  * Published set snapshots — plan §8.5, §10.4, §10.5, §26.
  *
  * Publishing freezes a set: its running order, the metadata each track had,
- * the transition chosen between each adjacent pair, the effects laid over each
- * track, and the deterministic validation of the whole, stamped with the
- * algorithm version that produced it. A version never changes afterwards — not through this API, and not in
- * the database, which refuses the write.
+ * where each came in and went out, the transition chosen between each adjacent
+ * pair, the effects laid over each track, and the deterministic validation of
+ * the whole, stamped with the algorithm version that produced it. A version
+ * never changes afterwards — not through this API, and not in the database,
+ * which refuses the write.
  *
  * Versions are addressed by their per-set `number` (1, 2, 3 …), which is what
  * a DJ calls them. The UUID is returned too, for anything that has to refer to
@@ -79,12 +80,19 @@ export const setVersionItemSchema = z.object({
   position: z.number().int().min(0),
   trackId: uuidSchema,
   notes: z.string().nullable(),
+  /**
+   * Where it came in and went out, as on the live item (ADR-0018). Null on a
+   * version published before items could be trimmed, whose tracks played whole.
+   */
+  inSeconds: z.number().nullable(),
+  outSeconds: z.number().nullable(),
   title: z.string(),
   artist: z.string(),
   album: z.string().nullable(),
   genre: z.string().nullable(),
   bpm: z.number().nullable(),
   keySignature: z.string().nullable(),
+  /** The whole track's length, however much of it the item played. */
   durationSeconds: z.number().int().nullable(),
   source: trackSourceSchema.nullable(),
 });

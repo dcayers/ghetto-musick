@@ -26,6 +26,13 @@ export class SetVersionConflictError extends Error {
 
 export type SetItemWithTrack = SetItem & { track: Track };
 
+/** What an item can be given besides its track and its place. */
+export interface SetItemFields {
+  readonly notes?: string | null | undefined;
+  readonly inSeconds?: number | null | undefined;
+  readonly outSeconds?: number | null | undefined;
+}
+
 /** A set row with its item count, counted by the database in the same query. */
 export type SetWithItemCount = SetRecord & { _count: { items: number } };
 
@@ -121,7 +128,7 @@ export class SetRepository {
   async addItem(
     workspaceId: string,
     setId: string,
-    input: { trackId: string; notes?: string | undefined },
+    input: SetItemFields & { readonly trackId: string },
     rankFor: (ranks: readonly string[]) => string,
   ): Promise<SetItemWithTrack | null> {
     return this.prisma.$transaction(async (tx) => {
@@ -141,12 +148,62 @@ export class SetRepository {
           trackId: input.trackId,
           rank: rankFor(existing.map((item) => item.rank)),
           notes: input.notes ?? null,
+          inSeconds: input.inSeconds ?? null,
+          outSeconds: input.outSeconds ?? null,
         },
         include: { track: { include: { localFile: { select: { missing: true } } } } },
       });
 
       await tx.set.update({ where: { id: setId }, data: { version: { increment: 1 } } });
       return created;
+    });
+  }
+
+  /**
+   * Changes one item in place. `undefined` leaves a field as it is, null
+   * clears it.
+   *
+   * `fieldsFor` is given the item as it stands and may throw to refuse, which
+   * writes nothing. The row is locked before it is read: an in point is judged
+   * against the stored out point, and two requests each moving one of them
+   * would otherwise both be judged against what the other is about to replace.
+   *
+   * The item is locked before the set, the order every write here takes them
+   * in. The lock is the one the UPDATE takes anyway, so an effect being saved
+   * onto the item meanwhile does not wait for it.
+   */
+  async updateItem(
+    workspaceId: string,
+    setId: string,
+    itemId: string,
+    fieldsFor: (stored: SetItem) => SetItemFields,
+  ): Promise<SetItemWithTrack | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT i."id" FROM "set_items" i
+        JOIN "sets" s ON s."id" = i."setId"
+        WHERE i."id" = ${itemId}::uuid
+          AND i."setId" = ${setId}::uuid
+          AND s."workspaceId" = ${workspaceId}::uuid
+        FOR NO KEY UPDATE OF i
+      `;
+      if (locked.length === 0) return null;
+
+      const stored = await tx.setItem.findUniqueOrThrow({ where: { id: itemId } });
+      const { notes, inSeconds, outSeconds } = fieldsFor(stored);
+
+      const updated = await tx.setItem.update({
+        where: { id: itemId },
+        data: {
+          ...(notes !== undefined ? { notes } : {}),
+          ...(inSeconds !== undefined ? { inSeconds } : {}),
+          ...(outSeconds !== undefined ? { outSeconds } : {}),
+        },
+        include: { track: { include: { localFile: { select: { missing: true } } } } },
+      });
+
+      await tx.set.update({ where: { id: setId }, data: { version: { increment: 1 } } });
+      return updated;
     });
   }
 

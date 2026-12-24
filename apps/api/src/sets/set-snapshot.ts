@@ -3,6 +3,7 @@ import { validateSet, type SetValidation } from "@flowgraph/domain";
 import { setVersionEffectSchema, type SetVersionEffectDto } from "@flowgraph/contracts";
 import type { Transition } from "@flowgraph/db";
 
+import { trimOf } from "./set.service.js";
 import type { SnapshotContent, SnapshotSource } from "./set-version.repository.js";
 import { trackSource } from "../tracks/track-dto.js";
 
@@ -79,6 +80,22 @@ function compareEffects(a: SetVersionEffectDto, b: SetVersionEffectDto): number 
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+/**
+ * An item as it is hashed: with its in and out points only where it is trimmed.
+ *
+ * Versions published before items could be trimmed have a hash with no points
+ * in it, and a set that trims nothing must still match its own. An in point of
+ * 0 is left out with the nulls. Both are the start of the audio, and an edge
+ * dragged out and back again has changed nothing.
+ */
+function hashedItem({ inSeconds, outSeconds, ...item }: SnapshotContent["items"][number]) {
+  return {
+    ...item,
+    ...(inSeconds === null || inSeconds === 0 ? {} : { inSeconds }),
+    ...(outSeconds === null ? {} : { outSeconds }),
+  };
+}
+
 export function buildSnapshot(source: SnapshotSource): SnapshotContent {
   const { set, items } = source;
   const chosen = resolveAdjacentTransitions(
@@ -90,6 +107,7 @@ export function buildSnapshot(source: SnapshotSource): SnapshotContent {
     position,
     trackId: item.trackId,
     notes: item.notes,
+    ...trimOf(item),
     title: item.track.title,
     artist: item.track.artist,
     album: item.track.album,
@@ -142,21 +160,26 @@ export function buildSnapshot(source: SnapshotSource): SnapshotContent {
   return {
     ...body,
     effects,
-    // Left out of the hash when there are none, not hashed as an empty list.
-    // Versions published before effects were recorded have a hash with no
-    // effects in it, and a set that has none must still match its own.
-    contentHash: contentHash(effects.length === 0 ? body : { ...body, effects }),
+    contentHash: contentHash({
+      ...body,
+      items: snapshotItems.map(hashedItem),
+      // Left out of the hash when there are none, not hashed as an empty list.
+      // Versions published before effects were recorded have a hash with no
+      // effects in it, and a set that has none must still match its own.
+      ...(effects.length === 0 ? {} : { effects }),
+    }),
   };
 }
 
 /**
  * SHA-256 over a canonical JSON encoding of the snapshot content.
  *
- * Covers what a DJ would call the plan — name, targets, order, metadata,
- * chosen transitions, effects — and the validation result with its algorithm version,
- * so a rule change makes an otherwise identical set publishable again with the
- * new grading. It excludes ids, the version number, the revision, and the
- * time, which differ between two publishes of the same plan by construction.
+ * Covers what a DJ would call the plan — name, targets, order, metadata, in and
+ * out points, chosen transitions, effects — and the validation result with its
+ * algorithm version, so a rule change makes an otherwise identical set
+ * publishable again with the new grading. It excludes ids, the version number,
+ * the revision, and the time, which differ between two publishes of the same
+ * plan by construction.
  */
 export function contentHash(value: unknown): string {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");

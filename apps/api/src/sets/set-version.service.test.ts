@@ -54,7 +54,10 @@ const FADE: LiveEffect = {
 function fakeRepository(setExists = true) {
   const versions: SetVersionWithContent[] = [];
   /** Null leaves the set empty, which most of these need nothing more than. */
-  const live: { effects: LiveEffect[] | null } = { effects: null };
+  const live: { effects: LiveEffect[] | null; inSeconds: number | null } = {
+    effects: null,
+    inSeconds: null,
+  };
 
   function store(content: SnapshotContent): SetVersionWithContent {
     const number = versions.length + 1;
@@ -87,7 +90,8 @@ function fakeRepository(setExists = true) {
       if (expectedRevision !== undefined && expectedRevision !== EMPTY_SET.version) {
         return { kind: "revision-conflict", expected: expectedRevision, actual: EMPTY_SET.version };
       }
-      const items = live.effects === null ? [] : [{ track: {}, effects: live.effects }];
+      const { effects, inSeconds } = live;
+      const items = effects === null ? [] : [{ track: {}, effects, inSeconds, outSeconds: null }];
       const source = { set: EMPTY_SET, items, transitions: [] } as unknown as SnapshotSource;
       const latest = versions[0] ?? null;
       const content = build(source, latest);
@@ -190,6 +194,33 @@ describe("SetVersionService", () => {
     await expect(service.publish("ws-1", "set-1")).rejects.toBeInstanceOf(
       SetUnchangedSincePublishError,
     );
+  });
+
+  it("publishes again when only a trim has changed, and not when none has", async () => {
+    const { repository, live } = fakeRepository();
+    const service = new SetVersionService(repository);
+    live.effects = [];
+    await service.publish("ws-1", "set-1");
+
+    live.inSeconds = 12.5;
+    expect((await service.publish("ws-1", "set-1")).version.number).toBe(2);
+    await expect(service.publish("ws-1", "set-1")).rejects.toBeInstanceOf(
+      SetUnchangedSincePublishError,
+    );
+  });
+
+  it("returns an item's in and out points as numbers", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+    await service.publish("ws-1", "set-1");
+    // Prisma's Decimal, which JSON would send as a string.
+    const point = { valueOf: () => "12.500" };
+    Object.assign(versions[0]!, {
+      items: [{ position: 0, bpm: null, source: null, inSeconds: point, outSeconds: null }],
+    });
+
+    const { items } = await service.getVersion("ws-1", "set-1", 1);
+    expect(items[0]).toMatchObject({ inSeconds: 12.5, outSeconds: null });
   });
 
   it("tells a version with no effects from one that never recorded them", async () => {

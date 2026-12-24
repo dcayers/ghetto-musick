@@ -35,6 +35,7 @@ import {
   setIdParamSchema,
   setItemIdParamSchema,
   addSetItemSchema,
+  updateSetItemSchema,
   reorderSetItemSchema,
   setSchema,
   setSummaryListSchema,
@@ -46,10 +47,12 @@ import {
   type CreateSetInput,
   type ReorderSetItemInput,
   type UpdateSetInput,
+  type UpdateSetItemInput,
 } from "@flowgraph/contracts";
 import { InvalidRankError, RankOrderError } from "@flowgraph/domain";
 import {
   SetItemNotFoundError,
+  SetItemTrimError,
   SetNotFoundError,
   TrackNotInWorkspaceError,
   type SetService,
@@ -68,6 +71,7 @@ const updateSetBody = validator(updateSetSchema);
 const setIdParam = validator(setIdParamSchema);
 const setItemIdParam = validator(setItemIdParamSchema);
 const addItemBody = validator(addSetItemSchema);
+const updateItemBody = validator(updateSetItemSchema);
 const reorderBody = validator(reorderSetItemSchema);
 
 /**
@@ -188,10 +192,14 @@ export class SetController {
     summary: "Add a track to the set",
     description:
       "Appends unless a position is given. A track may appear more than once: " +
-      "set entries are occurrences, not membership.",
+      "set entries are occurrences, not membership. `inSeconds` and `outSeconds` " +
+      "trim it as it is added; without them the whole track plays.",
   })
   @ApiParam({ name: "setId", type: "string", description: "Set UUID." })
-  @ApiBody({ description: "Track and optional position.", schema: addSetItemSchema })
+  @ApiBody({
+    description: "Track, with an optional position, note and trim.",
+    schema: addSetItemSchema,
+  })
   @ApiCreatedResponse({ description: "Item added.", schema: setItemSchema })
   @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
   @ApiNotFoundResponse({ description: "Set or track not found.", schema: errorResponseSchema })
@@ -230,6 +238,41 @@ export class SetController {
     return this.translate(() => this.sets.reorderItem(workspaceId, params.setId, body));
   }
 
+  @Patch("/:setId/items/:itemId")
+  @ApiOperation({
+    summary: "Trim an item, or change its note",
+    description:
+      "Sets where this occurrence of the track comes in and goes out, in " +
+      "seconds from the start of the track's audio. Null clears a point, which " +
+      "is that end of the audio; a field left out stays as it is. The item's " +
+      "effects are not moved or removed: one that falls outside the played " +
+      "stretch is kept and not heard. The points are not checked against the " +
+      "track's length, which the library may not know.",
+  })
+  @ApiParam({ name: "setId", type: "string", description: "Set UUID." })
+  @ApiParam({ name: "itemId", type: "string", description: "Set item UUID." })
+  @ApiBody({ description: "Fields to change.", schema: updateSetItemSchema })
+  @ApiOkResponse({ description: "Updated item.", schema: setItemSchema })
+  @ApiBadRequestResponse({
+    description:
+      "Invalid body, or an out point that is not after the in point. A point " +
+      "sent alone is compared with the one already stored.",
+    schema: errorResponseSchema,
+  })
+  @ApiNotFoundResponse({ description: "Set or item not found.", schema: errorResponseSchema })
+  @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
+  @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
+  async updateItem(
+    @Param(setItemIdParam) params: { setId: string; itemId: string },
+    @Body(updateItemBody) body: UpdateSetItemInput,
+    @Req() request: FastifyRequest,
+  ) {
+    const { workspaceId } = await this.requireWorkspace(request);
+    return this.translate(() =>
+      this.sets.updateItem(workspaceId, params.setId, params.itemId, body),
+    );
+  }
+
   @Delete("/:setId/items/:itemId")
   @HttpCode(204)
   @ApiOperation({
@@ -266,6 +309,9 @@ export class SetController {
         // 404 rather than 403 for cross-workspace ids, so the status code is
         // not an existence oracle.
         throw new NotFoundException(error.message);
+      }
+      if (error instanceof SetItemTrimError) {
+        throw new BadRequestException(error.message);
       }
       if (error instanceof InvalidRankError || error instanceof RankOrderError) {
         // Reachable only if stored ranks are corrupt, which is a server-side

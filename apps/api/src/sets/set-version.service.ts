@@ -9,7 +9,7 @@ import {
 } from "@flowgraph/contracts";
 
 import { buildSnapshot } from "./set-snapshot.js";
-import { SetNotFoundError } from "./set.service.js";
+import { SetNotFoundError, trimOf } from "./set.service.js";
 import type {
   SetVersionRepository,
   SetVersionWithContent,
@@ -154,6 +154,7 @@ function toDetail(version: SetVersionWithContent): SetVersionDetail {
       position: item.position,
       trackId: item.trackId,
       notes: item.notes,
+      ...trimOf(item),
       title: item.title,
       artist: item.artist,
       album: item.album,
