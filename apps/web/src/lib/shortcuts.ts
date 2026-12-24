@@ -439,7 +439,7 @@ export function shortcutGroups(
         },
         {
           inputs: [chord(ZOOM_TO_SELECTED_KEY.toUpperCase())],
-          action: "Zoom to the selected song, mix or effects, or to the loop with none selected",
+          action: "Zoom to the selected song, mix or effects. Again, or with none selected, to the loop",
         },
         { inputs: [chord("0")], action: "Zoom all the way out, to the whole set where it fits" },
       ],
