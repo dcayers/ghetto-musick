@@ -14,6 +14,7 @@ function entry(
 ): PlaybackEntry {
   return {
     index,
+    setItemId: `item-${index}`,
     trackId: `t${index}`,
     title: `Track ${index}`,
     artist: "",
@@ -24,6 +25,9 @@ function entry(
     medium: "spotify",
     fadeInSeconds: 0,
     fadeOutSeconds: 0,
+    beatSeconds: 0.5,
+    effects: [],
+    mixOut: null,
     silentBecause: null,
     ...over,
   };

@@ -1,0 +1,99 @@
+# ADR-0016: Audible effects — file decks play through Web Audio, and each technique has a sound
+
+- **Status:** Accepted
+- **Date:** 2026-12-24
+- **Plan reference:** §10, §15.1
+- **Builds on:** ADR-0014 (Spotify playback), ADR-0015 (effect clips on set items)
+
+## Context
+
+The Timeline is becoming an editor: songs are clips, with transitions and effects laid over them, and the point of laying them there is to hear how they work. Play could not do that. Its two decks were plain `<audio>` elements, whose only controls are a volume and a speed, so every planned mix sounded like the same crossfade whatever technique the DJ had chosen.
+
+Four things shaped the answer:
+
+1. **An `<audio>` element can be routed through Web Audio** (`createMediaElementSource`), as long as its file comes from the page's own origin. Files are served through the same-origin proxy, so they qualify. Routing is permanent for that element.
+2. **Spotify's audio never reaches the browser**, and its policy forbids processing or blending it (ADR-0014).
+3. **A browser starts an `AudioContext` only in answer to a press**, and some have none.
+4. **The transport's clock steps every 50 ms.** A control moved in steps that size clicks.
+
+## Decision
+
+### 1. Each file deck plays through a chain of nodes
+
+```
+source → level → filter → EQ → ┬──────────────────────→ fader → speakers
+                               ├→ send → echo   → wet ──┤
+                               └→ send → reverb → wet ──┘
+```
+
+`audio-graph.ts` holds the chain, the deck over it, and the app's one `AudioContext`. The engine still drives a `Deck`. Two methods were added to it, `setEffects` and `setRate`, and both are optional: a deck without them is a deck that cannot do that.
+
+The song's own path is never rewired while it plays, because that clicks. Echoes and reverbs are branches off its side, made two seconds before their clip and removed when their tail has gone. With nothing laid over a song, every node on its path passes sound through unchanged.
+
+The song's level comes before the effects and the fader after them. Turning the level to nothing under an echo leaves the echo ringing, as a mixer with a post-fader echo does. Fading the deck out takes the echo with it, so no tail outlives its song's part in the set.
+
+### 2. What is heard is worked out from the clock, not remembered
+
+`effects.ts` answers one question: where does every control stand at this second of the song? `soundAt` in `plan.ts` adds the transition. Nothing is carried from one tick to the next, so a seek into the middle of a clip gives what playing up to it would have.
+
+Values are eased in with a 15 ms time constant. After a seek they are set outright, and whatever echo was ringing is dropped, since it belonged to where the song was. A pause suspends the context, which holds a ringing echo in place until Play.
+
+What the numbers in a clip mean:
+
+| Kind | Heard as |
+|---|---|
+| `filter` | 24 dB an octave. The amount runs from 20 Hz to 20 kHz on an exponential scale, near enough an octave for each tenth. A high-pass at 1 is shut past the top of hearing. |
+| `echo` | A delay of `beats` at the song's tempo (half a second a beat when it has none), fed back by `feedback`. `mix` is how loud the repeats are; the song stays at full level under them. |
+| `reverb` | Generated noise dying away by 60 dB over `decaySeconds`, different in each ear. `mix` as for echo; at 1 it is as loud as the song, whatever its length. |
+| `eq` | A low shelf at 250 Hz, a wide peak at 790 Hz, a high shelf at 2.5 kHz. At -26 dB the band is also filtered out steeply where the bands meet, because a shelf alone only gets quieter. |
+| `gain` | The song's level, before everything else. |
+
+Effects at the same moment all apply. Levels multiply, EQ decibels add, a kill stays a kill, and of two high-passes the higher wins.
+
+### 3. A technique is a row in a table
+
+`transition-styles.ts` says what the two decks do across the overlap. It applies between two songs that both play from files.
+
+| Technique | Outgoing song | Incoming song |
+|---|---|---|
+| `blend`, `long-blend`, and any without a row | equal-power fade out | equal-power fade in |
+| `cut` | stops at the middle | starts at the middle |
+| `filter-sweep` | fades out, with a high-pass rising to 5 kHz | fades in |
+| `echo-out` | goes into a ¾-beat echo; its dry sound stops at the middle and the echo rings on | starts at the middle, at full level |
+| `reverb-tail` | the same, into a reverb as long as the rest of the mix (1 to 6 s) | starts at the middle, at full level |
+| `backspin` | slows to a tenth of its speed over the last two beats before the middle, and stops | starts at the middle |
+
+`loop-build`, `genre-flip`, `acapella-over` and `custom` have no row. Two of them need what Play does not have yet, a loop and a vocal stem. The other two are a choice of song rather than a move on the desk.
+
+The set clock is the same for all of them. A technique changes how the overlap sounds, never where it is or how long it lasts. A transition whose length is not set has no overlap, and so nothing to hear.
+
+### 4. Spotify is left exactly as it was
+
+A song Spotify plays gets no effects, and a mix with one on either side is still a cut at the middle whatever its technique (ADR-0014). Nothing new is sent to Spotify. A set that only Spotify plays does not create an `AudioContext`.
+
+### 5. Without Web Audio the set still plays
+
+The decks fall back to plain audio elements when the browser has no Web Audio, throws, does not start the context within five seconds of Play, or when the API is on another origin. The app says so once, and only over a set that has something to miss: "This browser cannot play filters, echoes, reverbs or EQ, so the set plays without them." A level clip and a backspin still work there, and an echo out is heard as a cut.
+
+### 6. What is sounding is said, and published
+
+The transport strip names what is being done beside the song: "Echo", "High-pass", "Echo out". The same is state on the playback store, `soundingNow`, with the ids of the effect clips and of the transition, so that the timeline can light them up. It lists what can really be heard. A plain crossfade is not named, a cut has no duration to be named over, and a clip's tail does not count as the clip.
+
+## Consequences
+
+- A DJ can hear a planned mix between two local files roughly as it was planned, and hear an edit to an effect as it is dragged.
+- There is no beat-matching. The techniques happen at the right time on the clock, and not necessarily on the beat of either song: that needs the beat grid, and the grid needs correcting for each browser's MP3 decoder first.
+- There is no limiter. Two loud songs already add up past full level in the middle of a blend, as they did before. An echo, an EQ boost or a level above 1 adds to it, and past full level the browser clips. A limiter would change the sound of a set with no effects at all, so it was left out.
+- A backspin does not go backwards. Browsers refuse a negative speed on an audio element.
+- A cut lands within one 50 ms step of the middle, plus the time the browser takes to start an element.
+- Whether it sounds *good* has not been judged by any test. The tests measure level at given frequencies through the real graph in Chromium. The choices above that are matters of taste (the echo's feedback, how far a sweep closes, the resonance of the filter) are constants at the top of their files.
+
+## Alternatives considered
+
+**Decode whole files into `AudioBuffer`s.** It would give sample-accurate starts and a true reverse. A six-minute song is about 130 MB decoded, two decks and a cue hold three of them, and Play would wait for the decode. Reconsider with beat-matched playback, where the accuracy is needed.
+
+**Schedule automation ahead on the audio clock** instead of pushing values every 50 ms. More exact, but every edit, seek and pause has to cancel and rebuild the schedule, and the transport's clock is the wall clock (ADR-0014 needs it to be). Pushing values from a pure function gets the same curve within a few milliseconds.
+
+**An effects library** such as Tone.js. It would replace about 300 lines with a dependency that brings its own transport and its own clock.
+
+**An `AudioWorklet`** for the whole deck. True band kills and a limiter would be simpler to write, but it is code that runs on the audio thread, with a separate build, to do what built-in nodes do.

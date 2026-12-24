@@ -1,5 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { serializeRecords, type SeratoRecord } from "@flowgraph/serato";
 
 /**
@@ -71,4 +71,78 @@ export function writeFixtureLibrary(root: string): string {
 
   writeFileSync(join(seratoRoot, "database V2"), serializeRecords(records));
   return seratoRoot;
+}
+
+/**
+ * Two songs whose audio is really on disk, for the steps that press Play.
+ *
+ * The library above lists one local track whose file does not exist, and the
+ * export step depends on the path it is listed under, so these are not added
+ * to it. They are a library of their own that a file of tests swaps in while
+ * it imports, and swaps out again.
+ *
+ * Each song is a low tone and a high one together. That is enough to tell a
+ * filter from no filter, and one song from the other.
+ */
+export const AUDIO_TRACKS = [
+  { title: "Low Road", artist: "Tone", bpm: "120.00", key: "8A", seconds: 20, lowHz: 110, highHz: 5000 },
+  { title: "High Road", artist: "Tone", bpm: "120.00", key: "9A", seconds: 20, lowHz: 180, highHz: 7000 },
+] as const;
+
+const SAMPLE_RATE = 44_100;
+
+/** A 16-bit mono WAV of these frequencies together, each a quarter of full level. */
+export function toneWav(seconds: number, frequencies: readonly number[]): Buffer {
+  const samples = seconds * SAMPLE_RATE;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(36 + samples * 2, 4);
+  wav.write("WAVEfmt ", 8, "ascii");
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); // PCM
+  wav.writeUInt16LE(1, 22); // one channel
+  wav.writeUInt32LE(SAMPLE_RATE, 24);
+  wav.writeUInt32LE(SAMPLE_RATE * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36, "ascii");
+  wav.writeUInt32LE(samples * 2, 40);
+  for (let index = 0; index < samples; index += 1) {
+    const time = index / SAMPLE_RATE;
+    const level = frequencies.reduce((sum, hz) => sum + Math.sin(2 * Math.PI * hz * time) / 4, 0);
+    wav.writeInt16LE(Math.round(level * 32_767), 44 + index * 2);
+  }
+  return wav;
+}
+
+/**
+ * Swaps the library for `AUDIO_TRACKS`, with their files written next to it.
+ * Returns what puts the first library back.
+ */
+export function swapInAudioLibrary(seratoRoot: string): () => void {
+  const database = join(seratoRoot, "database V2");
+  const before = readFileSync(database);
+  const folder = join(dirname(seratoRoot), "Audio");
+  mkdirSync(folder, { recursive: true });
+
+  const records: SeratoRecord[] = [text("vrsn", "2.0/Serato Scratch LIVE Database")];
+  for (const entry of AUDIO_TRACKS) {
+    const file = join(folder, `${entry.title}.wav`);
+    writeFileSync(file, toneWav(entry.seconds, [entry.lowHz, entry.highHz]));
+    records.push(
+      track([
+        text("ttyp", "wav"),
+        // As Serato stores a path: from the root of the volume, without the
+        // leading separator.
+        text("pfil", file.replace(/^\/+/, "")),
+        text("tsng", entry.title),
+        text("tart", entry.artist),
+        text("tbpm", entry.bpm),
+        text("tkey", entry.key),
+        text("tlen", `0:${entry.seconds}`),
+      ]),
+    );
+  }
+  writeFileSync(database, serializeRecords(records));
+  return () => writeFileSync(database, before);
 }

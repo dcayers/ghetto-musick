@@ -7,7 +7,9 @@ import {
   type Deck,
   type DeckFailure,
 } from "./engine.js";
-import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
+import { NO_EFFECTS, filterHz, type EffectSettings, type PlaybackEffect } from "./effects.js";
+import { gainAt, type PlaybackEntry, type PlaybackPlan } from "./plan.js";
+import { transitionStyle } from "./transition-styles.js";
 
 /** A deck that is a plain record of what it was told. */
 class FakeDeck implements Deck {
@@ -54,6 +56,7 @@ class FakeDeck implements Deck {
 function entry(index: number, start: number, end: number, over: Partial<PlaybackEntry> = {}): PlaybackEntry {
   return {
     index,
+    setItemId: `item-${index}`,
     trackId: `t${index}`,
     title: `Track ${index}`,
     artist: "",
@@ -64,6 +67,9 @@ function entry(index: number, start: number, end: number, over: Partial<Playback
     medium: over.silentBecause == null ? "file" : null,
     fadeInSeconds: 0,
     fadeOutSeconds: 0,
+    beatSeconds: 0.5,
+    effects: [],
+    mixOut: null,
     silentBecause: null,
     ...over,
   };
@@ -73,12 +79,30 @@ function planOf(...entries: PlaybackEntry[]): PlaybackPlan {
   return { entries, totalSeconds: Math.max(0, ...entries.map((e) => e.endSeconds)) };
 }
 
-function harness() {
-  const decks: FakeDeck[] = [];
+/** A deck with effects and a speed, keeping every setting it was sent. */
+class FakeEffectDeck extends FakeDeck {
+  effects: EffectSettings = NO_EFFECTS;
+  rate = 1;
+  /** Each change of the effects, and whether it was to take hold at once. */
+  readonly sent: Array<{ effects: EffectSettings; atOnce: boolean }> = [];
+
+  setEffects(effects: EffectSettings, atOnce: boolean): void {
+    this.effects = effects;
+    this.sent.push({ effects, atOnce });
+  }
+  setRate(rate: number): void {
+    this.rate = rate;
+  }
+}
+
+function harness<D extends FakeDeck = FakeDeck>(
+  Make: new (report: (failure: "source" | "blocked") => void) => D = FakeDeck as never,
+) {
+  const decks: D[] = [];
   const failures: Array<[string, DeckFailure]> = [];
   const engine = new PlaybackEngine({
     createDeck: (report) => {
-      const deck = new FakeDeck(report);
+      const deck = new Make(report);
       decks.push(deck);
       return deck;
     },
@@ -404,5 +428,271 @@ describe("PlaybackEngine beside Spotify", () => {
     const deck = holding("t2")!;
     expect(deck.calls).toContain("play");
     expect(deck.volume).toBe(1);
+  });
+});
+
+describe("PlaybackEngine and effects", () => {
+  const SWEEP: PlaybackEffect = {
+    id: "sweep",
+    setItemId: "item-0",
+    kind: "filter",
+    startSeconds: 40,
+    durationSeconds: 20,
+    params: { mode: "highpass", from: 0, to: 1 },
+  };
+  const ECHO: PlaybackEffect = {
+    id: "echo",
+    setItemId: "item-0",
+    kind: "echo",
+    startSeconds: 45,
+    durationSeconds: 10,
+    params: { beats: 1, feedback: 0.5, mix: 0.7 },
+  };
+
+  const WITH_EFFECTS = planOf(entry(0, 0, 100, { effects: [SWEEP, ECHO] }));
+
+  /** Plays on in 50 ms steps, with the deck keeping time, as the transport does. */
+  function play(
+    { engine, holding }: ReturnType<typeof harness<FakeEffectDeck>>,
+    plan: PlaybackPlan,
+    from: number,
+    to: number,
+    each: () => void = () => undefined,
+  ) {
+    for (let step = 0; from + step * 0.05 <= to; step += 1) {
+      const position = from + step * 0.05;
+      engine.sync(plan, position, true, position);
+      const deck = holding("t0");
+      if (deck) deck.position += 0.05 * deck.rate;
+      each();
+    }
+  }
+
+  it("moves a filter with the clock", () => {
+    const rig = harness(FakeEffectDeck);
+    rig.engine.sync(WITH_EFFECTS, 39, true, 0);
+    const deck = rig.holding("t0")!;
+    expect(deck.effects.highpassHz).toBeNull();
+
+    const cutoffs: number[] = [];
+    play(rig, WITH_EFFECTS, 40, 59, () => cutoffs.push(deck.effects.highpassHz!));
+    expect(cutoffs[0]).toBeCloseTo(filterHz("highpass", 0), 6);
+    expect(cutoffs.at(-1)).toBeCloseTo(filterHz("highpass", 0.95), 6);
+    expect(cutoffs).toEqual([...cutoffs].sort((a, b) => a - b));
+
+    rig.engine.sync(WITH_EFFECTS, 60, true, 60);
+    expect(deck.effects.highpassHz).toBeNull();
+  });
+
+  it("applies two effects that overlap", () => {
+    const rig = harness(FakeEffectDeck);
+    rig.engine.sync(WITH_EFFECTS, 50, true, 0);
+    const { effects } = rig.holding("t0")!;
+    expect(effects.highpassHz).toBeCloseTo(filterHz("highpass", 0.5), 6);
+    expect(effects.echoes).toEqual([
+      { id: "echo", send: 1, delaySeconds: 0.5, feedback: 0.5, wet: 0.7 },
+    ]);
+  });
+
+  it("eases into each step while playing, and jumps with a seek", () => {
+    const rig = harness(FakeEffectDeck);
+    rig.engine.sync(WITH_EFFECTS, 30, true, 0);
+    const deck = rig.holding("t0")!;
+    // Just put on: there is nothing to ease from.
+    expect(deck.sent.at(-1)!.atOnce).toBe(true);
+
+    deck.position = 30.05;
+    rig.engine.sync(WITH_EFFECTS, 30.05, true, 0.05);
+    expect(deck.sent.at(-1)!.atOnce).toBe(false);
+
+    // Into the middle of both clips.
+    rig.engine.sync(WITH_EFFECTS, 50, true, 0.1, true);
+    expect(deck.position).toBe(50);
+    expect(deck.sent.at(-1)).toMatchObject({
+      atOnce: true,
+      effects: { highpassHz: expect.closeTo(filterHz("highpass", 0.5), 6) },
+    });
+    // And back out, to where neither is.
+    rig.engine.sync(WITH_EFFECTS, 10, true, 0.15, true);
+    expect(deck.sent.at(-1)).toEqual({ atOnce: true, effects: NO_EFFECTS });
+  });
+
+  it("resumes with the settings of where the transport is", () => {
+    const rig = harness(FakeEffectDeck);
+    rig.engine.sync(WITH_EFFECTS, 50, true, 0);
+    const deck = rig.holding("t0")!;
+    deck.position = 50;
+    const playing = deck.effects;
+    rig.engine.sync(WITH_EFFECTS, 50, false, 1);
+    expect(deck.effects).toEqual(playing);
+
+    // Moved while paused, and then played from there.
+    rig.engine.sync(WITH_EFFECTS, 55, false, 2, true);
+    expect(deck.sent.at(-1)).toMatchObject({
+      atOnce: true,
+      effects: { highpassHz: expect.closeTo(filterHz("highpass", 0.75), 6) },
+    });
+    rig.engine.sync(WITH_EFFECTS, 55, true, 3);
+    expect(deck.paused).toBe(false);
+    expect(deck.effects.highpassHz).toBeCloseTo(filterHz("highpass", 0.75), 6);
+  });
+
+  it("hears an edit without moving the deck", () => {
+    const rig = harness(FakeEffectDeck);
+    rig.engine.sync(planOf(entry(0, 0, 100)), 50, true, 0);
+    const deck = rig.holding("t0")!;
+    deck.position = 50;
+    deck.calls.length = 0;
+
+    // An edit arrives as a jump to the same place.
+    rig.engine.sync(WITH_EFFECTS, 50, true, 0.05, true);
+    expect(deck.calls).toEqual([]);
+    expect(deck.effects.highpassHz).toBeCloseTo(filterHz("highpass", 0.5), 6);
+    // Eased into: dragging a knob sends one of these for every step.
+    expect(deck.sent.at(-1)!.atOnce).toBe(false);
+  });
+
+  it("cues the next song with the settings it will come in with", () => {
+    const onSecond = planOf(
+      entry(0, 0, 100),
+      entry(1, 100, 200, {
+        effects: [{ ...SWEEP, startSeconds: 0, params: { mode: "highpass", from: 0.5, to: 0 } }],
+      }),
+    );
+    const rig = harness(FakeEffectDeck);
+    rig.engine.sync(onSecond, 95, true, 0);
+    const cued = rig.holding("t1")!;
+    expect(cued.volume).toBe(0);
+    expect(cued.effects.highpassHz).toBeCloseTo(filterHz("highpass", 0.5), 6);
+  });
+
+  it("plays the song without them on a deck that has no effects", () => {
+    const rig = harness();
+    rig.engine.sync(WITH_EFFECTS, 50, true, 0);
+    expect(rig.holding("t0")!.volume).toBe(1);
+    expect(rig.holding("t0")!.paused).toBe(false);
+  });
+
+  it("still turns the level up and down on a deck that has no effects", () => {
+    const level = (from: number) =>
+      planOf(entry(0, 0, 100, { effects: [{ ...SWEEP, kind: "gain", params: { from, to: from } }] }));
+    const rig = harness();
+    rig.engine.sync(level(0.25), 50, true, 0);
+    expect(rig.holding("t0")!.volume).toBe(0.25);
+    // There is nothing above the file's own level to turn it up to.
+    rig.engine.sync(level(1.5), 50, true, 0.05);
+    expect(rig.holding("t0")!.volume).toBe(1);
+  });
+
+  it("makes new decks when the kind of deck has changed, where the old ones were", () => {
+    const rig = harness(FakeEffectDeck);
+    rig.engine.sync(WITH_EFFECTS, 50, true, 0);
+    const [first] = rig.decks;
+    rig.engine.replaceDecks();
+    expect(first!.url).toBeNull();
+
+    rig.engine.sync(WITH_EFFECTS, 50.05, true, 0.05);
+    expect(rig.decks).toHaveLength(4);
+    expect(rig.holding("t0")!.calls).toEqual(["load /audio/t0", "seek 50.05", "play"]);
+  });
+});
+
+describe("PlaybackEngine and techniques", () => {
+  /** A mix from 80 to 100 with its middle at 90, both songs at 120 BPM. */
+  function mixed(technique: string): PlaybackPlan {
+    const style = transitionStyle(technique)!;
+    return planOf(
+      entry(0, 0, 100, {
+        soundUntilSeconds: style.outgoing === "stop" ? 90 : 100,
+        fadeOutSeconds: style.outgoing === "fade" ? 20 : 0,
+        mixOut: { transitionId: "tx", style, startSeconds: 80, seconds: 20 },
+      }),
+      entry(1, 80, 180, {
+        soundFromSeconds: style.incoming === "start" ? 90 : 80,
+        fadeInSeconds: style.incoming === "fade" ? 20 : 0,
+      }),
+    );
+  }
+
+  /** Both decks at a moment reached by playing up to it, keeping time. */
+  function decksAt(technique: string, seconds: number) {
+    const rig = harness(FakeEffectDeck);
+    const plan = mixed(technique);
+    for (let position = 85; position < seconds - 1e-9; position += 0.05) {
+      rig.engine.sync(plan, position, true, position);
+      for (const deck of rig.decks) if (!deck.paused) deck.position += 0.05 * deck.rate;
+    }
+    rig.engine.sync(plan, seconds, true, seconds);
+    return { a: rig.holding("t0"), b: rig.holding("t1"), rig, plan };
+  }
+
+  it("cut: one song stops where the other starts, ten seconds into itself", () => {
+    const before = decksAt("cut", 89.9);
+    expect([before.a!.volume, before.a!.paused]).toEqual([1, false]);
+    expect([before.b!.volume, before.b!.paused]).toEqual([0, true]);
+
+    const after = decksAt("cut", 90);
+    expect(after.a).toBeUndefined();
+    expect([after.b!.volume, after.b!.paused, after.b!.position]).toEqual([1, false, 10]);
+  });
+
+  it("filter sweep: a crossfade, closing a high-pass on the outgoing song only", () => {
+    const { a, b, plan } = decksAt("filter-sweep", 95);
+    expect(a!.volume).toBeCloseTo(gainAt(plan.entries[0]!, 95), 10);
+    expect(b!.volume).toBeCloseTo(gainAt(plan.entries[1]!, 95), 10);
+    expect(a!.effects.highpassHz).toBeCloseTo(filterHz("highpass", 0.6), 6);
+    expect(b!.effects).toEqual(NO_EFFECTS);
+  });
+
+  it.each([
+    ["echo-out", "echoes"],
+    ["reverb-tail", "reverbs"],
+  ] as const)("%s: the song is cut and its tail rings under the next one", (technique, branch) => {
+    const before = decksAt(technique, 89);
+    expect(before.a!.effects.gain).toBe(1);
+    expect(before.a!.effects[branch][0]!.send).toBe(1);
+    expect(before.b!.paused).toBe(true);
+
+    const after = decksAt(technique, 92);
+    // Kept on the deck, with nothing going in and the tail coming out.
+    expect(after.a!.volume).toBe(1);
+    expect(after.a!.effects.gain).toBe(0);
+    expect(after.a!.effects[branch][0]).toMatchObject({ send: 0 });
+    expect(after.a!.effects[branch][0]!.wet).toBeGreaterThan(0.5);
+    expect([after.b!.volume, after.b!.paused]).toEqual([1, false]);
+
+    // And no longer than the song it came from.
+    after.rig.engine.sync(after.plan, 100, true, 100);
+    expect(after.rig.holding("t0")).toBeUndefined();
+  });
+
+  it("echo out: is a plain cut on a deck that has no echo", () => {
+    const rig = harness();
+    const plan = mixed("echo-out");
+    rig.engine.sync(plan, 89, true, 0);
+    expect(rig.holding("t0")!.volume).toBe(1);
+    rig.engine.sync(plan, 90, true, 1);
+    expect(rig.holding("t0")!.volume).toBe(0);
+    expect(rig.holding("t1")!.volume).toBe(1);
+  });
+
+  it("backspin: slows the song to a groan without being pulled back into time", () => {
+    const { a, b } = decksAt("backspin", 89.95);
+    expect(a!.rate).toBeLessThan(0.2);
+    // Nearly half a second behind the clock, which would be drift otherwise.
+    expect(a!.position).toBeLessThan(89.6);
+    expect(a!.calls.filter((call) => call.startsWith("seek"))).toEqual(["seek 85"]);
+    expect(b!.paused).toBe(true);
+
+    const after = decksAt("backspin", 90);
+    expect(after.a).toBeUndefined();
+    expect([after.b!.volume, after.b!.rate]).toEqual([1, 1]);
+  });
+
+  it("puts the speed right when it is seeked out of a backspin", () => {
+    const { a, rig, plan } = decksAt("backspin", 89.8);
+    rig.engine.sync(plan, 20, true, 90, true);
+    expect(a!.rate).toBe(1);
+    expect(a!.position).toBe(20);
   });
 });

@@ -15,6 +15,14 @@
  * are no cue points or beat-matching yet, so this is a way to hear the order
  * and roughly how two tracks sit together, not a rendering of the mix.
  *
+ * ## Effects and techniques
+ *
+ * Both are heard on tracks played from a file and nowhere else (ADR-0016).
+ * The plan carries them: each entry has the effect clips laid over it, and the
+ * technique of the mix out of it where that technique has a sound of its own
+ * (`transition-styles.ts`). `soundAt` puts the two together. Between two files
+ * a technique may hand over at the middle of the mix instead of fading.
+ *
  * ## Tracks on Spotify
  *
  * A track the library knows by its Spotify id is played by the listener's own
@@ -41,11 +49,22 @@
  */
 
 import { resolvedSetTracks, setClock } from "../set-clock.js";
-import type {
-  WorkspaceSet,
-  WorkspaceTrack,
-  WorkspaceTransition,
+import {
+  transitionBetween,
+  type WorkspaceSet,
+  type WorkspaceTrack,
+  type WorkspaceTransition,
 } from "../workspace-data.js";
+import {
+  clipSounds,
+  combineSettings,
+  effectName,
+  effectSettingsAt,
+  secondsPerBeat,
+  type EffectSettings,
+  type PlaybackEffect,
+} from "./effects.js";
+import { transitionStyle, type OutgoingShape, type TransitionStyle } from "./transition-styles.js";
 
 /** What makes a track's sound: an audio file here, or the Spotify app. */
 export type PlaybackMedium = "file" | "spotify";
@@ -82,9 +101,20 @@ const SPOTIFY_BLOCKED: Readonly<Record<Exclude<SpotifyAccess, "ready" | "unconfi
 
 const DEMO_SILENT = "the demo has no audio files";
 
+/** The mix out of a track, when its technique has a sound of its own. */
+export interface StyledMix {
+  readonly transitionId: string;
+  readonly style: TransitionStyle;
+  /** Where the overlap begins on the set clock, and how long it lasts. */
+  readonly startSeconds: number;
+  readonly seconds: number;
+}
+
 export interface PlaybackEntry {
   /** Position in the running order, which is also the layout slot. */
   readonly index: number;
+  /** The occurrence of the track in the set, which is what effects sit on. */
+  readonly setItemId: string;
   readonly trackId: string;
   readonly title: string;
   readonly artist: string;
@@ -94,7 +124,8 @@ export interface PlaybackEntry {
   readonly endSeconds: number;
   /**
    * When the track starts and stops being heard. The same as its start and
-   * end, except at a cut, where both tracks give up their half of the mix.
+   * end, except where the mix hands over at its middle: at a cut both tracks
+   * give up their half, and after an echo out only the incoming one does.
    */
   readonly soundFromSeconds: number;
   readonly soundUntilSeconds: number;
@@ -104,6 +135,12 @@ export interface PlaybackEntry {
   readonly fadeInSeconds: number;
   /** Seconds of fade at the end, shared with the next track's fade in. */
   readonly fadeOutSeconds: number;
+  /** A beat of this track, which is what an echo is timed in. */
+  readonly beatSeconds: number;
+  /** The effects laid over it. Always empty unless it plays from a file. */
+  readonly effects: readonly PlaybackEffect[];
+  /** Null where the mix out of it is a plain crossfade, or there is none. */
+  readonly mixOut: StyledMix | null;
   /**
    * Why this track makes no sound, as a clause that follows its title and a
    * colon; null when it can be played.
@@ -172,8 +209,13 @@ export function buildPlan(
   transitions: readonly WorkspaceTransition[],
   unplayable: ReadonlyMap<string, string> = new Map(),
   spotify: SpotifyAccess = "unconfigured",
+  effects: readonly PlaybackEffect[] = [],
 ): PlaybackPlan {
   const resolved = resolvedSetTracks(set, tracks);
+  // The item each of those came from. A track played twice is two items, and
+  // an effect belongs to one of them.
+  const held = new Set(resolved.map((track) => track.id));
+  const items = set.items.filter((item) => held.has(item.trackId));
   const { slots } = setClock(set, tracks, transitions);
   const kinds = resolved.map((track) => playability(track, unplayable, spotify));
 
@@ -181,21 +223,47 @@ export function buildPlan(
   const cutBetween = (a: PlaybackMedium | null, b: PlaybackMedium | null): boolean =>
     a !== null && b !== null && (a === SPOTIFY || b === SPOTIFY);
 
+  /**
+   * The mix out of an item, where its technique is more than a crossfade.
+   *
+   * Only between two files: a style shapes both decks, and Spotify's audio is
+   * never ours to shape (ADR-0014). Beside a silent track there is nothing to
+   * hand over to, so the plan's fade is played as it was.
+   */
+  const mixes = resolved.map((track, index): StyledMix | null => {
+    const next = resolved[index + 1];
+    const { handoverSeconds, overlapSeconds } = slots[index]!;
+    if (!next || overlapSeconds <= 0) return null;
+    if (kinds[index]!.medium !== "file" || kinds[index + 1]!.medium !== "file") return null;
+    const transition = transitionBetween(transitions, track.id, next.id);
+    const style = transitionStyle(transition?.technique);
+    return transition && style
+      ? { transitionId: transition.id, style, startSeconds: handoverSeconds, seconds: overlapSeconds }
+      : null;
+  });
+
   const entries = resolved.map((track, index): PlaybackEntry => {
+    const setItemId = items[index]!.id;
     const slot = slots[index]!;
     const { medium, silentBecause } = kinds[index]!;
     const start = slot.startSeconds;
     const end = start + slot.durationSeconds;
     const overlapIn = slots[index - 1]?.overlapSeconds ?? 0;
     const overlapOut = slot.overlapSeconds;
-    const cutIn = cutBetween(kinds[index - 1]?.medium ?? null, medium);
-    const cutOut = cutBetween(medium, kinds[index + 1]?.medium ?? null);
+    const mixIn = mixes[index - 1]?.style ?? null;
+    const mixOut = mixes[index]!;
+    const cutIn =
+      cutBetween(kinds[index - 1]?.medium ?? null, medium) || mixIn?.incoming === "start";
+    const cutOut =
+      cutBetween(medium, kinds[index + 1]?.medium ?? null) || mixOut?.style.outgoing === "stop";
+    const ringsOut = mixOut?.style.outgoing === "ring";
     // Only a file is faded: its level is ours to set, and Spotify's is not.
     // The fades are the plan's whether or not the other side of the mix can
     // be heard, so a file beside a silent track still fades alone.
     const fades = medium === "file";
     return {
       index,
+      setItemId,
       trackId: track.id,
       title: track.title,
       artist: track.artist,
@@ -205,7 +273,10 @@ export function buildPlan(
       soundUntilSeconds: cutOut ? end - overlapOut / 2 : end,
       medium,
       fadeInSeconds: fades && !cutIn ? overlapIn : 0,
-      fadeOutSeconds: fades && !cutOut ? overlapOut : 0,
+      fadeOutSeconds: fades && !cutOut && !ringsOut ? overlapOut : 0,
+      beatSeconds: secondsPerBeat(track.bpm),
+      effects: fades ? effects.filter((effect) => effect.setItemId === setItemId) : [],
+      mixOut,
       silentBecause,
     };
   });
@@ -274,13 +345,15 @@ function lowerFirst(text: string): string {
  * Said once when Play starts, when the set has a mix that will be a cut.
  *
  * Without it a DJ who planned a 16-bar blend and hears a cut takes it for the
- * transition being ignored.
+ * transition being ignored. A cut between two files is one the DJ asked for,
+ * so it is not mentioned.
  */
 export function cutNotice(plan: PlaybackPlan): string | null {
   const cuts = plan.entries.some((entry, index) => {
     const next = plan.entries[index + 1];
     return (
       next !== undefined &&
+      (entry.medium === SPOTIFY || next.medium === SPOTIFY) &&
       entry.soundUntilSeconds < entry.endSeconds &&
       next.soundFromSeconds > next.startSeconds
     );
@@ -314,9 +387,51 @@ export function gainAt(entry: PlaybackEntry, positionSeconds: number): number {
   return gain;
 }
 
+/** What the technique of the mix out of a track is doing to it, if anything. */
+function shapeAt(entry: PlaybackEntry, positionSeconds: number): OutgoingShape | null {
+  const mix = entry.mixOut;
+  if (mix === null || mix.style.shape === null || positionSeconds < mix.startSeconds) return null;
+  return mix.style.shape({
+    secondsIn: positionSeconds - mix.startSeconds,
+    mixSeconds: mix.seconds,
+    beatSeconds: entry.beatSeconds,
+  });
+}
+
+/** Where every control of the deck playing a track stands at a moment. */
+export interface TrackSound {
+  /** Seconds into the track's own audio. */
+  readonly offsetSeconds: number;
+  /** The fader, after everything else: `gainAt`. */
+  readonly level: number;
+  /** Playback speed: 1 is the track's own. */
+  readonly rate: number;
+  /** The track's effects and the technique's, together. */
+  readonly effects: EffectSettings;
+}
+
+/**
+ * What a track sounds like at a moment of the set: its place, its fader, its
+ * speed, and everything laid over it.
+ *
+ * All of it from the clock, and nothing remembered between two calls, so a
+ * seek into the middle of a clip gives what playing up to it would have.
+ */
+export function soundAt(entry: PlaybackEntry, positionSeconds: number): TrackSound {
+  const shape = shapeAt(entry, positionSeconds);
+  const offsetSeconds = positionSeconds - entry.startSeconds - (shape?.lagSeconds ?? 0);
+  const laidOver = effectSettingsAt(entry.effects, offsetSeconds, entry.beatSeconds);
+  return {
+    offsetSeconds,
+    level: gainAt(entry, positionSeconds),
+    rate: shape?.rate ?? 1,
+    effects: shape === null ? laidOver : combineSettings([laidOver, shape.effects]),
+  };
+}
+
 export interface Sounding {
   readonly entry: PlaybackEntry;
-  /** Seconds into the track's own audio. */
+  /** Seconds into the set since the track came in. */
   readonly offsetSeconds: number;
   readonly gain: number;
 }
@@ -356,6 +471,70 @@ export function nextThrough(
     plan.entries.find(
       (entry) => entry.medium === medium && entry.soundFromSeconds >= positionSeconds,
     ) ?? null
+  );
+}
+
+/** The effects and the technique that can be heard at a moment. */
+export interface SoundingNow {
+  /** Ids of the effect clips under the playhead, in running order. */
+  readonly effectIds: readonly string[];
+  /** The transition whose technique is sounding, when it has its own sound. */
+  readonly transitionId: string | null;
+  /** What to call them, for the transport strip: "Echo", "Filter sweep". */
+  readonly names: readonly string[];
+}
+
+export const NOTHING_SOUNDING: SoundingNow = { effectIds: [], transitionId: null, names: [] };
+
+/** True for an effect that takes Web Audio: all but a change of level. */
+function takesGraph(effect: PlaybackEffect): boolean {
+  return effect.kind !== "gain";
+}
+
+/**
+ * Names what is being done to the sound at a moment.
+ *
+ * `processed` is false in a browser without Web Audio, and what cannot be
+ * heard there is left out: the strip must not name an echo nobody can hear.
+ */
+export function soundingNow(
+  plan: PlaybackPlan,
+  positionSeconds: number,
+  processed: boolean,
+): SoundingNow {
+  const effectIds: string[] = [];
+  const names: string[] = [];
+  let transitionId: string | null = null;
+  for (const { entry } of soundingAt(plan, positionSeconds)) {
+    const mix = entry.mixOut;
+    const { offsetSeconds } = soundAt(entry, positionSeconds);
+    for (const effect of entry.effects) {
+      if (!clipSounds(effect, offsetSeconds) || (takesGraph(effect) && !processed)) continue;
+      effectIds.push(effect.id);
+      names.push(effectName(effect));
+    }
+    if (
+      mix !== null &&
+      (processed || !mix.style.needsGraph) &&
+      mix.style.sounds({
+        secondsIn: positionSeconds - mix.startSeconds,
+        mixSeconds: mix.seconds,
+        beatSeconds: entry.beatSeconds,
+      })
+    ) {
+      transitionId = mix.transitionId;
+      names.push(mix.style.name);
+    }
+  }
+  return effectIds.length === 0 && transitionId === null
+    ? NOTHING_SOUNDING
+    : { effectIds, transitionId, names: [...new Set(names)] };
+}
+
+/** True when some of the set can only be heard through Web Audio. */
+export function needsProcessing(plan: PlaybackPlan): boolean {
+  return plan.entries.some(
+    (entry) => entry.effects.some(takesGraph) || entry.mixOut?.style.needsGraph === true,
   );
 }
 
