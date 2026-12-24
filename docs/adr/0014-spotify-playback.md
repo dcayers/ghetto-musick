@@ -146,7 +146,7 @@ A review ran the real transport against stand-ins for Spotify and for the audio 
 
 - When the pause fails, or 8 seconds pass without an answer, the file is not started. The transport holds and says: "Spotify did not pause. {reason} Pause it there, then press Play."
 - The next Play asks Spotify what it is doing before it sends anything. Our song still playing: it is paused, and the file follows. Quiet: the file starts. Something else playing: it is not ours to stop, and the file is not started over it either; the transport holds and says so.
-- If Spotify cannot be asked, the press of Play is taken as the DJ's word that it is quiet. Otherwise a lost connection would take the files with it, in a room where the files are all that is left.
+- If Spotify cannot be asked, the press of Play is taken as the DJ's word that it is quiet. Otherwise a lost connection would take the files with it, in a room where the files are all that is left. It is their word only after a message that ended in "Pause it there, then press Play." No other message asked them to see to Spotify, so after any other the file is held once more, with that message.
 
 **A song has run out only near the end of Spotify's copy of it (§5).** Whether a song that stopped had ended by itself was judged by where the plan stops it. With an out point, a cut or a mix heard on its own, that is somewhere in the middle of the song, and there a pause made in Spotify was read as the end: the set jumped on, and music the listener had put on was paused. It is now judged by the length Spotify gives, or the library's until Spotify has said. With neither, a song that stopped was stopped by the listener. (The clock alone was not enough either: see "What is taken for the end of a song" below.)
 
@@ -178,7 +178,8 @@ A second review found four faults in how the above was carried out. The first br
 
 - *Refused* means FlowGraph's API answered that nothing came of it: a 4xx, or a 503 for a limit on requests. Anything else (a lost connection, a timeout, a 502) leaves open whether the start arrived.
 - The answer to a start is what carries Spotify's id for the song. Without the answer, the song is recognised by the id from an earlier start in this page, or else by the library's title and artist. When it is not recognised it is left on: a song too many can be stopped by hand, and music that was stopped without being asked for is what the rule is about.
-- When Spotify cannot be asked either, nothing is sent. A file that is due then is not started: the transport holds and says "Spotify may still be playing, and could not be asked." with what to do. The next Play goes by the rule for a pause that failed, above. That Play is the DJ's word that Spotify is quiet, so it counts only once they have been told: however often a question fails before that, no file is started over a song that may be ours.
+- When Spotify cannot be asked either, nothing is sent. A file that is due then is not started: the transport holds and says "Spotify may still be playing, and could not be asked." with what to do. The next Play goes by the rule for a pause that failed, above. That Play is the DJ's word that Spotify is quiet, so it counts only once they have been told to pause it there: however often a question fails before that, no file is started over a song that may be ours. "Press Play to go on.", as a loop says when it pauses, is not that. When Spotify has said since that our song is on, they have to be told again.
+- A pause for a file can fail before the file is due. It is said once, and it names the press: "Spotify did not pause. {reason} Pause it there, then press Play."
 - Pause or Stop pressed while the start is on its way changes nothing in this. The failure is judged when it arrives.
 
 **A pause that fails late is not held against anything.** The twin of the start above. When the DJ has pressed Play again before the failure arrives, on the same Spotify song or another, the transport goes on and the start that is due is sent. It replaces what did not stop. With a file due instead, the transport still holds, as before.
@@ -196,7 +197,7 @@ A second review found four faults in how the above was carried out. The first br
 
 ## Amendment (2026-12-24): a loop on the Timeline
 
-A DJ can mark a stretch of the set on the Timeline's ruler and have Play go round it. A Spotify song can be in that stretch. No command, scope or route was added. Two reviews found faults in the first version, which undid at every pass what the listener had done in Spotify. A third found nine more, among them a file that started over a Spotify song. This is how it works since 2026-12-25.
+A DJ can mark a stretch of the set on the Timeline's ruler and have Play go round it. A Spotify song can be in that stretch. No command, scope or route was added. Two reviews found faults in the first version, which undid at every pass what the listener had done in Spotify. A third found nine more, among them a file that started over a Spotify song, and a fourth ten, among them one more way to that. This is how it works since 2026-12-25.
 
 **A jump is one "play this track at this position".** It is what a press on the ruler sends, sent when the clock reaches the loop's end and Spotify has said that the music is still ours. What each pass sends depends on what the loop goes from and to:
 
@@ -212,14 +213,28 @@ Inside the loop the set sends what it always sends there. Setting, moving, turni
 **Spotify is asked before each jump.** A look every 5 seconds is good enough for a set. In a loop it is not: whatever the listener did since the last one was undone by the next jump. So every command that a loop comes to by itself, a play or a pause, waits for one more look, and is sent in the same moment as the answer arrives.
 
 - The answer is that our song is playing: the command goes. Paused, something else on, or closed: nothing is sent, and the transport pauses and says so, as at any other look.
-- It is one question a pass for a loop inside one song, and one for every other command in the pass. The look that would have come in the second before it is left out.
-- The question is sent as long before the jump as the quickest of the last five answers took, so the answer is there just after the clock reaches the loop's end. Until it is, the clock stands still at the loop's start and Spotify plays on a little past the end. An answer from before that is not gone by, and Spotify is asked again. The same goes for one that took over a second longer than the last, but only once: the second answer after the jump was due counts however long it took. So a Spotify that has become slow makes the first jump late by up to two answers, the next few by up to one, and none once the last five were slow.
+- It is one question a pass for a loop inside one song, and one for every other command in the pass. Only one question is ever on its way, so a regular look that would still be out when it is time for this one is left out. It is taken to need as long as the slowest of the last five answers, and a second at the least.
+- The question is sent as long before the jump as the quickest of the last five answers took, so the answer is there just after the clock reaches the loop's end. Until it is, the clock stands still at the loop's start and Spotify plays on a little past the end. An answer from before that is not gone by, and Spotify is asked again. The same goes for one that took over a second longer than the last, but only once: the second answer after the jump was due counts however long it took. How late that makes a pass is in the table below.
 - When Spotify cannot be asked, it is asked once more, a second later: a connection that goes for a moment is back by then. When that fails too, nothing is sent and the transport holds: "The loop is paused, because Spotify could not be asked whether it is still playing the set. It may still be playing there. Press Play to go on." The same happens when there is no answer at all for 8 seconds, and then it says that Spotify "has not said". It may still be playing, because no pause was sent either, for the music could be the listener's.
 - When the loop comes round before Spotify has answered for a pause just before its end, the play waits for that answer instead, and the pause is not needed any more.
 - What the DJ presses in FlowGraph is sent at once, as before. So is every command of a set that does not repeat. A mix heard on its own with its loop on does repeat, and asks.
 - In a loop, Spotify is not put back in its place (§5) in the 10 seconds before a jump. The jump does that.
 
-**What is left is 0.3 to 1.4 seconds of each pass.** Spotify looks at its player, the answer comes back, the play is sent, and it gets there. What the listener does in Spotify between the first and the last of these is undone, once, by that play. If they pause again it stays paused. The tests hold it to these numbers (`playback-spotify-loop.test.ts`):
+**How late the loop comes round.** Measured on the real transport against a stand-in for Spotify, for loops of 10 to 30 seconds. "Late" is by how much a pass was longer than the loop.
+
+| Answers take | Late |
+|---|---|
+| the same every time, up to half the loop | Under 0.2 s, at every pass |
+| the same every time, longer than that | By what two answers take beyond the loop: with 7.5 s in a loop of ten seconds, 5 s. The play and the question of a pass come one after the other. |
+| 0.2 to 0.6 s, uneven | 0.25 s on average, 0.6 s at most |
+| 0.2 to 1.2 s, uneven | 0.5 s on average, 1.2 s at most |
+| 0.2 to 3 s, uneven | 1.7 s on average, 5.3 s at most |
+| 0.2 to 7.5 s, uneven | 5 s on average, 14.6 s at most |
+| 0.3 s, and from some moment on much longer | Up to two answers at the first pass, then up to one, for four passes at most. Then as in the first two rows. |
+
+Uneven answers are not made up for. The question goes out by the quickest of the last five, so a slower one is waited for. Asking earlier would have the answer in hand sooner and would make it older, and what the listener did since would be undone (next paragraph). Late is preferred to that. While it waits Spotify plays on past the loop's end, so nothing falls silent, unless the song is over there too.
+
+**What is left is 0.3 to 1.4 seconds of each pass, and more when Spotify is slow.** Spotify looks at its player, the answer comes back, the play is sent, and it gets there. What the listener does in Spotify between the first and the last of these is undone, once, by that play. If they pause again it stays paused. The tests hold it to these numbers (`playback-spotify-loop.test.ts`):
 
 | An answer takes | Spotify looks after | A play gets there in | A pause is undone during |
 |---|---|---|---|
@@ -227,25 +242,39 @@ Inside the loop the set sends what it always sends there. Setting, moving, turni
 | 0.6 s | 0.3 s | 0.4 s | 0.7 s |
 | 1.0 s | 0.5 s | 0.5 s | 1.0 s |
 | 1.0 s | 0.1 s | 0.5 s | 1.4 s |
+| 3.0 s | 1.5 s | 0.5 s | 2.0 s |
+| 5.0 s | 2.5 s | 0.5 s | 3.0 s |
 
-It is the way back of the answer and the way there of the play, to the nearest tick. No question closes it, because each has the same way back. In a loop of ten seconds it is 3 to 14 % of the time, and in one of a minute under 3 %. A pause that a loop comes to has the same gap, and there it can stop music the listener has just put on.
+It is the way back of the answer and the way there of the play, to the nearest tick. No question closes it, because each has the same way back. In a loop of ten seconds it is 3 to 14 % of the time with answers of up to a second, and up to 30 % with the slowest here. In one of a minute it is under 3 %, and 5 %. It is not capped: with a cap a loop would never come round at all while Spotify is that slow. A pause that a loop comes to has the same gap, and there it can stop music the listener has just put on.
 
 **What is taken for the end of a song.** Spotify's reference does not say what the player answers when a track that was started this way is over: whether its place is back at 0, at the track's length, or missing. By the clock alone, a pause in the last seconds of a song was taken for its end, and a loop there started it again. Now a song that is not playing is over only when both agree: the clock is within 4 seconds of its end, and Spotify gives a place under half a second or at the track's length. Any other place, or none, is a pause by the listener. When another song is on, it is the listener's, always. If Spotify turns out to answer something else at a song's end, a loop up to that end stops and says "Paused in Spotify." It does not play over anybody.
 
-**At most six plays a minute, so at least ten seconds of it heard.** Spotify takes up to a second to do what it is told, so in a short loop most of what is heard is the wait, and every pass is a command. Ten seconds is at most six commands to play a minute.
+**At most six plays a minute that nobody pressed for, so at least ten seconds of it heard.** Spotify takes up to a second to do what it is told, so in a short loop most of what is heard is the wait, and every pass is a command. Six a minute is a budget for everything that is sent without a press: going round, the next song in the loop, and putting a song back in its place (§5).
 
 - It is counted in what is heard. A song with no audio to play is passed over, so a loop of 32 seconds with 2 of a Spotify song in it came round every 2 seconds.
-- It goes up with the songs on Spotify that a pass starts, because each is played at every pass: 20 seconds with two of them, 30 with three, and 60 with four to six. That is how long a pass has to be for no minute to have more than six plays in it, wherever in the pass they fall. Ten seconds for each was not enough: with three short songs and a long one, 40 seconds, there were eight.
-- More than six in a pass need ten seconds each. A stretch of a set with that many short songs sends as many when it is played once.
+- It goes up with the songs on Spotify that a pass starts, because each is played at every pass: ten seconds for each of them, so 20 with two, 30 with three and 70 with seven.
+- That is six a minute on average. Where the songs start close together it can still be more in one minute, the end of one pass and the start of the next: three songs of a second each and a long one, in a loop of 40 seconds, came to eight. Such a loop has to be as long as it takes to be six, here 58 seconds. When more than six start within a minute of one pass, no length is enough and it is refused: "More than 6 of the 7 Spotify songs in this loop start within one minute, and Spotify is not told to play more often than that. Loop fewer of them."
+- Putting a song back in its place is what gives way. Before it is sent, the plays of the last minute and those that the clock comes to in the next are counted. When that would be more than six in any minute it is left out, and the song stays as far behind as it is until the next play. With a Spotify that begins every song 3.5 seconds late, a loop over three songs sent eight or nine a minute, and sends six.
+- Spotify's copies can be shorter than the library says, so that a loop comes round sooner than it was allowed to. After six plays in a minute it waits for the next one, with the clock at its start.
+- In a set that does not repeat, the songs' own starts are not held back. A set with seven short songs in a minute sends seven. The corrections are left out there by the same count.
 - A shorter one is refused with the reason and what to do. When an edit makes a loop too short, or a file in it can no longer be played, the loop is kept and not played round, and the transport says why.
 
-**A mix heard on its own goes by the same rules (ADR-0016 §7).** With its loop on, it repeats when it is long enough. One bar of a mix at 174 BPM with four on either side is 12.4 seconds, and with two songs on Spotify in it that was ten plays a minute. It is now played once, and the transport says why: "It plays once: with 2 Spotify songs in it, it has to be at least 20 seconds long to repeat." It is not refused, because it can be heard. With Spotify at both ends the jump is one play and no pause, as in the table above.
+**A mix heard on its own goes by the same rules (ADR-0016 §7).** With its loop on, it repeats when it is long enough. One bar of a mix at 174 BPM with four on either side is 12.4 seconds, and with two songs on Spotify in it that was ten plays a minute. It is now played once, and the transport says why: "It plays once: with 2 Spotify songs in it, it has to be at least 20 seconds long to repeat." It is not refused, because it can be heard. When an edit makes a repeating mix too short, that is said as it ends: "End of the mix into Night Drive. It plays once now: with 2 Spotify songs in it, it has to be at least 20 seconds long to repeat." With Spotify at both ends the jump is one play and no pause, as in the table above.
 
 **A pass that is too short stops the loop.** Spotify's copy of a song can be shorter than the library says, and then the loop comes round sooner than was allowed, at every pass. When a whole pass with Spotify in it lasted under the shortest allowed, the transport stops: "The loop has stopped. A song in it is over sooner than your library says, and what is left is under 10 seconds, which is too short with a Spotify song in it. Move the loop, or turn it off." A pass that was started in the middle, paused in, moved in or edited is not counted. The stop goes by the same rule as a jump: Spotify is asked before it is paused. A mix heard on its own ends there as well, and the set is back where it was: "The mix does not repeat. A song in it is over sooner than your library says", with the rest as above.
 
 **Pause and Play.** From a pause, Play goes on where it was, in the loop or out of it. A pause that comes just after the end of a pass, before the clock has been seen to go round, is a place at the start of the loop and not past its end. Only from a stop does Play go to the loop's start, unless the cursor is in the loop. Either is one play.
 
-**When the music in it is taken out of the set.** The loop is round what is left of it. When nothing is left it is gone, and does not move on to the next song, which nobody looped and Spotify would be told to play. An undo leads back to a set that there has been, and the loop is what it was in that one, whatever has been done to it in between: a mix, a trim, a move, or a song taken out. The playhead is put back with it when nobody has moved it since, and after a Stop the cursor is.
+**An edit never brings music into a loop that was not in it.** The loop is on a stretch of music, and after an edit it is where that music is now heard. It starts where the song it started in is heard, and goes on for as long as its own music does without a break.
+
+- Another song put between two that it runs over, or one of the two moved away: it is round the song it starts in, up to where that goes out. By its two ends alone, a loop of 22 seconds had become one of 222, over songs nobody had looped.
+- The song it starts in taken out, as with the outgoing one of a mix: it is round what is left, which is the next song's part of it.
+- Nothing left: it is gone, and does not move on to the next song, which nobody looped and Spotify would be told to play.
+- While a mix is heard on its own, the place that the set goes back to is taken along in the same way, so that Play is in the loop then as it was before.
+
+The tests make 1,500 runs of random edits over files, and as many while a set with Spotify songs plays, and hold each edit to this.
+
+**Undo gives the old loop back.** It leads back to a set that there has been, and the loop is what it was in that one, whatever has been done to it in between: a mix, a trim, a move, or a song taken out. The playhead is put back with it when nobody has moved it since, and after a Stop the cursor is.
 
 **Its end belongs to the song heard just before it.** A loop up to the end of a song ended where the next one began, and went with the next one: moved to the end of the set, that stretched a loop of 16 seconds to minutes. Now it ends with its own song, whatever comes after that. When it ends in a mix, it goes with the song it started in for as long as that one is heard. A loop in the second part of a split song stays where it is when the two are joined, because the first part has that music now.
 
@@ -257,8 +286,9 @@ A loop of files alone is on the audio clock and is exact (ADR-0016 §8). A loop 
 
 - A set that does not repeat goes by the look every 5 seconds, as above, so its planned pause can still stop music the listener has just put on.
 - With Autoplay on, Spotify goes on to a song of its own choosing when ours is over. In a loop up to the very end of a song, an answer that is later than usual by more than Spotify's own delay finds that song on. It cannot be told from the listener's, so the transport pauses, and says that Spotify is playing something else. A loop that ends a second before the song does is not affected.
-- Six a minute is what a loop or a mix sends by itself. Every press of Play or on the ruler is one more.
-- A play that is undone, the 0.3 to 1.4 seconds of each pass above.
+- Six a minute is what is sent without a press. Every press of Play or on the ruler is one more.
+- A pause that is undone, for as long in each pass as the table above says.
+- With answers now quick and now slow, a loop is late by about as much as they differ.
 
 ## Amendment (2026-12-24): devices, and a Play that has none
 
