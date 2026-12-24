@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
+import { useWaveform, type WaveformAsk } from "../lib/waveform-hook.js";
+import { barsPath, resamplePeaks, type Peaks } from "../lib/waveform-peaks.js";
 import {
   TECHNIQUE_COLOR,
   waveformPeaks,
@@ -258,16 +260,54 @@ export function waveformTint(energy: number | null, muted: boolean): string {
 }
 
 /**
+ * A file's real shape, as bars two units apart in a box `height` units high.
+ *
+ * Two strokes over each other: the peaks behind, and the average power in
+ * front of them at full strength. The second is what makes a drop look heavier
+ * than a breakdown whose peaks are as high.
+ */
+export function PeakBars({
+  peaks,
+  bars,
+  spanSeconds,
+  height,
+  color,
+}: {
+  peaks: Peaks;
+  bars: number;
+  /** How much time the width stands for; null draws the whole file across it. */
+  spanSeconds: number | null;
+  height: number;
+  color: string;
+}) {
+  const [peak, rms] = useMemo(() => {
+    const levels = resamplePeaks(peaks, bars, spanSeconds);
+    return [barsPath(levels.peak, height), barsPath(levels.rms, height)];
+  }, [peaks, bars, spanSeconds, height]);
+
+  return (
+    <g fill="none" stroke={color} strokeWidth={1.2} strokeLinecap="round">
+      <path d={peak} opacity={0.5} />
+      <path d={rms} />
+    </g>
+  );
+}
+
+/**
  * Compact waveform preview.
  *
- * SVG rather than canvas: a library row is ~32 bars, and at that size the DOM
- * cost is below a canvas context per row.
+ * A track whose file has been read shows its real shape, at as many bars as
+ * the width drawn has room for. Every other track shows a placeholder: a PRNG
+ * seeded from the track id, `bars` wide. Both fill the same box, so nothing
+ * moves when one replaces the other.
  *
- * The peaks themselves are a PRNG seeded from the track id — there is no
- * analysis pass in the product yet — so this is aria-hidden and carries no
- * caption of its own. The row already states BPM, key and energy, and a
- * per-row disclaimer would be noise; the honest statement belongs on the
- * inspector's detail waveform, which is large enough to be mistaken for real.
+ * Mounting one has the track's file read, once it is on screen. Pass
+ * `ask="kept"` where tracks are listed by the hundred: that shows a shape
+ * that was read earlier and never opens a file.
+ *
+ * aria-hidden, with no caption of its own. The row already states BPM, key and
+ * energy, and a per-row disclaimer would be noise; what the shape is gets said
+ * beside the inspector's detail waveform. `data-peaks` says it to a test.
  */
 export function Waveform({
   trackId,
@@ -276,36 +316,56 @@ export function Waveform({
   className,
   color,
   muted = false,
+  ask = "read",
 }: {
   trackId: string;
+  /** Bars of the placeholder, and of the real shape until the width is known. */
   bars?: number;
   energy?: number | null;
   className?: string;
   color?: string;
+  /** True where there is no local file, so the shape can only be a placeholder. */
   muted?: boolean;
+  ask?: WaveformAsk;
 }) {
-  const peaks = waveformPeaks(trackId, bars);
-  const fill = color ?? waveformTint(energy, muted);
+  const drawn = useWaveform(trackId, !muted, ask);
+  const peaks = !muted && drawn.state.status === "ready" ? drawn.state.peaks : null;
+  // A file that turned out not to be readable is no better than none.
+  const isDim = muted || drawn.state.status === "failed";
+  const fill = color ?? waveformTint(energy, isDim);
+  const count = peaks === null ? bars : (drawn.bars ?? bars);
 
   return (
     <svg
-      viewBox={`0 0 ${bars * 2} 20`}
+      ref={drawn.ref}
+      viewBox={`0 0 ${count * 2} 20`}
       preserveAspectRatio="none"
       className={cx("h-4 w-full", className)}
       aria-hidden="true"
+      data-peaks={peaks === null ? "placeholder" : "real"}
     >
-      {peaks.map((peak, index) => (
-        <rect
-          key={index}
-          x={index * 2}
-          y={10 - peak * 9}
-          width={1.2}
-          height={Math.max(1, peak * 18)}
-          rx={0.6}
-          fill={fill}
-          opacity={muted ? 0.62 : 0.62 + peak * 0.34}
+      {peaks === null ? (
+        waveformPeaks(trackId, bars).map((peak, index) => (
+          <rect
+            key={index}
+            x={index * 2}
+            y={10 - peak * 9}
+            width={1.2}
+            height={Math.max(1, peak * 18)}
+            rx={0.6}
+            fill={fill}
+            opacity={isDim ? 0.62 : 0.62 + peak * 0.34}
+          />
+        ))
+      ) : (
+        <PeakBars
+          peaks={peaks}
+          bars={count}
+          spanSeconds={drawn.spanSeconds}
+          height={20}
+          color={fill}
         />
-      ))}
+      )}
     </svg>
   );
 }

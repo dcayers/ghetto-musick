@@ -11,7 +11,8 @@ import {
   TooltipTrigger,
 } from "react-aria-components";
 import { ChevronDown, Star, X } from "lucide-react";
-import { cx, energyColor, Waveform, waveformTint } from "./primitives.js";
+import { cx, energyColor, PeakBars, Waveform, waveformTint } from "./primitives.js";
+import { useWaveform } from "../lib/waveform-hook.js";
 import { useWorkspace } from "../state/workspace.js";
 import {
   formatDuration,
@@ -46,6 +47,9 @@ export interface WaveformCue {
 const SEEK_STEP_SECONDS = 5;
 const SEEK_PAGE_SECONDS = 30;
 
+/** Bars of the made-up shape. The real one has as many as fit. */
+const PLACEHOLDER_BARS = 128;
+
 /**
  * Large waveform with cue markers — the inspector's centrepiece.
  *
@@ -73,8 +77,11 @@ export function DetailWaveform({
   positionSeconds?: number;
   onSeek?: (seconds: number) => void;
 }) {
-  const bars = 128;
-  const peaks = waveformPeaks(trackId, bars);
+  const hasFile = !peaksAreInvented(source);
+  // Ahead of whatever else is waiting: this is the track the DJ just opened.
+  const drawn = useWaveform(trackId, hasFile, "first");
+  const peaks = hasFile && drawn.state.status === "ready" ? drawn.state.peaks : null;
+  const bars = peaks === null ? PLACEHOLDER_BARS : (drawn.bars ?? PLACEHOLDER_BARS);
   // Not the selection violet. The inspector's waveform is not a selection, so
   // it carries the track's own energy — energy renders as dots *and* a
   // waveform tint, and this surface was rendering only half the legend.
@@ -82,11 +89,9 @@ export function DetailWaveform({
   // `muted` was hardcoded false here, which meant the largest waveform in the
   // product painted a streaming track's invented peaks in a full-strength
   // energy hue — the one call site where that reads most like a measurement.
-  const color = waveformTint(energy, peaksAreInvented(source));
-  // Says what the peaks are. They are a PRNG seeded from the track id on every
-  // track, local files included, so "waveform" on its own claims an analysis
-  // that has never run.
-  const name = waveformLabel(cues.length);
+  const color = waveformTint(energy, !hasFile || drawn.state.status === "failed");
+  // Says whether the shape is the file's. "Waveform" on its own claims it is.
+  const name = waveformLabel(hasFile ? drawn.state.status : "unread", cues.length);
 
   const duration = durationSeconds ?? 0;
   const canSeek = onSeek !== undefined && durationSeconds !== null;
@@ -161,23 +166,35 @@ export function DetailWaveform({
     // it. Every cue is also a row in the Hot Cues section below.
     <div {...scrub} className={cx("rounded-card relative", canSeek && "cursor-pointer")}>
       <svg
+        ref={drawn.ref}
         viewBox={`0 0 ${bars * 2} 64`}
         preserveAspectRatio="none"
         className="bg-surface-raised rounded-card h-[72px] w-full"
         aria-hidden="true"
+        data-peaks={peaks === null ? "placeholder" : "real"}
       >
-        {peaks.map((peak, index) => (
-          <rect
-            key={index}
-            x={index * 2}
-            y={32 - peak * 30}
-            width={1.3}
-            height={Math.max(2, peak * 60)}
-            rx={0.6}
-            fill={color}
-            opacity={0.58 + peak * 0.38}
+        {peaks === null ? (
+          waveformPeaks(trackId, bars).map((peak, index) => (
+            <rect
+              key={index}
+              x={index * 2}
+              y={32 - peak * 30}
+              width={1.3}
+              height={Math.max(2, peak * 60)}
+              rx={0.6}
+              fill={color}
+              opacity={0.58 + peak * 0.38}
+            />
+          ))
+        ) : (
+          <PeakBars
+            peaks={peaks}
+            bars={bars}
+            spanSeconds={durationSeconds}
+            height={64}
+            color={color}
           />
-        ))}
+        )}
       </svg>
 
       {cues.map((cue) => (

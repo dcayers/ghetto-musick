@@ -20,8 +20,10 @@
  * Three generators break the "null what does not exist" rule because the
  * surfaces that consume them need *a* shape to draw: `waveformPeaks`,
  * `hotCuesFor`, and `stemsFor`. None of them reads audio or a Serato marker,
- * so every value they produce is a placeholder and says so — `PEAKS_ARE_SYNTHETIC`
- * and `waveformLabel` for the waveform, `status: "placeholder"` for a cue.
+ * so every value they produce is a placeholder and says so — `waveformLabel`
+ * and `waveformNote` for the waveform, `status: "placeholder"` for a cue. The
+ * waveform's is drawn only until the track's file has been read
+ * (`waveform-library.ts`), and for good on a track that has none.
  * Principle 4 makes that disclosure the point: an invented peak or marker
  * rendered as though it were imported is a lie about the user's own library.
  *
@@ -37,6 +39,13 @@
  */
 
 import type { ScorableTrack, TransitionInput } from "@flowgraph/domain";
+
+import {
+  LARGEST_BYTES,
+  LONGEST_MINUTES,
+  type WaveformFailure,
+  type WaveformState,
+} from "./waveform-library.js";
 
 /* ------------------------------------------------------------------ types -- */
 
@@ -304,16 +313,6 @@ function rng(seed: number): () => number {
 }
 
 /**
- * True for every peak this build can produce.
- *
- * `waveformPeaks` is a PRNG seeded from the track id; there is no analysis
- * pass anywhere in the product, so a local file's waveform is exactly as
- * invented as a streaming entry's. A constant rather than a literal so the day
- * real peaks arrive there is one place to change and one place to search for.
- */
-export const PEAKS_ARE_SYNTHETIC = true;
-
-/**
  * Whether a waveform should be drawn dimmed.
  *
  * One predicate, because three surfaces had three answers: the graph node and
@@ -325,10 +324,10 @@ export const PEAKS_ARE_SYNTHETIC = true;
  * the canvas, side by side on a wide layout, against DESIGN.md's commitment
  * that a track reads identically on all four surfaces.
  *
- * "No local file" is the reading, not "no analysis": `PEAKS_ARE_SYNTHETIC` is
- * unconditionally true, so if dimming meant "not analysed" every waveform in
- * the product would be dim and the state would carry nothing. A null source is
- * "no file record", which is not a file either.
+ * "No local file" is the reading, not "not read yet": a track with a file is on
+ * its way to a real shape, and dimming it meanwhile would make a library flash
+ * from dim to bright as it is worked through. A null source is "no file
+ * record", which is not a file either.
  */
 export function peaksAreInvented(source: TrackSource | null): boolean {
   return source !== "local";
@@ -337,20 +336,61 @@ export function peaksAreInvented(source: TrackSource | null): boolean {
 /**
  * Accessible name for a waveform, stating what it is.
  *
- * The word is "placeholder" — not "preview", "approximate" or "sample", each
- * of which claims a relationship to real audio that does not exist.
+ * The word for a made-up shape is "placeholder" — not "preview", "approximate"
+ * or "sample", each of which claims a relationship to real audio that does not
+ * exist. A shape read from the file is simply a waveform.
  */
-export function waveformLabel(cueCount: number): string {
-  if (cueCount === 0) return "Placeholder waveform. No cue markers.";
-  return `Placeholder waveform, ${cueCount} cue marker${cueCount === 1 ? "" : "s"}.`;
+export function waveformLabel(status: WaveformState["status"], cueCount: number): string {
+  const what =
+    status === "ready"
+      ? "Waveform"
+      : status === "reading"
+        ? "Placeholder waveform while the file is read"
+        : "Placeholder waveform";
+  if (cueCount === 0) return `${what}. No cue markers.`;
+  return `${what}, ${cueCount} cue marker${cueCount === 1 ? "" : "s"}.`;
+}
+
+const FAILURE_NOTE: Readonly<Record<WaveformFailure, string>> = {
+  missing: "Placeholder shape. This track's file is not on this computer right now.",
+  unreadable: "Placeholder shape. This browser could not read this track's file.",
+  "too-long": `Placeholder shape. FlowGraph reads files of up to ${LONGEST_MINUTES} minutes and ${LARGEST_BYTES / 1024 / 1024} MB, and this one is over that.`,
+  unreachable: "Placeholder shape. The server could not send this track's file.",
+};
+
+/**
+ * The same in a sentence, for beneath the detail waveform, with the reason
+ * where the shape is made up. The large graphic is the one that would be taken
+ * for the song.
+ */
+export function waveformNote(
+  track: Pick<WorkspaceTrack, "source" | "isDemo">,
+  state: WaveformState,
+): string {
+  if (track.isDemo) return "Placeholder shape. A demo track has no audio file to read.";
+  if (track.source === "missing") return "Placeholder shape. This track's file is missing.";
+  if (track.source === "streaming") {
+    return "Placeholder shape. This track is streamed, so there is no file here to read.";
+  }
+  if (track.source === null) return "Placeholder shape. This track has no audio file.";
+  switch (state.status) {
+    case "ready":
+      return "Read from this track's file.";
+    case "reading":
+      return "Placeholder shape while FlowGraph reads this track's file.";
+    case "unread":
+      return "Placeholder shape. This track's file is waiting to be read.";
+    case "failed":
+      return FAILURE_NOTE[state.reason];
+  }
 }
 
 /**
- * Waveform peaks, 0–1.
+ * Placeholder peaks, 0–1, for a track whose file has not been read.
  *
  * Shaped like a DJ track rather than noise — quiet intro, build, sustained
  * body, outro — so the shape reads as music instead of static. It is still a
- * shape and not a measurement: see `PEAKS_ARE_SYNTHETIC`.
+ * shape and not a measurement, and `waveformNote` says so.
  */
 export function waveformPeaks(trackId: string, samples = 64): number[] {
   const random = rng(hash(trackId));

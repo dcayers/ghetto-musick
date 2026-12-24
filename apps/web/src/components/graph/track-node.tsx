@@ -258,6 +258,7 @@ export const TrackNode = memo(function TrackNode({
           <Waveform
             trackId={track.id}
             bars={28}
+            ask="kept"
             energy={track.energy}
             muted={peaksAreInvented(track.source)}
             {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}

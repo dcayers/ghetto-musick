@@ -411,6 +411,7 @@ function LibraryRow({
           <Waveform
             trackId={track.id}
             bars={24}
+            ask="kept"
             energy={track.energy}
             muted={peaksAreInvented(track.source)}
             {...(isSelected ? { color: "var(--color-waveform-active)" } : {})}
