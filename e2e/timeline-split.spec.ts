@@ -522,7 +522,9 @@ test.describe("splitting a song on the Timeline", () => {
     );
     await press("s");
     await expect(
-      said(`Could not split ${LOW.title}, so it is one clip again.`),
+      said(
+        `Could not split ${LOW.title}, so it is one clip again. The server said no. Press S again to split.`,
+      ),
     ).toBeVisible();
     await expectSaved(WHOLE, effects);
   });
