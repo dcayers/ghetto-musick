@@ -432,7 +432,7 @@ The transport showed the device from its last look, and a Play with no choice ma
 ### Spotify is left alone for as long as it says
 
 - `Retry-After` is kept on the server for each workspace. Until it is over, reads of the player and of the devices are answered from it, with a 503 and the seconds that are left, and nothing is sent. That covers every tab. When Spotify does not say how long, it is 30 seconds, and 5 minutes for a quota that is used up.
-- Play and Pause are still sent. A press is worth one request, and a Pause that is held back would leave music on. A 429 to one of them counts for the reads after it.
+- Play and Pause are still sent, and so is the read of the devices that a Play needs. A press is worth that, and a Pause that is held back would leave music on. A 429 to one of them counts for the reads after it.
 - The browser has the seconds too. The wait looks again when they are over, and not before.
 - A window that gets the focus reads the list only when the last read was five seconds ago or more, and not while Spotify is to be left alone. After other failures the gap doubles, as in the wait.
 
