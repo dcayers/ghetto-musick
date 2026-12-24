@@ -17,7 +17,13 @@ jobs:
   verify:
     name: lint · typecheck · test · migrate · build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A whole run on `main` took 14 to 18 minutes when this was set, most of it
+    # the browser tests, which grow with every feature. At 20 minutes a slow
+    # runner was cut off with every test so far passing, and GitHub calls that
+    # "cancelled", the same word it uses when a newer push replaces a run.
+    # A single test that hangs is stopped by Playwright after a minute, so this
+    # limit is only for what nothing else stops.
+    timeout-minutes: 45
 
     services:
       postgres:
