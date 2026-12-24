@@ -30,7 +30,7 @@ import {
   type Grip,
   type Room,
 } from "../../lib/timeline-clip-face.js";
-import { barLines } from "../../lib/timeline-bar-lines.js";
+import { barLines, barLinesText } from "../../lib/timeline-bar-lines.js";
 import {
   outOf,
   type Box,
@@ -341,6 +341,7 @@ export function TrackClip({
             layout={layout}
             isTrimmed={isTrimmed}
             isEditable={editing !== null}
+            pxPerSecond={isAcross ? scale.pxPerSecond : null}
             placement={clip.deck === "a" ? "top" : "bottom"}
           />
         </TooltipTrigger>
@@ -557,6 +558,10 @@ function Across({
   );
 }
 
+/** `barLines` draws the bars of a grid that was read, and none for any other. */
+const asDrawn = (grid: SongGrid | null): SongGrid | null =>
+  grid?.isByHand ? { ...grid, isRead: true } : grid;
+
 /**
  * The bars of a song that were counted from a first beat the DJ set: the same
  * lines, and dashed. They are as exact as whoever set it was, and a small error
@@ -571,8 +576,7 @@ function BarsByHand({
   clip: TrimClip;
   pxPerSecond: number;
 }) {
-  // `barLines` draws the bars of a grid that was read, and none for any other.
-  const bars = barLines({ ...grid, isRead: true }, clip, pxPerSecond, 1);
+  const bars = barLines(asDrawn(grid), clip, pxPerSecond, 1);
   return bars === null ? null : (
     <span
       aria-hidden="true"
@@ -658,6 +662,7 @@ function ClipTooltip({
   layout,
   isTrimmed,
   isEditable,
+  pxPerSecond,
   placement,
 }: {
   track: WorkspaceTrack;
@@ -665,9 +670,18 @@ function ClipTooltip({
   layout: TimelineLayout;
   isTrimmed: boolean;
   isEditable: boolean;
+  /** Null for a clip too narrow to have its waveform, and the lines behind it. */
+  pxPerSecond: number | null;
   placement: "top" | "bottom";
 }) {
   const whole = formatDuration(track.durationSeconds);
+  const grid = clip.grid ?? null;
+  const bars = [
+    grid?.isByHand && track.firstBeatSeconds != null
+      ? `Bars counted from ${formatCueTime(track.firstBeatSeconds * 1000)}, set by hand`
+      : null,
+    pxPerSecond === null ? null : barLinesText(asDrawn(grid), clip, pxPerSecond),
+  ].filter((text) => text !== null);
   return (
     <Tooltip
       offset={6}
@@ -694,11 +708,7 @@ function ClipTooltip({
         </span>
         <span className="text-ink-muted">in at {clockText(clip.startSeconds, layout)}</span>
       </span>
-      {clip.grid?.isByHand && track.firstBeatSeconds != null && (
-        <span className="text-ink-muted mt-1 block">
-          Bars counted from {formatCueTime(track.firstBeatSeconds * 1000)}, set by hand
-        </span>
-      )}
+      {bars.length > 0 && <span className="text-ink-muted mt-1 block">{bars.join(". ")}</span>}
       {isEditable && (
         <span className="text-ink-subtle mt-1 block text-meta">
           Drag to move it, or an edge to trim it. Right-click for more.

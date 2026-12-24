@@ -41,6 +41,13 @@ const SPACE_IS_FREE = [
   "button[data-effect-body][aria-current=true]",
 ].join(",");
 
+/**
+ * What covers the page while it is open. Nothing behind it is for the keyboard,
+ * wherever the focus is: a button in it that is disabled by its own press lets
+ * the focus fall to the page.
+ */
+const DIALOG = "[role=dialog], [role=alertdialog]";
+
 /** A node that is selected, and whose Space the graph may still want. */
 const SELECTED_NODE = ".react-flow__node.selected";
 
@@ -111,6 +118,7 @@ export function useTransportKeys(): void {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
       if (useWorkspace.getState().boothOpen) return;
+      if (document.querySelector(DIALOG) !== null) return;
       const { target } = event;
       if (event.shiftKey && selectFocused(target)) {
         answer(event);
