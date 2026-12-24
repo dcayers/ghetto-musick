@@ -920,9 +920,12 @@ connectEffectHistory({
     // They were never read in the first place, and that is what will do it.
     if (setId === null || status !== "ready") return { isNew: false, take: () => {} };
     const items = await inTime(() => listSetEffects(setId));
+    const isOpen = () => useSetEffects.getState().setId === setId;
     return {
-      isNew: !isAsShown(items),
+      isNew: isOpen() && !isAsShown(items),
       take: () => {
+        // Those of a set that is not open any more are nobody's here.
+        if (!isOpen()) return;
         forget();
         take(items);
       },

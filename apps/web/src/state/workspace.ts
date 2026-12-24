@@ -1179,7 +1179,10 @@ function readAgain(): void {
   );
 }
 
-/** Reads the open set. Resolves to what shows it, where it is not as it is here. */
+/**
+ * Reads the open set. Resolves to what shows it, where it is not as it is here
+ * and is still the open one: another can have been opened since it was asked for.
+ */
 async function readSetAgain(): Promise<() => void> {
   const { setId } = useWorkspace.getState();
   if (setId === null) return () => {};
@@ -1188,7 +1191,8 @@ async function readSetAgain(): Promise<() => void> {
     effectHistory?.readAgain() ?? null,
   ]);
   return () => {
-    const { set, past, future } = useWorkspace.getState();
+    const { setId: openId, set, past, future } = useWorkspace.getState();
+    if (openId !== setId) return;
     const isSame =
       read.set.items.length === set.items.length &&
       read.set.items.every((item, index) => sameItem(item, set.items[index]!));
@@ -4311,6 +4315,14 @@ function historyForSet(
 }
 
 /**
+ * Stops waiting to read the set again that was open until now. It is not on
+ * screen, and is read when it is next opened.
+ */
+function forgetDoubtOfSet(): void {
+  if (inDoubt.delete("set")) settleSaveState();
+}
+
+/**
  * Puts a loaded set on screen. Synchronous, so nothing can interleave.
  *
  * `lead` is said first, for an open that is the second half of something
@@ -4337,6 +4349,7 @@ function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): vo
     boothOpen: false,
   });
   rememberActiveSet(adapted.set.id);
+  forgetDoubtOfSet();
 
   const lost = past.dropped + future.dropped;
   useWorkspace
@@ -4365,6 +4378,7 @@ function closeSet(): void {
     boothOpen: false,
   });
   rememberActiveSet(null);
+  forgetDoubtOfSet();
 }
 
 /* ----------------------------------------------------------------- trims -- */

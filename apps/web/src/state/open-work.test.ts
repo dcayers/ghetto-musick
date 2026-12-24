@@ -39,6 +39,9 @@ vi.mock("../lib/set-api.js", async (importOriginal) => ({
   reorderSetItem: vi.fn(),
   trimSetItem: vi.fn(),
   getSet: vi.fn(),
+  listSets: vi.fn(),
+  createSet: vi.fn(),
+  deleteSet: vi.fn(),
 }));
 vi.mock("../lib/set-effects-api.js", () => ({
   listSetEffects: vi.fn(),
@@ -82,6 +85,8 @@ let made = 0;
 
 interface Call {
   readonly name: string;
+  /** What it is about: the set, or the row, by id. */
+  readonly of: unknown;
   /** Does what was asked for and answers. */
   readonly answer: () => Promise<void>;
   readonly refuse: (error?: Error) => Promise<void>;
@@ -114,6 +119,7 @@ function serve<Args extends unknown[], Answer>(
       const doIt = () => (done ??= { answer: work(...args) as Answer }).answer;
       const call: Call = {
         name,
+        of: args[0],
         answer: () => finish(() => resolve(doIt())),
         refuse: (error = new ApiError("The server said no.", 500)) => finish(() => reject(error)),
         doSilently: () => void doIt(),
@@ -123,9 +129,11 @@ function serve<Args extends unknown[], Answer>(
   });
 }
 
-/** The oldest open request of a kind. */
-function request(name: string): Call {
-  const call = open.find((candidate) => candidate.name === name);
+/** The oldest open request of a kind, or the oldest about one set. */
+function request(name: string, of?: string): Call {
+  const call = open.find(
+    (candidate) => candidate.name === name && (of === undefined || candidate.of === of),
+  );
   if (call === undefined) {
     throw new Error(`No ${name} is open, only: ${open.map((other) => other.name).join()}`);
   }
@@ -144,6 +152,13 @@ const mixDto = (mix: Mix) => ({ ...mix, tags: [], score: 0.5 });
 const setDto = () => ({
   set: { id: "s1", name: "Friday", targetBpm: null, targetKey: null },
   items: songs.map((song) => ({ ...song, track: trackDto(song.trackId) })),
+});
+/** A set the DJ can go on to, with a song of its own. Nothing here edits it. */
+const otherSetDto = () => ({
+  set: { id: "s2", name: "Saturday", targetBpm: null, targetKey: null },
+  items: [
+    { id: "item-e", trackId: "e", notes: null, inSeconds: null, outSeconds: null, track: trackDto("e") },
+  ],
 });
 const graphDto = () => ({
   graph: { id: "g1", version: 1 },
@@ -183,7 +198,10 @@ function serveEverything(): void {
     mixes = mixes.filter((mix) => mix.id !== id);
   });
 
-  serve(sets.getSet as never, "getSet", setDto);
+  serve(sets.getSet as never, "getSet", (id) => (id === "s1" ? setDto() : otherSetDto()));
+  serve(sets.listSets as never, "listSets", () => []);
+  serve(sets.createSet as never, "createSet", () => ({ ...otherSetDto().set, id: "s3" }));
+  serve(sets.deleteSet as never, "deleteSet", () => undefined);
   serve(sets.addSetItem as never, "addSetItem", (_id, input) => {
     made += 1;
     const { position, ...rest } = input as { position: number; trackId: string };
@@ -204,7 +222,7 @@ function serveEverything(): void {
     ...Object.assign(songs.find((song) => song.id === id)!, points),
   }));
 
-  serve(effects.listSetEffects as never, "listSetEffects", () => [...clips]);
+  serve(effects.listSetEffects as never, "listSetEffects", (id) => (id === "s1" ? [...clips] : []));
   serve(effects.createSetEffect as never, "createSetEffect", (_id, effect) => {
     made += 1;
     const clip = { ...(effect as effectsApi.SetEffect), id: `clip-${made}` };
@@ -787,6 +805,63 @@ describe("a write the server never answers", () => {
     expect(order()).toBe("a b c d");
     expect(state().set.items[0]!.inSeconds).toBe(5);
     expect(songs[0]!.inSeconds).toBe(5);
+    expect(state().saveState).toBe("saved");
+  });
+
+  /** Leaving the set for another, and what is then on screen: its name, its songs and its effects. */
+  const leaving: [string, () => Promise<unknown>, string[], unknown[]][] = [
+    ["a new set", () => state().createSet("Saturday"), ["createSet"], ["s3", "Saturday", "", 0]],
+    ["another set", () => state().switchSet("s2"), ["getSet"], ["s2", "Saturday", "e", 0]],
+    ["none, the set being deleted", () => state().deleteSet("s1"), ["deleteSet", "listSets"], [null, "No set", "", 0]],
+  ];
+  it.each(leaving)("does not have the set read into %s", async (_what, leave, asks, shown) => {
+    await openWorkspace();
+    const onScreen = () => [state().setId, state().set.name, order(), effectsState().effects.length];
+    // The server does both, and neither answer arrives.
+    state().addTrackToSet("d");
+    effectsState().create(echoOn("item-a"));
+    await flush();
+    request("addSetItem").doSilently();
+    request("createSetEffect").doSilently();
+    const left = leave();
+    await flush();
+    if (asks[0] === "createSet") await request("createSet").answer();
+    await wait(WRITE_LIMIT_MS);
+
+    // Read again, and not answered before the other set is there.
+    const reads = [request("getSet", "s1"), request("listSetEffects", "s1")];
+    if (asks[0] === "getSet") await request("getSet", "s2").answer();
+    if (asks[0] === "deleteSet") for (const ask of asks) await request(ask).answer();
+    await left;
+    await flush();
+    expect(onScreen()).toEqual(shown);
+    for (const read of reads) await read.answer();
+    expect(onScreen()).toEqual(shown);
+
+    const said = failures().length;
+    await answerAll();
+    expect(onScreen()).toEqual(shown);
+    expect(state().saveState).toBe("saved");
+    expect(hasOpenWork()).toBe(false);
+    // Nothing is said of a set that is not on screen.
+    expect(failures()).toHaveLength(said);
+    expect(failures().join()).not.toContain("read again");
+  });
+
+  it("does not keep the set after it from being saved", async () => {
+    await openWorkspace();
+    state().addTrackToSet("d");
+    await flush();
+    const left = state().createSet("Saturday");
+    await flush();
+    await request("createSet").answer();
+    await wait(WRITE_LIMIT_MS);
+    await left;
+    await flush();
+    await request("listSetEffects", "s3").answer();
+    // What there was to be read again was of the set before it.
+    expect(state().setId).toBe("s3");
+    expect(hasOpenWork()).toBe(false);
     expect(state().saveState).toBe("saved");
   });
 
