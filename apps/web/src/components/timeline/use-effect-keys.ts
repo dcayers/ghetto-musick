@@ -37,7 +37,7 @@ const focusedEffectId = (): string | null =>
  * Whether the focus is in the editor, or nowhere: an undo can take away what
  * had it, and a press on a clip gives it to nothing in some browsers.
  */
-function isInEditor(): boolean {
+export function isInEditor(): boolean {
   const { activeElement } = document;
   return (
     activeElement === null ||
@@ -55,6 +55,43 @@ const hasTextSelected = (): boolean => (window.getSelection()?.toString() ?? "")
  */
 export function letGoOfText(): void {
   if (hasTextSelected()) window.getSelection()?.removeAllRanges();
+}
+
+/**
+ * Listens for the editor's keys while it is what the DJ is working in: not
+ * while they type, nor with a menu or a dialog open, nor behind another view.
+ */
+export function useEditorKeys(
+  onKeyDown: (event: KeyboardEvent) => void,
+  {
+    scrollerRef,
+    isEnabled,
+  }: {
+    scrollerRef: RefObject<HTMLElement | null>;
+    /** False for a lone pair, which has no set to edit. */
+    isEnabled: boolean;
+  },
+): void {
+  const latest = useRef(onKeyDown);
+  latest.current = onKeyDown;
+  useEffect(() => {
+    if (!isEnabled) return;
+    const listener = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
+      if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
+      // Behind another tab, or under the booth.
+      if (scrollerRef.current?.closest("[inert]") !== null) return;
+      // An open menu or dialog has the keyboard.
+      if (document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]')) {
+        return;
+      }
+      latest.current(event);
+    };
+    // Capture, for the reason the zoom keys are: a control that listens for
+    // one key stops all of them.
+    window.addEventListener("keydown", listener, { capture: true });
+    return () => window.removeEventListener("keydown", listener, { capture: true });
+  }, [isEnabled, scrollerRef]);
 }
 
 /**
@@ -116,24 +153,5 @@ export function useEffectKeys({
     if (!event.repeat) act();
   }
 
-  const latest = useRef(onKeyDown);
-  latest.current = onKeyDown;
-  useEffect(() => {
-    if (!isEnabled) return;
-    const listener = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
-      if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
-      // Behind another tab, or under the booth.
-      if (scrollerRef.current?.closest("[inert]") !== null) return;
-      // An open menu or dialog has the keyboard.
-      if (document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]')) {
-        return;
-      }
-      latest.current(event);
-    };
-    // Capture, for the reason the zoom keys are: a control that listens for
-    // one key stops all of them.
-    window.addEventListener("keydown", listener, { capture: true });
-    return () => window.removeEventListener("keydown", listener, { capture: true });
-  }, [isEnabled, scrollerRef]);
+  useEditorKeys(onKeyDown, { scrollerRef, isEnabled });
 }

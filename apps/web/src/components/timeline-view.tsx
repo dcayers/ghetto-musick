@@ -172,6 +172,7 @@ export function TimelineView() {
       validateSet(
         setSlots.map((slot, position) => {
           const next = setSlots[position + 1];
+          const item = set.items[slot.index];
           return {
             trackId: slot.track.id,
             title: slot.track.title,
@@ -181,10 +182,12 @@ export function TimelineView() {
             hasTransitionToNext:
               next !== undefined &&
               transitionBetween(transitions, slot.track.id, next.track.id) !== null,
+            inSeconds: item?.inSeconds ?? null,
+            outSeconds: item?.outSeconds ?? null,
           };
         }),
       ),
-    [setSlots, transitions],
+    [setSlots, set.items, transitions],
   );
 
   // Not a validation issue, so it is counted apart from them: see
@@ -375,8 +378,9 @@ export function TimelineView() {
             <span id={reorderHintId} className="sr-only">
               Left or Right arrow moves where this track comes in by a beat. With Shift, it moves
               where it goes out. Alt+Left or Alt+Right moves the track in the set. Delete takes the
-              selected track out of it. Comma and full stop take the cursor to the hot cue before or
-              after it. Shift+F10 opens a menu with all of these, the hot cues and the effects.
+              selected track out of it. S splits the track the cursor is in. Comma and full stop
+              take the cursor to the hot cue before or after it. Shift+F10 opens a menu with all of
+              these, the hot cues and the effects.
             </span>
             <span id={lengthHintId} className="sr-only">
               Left or Right arrow makes the mix one bar shorter or longer. With Shift, it goes to
