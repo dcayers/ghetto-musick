@@ -102,7 +102,7 @@ describe("Serato import", () => {
     await service.applyManifests(workspaceId, [local({ bpm: 126, genre: "Techno" })]);
 
     const track = await db().track.findFirstOrThrow({ where: { workspaceId } });
-    expect(Number(track.bpm)).toBe(126);
+    expect(Number(track.importedBpm)).toBe(126);
     expect(track.genre).toBe("Techno");
   });
 
@@ -115,7 +115,7 @@ describe("Serato import", () => {
     ]);
 
     const stored = await db().track.findMany({ where: { workspaceId }, orderBy: { title: "asc" } });
-    expect(stored.map((track) => [track.title, track.keySignature])).toEqual([
+    expect(stored.map((track) => [track.title, track.importedKeySignature])).toEqual([
       ["Musical", "9A"],
       ["Streaming", "11A"],
     ]);
@@ -124,12 +124,12 @@ describe("Serato import", () => {
   it("repairs a row that still holds the key as Serato wrote it", async () => {
     // What an import before this conversion left behind.
     await service.applyManifests(workspaceId, [local({ key: "Em" })]);
-    await db().track.updateMany({ where: { workspaceId }, data: { keySignature: "Em" } });
+    await db().track.updateMany({ where: { workspaceId }, data: { importedKeySignature: "Em" } });
 
     await service.applyManifests(workspaceId, [local({ key: "Em" })]);
 
     const track = await db().track.findFirstOrThrow({ where: { workspaceId } });
-    expect(track.keySignature).toBe("9A");
+    expect(track.importedKeySignature).toBe("9A");
   });
 
   it("leaves the user's own work alone across a re-import", async () => {
@@ -148,7 +148,7 @@ describe("Serato import", () => {
     expect(after.tags).toEqual(["opener", "peak"]);
     // The energy rating is the user's, and Serato has no opinion on it.
     expect(after.energy).toBe(4);
-    expect(Number(after.bpm)).toBe(130);
+    expect(Number(after.importedBpm)).toBe(130);
   });
 
   describe("a field Serato has no value for", () => {
@@ -224,12 +224,12 @@ describe("Serato import", () => {
 
         const track = await onlyTrack();
         expect(track).toMatchObject({
-          keySignature: "6A",
+          importedKeySignature: "6A",
           genre: "Melodic House",
           album: "Nobody",
           durationSeconds: 508,
         });
-        expect(Number(track.bpm)).toBe(124);
+        expect(Number(track.importedBpm)).toBe(124);
       },
     );
 
@@ -248,10 +248,10 @@ describe("Serato import", () => {
         genre: "Techno",
         durationSeconds: 510,
         // Not reported this time, so kept.
-        keySignature: "6A",
+        importedKeySignature: "6A",
         album: "Nobody",
       });
-      expect(Number(track.bpm)).toBe(126);
+      expect(Number(track.importedBpm)).toBe(126);
     });
 
     it("keeps the provider id of a streaming track matched on title and artist", async () => {
@@ -557,8 +557,8 @@ describe("Serato import", () => {
       const cached = await db().track.findFirstOrThrow({
         where: { workspaceId, sourceExternalId: "56GaYWGPrKJt6e6SGKKiUD" },
       });
-      expect(cached).toMatchObject({ title: "Locket", sourceProvider: "spotify", keySignature: "9B" });
-      expect(Number(cached.bpm)).toBe(144);
+      expect(cached).toMatchObject({ title: "Locket", sourceProvider: "spotify", importedKeySignature: "9B" });
+      expect(Number(cached.importedBpm)).toBe(144);
       expect(cached.durationSeconds).toBe(105);
 
       // Serato now lists the track itself, retitled and a second longer.

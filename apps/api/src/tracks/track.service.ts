@@ -60,11 +60,12 @@ export class TrackService {
   }
 
   /**
-   * Changes what the user may change about a track — today, its energy rating.
+   * Changes what the user may change about a track: its energy rating, and the
+   * tempo, key and first beat they set by hand (ADR-0019).
    *
    * No stored transition score is recomputed. A score is a snapshot of the
-   * moment a transition was drawn (plan §10.2), so a rating given afterwards
-   * shows up in the transitions drawn from then on, not in history.
+   * moment a transition was drawn (plan §10.2), so a rating or a tempo given
+   * afterwards shows up in the transitions drawn from then on, not in history.
    */
   async update(workspaceId: string, trackId: string, input: UpdateTrackInput): Promise<TrackDto> {
     const track = await this.repository.update(workspaceId, trackId, input);

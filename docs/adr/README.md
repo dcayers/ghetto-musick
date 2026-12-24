@@ -22,6 +22,7 @@ Decisions that shape the FlowGraph codebase. Each ADR is immutable once accepted
 | [0016](0016-audible-effects.md) | Audible effects — file decks play through Web Audio, and each technique has a sound | Accepted |
 | [0017](0017-waveforms-in-the-browser.md) | Waveforms are read in the browser, one file at a time, and kept there | Accepted |
 | [0018](0018-trim-points.md) | Trim points — where a set item comes in and goes out | Accepted |
+| [0019](0019-values-set-by-hand.md) | Tempo, key and first beat set by hand — they outrank an import | Accepted |
 
 ## Format
 

@@ -20,7 +20,7 @@ import type {
   UpdateLayoutInput,
 } from "@flowgraph/contracts";
 import type { GraphNodeWithTrack, GraphRepository } from "./graph.repository.js";
-import { toTrackDto } from "../tracks/track-dto.js";
+import { keyOf, tempoOf, toTrackDto } from "../tracks/track-dto.js";
 
 /**
  * Graph domain service.
@@ -254,7 +254,7 @@ export class GraphService {
 /**
  * Prisma row to the domain's minimal scorable shape.
  *
- * `bpm` is Decimal on the way out and must become a number. `energy` is the
+ * Tempo and key are the ones that count, set by hand or not. `energy` is the
  * DJ's own 1–5 rating and is null until they give one, which is passed
  * through as null rather than defaulted — the scorer treats unknown as
  * inapplicable, not bad.
@@ -262,8 +262,8 @@ export class GraphService {
 function toScorable(track: Track): ScorableTrack {
   return {
     id: track.id,
-    bpm: track.bpm === null ? null : Number(track.bpm),
-    keySignature: track.keySignature,
+    bpm: tempoOf(track),
+    keySignature: keyOf(track),
     tags: track.tags,
     energy: track.energy,
   };

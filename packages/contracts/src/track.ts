@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { uuidSchema } from "./ids.js";
+import { MAX_EFFECT_SECONDS } from "./set-effect.js";
 
 /**
  * Track contracts.
@@ -24,11 +25,26 @@ export const timeSignatureSchema = z
   .regex(/^\d{1,2}\/\d{1,2}$/, "Expected a time signature, e.g. 4/4");
 
 /**
- * BPM is bounded rather than merely positive. Values outside this range are
- * almost always a parse error (half/double-time detection failures, or a
- * duration field misread as tempo) and should be rejected at the boundary.
+ * A tempo somebody typed or tapped, in beats per minute.
+ *
+ * Bounded rather than merely positive: outside this range it is a slip, or a
+ * song counted at half or double its tempo. Two decimals because that is what
+ * is stored, and a third is refused rather than rounded off without a word.
+ *
+ * Not what an imported tempo is held to. That one is somebody else's.
  */
-export const bpmSchema = z.number().positive().min(20).max(300);
+export const BPM_MIN = 40;
+export const BPM_MAX = 250;
+const bpmRange = { error: `A tempo is between ${BPM_MIN} and ${BPM_MAX} BPM` };
+export const bpmSchema = z
+  .number()
+  .min(BPM_MIN, bpmRange)
+  .max(BPM_MAX, bpmRange)
+  // Not `multipleOf`: the OpenAPI generator drops it, and `restoreNullability`
+  // then no longer knows the PATCH body for the contract it came from.
+  .refine((bpm) => Math.round(bpm * 100) / 100 === bpm, {
+    message: "A tempo has at most two decimal places",
+  });
 
 export const createTrackSchema = z.object({
   title: z.string().trim().min(1).max(500),
@@ -51,21 +67,45 @@ export const TRACK_ENERGY_MAX = 5;
 export const trackEnergySchema = z.number().int().min(TRACK_ENERGY_MIN).max(TRACK_ENERGY_MAX);
 
 /**
- * What a PATCH may change: the energy rating, and nothing else yet.
+ * The first beat of a bar, in seconds from the start of the track's audio —
+ * ADR-0019. Any bar will do: the others are counted from it at the track's
+ * tempo.
  *
- * Title, artist, tempo, key and length come from Serato, and a re-import
- * overwrites them (plan §4.3). An edit to one of those here would be undone
- * by the next import without a word, so they stay read-only until there is a
- * rule for which side wins. Energy has no Serato source — the user is its
- * only writer — so it is the one field that is safe to edit today.
- *
- * `energy` is required rather than optional, which is what makes an empty or
- * misspelled PATCH a 400 instead of a 200 that changed nothing. An explicit
- * `null` clears the rating.
+ * Kept to the millisecond, with the bounds an effect's times have. Not checked
+ * against the track's length, for the reason effects are not: the library's is
+ * a whole number of seconds, or missing.
  */
-export const updateTrackSchema = z.object({
-  energy: trackEnergySchema.nullable(),
-});
+const firstBeatSecondsSchema = z
+  .number()
+  .min(0, { error: "The first beat cannot be before the start of the song" })
+  .max(MAX_EFFECT_SECONDS);
+
+/**
+ * What a PATCH may change. A field left out stays as it is.
+ *
+ * Energy and the first beat have no other writer. Tempo and key do: an import
+ * brings them as well. One sent here is the DJ's, and no import replaces it
+ * (ADR-0019).
+ *
+ * `null` takes back what the DJ said. A rating or a first beat is then unset. A
+ * tempo or key goes back to what the last import said, or to unknown when none
+ * said anything. For one that is not set by hand that changes nothing: what an
+ * import said is not the DJ's to clear.
+ *
+ * Title, artist, album, genre and length stay read-only. Serato is where they
+ * are edited, and a re-import overwrites them (plan §4.3).
+ */
+export const updateTrackSchema = z
+  .object({
+    energy: trackEnergySchema.nullish(),
+    bpm: bpmSchema.nullish(),
+    keySignature: camelotKeySchema.nullish(),
+    firstBeatSeconds: firstBeatSecondsSchema.nullish(),
+  })
+  // An empty or misspelled PATCH is a 400 and not a 200 that changed nothing.
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "Provide at least one field to update",
+  });
 
 export const trackIdParamSchema = z.object({
   trackId: uuidSchema,
@@ -96,8 +136,24 @@ export const trackSchema = z.object({
   workspaceId: uuidSchema,
   title: z.string(),
   artist: z.string(),
+  /** The tempo set by hand, or else the one an import brought. */
   bpm: z.number().nullable(),
+  /** The key set by hand, or else the one an import brought. */
   keySignature: z.string().nullable(),
+  /**
+   * Which of the two the DJ set by hand. False for one an import brought, and
+   * for one that is not known.
+   *
+   * Always sent, as `firstBeatSeconds` is. The two are optional here only until
+   * the web app reads them, because its fixtures are typed by this schema.
+   */
+  setByHand: z.object({ bpm: z.boolean(), keySignature: z.boolean() }).optional(),
+  /**
+   * The first beat of a bar, in seconds from the start of the audio, where the
+   * DJ has set one. Always by hand: no import brings it. A track whose file has
+   * a beat grid is counted by that grid, and not from here.
+   */
+  firstBeatSeconds: z.number().nullish(),
   timeSignature: z.string().nullable(),
   album: z.string().nullable(),
   genre: z.string().nullable(),
