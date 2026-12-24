@@ -28,6 +28,7 @@ import {
   type ExportSource,
 } from "../lib/export-api.js";
 import { listSetVersions, setVersionsQueryKey, type SetVersionSummary } from "../lib/set-version-api.js";
+import { effectCountText } from "../lib/set-effect-text.js";
 import { useWorkspace } from "../state/workspace.js";
 import { useRegisterCommands } from "../state/commands.js";
 
@@ -385,7 +386,14 @@ function ExportCrateForm({
         </p>
       )}
 
-      {preview && <EntryList preview={preview} />}
+      {preview && (
+        <EntryList
+          preview={preview}
+          effects={effectCountText(
+            versions.find((version) => version.number === source)?.effectCount ?? null,
+          )}
+        />
+      )}
       {phase.kind === "loading" && (
         <p className="text-ink-muted mt-3 text-body">Preparing the preview…</p>
       )}
@@ -516,7 +524,14 @@ function Destination({ preview }: { preview: CratePreview }) {
   );
 }
 
-function EntryList({ preview }: { preview: CratePreview }) {
+function EntryList({
+  preview,
+  effects,
+}: {
+  preview: CratePreview;
+  /** "2 effects" when the version being exported has some. */
+  effects: string | null;
+}) {
   const left = preview.skippedCount;
   const summary = [
     `${preview.includedCount} track${preview.includedCount === 1 ? "" : "s"} will be written`,
@@ -529,6 +544,11 @@ function EntryList({ preview }: { preview: CratePreview }) {
   return (
     <div className="mt-3 flex min-h-0 flex-col">
       <p className="text-ink-subtle text-section font-medium uppercase">{summary}</p>
+      {effects !== null && (
+        <p className="text-ink-muted mt-1 text-body">
+          A crate only lists tracks, so this version’s {effects} will not be in it.
+        </p>
+      )}
       {preview.entries.length === 0 ? (
         <p className="text-ink-muted mt-2 text-body">This set has no tracks yet.</p>
       ) : (

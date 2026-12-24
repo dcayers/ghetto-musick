@@ -1,0 +1,149 @@
+import { DEFAULT_BEATS_PER_BAR } from "@flowgraph/domain";
+
+import type { SetVersionEffect } from "./set-version-api.js";
+import { secondsPerBar } from "./timeline-layout.js";
+
+/**
+ * An effect clip in words: what it is, where in the song, for how long, and
+ * how it is set — ADR-0015.
+ *
+ * "High-pass, closing · 1:00 for 0:15 · 8 bars · 0% to 70%"
+ *
+ * Pure, so the sentences and the rounding are tested without a renderer. It
+ * takes only what every effect has, a live one or a published one, and none of
+ * the ids that tell those apart.
+ */
+
+/** A clip's kind with that kind's settings, wherever the clip is stored. */
+type EffectSettings<E = SetVersionEffect> = E extends SetVersionEffect
+  ? Pick<E, "kind" | "params">
+  : never;
+
+type EffectClip = EffectSettings & Pick<SetVersionEffect, "startSeconds" | "durationSeconds">;
+
+/** The parts of the line, so a view can weigh them differently. */
+export interface EffectText {
+  readonly what: string;
+  /** Where in the song and how long, on the song's own clock. */
+  readonly when: string;
+  /** The length in bars, or null when the track's tempo is not known. */
+  readonly bars: string | null;
+  readonly settings: string;
+}
+
+export function effectText(effect: EffectClip, bpm: number | null): EffectText {
+  return {
+    what: effectTitle(effect),
+    when: `${clockTenths(effect.startSeconds)} for ${lengthTenths(effect.durationSeconds)}`,
+    bars: lengthInBars(effect.durationSeconds, bpm),
+    settings: effectSettings(effect),
+  };
+}
+
+/** The kind, and for the two that move, which way. */
+function effectTitle(effect: EffectSettings): string {
+  switch (effect.kind) {
+    case "filter": {
+      const { mode, from, to } = effect.params;
+      const name = mode === "highpass" ? "High-pass" : "Low-pass";
+      // The amount is how far the filter is closed, so a rising one closes.
+      return `${name}, ${movement(from, to, "closing", "opening")}`;
+    }
+    case "echo":
+      return "Echo";
+    case "reverb":
+      return "Reverb";
+    case "eq":
+      return "EQ";
+    case "gain":
+      return `Level, ${movement(effect.params.from, effect.params.to, "rising", "falling")}`;
+  }
+}
+
+function movement(from: number, to: number, up: string, down: string): string {
+  return from === to ? "held" : to > from ? up : down;
+}
+
+function effectSettings(effect: EffectSettings): string {
+  switch (effect.kind) {
+    case "filter":
+    case "gain": {
+      const { from, to } = effect.params;
+      return from === to ? percent(from) : `${percent(from)} to ${percent(to)}`;
+    }
+    case "echo": {
+      const { beats, feedback, mix } = effect.params;
+      return `${BEAT_FRACTIONS[beats]} beat, feedback ${percent(feedback)}, mix ${percent(mix)}`;
+    }
+    case "reverb":
+      return `mix ${percent(effect.params.mix)}, ${tenths(effect.params.decaySeconds)} s tail`;
+    case "eq": {
+      const { lowDb, midDb, highDb } = effect.params;
+      const bands = [bandText("low", lowDb), bandText("mid", midDb), bandText("high", highDb)];
+      return bands.filter((band) => band !== null).join(", ") || "flat";
+    }
+  }
+}
+
+const BEAT_FRACTIONS = { 0.25: "¼", 0.5: "½", 0.75: "¾", 1: "1" } as const;
+
+/** Where the contract puts a kill: the band is silent, not merely quiet. */
+const KILL_DB = -26;
+
+/** One EQ band, or null for one left alone, which is not worth a word. */
+function bandText(band: string, db: number): string | null {
+  if (db === 0) return null;
+  if (db <= KILL_DB) return `${band} killed`;
+  return `${band} ${db > 0 ? "+" : "−"}${tenths(Math.abs(db))} dB`;
+}
+
+const percent = (amount: number) => `${Math.round(amount * 100)}%`;
+
+/** To one decimal place, and none when it is a whole number. */
+const tenths = (value: number) => String(Math.round(value * 10) / 10);
+
+/**
+ * "1:00", or "1:00.5" when it does not fall on a second.
+ *
+ * `formatDuration` rounds to the second. A clip snapped to a beat rarely starts
+ * on one, and a half-beat echo would read as lasting "0:00".
+ */
+function clockTenths(seconds: number): string {
+  // Whole tenths throughout, so 59.96 carries into the minute.
+  const total = Math.round(seconds * 10);
+  const hours = Math.floor(total / 36_000);
+  const minutes = Math.floor((total % 36_000) / 600);
+  const secs = String(Math.floor((total % 600) / 10)).padStart(2, "0");
+  const fraction = total % 10 === 0 ? "" : `.${total % 10}`;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${secs}${fraction}`
+    : `${minutes}:${secs}${fraction}`;
+}
+
+/** A length is never nothing, so one too short to show says that instead. */
+function lengthTenths(seconds: number): string {
+  return seconds < 0.05 ? "under 0:00.1" : clockTenths(seconds);
+}
+
+/**
+ * How long the clip is in bars, or in beats when it is shorter than one.
+ *
+ * Only the length. Which bar it *starts* on needs the track's beat grid, which
+ * a published version does not hold: a tempo alone says how long a bar is, not
+ * where the first one falls.
+ */
+function lengthInBars(seconds: number, bpm: number | null): string | null {
+  // Before `secondsPerBar`, which stands in an estimate for a missing tempo.
+  if (bpm === null || bpm <= 0) return null;
+  const bars = seconds / secondsPerBar(bpm);
+  if (Math.round(bars * 10) >= 10) return counted(tenths(bars), "bar");
+  const beats = tenths(bars * DEFAULT_BEATS_PER_BAR);
+  return beats === "0" ? null : counted(beats, "beat");
+}
+
+const counted = (count: string, noun: string) => `${count} ${noun}${count === "1" ? "" : "s"}`;
+
+/** "2 effects", or null when there are none or none were recorded. */
+export function effectCountText(count: number | null): string | null {
+  return count === null || count === 0 ? null : counted(String(count), "effect");
+}

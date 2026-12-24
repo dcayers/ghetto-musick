@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SET_VALIDATION_ALGORITHM_VERSION } from "@flowgraph/domain";
-import type { Set as SetRecord, Track, Transition } from "@flowgraph/db";
+import type { Set as SetRecord, SetItemEffect, Track, Transition } from "@flowgraph/db";
 
 import {
   buildSnapshot,
@@ -75,7 +75,28 @@ function transition(id: string, from: string, to: string, createdAt = NOW): Tran
   } as Transition;
 }
 
-function source(trackIds: string[], transitions: Transition[] = []): SnapshotSource {
+function effect(id: string, over: Record<string, unknown> = {}): SetItemEffect {
+  return {
+    id,
+    workspaceId: "ws-1",
+    setId: SET.id,
+    setItemId: "item-0",
+    kind: "gain",
+    startSeconds: decimal(60),
+    durationSeconds: decimal(15),
+    params: { from: 1, to: 0 },
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...over,
+  } as unknown as SetItemEffect;
+}
+
+/** `effects` by position in the running order. */
+function source(
+  trackIds: string[],
+  transitions: Transition[] = [],
+  effects: Record<number, SetItemEffect[]> = {},
+): SnapshotSource {
   return {
     set: SET,
     items: trackIds.map((trackId, index) => ({
@@ -87,6 +108,7 @@ function source(trackIds: string[], transitions: Transition[] = []): SnapshotSou
       createdAt: NOW,
       updatedAt: NOW,
       track: track(trackId),
+      effects: effects[index] ?? [],
     })),
     transitions,
   };
@@ -204,6 +226,86 @@ describe("buildSnapshot", () => {
     const bumped = buildSnapshot({ ...source(["a"]), set: { ...SET, version: 99 } }).contentHash;
 
     expect(bumped).toBe(base);
+  });
+});
+
+describe("effects in a snapshot", () => {
+  const sweep = { kind: "filter", params: { mode: "highpass", from: 0, to: 0.7 } };
+  const hashWith = (...effects: SetItemEffect[]) =>
+    buildSnapshot(source(["a", "b"], [], { 0: effects })).contentHash;
+
+  it("copies each by value, on its item's position and without its ids", () => {
+    const content = buildSnapshot(
+      source(["a", "b"], [], { 1: [effect("e", { ...sweep, startSeconds: decimal(61.235) })] }),
+    );
+
+    expect(content.effects).toEqual([
+      {
+        itemPosition: 1,
+        kind: "filter",
+        startSeconds: 61.235,
+        durationSeconds: 15,
+        params: { mode: "highpass", from: 0, to: 0.7 },
+      },
+    ]);
+  });
+
+  it("keeps the effects of a track played twice on the right occurrence", () => {
+    const early = effect("early", { startSeconds: decimal(10) });
+    const late = effect("late", { startSeconds: decimal(200) });
+    const content = buildSnapshot(source(["a", "b", "a"], [], { 0: [late], 2: [early] }));
+
+    expect(content.effects.map((clip) => [clip.itemPosition, clip.startSeconds])).toEqual([
+      [0, 200],
+      [2, 10],
+    ]);
+    // And which occurrence it is on is part of the plan.
+    expect(content.contentHash).not.toBe(
+      buildSnapshot(source(["a", "b", "a"], [], { 0: [early], 2: [late] })).contentHash,
+    );
+  });
+
+  it("hashes a set without effects as it did before snapshots held them", () => {
+    // Or every set published before then could be published again unchanged.
+    const { contentHash: hash, effects, ...before } = buildSnapshot(source(["a", "b"]));
+
+    expect(effects).toEqual([]);
+    expect(hash).toBe(contentHash(before));
+  });
+
+  it("hashes differently when an effect is added, moved, stretched or re-set", () => {
+    const hashes = [
+      hashWith(),
+      hashWith(effect("e")),
+      hashWith(effect("e"), effect("f")),
+      hashWith(effect("e", { startSeconds: decimal(60.001) })),
+      hashWith(effect("e", { durationSeconds: decimal(16) })),
+      hashWith(effect("e", { params: { from: 1, to: 0.1 } })),
+      hashWith(effect("e", { kind: "filter", params: { mode: "lowpass", from: 1, to: 0 } })),
+      buildSnapshot(source(["a", "b"], [], { 1: [effect("e")] })).contentHash,
+    ];
+
+    expect(new Set(hashes).size).toBe(hashes.length);
+  });
+
+  it("ignores which row it was, when it was made, and the order rows were read in", () => {
+    const together = [effect("e"), effect("f", sweep), effect("g", { params: { from: 0, to: 1 } })];
+    const base = hashWith(...together);
+
+    expect(hashWith(...together.toReversed())).toBe(base);
+    // Deleted and made again exactly as it was: new ids, new times, one plan.
+    expect(
+      hashWith(
+        effect("x", { params: { to: 1, from: 0 } }),
+        effect("y", { ...sweep, updatedAt: new Date("2027-01-01") }),
+        effect("z", { createdAt: new Date("2027-01-01") }),
+      ),
+    ).toBe(base);
+  });
+
+  it("refuses to freeze an effect the contract would not let anyone read back", () => {
+    expect(() => hashWith(effect("e", { params: { from: 1 } }))).toThrow();
+    expect(() => hashWith(effect("e", { kind: "invented" }))).toThrow();
   });
 });
 

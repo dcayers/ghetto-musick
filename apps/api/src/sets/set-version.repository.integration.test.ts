@@ -1,8 +1,10 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import { rankBetween } from "@flowgraph/domain";
-import { newId } from "@flowgraph/contracts";
+import { newId, type CreateSetEffectInput } from "@flowgraph/contracts";
 
 import { useDatabase, seedTrack, seedWorkspace } from "../testing/harness.js";
+import { SetEffectRepository } from "./set-effect.repository.js";
+import { SetEffectService } from "./set-effect.service.js";
 import { SetRepository } from "./set.repository.js";
 import { SetVersionRepository } from "./set-version.repository.js";
 import { SetVersionService, SetUnchangedSincePublishError } from "./set-version.service.js";
@@ -28,11 +30,13 @@ describe("set versions", () => {
   let setId: string;
   let sets: SetRepository;
   let service: SetVersionService;
+  let effects: SetEffectService;
 
   beforeEach(async () => {
     workspaceId = (await seedWorkspace(db())).workspaceId;
     sets = new SetRepository(db());
     service = new SetVersionService(new SetVersionRepository(db()));
+    effects = new SetEffectService(new SetEffectRepository(db()));
     setId = (await sets.createSet(workspaceId, { name: "Friday", targetBpm: 124 })).id;
   });
 
@@ -59,6 +63,18 @@ describe("set versions", () => {
     for (const track of [a, b, c]) await append(track);
     const ab = await link(a, b);
     return { a, b, c, ab };
+  }
+
+  /** A filter sweep on the item at `position`, a minute in, unless told otherwise. */
+  async function sweep(position: number, over: Partial<CreateSetEffectInput> = {}) {
+    const items = await sets.listItems(workspaceId, setId);
+    return effects.createEffect(workspaceId, setId, {
+      setItemId: items[position]!.id,
+      kind: "filter",
+      startSeconds: 60,
+      durationSeconds: 15,
+      ...over,
+    } as CreateSetEffectInput);
   }
 
   it("publishes the order, metadata, chosen transitions and validation", async () => {
@@ -91,11 +107,18 @@ describe("set versions", () => {
 
   it("stays exactly as published through later edits to the set, its tracks and transitions", async () => {
     const { a, b, c, ab } = await seedSet();
+    await sweep(0);
+    const kept = await sweep(1);
+    const dropped = await sweep(1, { startSeconds: 90 });
     const published = await service.publish(workspaceId, setId);
+    expect(published.effects).toHaveLength(3);
 
     // Everything a DJ might do the week after the gig.
     const [first] = await sets.listItems(workspaceId, setId);
+    // Takes the first effect with it.
     await sets.removeItem(workspaceId, setId, first!.id);
+    await effects.updateEffect(workspaceId, setId, kept.id, { startSeconds: 5 });
+    await effects.deleteEffect(workspaceId, setId, dropped.id);
     await append(await seedTrack(db(), workspaceId, { title: "D" }));
     await sets.updateSet(workspaceId, setId, { name: "Friday (reworked)", targetBpm: 128 });
     await db().track.update({ where: { id: b }, data: { title: "B (edit)", bpm: 130 } });
@@ -156,9 +179,190 @@ describe("set versions", () => {
     expect(await db().setVersion.count({ where: { setId } })).toBe(1);
   });
 
+  describe("effects", () => {
+    it("publishes them with the items they sit on, and reads the same ones back", async () => {
+      await seedSet();
+      await sweep(2, { startSeconds: 8 });
+      await sweep(0, {
+        kind: "echo",
+        startSeconds: 200.1255,
+        durationSeconds: 0.5,
+        params: { beats: 0.75, feedback: 0.4, mix: 0.5 },
+      } as Partial<CreateSetEffectInput>);
+      await sweep(0);
+
+      const detail = await service.publish(workspaceId, setId);
+
+      expect(detail.version.effectCount).toBe(3);
+      expect(detail.effects).toEqual([
+        {
+          itemPosition: 0,
+          kind: "filter",
+          startSeconds: 60,
+          durationSeconds: 15,
+          params: { mode: "highpass", from: 0, to: 0.7 },
+        },
+        {
+          itemPosition: 0,
+          kind: "echo",
+          startSeconds: 200.126,
+          durationSeconds: 0.5,
+          params: { beats: 0.75, feedback: 0.4, mix: 0.5 },
+        },
+        expect.objectContaining({ itemPosition: 2, kind: "filter", startSeconds: 8 }),
+      ]);
+      expect(await service.getVersion(workspaceId, setId, 1)).toEqual(detail);
+      expect((await service.listVersions(workspaceId, setId))[0]).toEqual(detail.version);
+    });
+
+    it("keeps them on the right occurrence of a track played twice", async () => {
+      const { a } = await seedSet();
+      await append(a);
+      await sweep(3, { startSeconds: 10 });
+      await sweep(0, { startSeconds: 200 });
+
+      const { items, effects: published } = await service.publish(workspaceId, setId);
+
+      expect([items[0]!.trackId, items[3]!.trackId]).toEqual([a, a]);
+      expect(published!.map((effect) => [effect.itemPosition, effect.startSeconds])).toEqual([
+        [0, 200],
+        [3, 10],
+      ]);
+    });
+
+    it("counts each kind of effect edit as a change, and nothing else", async () => {
+      await seedSet();
+      const refused = () =>
+        expect(service.publish(workspaceId, setId)).rejects.toBeInstanceOf(
+          SetUnchangedSincePublishError,
+        );
+      const publishes = async (number: number) => {
+        expect((await service.publish(workspaceId, setId)).version.number).toBe(number);
+        await refused();
+      };
+      await publishes(1);
+
+      const effect = await sweep(0);
+      await publishes(2);
+      await effects.updateEffect(workspaceId, setId, effect.id, { startSeconds: 61 });
+      await publishes(3);
+      await effects.updateEffect(workspaceId, setId, effect.id, { durationSeconds: 30 });
+      await publishes(4);
+      await effects.updateEffect(workspaceId, setId, effect.id, {
+        params: { mode: "highpass", from: 0, to: 1 },
+      });
+      await publishes(5);
+      const [, second] = await sets.listItems(workspaceId, setId);
+      await effects.updateEffect(workspaceId, setId, effect.id, { setItemId: second!.id });
+      await publishes(6);
+
+      // Taken off and put back as it was: a new row, and the plan unchanged.
+      await effects.deleteEffect(workspaceId, setId, effect.id);
+      await sweep(1, {
+        startSeconds: 61,
+        durationSeconds: 30,
+        params: { mode: "highpass", from: 0, to: 1 },
+      } as Partial<CreateSetEffectInput>);
+      await refused();
+
+      await effects.deleteEffect(
+        workspaceId,
+        setId,
+        (await effects.listEffects(workspaceId, setId))[0]!.id,
+      );
+      await publishes(7);
+    });
+
+    it("does not count the order two simultaneous clips were made in", async () => {
+      await seedSet();
+      const fade = { kind: "gain", params: { from: 1, to: 0 } } as Partial<CreateSetEffectInput>;
+      const first = await sweep(0);
+      await sweep(0, fade);
+      const published = await service.publish(workspaceId, setId);
+
+      // Now the sweep is the later row of the two.
+      await effects.deleteEffect(workspaceId, setId, first.id);
+      await sweep(0);
+      await expect(service.publish(workspaceId, setId)).rejects.toBeInstanceOf(
+        SetUnchangedSincePublishError,
+      );
+
+      // One order out as well, whichever came first.
+      await sweep(1);
+      const next = await service.publish(workspaceId, setId);
+      expect(next.effects!.slice(0, 2)).toEqual(published.effects);
+    });
+
+    it("reads a version from before effects were recorded, and claims nothing for it", async () => {
+      await seedSet();
+      const { version, items } = await service.publish(workspaceId, setId);
+      // As the migration left them: no effect rows, and no count. Written as a
+      // later version, because the one just published cannot be edited into it.
+      await db().setVersion.create({
+        data: {
+          id: newId(),
+          workspaceId,
+          setId,
+          number: 2,
+          setRevision: version.setRevision,
+          name: version.name,
+          validationAlgorithm: 1,
+          validationIssues: [],
+          contentHash: version.contentHash,
+          items: {
+            createMany: {
+              data: items.map(({ position, trackId, title, artist }) => ({
+                id: newId(),
+                position,
+                trackId,
+                title,
+                artist,
+              })),
+            },
+          },
+        },
+      });
+
+      const old = await service.getVersion(workspaceId, setId, 2);
+      expect(old.effects).toBeNull();
+      expect(old.version.effectCount).toBeNull();
+      expect(old.items).toHaveLength(3);
+      expect(
+        (await service.listVersions(workspaceId, setId)).map((entry) => entry.effectCount),
+      ).toEqual([null, 0]);
+
+      // Its set has no effects, so there is still nothing new to publish …
+      await expect(service.publish(workspaceId, setId)).rejects.toBeInstanceOf(
+        SetUnchangedSincePublishError,
+      );
+      // … until there is one.
+      await sweep(0);
+      expect((await service.publish(workspaceId, setId)).version).toMatchObject({
+        number: 3,
+        effectCount: 1,
+      });
+    });
+
+    it("never tears: the effects are those of the revision it records", async () => {
+      await seedSet();
+      const before = (await sets.findSet(workspaceId, setId))!.version;
+
+      const [published] = await Promise.all([
+        service.publish(workspaceId, setId),
+        sweep(0),
+        sweep(1),
+      ]);
+
+      // Each effect is one revision, so the two numbers have to agree whoever
+      // got the lock first.
+      expect(published.effects).toHaveLength(published.version.setRevision - before);
+    });
+  });
+
   describe("immutability, in the database", () => {
     beforeEach(async () => {
       await seedSet();
+      await sweep(0);
       await service.publish(workspaceId, setId);
     });
 
@@ -172,6 +376,9 @@ describe("set versions", () => {
       await expect(
         db().setVersionTransition.updateMany({ data: { technique: "cut" } }),
       ).rejects.toThrow(/immutable/);
+      await expect(
+        db().setVersionEffect.updateMany({ data: { startSeconds: 0 } }),
+      ).rejects.toThrow(/immutable/);
     });
 
     it("refuses an update in raw SQL", async () => {
@@ -184,8 +391,10 @@ describe("set versions", () => {
       await expect(db().setVersion.deleteMany({ where: { setId } })).rejects.toThrow(/immutable/);
       await expect(db().setVersionItem.deleteMany({})).rejects.toThrow(/immutable/);
       await expect(db().setVersionTransition.deleteMany({})).rejects.toThrow(/immutable/);
+      await expect(db().setVersionEffect.deleteMany({})).rejects.toThrow(/immutable/);
 
       expect(await db().setVersionItem.count()).toBe(3);
+      expect(await db().setVersionEffect.count()).toBe(1);
     });
 
     it("lets a set's deletion cascade through its history", async () => {
@@ -194,6 +403,7 @@ describe("set versions", () => {
       expect(await db().setVersion.count()).toBe(0);
       expect(await db().setVersionItem.count()).toBe(0);
       expect(await db().setVersionTransition.count()).toBe(0);
+      expect(await db().setVersionEffect.count()).toBe(0);
     });
 
     it("lets a workspace's deletion cascade through its history", async () => {
@@ -201,6 +411,7 @@ describe("set versions", () => {
 
       expect(await db().setVersion.count()).toBe(0);
       expect(await db().setVersionItem.count()).toBe(0);
+      expect(await db().setVersionEffect.count()).toBe(0);
     });
   });
 

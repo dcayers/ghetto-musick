@@ -17,8 +17,6 @@ import {
 } from "./set-effect.service.js";
 import { SetRepository } from "./set.repository.js";
 import { SetItemNotFoundError, SetNotFoundError } from "./set.service.js";
-import { SetVersionRepository } from "./set-version.repository.js";
-import { SetUnchangedSincePublishError, SetVersionService } from "./set-version.service.js";
 
 /**
  * Effect clips against real Postgres — ADR-0015.
@@ -408,24 +406,5 @@ describe("set effects", () => {
         },
       }),
     ).rejects.toThrow();
-  });
-
-  it("leaves publishing as it was", async () => {
-    const versions = new SetVersionService(new SetVersionRepository(db()));
-    const plain = await versions.publish(workspaceId, setId);
-    await service.createEffect(workspaceId, setId, filter());
-
-    // Snapshots do not hold effects yet, so one more effect is not a change to
-    // what would be published — ADR-0015 records it as deferred.
-    await expect(versions.publish(workspaceId, setId)).rejects.toBeInstanceOf(
-      SetUnchangedSincePublishError,
-    );
-
-    await append(workspaceId, setId, "Third");
-    const next = await versions.publish(workspaceId, setId, {
-      expectedRevision: await revision(),
-    });
-    expect(next.version).toMatchObject({ number: 2, itemCount: 3 });
-    expect(next.version.setRevision).toBeGreaterThan(plain.version.setRevision);
   });
 });

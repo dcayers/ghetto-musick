@@ -1,8 +1,10 @@
 import {
   setValidationSchema,
+  setVersionEffectSchema,
   trackSourceSchema,
   type PublishSetInput,
   type SetVersionDetail,
+  type SetVersionEffectDto,
   type SetVersionSummary,
 } from "@flowgraph/contracts";
 
@@ -109,6 +111,23 @@ function issuesOf(version: SetVersionWithCount) {
   return setValidationSchema.shape.issues.parse(version.validationIssues);
 }
 
+/**
+ * The stored effects, re-validated for the same reason, or null for a version
+ * that never recorded any. An empty list would say its set had none.
+ */
+function effectsOf(version: SetVersionWithContent): SetVersionEffectDto[] | null {
+  if (version.effectCount === null) return null;
+  return version.effects.map((effect) =>
+    setVersionEffectSchema.parse({
+      itemPosition: effect.itemPosition,
+      kind: effect.kind,
+      startSeconds: Number(effect.startSeconds),
+      durationSeconds: Number(effect.durationSeconds),
+      params: effect.params,
+    }),
+  );
+}
+
 function toSummary(version: SetVersionWithCount): SetVersionSummary {
   const issues = issuesOf(version);
   return {
@@ -120,6 +139,7 @@ function toSummary(version: SetVersionWithCount): SetVersionSummary {
     targetBpm: version.targetBpm === null ? null : Number(version.targetBpm),
     targetKey: version.targetKey,
     itemCount: version._count.items,
+    effectCount: version.effectCount,
     errorCount: issues.filter((issue) => issue.severity === "error").length,
     warningCount: issues.filter((issue) => issue.severity === "warning").length,
     contentHash: version.contentHash,
@@ -152,6 +172,7 @@ function toDetail(version: SetVersionWithContent): SetVersionDetail {
       score: transition.score === null ? null : Number(transition.score),
       scoreAlgorithm: transition.scoreAlgorithm,
     })),
+    effects: effectsOf(version),
     validation: { algorithmVersion: version.validationAlgorithm, issues: issuesOf(version) },
   };
 }

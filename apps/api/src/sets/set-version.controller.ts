@@ -84,11 +84,11 @@ export class SetVersionController {
     summary: "Publish the set as an immutable snapshot",
     description:
       "Freezes the running order, each track's metadata, the transition " +
-      "chosen between each adjacent pair, and the deterministic validation " +
-      "(algorithm-versioned) as the set's next version. Later edits to the set " +
-      "or its tracks never change a published version. Validation is advisory: " +
-      "a set with warnings or errors still publishes, and the issues are " +
-      "recorded with it.",
+      "chosen between each adjacent pair, the effects on each track, and the " +
+      "deterministic validation (algorithm-versioned) as the set's next " +
+      "version. Later edits to the set or its tracks never change a published " +
+      "version. Validation is advisory: a set with warnings or errors still " +
+      "publishes, and the issues are recorded with it.",
   })
   @ApiParam({ name: "setId", type: "string", description: "Set UUID." })
   @ApiBody({ description: "Publish options; `{}` publishes the set as it stands.", schema: publishSetSchema })
@@ -135,7 +135,10 @@ export class SetVersionController {
   @Get("/:setId/versions/:number")
   @ApiOperation({
     summary: "Get a published version",
-    description: "One snapshot in full: its items, transitions and validation, exactly as published.",
+    description:
+      "One snapshot in full: its items, transitions, effects and validation, " +
+      "exactly as published. `effects` is null on a version published before " +
+      "effects were recorded, which is not the same as having none.",
   })
   @ApiParam({ name: "setId", type: "string", description: "Set UUID." })
   @ApiParam({ name: "number", type: "integer", description: "Version number, from 1." })

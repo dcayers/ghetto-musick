@@ -18,6 +18,8 @@ export type SetVersionDetail =
 
 export type SetVersionItem = SetVersionDetail["items"][number];
 export type SetVersionTransition = SetVersionDetail["transitions"][number];
+/** `effects` is null on a version published before effects were recorded. */
+export type SetVersionEffect = NonNullable<SetVersionDetail["effects"]>[number];
 export type SetValidationIssue = SetVersionDetail["validation"]["issues"][number];
 
 /**
