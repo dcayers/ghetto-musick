@@ -143,9 +143,10 @@ vi.mock("../lib/spotify-api.js", async (original) => {
       world.looks += 1;
       if (world.readError !== null) throw world.readError;
       const devices = [...world.devices];
+      const usable = devices.filter((device) => device.isControllable);
       const target =
-        devices.find((device) => device.isActive) ??
-        devices.find((device) => device.type === "Computer");
+        usable.find((device) => device.isActive) ??
+        usable.find((device) => device.type === "Computer");
       return { devices, defaultRef: target?.ref ?? null };
     },
   };
@@ -1246,6 +1247,18 @@ describe("where the transport says Spotify plays", () => {
     state().playFrom(state().positionSeconds);
     await pass(2);
     expect(world.aimed).toEqual(["mac", "phone"]);
+  });
+
+  it("leaves a song where the DJ has moved it, when no device was chosen", async () => {
+    await playingOnTheMac(10);
+    // One that takes no commands, so the transport names the one it would go to.
+    world.devices = [MAC, { ...SPEAKER, isActive: true, isControllable: false }];
+    world.soundsOn = SPEAKER;
+    await pass(12);
+    state().playFrom(state().positionSeconds);
+    await pass(2);
+    expect(world.aimed).toEqual(["mac"]);
+    expect(world.soundsOn?.ref).toBe("speaker");
   });
 
   it("does not say last where the song was before the press that sent it elsewhere", async () => {

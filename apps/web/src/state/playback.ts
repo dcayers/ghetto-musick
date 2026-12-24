@@ -397,8 +397,9 @@ const spotify = new SpotifyRemote({
   onBehind: (message) => useWorkspace.getState().announce(message),
   // Chosen since the last start was sent. A press goes there, wherever the song is.
   isToMove: () => {
-    const to = refToPlayOn(useSpotifyDevices.getState());
-    return to !== null && lastStart !== null && to !== (lastStart.ref ?? lastStart.sentTo);
+    const { chosen } = useSpotifyDevices.getState();
+    if (chosen === null || lastStart === null) return false;
+    return chosen.ref !== (lastStart.ref ?? lastStart.sentTo);
   },
   onNowPlaying: (now) => {
     usePlayback.setState({ spotify: now });
