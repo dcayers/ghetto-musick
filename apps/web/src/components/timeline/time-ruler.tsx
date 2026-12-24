@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from "react";
 import { cx } from "../primitives.js";
 import { CURSOR_KEYS, type useCursor } from "./use-cursor.js";
 import { clockText } from "../../lib/set-clock.js";
+import { NEXT_CUE_KEY, PREVIOUS_CUE_KEY } from "../../lib/shortcuts.js";
 import { clipUnder, type CursorClip } from "../../lib/timeline-cursor.js";
 import type { TimeScale } from "../../lib/timeline-lanes.js";
 import { laneWidth, rulerTicks, type TimelineLayout } from "../../lib/timeline-layout.js";
@@ -121,6 +122,7 @@ function CursorSlider({
       role="slider"
       tabIndex={0}
       aria-label="Cursor"
+      aria-keyshortcuts={`ArrowLeft ArrowRight Home End ${PREVIOUS_CUE_KEY} ${NEXT_CUE_KEY}`}
       aria-valuemin={0}
       aria-valuemax={Math.floor(totalSeconds)}
       aria-valuenow={seconds}

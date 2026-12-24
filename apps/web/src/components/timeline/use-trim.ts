@@ -6,11 +6,14 @@ import {
   type RefObject,
 } from "react";
 
-import type { TrimActions } from "./clip-menu.js";
+import type { CueActions, TrimActions } from "./clip-menu.js";
 import { snapSource } from "./snap-source.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import { playedPart } from "../../lib/set-effects-layout.js";
+import { clockTenths } from "../../lib/set-effect-text.js";
 import { EFFECT_LABEL, stepText } from "../../lib/set-effects.js";
+import { cueName, type SongCue } from "../../lib/song-cues.js";
+import { beatsOf, type SongBeats } from "../../lib/song-grid.js";
 import { outOf, type TimelineClip } from "../../lib/timeline-lanes.js";
 import {
   edgeSnapPoints,
@@ -29,6 +32,7 @@ import {
   trimLimit,
   trimSentence,
   trimTo,
+  trimToCue,
   type Stretch,
   type TrimEdge,
   type TrimPoints,
@@ -44,6 +48,11 @@ const PAN_EDGE_PX = 40;
 /** The most they move by in one frame. */
 const PAN_STEP_PX = 14;
 
+/** The song under a clip, with what there is on it for an edge to go to. */
+interface HeldSong extends TrimSong {
+  readonly cues: readonly SongCue[];
+}
+
 /** A clip's stretch while one of its edges is held. Nothing is saved until it is let go. */
 export interface TrimDraft {
   readonly itemId: string;
@@ -54,7 +63,8 @@ export interface TrimDraft {
   /** What it was when it was taken hold of, as it plays and as it is stored. */
   readonly origin: Stretch;
   readonly stored: TrimPoints;
-  readonly song: TrimSong;
+  /** Its beats and cues are the ones it had then, whatever arrives in mid-drag. */
+  readonly song: HeldSong;
   readonly originX: number;
   /** How far the lanes have been moved under a pointer at the edge of the window. */
   readonly panX: number;
@@ -72,16 +82,21 @@ export interface TrimDraft {
 }
 
 /** A clip that can be trimmed, with what is said about it. */
-export interface TrimClip extends TimelineClip {
+export interface TrimClip extends TimelineClip, SongBeats {
   readonly title: string;
-  readonly bpm: number | null;
+  readonly cues: readonly SongCue[];
 }
 
 const stretchOf = (clip: TimelineClip): Stretch => ({
   inSeconds: clip.inSeconds,
   outSeconds: outOf(clip),
 });
-const songOf = ({ audioSeconds, bpm }: TrimClip): TrimSong => ({ audioSeconds, bpm });
+const songOf = ({ audioSeconds, bpm, grid = null, cues }: TrimClip): HeldSong => ({
+  audioSeconds,
+  bpm,
+  grid,
+  cues,
+});
 
 /** When something is on, on the set's clock. */
 export type OnClock = Pick<TimelineClip, "startSeconds" | "durationSeconds">;
@@ -217,11 +232,18 @@ export function useTrim({
     const isBehind = edge === "in" && cursorSeconds !== null && cursorSeconds <= startSeconds;
     return pointsNear(
       edgeSnapPoints(
-        { itemId, title: "", startSeconds, inSeconds: origin.inSeconds, playedSeconds },
+        {
+          itemId,
+          title: "",
+          startSeconds,
+          inSeconds: origin.inSeconds,
+          playedSeconds,
+          cues: song.cues,
+        },
         { cursorSeconds: isBehind ? null : cursorSeconds, effects },
       ),
       seconds,
-      snapReach(pxPerSecond, song.bpm),
+      snapReach(pxPerSecond, beatsOf(song), seconds),
     );
   }
 
@@ -352,6 +374,31 @@ export function useTrim({
     );
   }
 
+  /** Puts one end on a cue: the same edit as dragging the edge there. */
+  function toCue(clip: TrimClip, edge: TrimEdge, next: Stretch): void {
+    const from = stretchOf(clip);
+    const song = songOf(clip);
+    selectSetItem(clip.itemId);
+    if (!trimSetItem(clip.itemId, movedPoints(storedPoints(clip.itemId), from, next, song))) return;
+    say(trimSentence(clip.title, edge, next) + silencedNote(clip.itemId, from, next, song));
+  }
+
+  /** Every cue of a clip's song, with what can be done with it or why not. */
+  function cuesOf(clip: TrimClip): CueActions[] {
+    const song = songOf(clip);
+    const end = (edge: TrimEdge, cue: SongCue) => {
+      const placed = trimToCue(stretchOf(clip), edge, cue.seconds, song);
+      return "reason" in placed ? placed : { run: () => toCue(clip, edge, placed.stretch) };
+    };
+    return clip.cues.map((cue) => ({
+      id: cue.id,
+      name: cueName(cue),
+      time: clockTenths(cue.seconds),
+      in: end("in", cue),
+      out: end("out", cue),
+    }));
+  }
+
   function reset(clip: TrimClip): void {
     selectSetItem(clip.itemId);
     if (!trimSetItem(clip.itemId, UNTRIMMED)) return;
@@ -366,8 +413,9 @@ export function useTrim({
     start,
     handlers,
     actionsFor: (clip: TrimClip): TrimActions => ({
-      step: stepText(clip.bpm),
+      step: stepText(beatsOf(clip)),
       nudge: (edge, direction) => nudge(clip, edge, direction),
+      cues: clip.cues.length === 0 ? null : () => cuesOf(clip),
       reset: isTrimmed(storedPoints(clip.itemId)) ? () => reset(clip) : null,
     }),
     /** ← and → move where it comes in, and with Shift where it goes out. */

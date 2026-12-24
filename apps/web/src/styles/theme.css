@@ -185,6 +185,10 @@
   --color-waveform: #8b72e8;
   --color-waveform-active: #b7a7ff;
   --color-waveform-muted: #57506f;
+  /* A song's bar lines, under the ink of its waveform. See-through, because
+     the clip they are on has four grounds: raised, hovered, selected, and the
+     two songs of a mix. */
+  --color-bar-line: rgb(242 242 247 / 0.16);
 
   /*
    * Transition techniques. §7 forbids colour as the *only* cue, so every edge

@@ -57,20 +57,32 @@ export function cueBeatLabel(
   if (position === null) return null;
 
   // Beats from the grid's first beat; negative before it.
-  const floorBeat = (position.bar - 1) * beatsPerBar + (position.beat - 1);
-  const exact = floorBeat + position.fraction;
+  const named = nameOfBeat(
+    (position.bar - 1) * beatsPerBar + (position.beat - 1) + position.fraction,
+    beatsPerBar,
+  );
+  return named === null ? "Before bar 1" : `Bar ${named.bar} · beat ${named.beat}`;
+}
+
+/**
+ * The bar and beat to call a moment by, from how many beats it is past the
+ * grid's first: the nearest beat when it is on one, and the beat it is in with
+ * a tenth when it is not. Null before the grid starts, where there is no bar
+ * to name: bars count from 1.
+ */
+export function nameOfBeat(
+  exact: number,
+  beatsPerBar: number = DEFAULT_BEATS_PER_BAR,
+): { readonly bar: number; readonly beat: string } | null {
   const nearest = Math.round(exact);
   const onBeat = Math.abs(exact - nearest) <= ON_BEAT_TOLERANCE_BEATS;
-  const whole = onBeat ? nearest : floorBeat;
+  const whole = onBeat ? nearest : Math.floor(exact);
+  if (whole < 0) return null;
 
-  // Before the grid starts there is no bar to name: bars count from 1.
-  if (whole < 0) return "Before bar 1";
-
-  const bar = Math.floor(whole / beatsPerBar) + 1;
   const beat = (whole % beatsPerBar) + 1;
-  if (onBeat) return `Bar ${bar} · beat ${beat}`;
   // Off the beat by more than the tolerance, so the tenth is between 1 and 9.
-  return `Bar ${bar} · beat ${beat}.${Math.round(position.fraction * 10)}`;
+  const past = onBeat ? "" : `.${Math.round((exact - whole) * 10)}`;
+  return { bar: Math.floor(whole / beatsPerBar) + 1, beat: `${beat}${past}` };
 }
 
 /** A tempo to two places, without trailing zeros: 133.99, 128, 87.5. */
@@ -141,10 +153,37 @@ export function cueSectionMessage(
  * the better side keeps every colour above 4.5:1.
  */
 export function inkOn(hex: string): "dark" | "light" {
-  const channel = (offset: number) => {
-    const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+  return luminance(channels(hex)) > 0.179 ? "dark" : "light";
+}
+
+/** Red, green and blue, 0 to 255. */
+const channels = (hex: string): number[] =>
+  [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
+
+/** WCAG's relative luminance, 0 for black to 1 for white. */
+function luminance(rgb: readonly number[]): number {
+  const [red = 0, green = 0, blue = 0] = rgb.map((channel) => {
+    const value = channel / 255;
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-  return luminance > 0.179 ? "dark" : "light";
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+/** What 3:1 takes on the lightest ground a clip has, `--color-surface-overlay`. */
+const LEAST_LINE_LUMINANCE = 0.136;
+
+/**
+ * A pad's colour for something as thin as a line on the app's dark ground.
+ *
+ * Serato's deep blue and its reds are all but black there. One that is too
+ * dark is mixed with white until it has the 3:1 a mark needs, which keeps it
+ * recognisably itself; the rest are left exactly as they are.
+ */
+export function lineColor(hex: string): string {
+  const rgb = channels(hex);
+  let mixed = rgb;
+  for (let white = 0.05; luminance(mixed) < LEAST_LINE_LUMINANCE && white <= 1; white += 0.05) {
+    mixed = rgb.map((channel) => Math.round(channel + (255 - channel) * white));
+  }
+  return `#${mixed.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
 }

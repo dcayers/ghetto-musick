@@ -12,14 +12,15 @@ import { Scissors, Trash2, VolumeX } from "lucide-react";
 import { Artwork, Truncate, cx } from "../primitives.js";
 import { EFFECT_COLOR, EffectMark, EffectShape } from "../timeline/effect-mark.js";
 import { usePlannedOnly } from "../timeline/use-planned-only.js";
+import { useTrackBeats } from "../timeline/use-song-marks.js";
 import { usePlayedSlot } from "../use-played-slot.js";
 import { Field, Section } from "../ui.js";
 import type { EffectOf, SetEffect } from "../../lib/set-effects-api.js";
 import {
   EFFECT_LABEL,
-  barsText,
+  alongText,
   drawnSpan,
-  hasTempo,
+  spanBarsText,
 } from "../../lib/set-effects.js";
 import { EQ_KILL_DB } from "../../lib/playback/effects.js";
 import { effectDetail, spanWords } from "../../lib/set-effect-text.js";
@@ -62,8 +63,9 @@ function EffectInspectorBody({ effect, track }: { effect: SetEffect; track: Work
   const announce = useWorkspace((state) => state.announce);
   const planned = usePlannedOnly().get(effect.setItemId) ?? null;
   const word = EFFECT_LABEL[effect.kind];
-  const { bpm } = track;
-  const { starts, lasts } = spanWords(effect, bpm);
+  const { starts, lasts } = spanWords(effect, null);
+  const beats = useTrackBeats(track);
+  const [along, bars] = [alongText(effect.startSeconds, beats), spanBarsText(effect, beats)];
   const slot = usePlayedSlot(effect.setItemId);
   const trimmed = useMemo(() => {
     if (slot === null) return [];
@@ -127,13 +129,13 @@ function EffectInspectorBody({ effect, track }: { effect: SetEffect; track: Work
           <dl>
             <Field
               label="Starts"
-              aside={hasTempo(bpm) && <Bars>{`${barsText(effect.startSeconds, bpm)} in`}</Bars>}
+              aside={along !== null && <Bars>{along}</Bars>}
             >
               <span className="font-mono tabular-nums">{starts}</span>
             </Field>
             <Field
               label="Length"
-              aside={hasTempo(bpm) && <Bars>{barsText(effect.durationSeconds, bpm)}</Bars>}
+              aside={bars !== null && <Bars>{bars}</Bars>}
             >
               <span className="font-mono tabular-nums">{lasts}</span>
             </Field>

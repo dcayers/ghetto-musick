@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -12,11 +13,12 @@ import {
 import { isTypingTarget } from "../canvas-tools.js";
 import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
 import { CHART_PAD, MetricCurve, curveLabel } from "../metric-curve.js";
-import { SnapGuide, TimelinePlayhead } from "../playback-marks.js";
+import { CursorSnapGuide, SnapGuide, TimelinePlayhead } from "../playback-marks.js";
 import { cx } from "../primitives.js";
 import { TRACK_MIME, type Slot } from "../set-lane.js";
 import { letGoOfKeyboard } from "../transport-keys.js";
 import type { ClipActions } from "./clip-menu.js";
+import type { CuePress } from "./cue-marks.js";
 import { EffectClip } from "./effect-clip.js";
 import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
 import { MenuAtPoint, SelectedMenu, type MenuTarget } from "./selected-menu.js";
@@ -39,11 +41,13 @@ import {
   type MixPlace,
 } from "./use-effect-editing.js";
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
-import { fixedEdge, trimRipple, useTrim, type TrimDraft } from "./use-trim.js";
+import { useSongMarks } from "./use-song-marks.js";
+import { fixedEdge, trimRipple, useTrim, type TrimClip, type TrimDraft } from "./use-trim.js";
 import { placeEffects } from "../../lib/set-effects-layout.js";
-import { EFFECT_LABEL, spanReadout } from "../../lib/set-effects.js";
+import { EFFECT_LABEL, spanReadout, toMs } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
 import { roomBeside } from "../../lib/timeline-clip-face.js";
+import { beatsOf } from "../../lib/song-grid.js";
 import { rippled } from "../../lib/timeline-cursor.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
 import {
@@ -151,6 +155,9 @@ interface DropTarget {
   /** The gap a track would go into, or the position of the mix. */
   readonly at: number;
 }
+
+/** For a song whose file has not been read, or that has none. */
+const NO_MARKS = { grid: null, cues: [] };
 
 /** True when a clip plays to the end of its song. */
 const isWhole = (clip: TimelineClip): boolean => outOf(clip) >= clip.audioSeconds;
@@ -268,16 +275,18 @@ export function TimelineEditor({
   const scale = useMemo(() => timeScale(pxPerSecond), [pxPerSecond]);
   const width = Math.max(laneWidth(layout, pxPerSecond), trimDraft?.width ?? 0);
 
+  const marks = useSongMarks(useMemo(() => slots.map((slot) => slot.track), [slots]));
   const clips = useMemo(
     () =>
       timelineClips(
         slots.map((slot) => ({ itemId: slot.itemId, trackId: slot.track.id })),
         layout,
-      ).map((clip) => {
-        const { title, bpm } = slots[clip.position]!.track;
-        return { ...clip, title, bpm };
+      ).map((clip): TrimClip => {
+        const { id, title, bpm } = slots[clip.position]!.track;
+        const { grid, cues } = marks.get(id) ?? NO_MARKS;
+        return { ...clip, title, bpm, grid, cues };
       }),
-    [slots, layout],
+    [slots, layout, marks],
   );
 
   // The lanes are as tall as what is stacked in them, so they come after it.
@@ -601,6 +610,9 @@ export function TimelineEditor({
       ...clip,
       startSeconds: edge === "start" ? clip.startSeconds : originSeconds,
       playedSeconds: clip.durationSeconds,
+      // A mix is whole bars of the song going out, which hardly ever come out
+      // on a cue: one nearby would only pull it off the length it was given.
+      cues: [],
     };
     const toOverlap = (seconds: number) =>
       edge === "start" ? outOf(clip) - seconds : seconds - clip.inSeconds;
@@ -876,6 +888,23 @@ export function TimelineEditor({
     gutter: GUTTER_WIDTH,
     isEnabled: order !== null,
   });
+  /** A press on a cue: the cursor to it, and the clip selected as by a press on it. */
+  function pressCue(clip: TrimClip, cue: { readonly seconds: number }): void {
+    if (order === null) {
+      selectTrack(clip.trackId);
+      return;
+    }
+    selectSetItem(clip.itemId);
+    cursor.putAt(toMs(onSetClock(clip, cue.seconds)));
+    // The mark is not somewhere the keyboard goes. The clip it is on is.
+    lanesRef.current
+      ?.querySelector<HTMLElement>(`[data-item="${CSS.escape(clip.itemId)}"] [data-clip-body] button`)
+      ?.focus({ preventScroll: true });
+  }
+  const latestPressCue = useRef(pressCue);
+  latestPressCue.current = pressCue;
+  const onCue = useCallback<CuePress>((clip, cue) => latestPressCue.current(clip, cue), []);
+
   const following = usePlayheadView({
     viewKey,
     scrollerRef,
@@ -1208,7 +1237,7 @@ export function TimelineEditor({
                           layout={layout}
                           box={boxes[position]!}
                           room={clipRoom[position]!}
-                          pxPerSecond={pxPerSecond}
+                          scale={scale}
                           lane={deckLane(stack, clip.deck)}
                           total={total}
                           hintId={order === null ? undefined : describedBy.clip}
@@ -1262,13 +1291,14 @@ export function TimelineEditor({
                               ? selectTrack(slot.track.id)
                               : selectSetItem(slot.itemId)
                           }
+                          onCue={onCue}
                         />
                         {placed
                           .map((entry, at) => ({ entry, room: effectRoom[at]! }))
                           .filter(({ entry }) => entry.clip.itemId === slot.itemId)
                           .map(({ entry, room }) => {
                             const { effect } = entry;
-                            const { bpm, title } = slot.track;
+                            const beats = beatsOf(clip);
                             const isHeld = fx.held?.id === effect.id;
                             const isTrial = fx.isTrial(effect);
                             return (
@@ -1277,8 +1307,8 @@ export function TimelineEditor({
                                 placed={entry}
                                 room={room}
                                 lane={effectsLane(stack, clip.deck)}
-                                songTitle={title}
-                                bpm={bpm}
+                                songTitle={clip.title}
+                                beats={beats}
                                 isSelected={effect.id === selectedEffectId && !isTrial}
                                 isSounding={sounding.includes(effect.id)}
                                 planned={fx.planned.get(slot.itemId) ?? null}
@@ -1287,7 +1317,7 @@ export function TimelineEditor({
                                 readout={
                                   isHeld || isTrial
                                     ? withSnap(
-                                        spanReadout(effect, bpm),
+                                        spanReadout(effect, beats),
                                         fx.chipMix === null ? fx.snap?.text : "over the mix",
                                       )
                                     : null
@@ -1375,6 +1405,7 @@ export function TimelineEditor({
                 {snap !== null && snappedOn !== undefined && (
                   <SnapGuide x={scale.toX(onSetClock(snappedOn, snap.seconds))} text={snap.text} />
                 )}
+                <CursorSnapGuide scale={scale} />
 
                 <MenuAtPoint
                   target={

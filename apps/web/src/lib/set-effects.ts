@@ -11,8 +11,23 @@
 
 import { spanWords, tenths } from "./set-effect-text.js";
 import type { EffectKind, EffectParams } from "./set-effects-api.js";
+import {
+  barBeatText,
+  barsAfter,
+  beatBy,
+  beatFrom,
+  beatLengthAt,
+  beatsIn,
+  beatsOf,
+  gridOf,
+  nearestLine,
+  nextLine,
+  stepsOf,
+  type Beats,
+  type SongBeats,
+  type SongGrid,
+} from "./song-grid.js";
 import type { Box } from "./timeline-lanes.js";
-import { secondsPerBar } from "./timeline-layout.js";
 
 /* --------------------------------------------------------------- kinds -- */
 
@@ -50,11 +65,9 @@ export const DEFAULT_PARAMS: { readonly [K in EffectKind]: EffectParams<K> } = {
 /* ------------------------------------------------------------ position -- */
 
 /** What an edit has to know about the song a clip sits on. */
-export interface SongTime {
+export interface SongTime extends SongBeats {
   /** The whole song's, however much of it the set plays: a clip may sit anywhere in it. */
   readonly durationSeconds: number;
-  /** Null when it is not known, and beats cannot be counted. */
-  readonly bpm: number | null;
 }
 
 /** Where a clip is in its song. */
@@ -66,9 +79,6 @@ export interface EffectSpan {
 /** A new clip's length: a phrase, or about as long when bars cannot be counted. */
 export const DEFAULT_BARS = 8;
 export const DEFAULT_SECONDS = 15;
-
-/** What a clip snaps to in a song whose tempo is not known. */
-const UNKNOWN_STEP_SECONDS = 0.5;
 
 /** The shortest a clip placed freely can be made. Shorter cannot be heard as anything. */
 const FREE_MIN_SECONDS = 0.05;
@@ -82,26 +92,27 @@ const floorMs = (seconds: number): number => Math.floor(seconds * 1000 + 1e-6) /
 export const clamp = (value: number, low: number, high: number): number =>
   Math.max(low, Math.min(high, value));
 
-/** True when a song's tempo is known, so positions are beats and lengths bars. */
-export function hasTempo(bpm: number | null): bpm is number {
-  return bpm !== null && bpm > 0;
+/** True when a song's beats can be counted, so positions are beats and lengths bars. */
+export function hasTempo(beats: Beats): beats is SongGrid | number {
+  return gridOf(beats) !== null;
 }
 
-/** One beat, or half a second. Counted from the start of the song's audio. */
-export function snapStep(bpm: number | null): number {
-  return hasTempo(bpm) ? secondsPerBar(bpm) / 4 : UNKNOWN_STEP_SECONDS;
+/** One beat of a song, at a moment of it, or half a second where it has none. */
+export function snapStep(beats: Beats, atSeconds = 0): number {
+  return beatLengthAt(stepsOf(beats), atSeconds);
 }
 
 /** The nearest beat, or the moment itself when it is being placed freely. */
-function snap(seconds: number, bpm: number | null, isFree: boolean): number {
-  if (isFree) return seconds;
-  const step = snapStep(bpm);
-  return Math.round(seconds / step) * step;
+function snap(seconds: number, song: SongTime, isFree: boolean): number {
+  return isFree ? seconds : nearestLine(stepsOf(beatsOf(song)), seconds);
 }
 
-/** The shortest a clip can be here, in a song that may itself be shorter. */
-function shortest(song: SongTime, isFree: boolean): number {
-  return Math.min(isFree ? FREE_MIN_SECONDS : snapStep(song.bpm), song.durationSeconds);
+/** The shortest a clip can be at a moment, in a song that may itself be shorter. */
+function shortest(song: SongTime, isFree: boolean, atSeconds: number): number {
+  return Math.min(
+    isFree ? FREE_MIN_SECONDS : snapStep(beatsOf(song), atSeconds),
+    song.durationSeconds,
+  );
 }
 
 /**
@@ -117,14 +128,17 @@ export function placeSpan(
   isFree = false,
   fromSeconds = 0,
 ): EffectSpan {
-  const step = snapStep(song.bpm);
-  const room = Math.max(0, song.durationSeconds - shortest(song, isFree));
-  // The last beat with one after it, not a sliver at the very end.
-  const latest = isFree ? room : Math.floor(room / step + 1e-6) * step;
-  const earliest = isFree ? fromSeconds : Math.max(0, Math.ceil(fromSeconds / step - 1e-6)) * step;
-  const start = clamp(snap(atSeconds, song.bpm, isFree), Math.min(earliest, latest), latest);
-  const length = hasTempo(song.bpm) ? DEFAULT_BARS * secondsPerBar(song.bpm) : DEFAULT_SECONDS;
-  return spanBetween(start, start + length, song);
+  const grid = beatsOf(song);
+  const steps = stepsOf(grid);
+  const { durationSeconds } = song;
+  const room = Math.max(0, durationSeconds - shortest(song, isFree, durationSeconds));
+  // The last beat with one after it, not a sliver at the very end. A song can
+  // be over before its first beat, and then its start is all there is.
+  const latest = isFree ? room : Math.max(0, beatBy(steps, room));
+  const earliest = isFree ? fromSeconds : Math.max(0, beatFrom(steps, fromSeconds));
+  const start = clamp(snap(atSeconds, song, isFree), Math.min(earliest, latest), latest);
+  const end = grid === null ? start + DEFAULT_SECONDS : barsAfter(grid, start, DEFAULT_BARS);
+  return spanBetween(start, end, song);
 }
 
 /**
@@ -142,7 +156,7 @@ export function moveSpan(
   const durationSeconds = Math.min(span.durationSeconds, floorMs(song.durationSeconds));
   const latest = floorMs(song.durationSeconds - durationSeconds);
   return {
-    startSeconds: toMs(clamp(snap(toSeconds, song.bpm, isFree), 0, latest)),
+    startSeconds: toMs(clamp(snap(toSeconds, song, isFree), 0, latest)),
     durationSeconds,
   };
 }
@@ -162,9 +176,9 @@ export function stretchSpan(
   song: SongTime,
   isFree = false,
 ): EffectSpan {
-  const least = shortest(song, isFree);
   const drawn = drawnSpan(span, song.durationSeconds);
-  const at = snap(toSeconds, song.bpm, isFree);
+  const least = shortest(song, isFree, drawn.startSeconds);
+  const at = snap(toSeconds, song, isFree);
   return edge === "start"
     ? spanBetween(clamp(at, 0, Math.max(0, drawn.endSeconds - least)), drawn.endSeconds, song)
     : spanBetween(
@@ -182,26 +196,20 @@ function spanBetween(start: number, end: number, song: SongTime): EffectSpan {
 }
 
 /** The next beat that way. Between two beats, the nearer end of the gap comes first. */
-export function nextStep(seconds: number, direction: -1 | 1, bpm: number | null): number {
-  const step = snapStep(bpm);
-  const beats = seconds / step;
-  const nearest = Math.round(beats);
-  // Stored to the millisecond, so a clip on a beat is only ever almost on it.
-  const isOnBeat = Math.abs(beats - nearest) * step < 0.0015;
-  if (isOnBeat) return (nearest + direction) * step;
-  return (direction === 1 ? Math.ceil(beats) : Math.floor(beats)) * step;
+export function nextStep(seconds: number, direction: -1 | 1, beats: Beats): number {
+  return nextLine(stepsOf(beats), seconds, direction);
 }
 
 /** One beat along, or null when it is already against that end of the song. */
 export function nudgeSpan(span: EffectSpan, direction: -1 | 1, song: SongTime): EffectSpan | null {
-  const next = moveSpan(span, nextStep(span.startSeconds, direction, song.bpm), song);
+  const next = moveSpan(span, nextStep(span.startSeconds, direction, beatsOf(song)), song);
   return next.startSeconds === span.startSeconds ? null : next;
 }
 
 /** One beat longer or shorter at the end, or null when there is no more to give. */
 export function growSpan(span: EffectSpan, direction: -1 | 1, song: SongTime): EffectSpan | null {
   const { endSeconds } = drawnSpan(span, song.durationSeconds);
-  const next = stretchSpan(span, "end", nextStep(endSeconds, direction, song.bpm), song);
+  const next = stretchSpan(span, "end", nextStep(endSeconds, direction, beatsOf(song)), song);
   return Math.abs(next.durationSeconds - span.durationSeconds) < 0.0015 ? null : next;
 }
 
@@ -212,7 +220,7 @@ export function growSpan(span: EffectSpan, direction: -1 | 1, song: SongTime): E
 export function spanAfter(span: EffectSpan, song: SongTime): EffectSpan | null {
   const start = span.startSeconds + span.durationSeconds;
   const room = song.durationSeconds - start;
-  if (room < shortest(song, false) - 0.0015) return null;
+  if (room < shortest(song, false, start) - 0.0015) return null;
   return spanBetween(start, start + span.durationSeconds, song);
 }
 
@@ -314,36 +322,53 @@ export function stackRows(boxes: readonly Box[]): { rows: number[]; count: numbe
  * A clip's place in its song: "1:00, 8 bars" when the tempo is known, and
  * "1:00, 0:15 long" when it is not.
  */
-export function spanText(span: EffectSpan, bpm: number | null): string {
-  const { starts, lasts } = spanWords(span, bpm);
-  return hasTempo(bpm)
-    ? `${starts}, ${barsText(span.durationSeconds, bpm)}`
-    : `${starts}, ${lasts} long`;
+export function spanText(span: EffectSpan, beats: Beats): string {
+  const { starts, lasts } = spanWords(span, null);
+  return `${starts}, ${spanBarsText(span, beats) ?? `${lasts} long`}`;
 }
 
 /** What one press of an arrow key moves a clip by, in this song. */
-export function stepText(bpm: number | null): string {
-  return hasTempo(bpm) ? "a beat" : "half a second";
+export function stepText(beats: Beats): string {
+  return hasTempo(beats) ? "a beat" : "half a second";
+}
+
+/** Where a clip is while it is being dragged: "0:55.9 · bar 32 beat 1 · 8 bars long". */
+export function spanReadout(span: EffectSpan, beats: Beats): string {
+  const { starts, lasts } = spanWords(span, null);
+  const along = alongText(span.startSeconds, beats);
+  return [
+    starts,
+    ...(along === null ? [] : [along]),
+    `${spanBarsText(span, beats) ?? lasts} long`,
+  ].join(" · ");
 }
 
 /**
- * Where a clip is while it is being dragged: "30¼ bars in · 8 bars long".
- *
- * Bars *in*, not "bar 31": they are counted from the start of the audio at the
- * song's tempo, and which bar that makes it needs a beat grid to say.
+ * How far into a song a moment is, in bars: "bar 32 beat 1" with the song's
+ * beat grid, and "30¼ bars in" with only its tempo. Those are counted from the
+ * start of the audio, and which bar that makes it is what a grid is needed to
+ * say. Null when the song has neither.
  */
-export function spanReadout(span: EffectSpan, bpm: number | null): string {
-  const { starts, lasts } = spanWords(span, bpm);
-  return hasTempo(bpm)
-    ? `${starts} · ${barsText(span.startSeconds, bpm)} in · ${barsText(span.durationSeconds, bpm)} long`
-    : `${starts} · ${lasts} long`;
+export function alongText(seconds: number, beats: Beats): string | null {
+  const grid = gridOf(beats);
+  if (grid === null) return null;
+  return barBeatText(grid, seconds) ?? `${beatsText(beatsIn(grid, 0, seconds))} in`;
+}
+
+/** How long a clip is in the song's own bars, or null when they cannot be counted. */
+export function spanBarsText(span: EffectSpan, beats: Beats): string | null {
+  const grid = gridOf(beats);
+  return grid === null ? null : beatsText(beatsIn(grid, span.startSeconds, span.durationSeconds));
 }
 
 const QUARTERS = ["", "¼", "½", "¾"] as const;
 
 /** Bars and beats of one: "8 bars", "30¼ bars", "2 beats". Tenths off the beat. */
 export function barsText(seconds: number, bpm: number): string {
-  const beats = seconds / snapStep(bpm);
+  return beatsText(seconds / snapStep(bpm));
+}
+
+function beatsText(beats: number): string {
   const whole = Math.round(beats);
   const isOnBeat = Math.abs(beats - whole) < 0.02;
   if (!isOnBeat) {

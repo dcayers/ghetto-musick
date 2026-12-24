@@ -7,6 +7,7 @@ import {
   formatCueTime,
   formatGridBpm,
   inkOn,
+  lineColor,
 } from "./track-analysis.js";
 
 describe("formatCueTime", () => {
@@ -169,5 +170,45 @@ describe("inkOn", () => {
     expect(inkOn("#00cc00")).toBe("dark");
     expect(inkOn("#00cccc")).toBe("dark");
     expect(inkOn("#ffffff")).toBe("dark");
+  });
+});
+
+describe("lineColor", () => {
+  /** The pads' colours in Serato, by hue. */
+  const PADS = [
+    "#cc0000", "#cc4400", "#cc8800", "#cccc00", "#88cc00", "#44cc00", "#00cc00", "#00cc44", "#00cc88",
+    "#00cccc", "#0088cc", "#0044cc", "#0000cc", "#4400cc", "#8800cc", "#cc00cc", "#cc0088", "#cc0044",
+  ];
+  /** Raised, hovered and selected clips, and the casing round a tick. */
+  const GROUNDS = ["#14141c", "#1c1c27", "#1e1830", "#08080c"];
+  const luminance = (hex: string) =>
+    [0.2126, 0.7152, 0.0722].reduce((sum, weight, at) => {
+      const value = Number.parseInt(hex.slice(1 + at * 2, 3 + at * 2), 16) / 255;
+      return sum + weight * (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    }, 0);
+  const contrast = (one: string, other: string) => {
+    const [low = 0, high = 0] = [luminance(one), luminance(other)].sort((a, b) => a - b);
+    return (high + 0.05) / (low + 0.05);
+  };
+
+  it("can be told from every ground a clip has, whatever the pad", () => {
+    for (const pad of [...PADS, "#000000"]) {
+      for (const ground of GROUNDS) {
+        expect(contrast(lineColor(pad), ground), `${pad} on ${ground}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("leaves a colour that is light enough exactly as it is", () => {
+    expect(lineColor("#cccc00")).toBe("#cccc00");
+    expect(lineColor("#00cccc")).toBe("#00cccc");
+    expect(lineColor("#0000cc")).not.toBe("#0000cc");
+  });
+
+  it("has a number on the pad's own colour that can be read", () => {
+    for (const pad of PADS) {
+      const ink = inkOn(pad) === "dark" ? "#000000" : "#ffffff";
+      expect(contrast(pad, ink), pad).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

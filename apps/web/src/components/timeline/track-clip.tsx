@@ -10,8 +10,10 @@ import { MoreHorizontal, Plus, X } from "lucide-react";
 
 import { Bpm, CamelotKey, EnergyDots, Waveform, cx } from "../primitives.js";
 import { ClipMenu, type ClipActions } from "./clip-menu.js";
+import { CueMarks, type CuePress } from "./cue-marks.js";
 import { AddEffectMenu } from "./effect-menu.js";
 import { Readout } from "./readout.js";
+import type { TrimClip } from "./use-trim.js";
 import { cardLabel, reorderDelta, type Slot } from "../set-lane.js";
 import { clockText } from "../../lib/set-clock.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
@@ -25,7 +27,14 @@ import {
   type Grip,
   type Room,
 } from "../../lib/timeline-clip-face.js";
-import { outOf, type Box, type Lane, type TimelineClip } from "../../lib/timeline-lanes.js";
+import { barLines } from "../../lib/timeline-bar-lines.js";
+import {
+  outOf,
+  type Box,
+  type Lane,
+  type TimeScale,
+  type TimelineClip,
+} from "../../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../../lib/timeline-layout.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
 import { formatDuration, peaksAreInvented, type WorkspaceTrack } from "../../lib/workspace-data.js";
@@ -127,7 +136,7 @@ export function TrackClip({
   layout,
   box,
   room,
-  pxPerSecond,
+  scale,
   lane,
   total,
   hintId,
@@ -136,14 +145,15 @@ export function TrackClip({
   shift,
   editing,
   onSelect,
+  onCue,
 }: {
   slot: Slot;
-  clip: TimelineClip;
+  clip: TrimClip;
   layout: TimelineLayout;
   box: Box;
   /** What is free on its deck either side of it. */
   room: Room;
-  pxPerSecond: number;
+  scale: TimeScale;
   lane: Lane;
   total: number;
   /** The one shared description of the clip's keys; absent when they do nothing. */
@@ -155,6 +165,8 @@ export function TrackClip({
   shift: number;
   editing: ClipEditing | null;
   onSelect: () => void;
+  /** The same function at every render, or every mark is drawn again at each. */
+  onCue: CuePress;
 }) {
   const { track, index } = slot;
   const face = clipFace(box.width);
@@ -261,7 +273,9 @@ export function TrackClip({
               // carries: border, tint and ring — never hue alone.
               isSelected
                 ? "border-accent ring-accent bg-surface-selected ring-1"
-                : "border-border bg-surface-raised hover:bg-surface-overlay hover:border-border-strong",
+                : // Of the whole clip: over one of its marks it is still the
+                  // clip that is hovered.
+                  "border-border bg-surface-raised group-hover/clip:bg-surface-overlay group-hover/clip:border-border-strong",
             )}
           >
             {isAcross ? (
@@ -271,7 +285,7 @@ export function TrackClip({
                 clip={clip}
                 face={face}
                 width={box.width}
-                pxPerSecond={pxPerSecond}
+                pxPerSecond={scale.pxPerSecond}
                 played={played}
                 isTrimmed={isTrimmed}
                 isSelected={isSelected}
@@ -291,6 +305,8 @@ export function TrackClip({
             placement={clip.deck === "a" ? "top" : "bottom"}
           />
         </TooltipTrigger>
+
+        <CueMarks clip={clip} scale={scale} onPress={onCue} />
 
         {/* Siblings of the clip: a button inside a button is neither valid nor
             operable. The same 24px target as the bottom panel's. */}
@@ -403,7 +419,7 @@ function Across({
 }: {
   track: WorkspaceTrack;
   number: number;
-  clip: TimelineClip;
+  clip: TrimClip;
   face: ClipFace;
   width: number;
   pxPerSecond: number;
@@ -416,6 +432,7 @@ function Across({
   stickyLeft: number;
 }) {
   const isHeader = face.title === "header";
+  const bars = barLines(clip.grid ?? null, clip, pxPerSecond, 1);
   return (
     <>
       <span
@@ -439,7 +456,10 @@ function Across({
 
       {/* Out to the clip's own edges, so what is under a moment on the ruler
           is what is heard at it. The border is the pixel it starts after. */}
-      <span className="relative -mx-1.5 min-h-0 flex-1">
+      <span
+        className="relative -mx-1.5 min-h-0 flex-1"
+        style={bars === null ? undefined : { background: bars }}
+      >
         <SongWaveform
           track={track}
           left={-1 - Math.round(clip.inSeconds * pxPerSecond)}

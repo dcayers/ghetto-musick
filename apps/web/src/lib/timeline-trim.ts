@@ -9,9 +9,16 @@
  */
 
 import { clockTenths } from "./set-effect-text.js";
-import { clamp, hasTempo, nextStep, snapStep, toMs } from "./set-effects.js";
+import { clamp, nextStep, toMs } from "./set-effects.js";
 import type { TrimPoints } from "./set-api.js";
-import { secondsPerBar } from "./timeline-layout.js";
+import {
+  barLengthAt,
+  beatLengthAt,
+  beatsOf,
+  nearestLine,
+  stepsOf,
+  type SongBeats,
+} from "./song-grid.js";
 import { snapTo, type SnapPoint } from "./timeline-snap.js";
 
 export type { TrimPoints };
@@ -26,11 +33,9 @@ export interface Stretch {
 }
 
 /** What a trim has to know about the song under the clip. */
-export interface TrimSong {
+export interface TrimSong extends SongBeats {
   /** The whole song's length, or the one assumed for it. */
   readonly audioSeconds: number;
-  /** Null when it is not known, and beats cannot be counted. */
-  readonly bpm: number | null;
 }
 
 /**
@@ -41,8 +46,16 @@ export interface TrimSong {
  */
 const SHORTEST_WITHOUT_TEMPO = 2;
 
-export function shortestStretch(song: TrimSong): number {
-  const least = hasTempo(song.bpm) ? secondsPerBar(song.bpm) : SHORTEST_WITHOUT_TEMPO;
+/** That in words. */
+const shortestText = (song: TrimSong): string =>
+  beatsOf(song) === null ? "two seconds" : "one bar";
+
+/** Times are kept to the millisecond, so two this close are the same one. */
+const SAME = 0.0015;
+
+export function shortestStretch(song: TrimSong, atSeconds = 0): number {
+  const grid = beatsOf(song);
+  const least = grid === null ? SHORTEST_WITHOUT_TEMPO : barLengthAt(grid, atSeconds);
   return Math.min(least, song.audioSeconds);
 }
 
@@ -50,8 +63,9 @@ export function shortestStretch(song: TrimSong): number {
  * The stretch with one point somewhere else and the other where it was.
  *
  * Snapped to the beat, or to half a second when the tempo is not known. The
- * end of the audio is somewhere to snap to as well: a song hardly ever ends on
- * a beat, and one pulled out to its end should play to its end.
+ * two ends of the audio are somewhere to snap to as well: a song hardly ever
+ * starts or ends on a beat, and one pulled out to its end should play to its
+ * end.
  */
 export function trimTo(
   stretch: Stretch,
@@ -60,16 +74,18 @@ export function trimTo(
   song: TrimSong,
   isFree = false,
 ): Stretch {
-  const least = shortestStretch(song);
-  const step = snapStep(song.bpm);
+  const steps = stepsOf(beatsOf(song));
+  const beat = nearestLine(steps, toSeconds);
   const { audioSeconds } = song;
   if (edge === "in") {
-    const at = isFree ? toSeconds : Math.round(toSeconds / step) * step;
-    const latest = Math.max(0, stretch.outSeconds - least);
+    const isAtStart = Math.abs(toSeconds) < Math.abs(beat - toSeconds);
+    const at = isFree ? toSeconds : isAtStart ? 0 : beat;
+    const latest = Math.max(0, stretch.outSeconds - shortestStretch(song, stretch.outSeconds));
     return { ...stretch, inSeconds: toMs(clamp(at, 0, latest)) };
   }
-  const isAtEnd = !isFree && audioSeconds - toSeconds < step / 2;
-  const at = isFree ? toSeconds : isAtEnd ? audioSeconds : Math.round(toSeconds / step) * step;
+  const isAtEnd = audioSeconds - toSeconds < beatLengthAt(steps, toSeconds) / 2;
+  const at = isFree ? toSeconds : isAtEnd ? audioSeconds : beat;
+  const least = shortestStretch(song, stretch.inSeconds);
   const earliest = Math.min(audioSeconds, stretch.inSeconds + least);
   return {
     ...stretch,
@@ -92,11 +108,34 @@ export function snapTrim(
   const snapped = snapTo(near, ({ seconds }) => {
     const placed = trimTo(stretch, edge, seconds, song, true);
     const at = edge === "in" ? placed.inSeconds : placed.outSeconds;
-    return Math.abs(at - seconds) < 0.0015 ? placed : null;
+    return Math.abs(at - seconds) < SAME ? placed : null;
   });
   return snapped === null
     ? { stretch: trimTo(stretch, edge, toSeconds, song, isFree), snap: null }
     : { stretch: snapped.placed, snap: snapped.point };
+}
+
+/**
+ * One end put on a hot cue, or why it cannot go there: a clause that follows
+ * the cue's name in the menu.
+ */
+export function trimToCue(
+  stretch: Stretch,
+  edge: TrimEdge,
+  cueSeconds: number,
+  song: TrimSong,
+): { readonly stretch: Stretch } | { readonly reason: string } {
+  const { inSeconds, outSeconds } = stretch;
+  const from = edge === "in" ? inSeconds : outSeconds;
+  if (Math.abs(cueSeconds - from) < SAME) {
+    return { reason: edge === "in" ? "already comes in here" : "already goes out here" };
+  }
+  if (cueSeconds > song.audioSeconds) return { reason: "later than the song is drawn" };
+  const left = edge === "in" ? outSeconds - cueSeconds : cueSeconds - inSeconds;
+  if (left <= 0) return { reason: edge === "in" ? "it goes out before this" : "it comes in after this" };
+  const least = shortestStretch(song, edge === "in" ? outSeconds : inSeconds);
+  if (left < least - SAME) return { reason: `would leave less than ${shortestText(song)}` };
+  return { stretch: trimTo(stretch, edge, cueSeconds, song, true) };
 }
 
 /** One beat earlier or later at one end, or null when it can go no further. */
@@ -109,9 +148,9 @@ export function nudgeTrim(
   const from = edge === "in" ? stretch.inSeconds : stretch.outSeconds;
   // Placed freely, because the next beat is already a beat: snapping it again
   // would pull the last one before the end of the song back to the end.
-  const next = trimTo(stretch, edge, nextStep(from, direction, song.bpm), song, true);
+  const next = trimTo(stretch, edge, nextStep(from, direction, beatsOf(song)), song, true);
   const to = edge === "in" ? next.inSeconds : next.outSeconds;
-  return Math.abs(to - from) < 0.0015 ? null : next;
+  return Math.abs(to - from) < SAME ? null : next;
 }
 
 /**
@@ -165,7 +204,7 @@ export function trimLimit(
 ): string {
   if (edge === "in" && direction === -1) return `${title} already plays from its start.`;
   if (edge === "out" && direction === 1) return `${title} already plays to its end.`;
-  return `${title} is as short as it can be: ${hasTempo(song.bpm) ? "one bar" : "two seconds"}.`;
+  return `${title} is as short as it can be: ${shortestText(song)}.`;
 }
 
 /** "plays 3:10", or "plays 3:10 of 4:02" beside a length that is known. */
