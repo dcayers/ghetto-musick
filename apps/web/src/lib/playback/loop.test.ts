@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { clipPlan } from "./audition.js";
 import {
   carriedLoop,
   carriedPlace,
@@ -10,6 +11,7 @@ import {
   isLoopHeard,
   loopRefusal,
   loopedPlan,
+  restoredLoop,
 } from "./loop.js";
 import { buildPlan, type PlaybackPlan } from "./plan.js";
 import {
@@ -112,6 +114,10 @@ describe("the plan with a loop on", () => {
     const set = planOf([song("a"), silent("gone"), streamed("s")]);
     expect(firstInLoop(loopedPlan(set, region(90, 220)))?.trackId).toBe("a");
     expect(firstInLoop(loopedPlan(set, region(150, 220)))?.trackId).toBe("s");
+    // A mix that is heard on its own, again and again.
+    const window = { startSeconds: 90, endSeconds: 220 };
+    const mix = { ...clipPlan(set, window), repeatFromSeconds: 90 };
+    expect(firstInLoop(mix)?.trackId).toBe("a");
     expect(firstInLoop(set)).toBeNull();
   });
 });
@@ -145,10 +151,97 @@ describe("a loop when the set changes", () => {
     expect(carriedPlace(before, after, 134)).toBe(134);
   });
 
+  it("is still round the same music when two parts of a song are joined", () => {
+    const parts = planOf(
+      [a, b, c],
+      ["a", ["b", "b", { outSeconds: 28 }], ["b", "b2", { inSeconds: 28 }], "c"],
+    );
+    const joined = planOf([a, b, c]);
+    // In the second part, over where the two meet, up to there and from there, and in the first.
+    for (const [start, end] of [
+      [140, 156],
+      [120, 136],
+      [112, 128],
+      [128, 144],
+      [104, 120],
+    ] as const) {
+      expect(carriedLoop(parts, joined, region(start, end))).toEqual(region(start, end));
+    }
+    expect(carriedPlace(parts, joined, 150)).toBe(150);
+  });
+
+  it.each<[string, Place[]]>([
+    ["alone", []],
+    ["after a copy of the song", [["b", "whole"]]],
+    ["after a copy that ends where it was split", [["b", "first", { outSeconds: 28 }]]],
+    ["after one that starts there", [["b", "last", { inSeconds: 28 }]]],
+  ])("stays where it is, wherever it is, when a split song is joined: %s", (_, first) => {
+    const split: Place[] = [
+      ["b", "b", { outSeconds: 28 }],
+      ["b", "b2", { inSeconds: 28 }],
+    ];
+    const parts = planOf([a, b, c], [...first, "a", ...split, "c", ["b", "again"]]);
+    const joined = planOf([a, b, c], [...first, "a", "b", "c", ["b", "again"]]);
+    expect(joined.totalSeconds).toBe(parts.totalSeconds);
+    const moved: string[] = [];
+    for (let start = 0; start < parts.totalSeconds; start += 4) {
+      for (const length of [4, 12, 28, 60, 150]) {
+        const end = Math.min(start + length, parts.totalSeconds);
+        // Joined, and split again.
+        for (const [before, after] of [
+          [parts, joined],
+          [joined, parts],
+        ] as const) {
+          const is = carriedLoop(before, after, region(start, end));
+          if (is?.startSeconds === start && is.endSeconds === end) continue;
+          moved.push(`${start} to ${end}: ${is?.startSeconds} to ${is?.endSeconds}`);
+        }
+      }
+    }
+    expect(moved).toEqual([]);
+  });
+
+  it("does not take a copy of its song for the part it was joined to", () => {
+    const parts = planOf(
+      [a, b],
+      [["b", "whole"], "a", ["b", "b", { outSeconds: 28 }], ["b", "b2", { inSeconds: 28 }]],
+    );
+    const joined = planOf([a, b], [["b", "whole"], "a", ["b", "b"]]);
+    expect(carriedPlace(parts, joined, 250)).toBe(250);
+    // The very end, which the first copy has too.
+    expect(carriedPlace(parts, joined, parts.totalSeconds)).toBe(joined.totalSeconds);
+    // Taken out and not joined, its music is not in the first copy either.
+    const without = planOf([a, b], [["b", "whole"], "a", ["b", "b", { outSeconds: 28 }]]);
+    expect(carriedPlace(parts, without, 250)).toBe(without.totalSeconds);
+  });
+
   it("is round what is left when a song in it is taken out", () => {
     const after = planOf([a, c]);
     // Its end was in the song that has gone, which is where the next one starts.
     expect(carriedLoop(before, after, region(90, 110))).toEqual(region(90, 100));
+  });
+
+  it("ends with its song, whatever comes after that now", () => {
+    const n = song("n");
+    // The last bars of a song, up to where it goes out.
+    for (const after of [planOf([a, b, n, c]), planOf([a, b, n]), planOf([a, b])]) {
+      expect(carriedLoop(before, after, region(184, 200))).toEqual(region(184, 200));
+      expect(restoredLoop(before, after, region(184, 200))).toEqual(region(184, 200));
+    }
+    // And all of it.
+    expect(carriedLoop(before, planOf([n, a, b, n, c].slice(0, 4)), region(100, 200))).toEqual(
+      region(200, 300),
+    );
+  });
+
+  it("ends with its song in the middle of a mix too", () => {
+    const n = song("n");
+    const mixes = [
+      { id: "b>c", sourceTrackId: "b", targetTrackId: "c", technique: "blend", bars: 8 },
+    ] as unknown as WorkspaceTransition[];
+    // The next one has come in at 184, and both are heard until 200.
+    const mixed = planOf([a, b, c], undefined, mixes);
+    expect(carriedLoop(mixed, planOf([a, b, n, c]), region(180, 196))).toEqual(region(180, 196));
   });
 
   it("is gone with its song, and not round the next one", () => {

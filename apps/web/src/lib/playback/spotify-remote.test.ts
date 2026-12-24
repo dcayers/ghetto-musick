@@ -878,6 +878,25 @@ describe("SpotifyRemote: a file that is due", () => {
     expect(h.calls).toEqual([]);
   });
 
+  it("is not said to have been told to pause when it was only asked", async () => {
+    const plan = loopedPlan(planOf(entry(0, 0, 50), entry(1, 50, 200, { medium: "file" })), {
+      startSeconds: 30,
+      endSeconds: 80,
+    });
+    const h = harness();
+    h.remote.sync(plan, 30, true, 0);
+    await h.answer("play");
+    h.remote.sync(plan, 49.45, true, 19.45);
+    for (let now = 20; now < 40; now += 0.5) {
+      h.remote.sync(plan, 50, true, now);
+      h.runDeferred();
+    }
+    expect(h.commands()).toEqual(["play t0 30000"]);
+    expect(h.failures).toEqual([
+      "Spotify may still be playing. It has not answered. Pause it there, then press Play.",
+    ]);
+  });
+
   it("is given up on, once, when no answer comes", async () => {
     const h = harness();
     await h.started(THEN_FILE);
@@ -1157,25 +1176,82 @@ describe("SpotifyRemote: round and round", () => {
     expect(h.commands()).toEqual(["play t0 40000", "play t0 55000", "play t0 50000"]);
   });
 
-  it("asks once more when it could not be asked, and then holds the transport", async () => {
+  it("asks once more a second later when it could not be asked, and then holds the transport", async () => {
     const h = await inLoop();
     h.sync(19.7, 59.7);
     h.sync(20, 40);
     await h.answer("look", new Error("Failed to fetch"));
+    const asked = h.calls.length;
+    h.sync(20.95, 40);
+    expect(h.calls).toHaveLength(asked);
+    expect(h.remote.blocking).toBe(true);
     expect(h.failures).toEqual([]);
-    h.sync(20.05, 40);
+    h.sync(21.05, 40);
     await h.answer("look", new Error("Failed to fetch"));
     h.runDeferred();
     expect(h.failures).toEqual([
-      "The loop is paused, because Spotify could not be asked whether it is still playing the set. Press Play to go on.",
+      "The loop is paused, because Spotify could not be asked whether it is still playing the set. " +
+        "It may still be playing there. Press Play to go on.",
     ]);
     expect(h.commands()).toEqual(["play t0 40000"]);
     // Held. It is asked before it is paused, for it may be their own music by now.
-    h.sync(20.5, 40, false);
-    h.state.seen = playing({ progressSeconds: 60.5 });
+    h.sync(21.5, 40, false);
+    h.state.seen = playing({ progressSeconds: 61.5 });
     await h.answer("look");
     expect(h.commands()).toEqual(["play t0 40000", "pause"]);
   });
+
+  it("goes by the second answer in a row however slow they are, and does not give up between them", async () => {
+    const h = await inLoop();
+    h.sync(19.7, 59.7);
+    h.sync(20, 40);
+    // Late out of nowhere: asked again.
+    h.sync(26, 40);
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 40000"]);
+    h.sync(26.05, 40);
+    // Longer after it was due than a silence is waited out, and there was none.
+    h.sync(33.5, 40);
+    expect(h.failures).toEqual([]);
+    await h.answer("look");
+    h.runDeferred();
+    expect(h.commands()).toEqual(["play t0 40000", "play t0 40000"]);
+    expect(h.failures).toEqual([]);
+  });
+
+  it.each([
+    ["the set", {}, "own-choice", false],
+    ["their own music", { progressSeconds: 5 }, "own-choice", true],
+  ] as const)(
+    "waits for the answer when the loop comes round before a stop has had one, and it is %s",
+    async (_, over, other, isTheirs) => {
+      // The file at the end is over before Spotify has said anything.
+      const plan = loopedPlan(planOf(entry(0, 0, 50), entry(1, 50, 200, { medium: "file" })), {
+        startSeconds: 30,
+        endSeconds: 50.2,
+      });
+      const h = harness();
+      h.remote.sync(plan, 30, true, 0);
+      await h.answer("play");
+      h.remote.sync(plan, 49.45, true, 19.45);
+      h.remote.sync(plan, 49.55, true, 19.55);
+      expect(h.calls.at(-1)).toBe("look");
+      h.remote.sync(plan, 30, true, 20.2);
+      h.remote.sync(plan, 30, true, 20.25);
+      h.remote.sync(plan, 30, true, 20.3);
+      expect(h.commands()).toEqual(["play t0 30000"]);
+      expect(h.remote.blocking).toBe(true);
+      h.state.seen = isTheirs
+        ? playing(over, { spotifyId: other })
+        : playing({ progressSeconds: 50 });
+      await h.answer("look");
+      h.runDeferred();
+      expect(h.interruptions).toEqual(isTheirs ? ["replaced"] : []);
+      expect(h.commands()).toEqual(
+        isTheirs ? ["play t0 30000"] : ["play t0 30000", "play t0 30000"],
+      );
+    },
+  );
 
   it("does not wait for ever for an answer", async () => {
     const h = await inLoop();
@@ -1183,7 +1259,10 @@ describe("SpotifyRemote: round and round", () => {
     h.sync(20, 40);
     h.sync(20 + STOP_PATIENCE_SECONDS, 40);
     h.runDeferred();
-    expect(h.failures).toHaveLength(1);
+    expect(h.failures).toEqual([
+      "The loop is paused, because Spotify has not said whether it is still playing the set. " +
+        "It may still be playing there. Press Play to go on.",
+    ]);
     expect(h.remote.blocking).toBe(false);
     expect(h.commands()).toEqual(["play t0 40000"]);
     // An answer that comes after all is not gone by.

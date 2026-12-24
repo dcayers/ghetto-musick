@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import {
+  TRACKS,
+  TRANSITIONS,
+  type WorkspaceSetItem,
+  type WorkspaceTransition,
+} from "../workspace-data.js";
 import { TransportController } from "./controller.js";
-import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
+import { buildPlan, type PlaybackEntry, type PlaybackPlan } from "./plan.js";
 
 /** The transport going round a loop. What it asks of the engine, on a clock of its own. */
 
@@ -71,6 +77,10 @@ function harness(plan: PlaybackPlan = TWO) {
     pass: (seconds: number) => {
       nowMs += seconds * 1000;
       controller.tick();
+    },
+    /** Time that no tick has seen yet. */
+    wait: (seconds: number) => {
+      nowMs += seconds * 1000;
     },
     at: () => controller.snapshot().positionSeconds,
     loop: () => controller.snapshot().loop,
@@ -227,6 +237,36 @@ describe("playing round a loop", () => {
     controller.play();
     pass(1);
     expect(at()).toBeCloseTo(83);
+  });
+
+  it("has come round when it is stopped between the end of a pass and the next tick", () => {
+    const stops: Array<[string, (controller: TransportController) => void]> = [
+      ["pause", (controller) => controller.pause()],
+      ["interrupted", (controller) => controller.interrupted("Paused in Spotify.")],
+      ["hold", (controller) => controller.hold("Spotify is gone.")],
+    ];
+    for (const [name, stop] of stops) {
+      const { controller, pass, wait, at } = harness();
+      controller.setLoop(region(80, 96));
+      controller.play();
+      pass(15.99);
+      wait(0.03);
+      stop(controller);
+      expect(at(), name).toBeCloseTo(80.02);
+      controller.play();
+      pass(1);
+      expect(at(), name).toBeCloseTo(81.02);
+    }
+  });
+
+  it("stays in the loop when it is moved at that moment", () => {
+    const { controller, pass, wait, at } = harness();
+    controller.setLoop(region(80, 96));
+    controller.play();
+    pass(15.99);
+    wait(0.03);
+    controller.setLoop(region(80, 95));
+    expect(at()).toBeCloseTo(80.02);
   });
 
   it("goes on from where it was paused, past the loop too, and from a stop at the loop's start", () => {
@@ -444,6 +484,31 @@ describe("a loop when the set is edited", () => {
     expect(at()).toBe(190);
   });
 
+  it("stays in the second part of a split song when the two are joined, and the playhead too", () => {
+    const parts = planOf(
+      entry(0, 0, 100),
+      entry(1, 100, 150, { audioSeconds: 100 }),
+      entry(2, 150, 200, { trackId: "t1", inSeconds: 50, audioSeconds: 100 }),
+      entry(3, 200, 300),
+    );
+    const joined = planOf(entry(0, 0, 100), entry(1, 100, 200), entry(3, 200, 300, { index: 2 }));
+    const { controller, pass, at, loop } = harness(parts);
+    controller.setLoop(region(160, 176));
+    controller.play();
+    pass(5);
+    controller.setPlan(joined, "Friday");
+    expect(loop()).toMatchObject(region(160, 176));
+    expect(at()).toBeCloseTo(165);
+    pass(13);
+    expect(at()).toBeCloseTo(162);
+    // The join undone, and done again.
+    controller.setPlan(parts, "Friday");
+    expect(loop()).toMatchObject(region(160, 176));
+    controller.setPlan(joined, "Friday");
+    expect(loop()).toMatchObject(region(160, 176));
+    expect(at()).toBeCloseTo(162);
+  });
+
   it("is as long as it was once the half of it that was taken out is back", () => {
     const { controller, loop } = harness(THREE);
     controller.setLoop(region(90, 110));
@@ -490,6 +555,119 @@ describe("a loop when the set is edited", () => {
     expect(at()).toBeCloseTo(94);
   });
 
+  it("is back after a stop too, with the cursor where Play had started", () => {
+    const { controller, pass, at, loop } = harness(THREE);
+    controller.setLoop(region(120, 136));
+    controller.play();
+    pass(5);
+    controller.setPlan(withoutOne, "Friday");
+    pass(4);
+    controller.stop();
+    expect(at()).toBe(100);
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject(region(120, 136));
+    expect(at()).toBe(120);
+
+    // Not when the cursor was put somewhere since.
+    controller.play();
+    pass(5);
+    controller.setPlan(withoutOne, "Friday");
+    controller.stop();
+    controller.seek(100.5);
+    controller.setPlan(THREE, "Friday");
+    expect(at()).toBe(100.5);
+  });
+
+  it("is where it was after any edits, undone and done again", () => {
+    let seed = 11;
+    /** The same numbers every time. */
+    const upTo = (count: number) => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff;
+      return Math.floor((seed / 0x80000000) * count);
+    };
+    const songs = ["a", "b", "c", "d", "new"].map((id) => ({
+      ...TRACKS[0]!,
+      id,
+      title: id,
+      bpm: 120,
+      durationSeconds: 100,
+      isDemo: false,
+      source: "local" as const,
+    }));
+    type Edited = { items: WorkspaceSetItem[]; mixes: WorkspaceTransition[] };
+    const planned = ({ items, mixes }: Edited) =>
+      buildPlan(
+        { id: "set", name: "Friday", targetBpm: null, targetKey: null, items },
+        songs,
+        mixes,
+        new Map(),
+        "ready",
+      );
+    const kinds = [
+      ...["remove", "trim its start", "trim its end", "split", "split and join"],
+      ...["move", "insert", "mix"],
+    ];
+
+    const wrong: string[] = [];
+    for (let run = 0; run < 1500; run += 1) {
+      const { controller, loop } = harness(planOf());
+      let now: Edited = {
+        items: ["a", "b", "c", "d"].map((id) => ({ id: `item-${id}`, trackId: id, notes: null })),
+        mixes: [],
+      };
+      controller.setPlan(planned(now), "Friday");
+      const from = upTo(380);
+      controller.setLoop(region(from, from + 4 + upTo(40)));
+      const steps = [{ now, loop: loop() }];
+      const edits: string[] = [];
+      for (let count = 1 + upTo(3); count > 0 && now.items.length > 0; count -= 1) {
+        const items = [...now.items];
+        const at = upTo(items.length);
+        const item = items[at]!;
+        const kind = kinds[upTo(kinds.length)]!;
+        const id = `item-new-${steps.length}`;
+        let { mixes } = now;
+        if (kind === "remove") items.splice(at, 1);
+        if (kind === "trim its start") items[at] = { ...item, inSeconds: upTo(50) };
+        if (kind === "trim its end") items[at] = { ...item, outSeconds: 55 + upTo(40) };
+        if (kind.startsWith("split")) {
+          items.splice(at, 1, { ...item, outSeconds: 52 }, { ...item, id, inSeconds: 52 });
+        }
+        if (kind === "split and join") {
+          controller.setPlan(planned({ items, mixes }), "Friday");
+          steps.push({ now: { items: [...items], mixes }, loop: loop() });
+          items.splice(at, 2, item);
+        }
+        if (kind === "move") items.splice(upTo(items.length), 0, items.splice(at, 1)[0]!);
+        if (kind === "insert") items.splice(at, 0, { id, trackId: "new", notes: null });
+        if (kind === "mix") {
+          const mix = { sourceTrackId: "a", targetTrackId: "b", technique: "blend", bars: 8 };
+          mixes = [...mixes, { ...TRANSITIONS[0]!, ...mix, id } as WorkspaceTransition];
+        }
+        now = { items, mixes };
+        edits.push(`${kind} ${at}`);
+        controller.setPlan(planned(now), "Friday");
+        steps.push({ now, loop: loop() });
+      }
+      // All the way back, and all the way forward again.
+      for (const { now: then, loop: was } of [...steps.slice(0, -1).reverse(), ...steps.slice(1)]) {
+        controller.setPlan(planned(then), "Friday");
+        const is = loop();
+        const isSame =
+          is === null || was === null
+            ? is === was
+            : Math.abs(is.startSeconds - was.startSeconds) < 0.002 &&
+              Math.abs(is.endSeconds - was.endSeconds) < 0.002;
+        if (isSame) continue;
+        const show = (region: typeof is) =>
+          region === null ? "none" : `${region.startSeconds} to ${region.endSeconds}`;
+        wrong.push(`${from}, ${edits.join(", ")}: ${show(is)}, was ${show(was)}`);
+        break;
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
   it("is not put back over one that was set since, or where the playhead was moved to", () => {
     const { controller, pass, at, loop } = harness(THREE);
     controller.setLoop(region(120, 136));
@@ -534,6 +712,13 @@ describe("a loop when the set is edited", () => {
     expect(loop()?.refusal).toMatch(/at least 10 seconds/);
     pass(8);
     expect(at()).toBeCloseTo(128);
+  });
+
+  it("is gone when its song turns out to be over before it", () => {
+    const { controller, loop } = harness();
+    controller.setLoop(region(180, 196));
+    controller.correctPlan(planOf(entry(0, 0, 100), entry(1, 100, 180)), "Friday");
+    expect(loop()).toBeNull();
   });
 
   it("is gone with the end of the set it was in", () => {
