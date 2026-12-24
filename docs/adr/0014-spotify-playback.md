@@ -162,3 +162,34 @@ A review ran the real transport against stand-ins for Spotify and for the audio 
 So an out point, a change of song or the end of the set could come a minute late. The tick now comes from a dedicated worker (`tick-worker.ts`), with the page's own timer until the worker is heard from and wherever there is none. The position is read from the clock at each tick and never counted from ticks. Playing silent audio would also keep the timers going. It was not used: it tells the browser, and the listener's tab strip, that the page is making a sound when it is not.
 
 **Still so.** What Spotify is doing is known from a look every 5 seconds. If the listener puts on music of their own and FlowGraph sends a planned pause before the next look, that music is paused. Asking before every pause would close the gap and make every stop later by the length of a question.
+
+## Amendment (2026-12-24): when FlowGraph may pause, and three other corrections
+
+A second review found four faults in how the above was carried out. The first broke the rule in §5 that FlowGraph never pauses music it did not start. No command, scope or route was added.
+
+**The rule for a pause.** A pause is sent only when something FlowGraph started may be sounding. That is a song Spotify said it started for us, or a start that has been sent and may have arrived. It is over when Spotify has said that a pause landed, or when a look has shown the listener in control. A start that fails used to be followed by a pause whatever the reason, so the listener's own music stopped because a set could not start. Now it depends on what the failure leaves on:
+
+| The start | Before it | What is sent |
+|---|---|---|
+| was refused | nothing of ours | Nothing. Whatever is on is the listener's. |
+| was refused, or was not heard from | our song, on until now | A pause. |
+| was not heard from | nothing of ours | A look, and a pause only if our song is what is on. |
+| was refused, or was not heard from | our song, which could not be paused earlier | A look, and a pause only if our song is what is on. |
+
+- *Refused* means FlowGraph's API answered that nothing came of it: a 4xx, or a 503 for a limit on requests. Anything else (a lost connection, a timeout, a 502) leaves open whether the start arrived.
+- The answer to a start is what carries Spotify's id for the song. Without the answer, the song is recognised by the id from an earlier start in this page, or else by the library's title and artist. When it is not recognised it is left on: a song too many can be stopped by hand, and music that was stopped without being asked for is what the rule is about.
+- When Spotify cannot be asked either, nothing is sent. A file that is due then is not started: the transport holds and says "Spotify may still be playing, and could not be asked." with what to do. The next Play goes by the rule for a pause that failed, above.
+- Pause or Stop pressed while the start is on its way changes nothing in this. The failure is judged when it arrives.
+
+**A pause that fails late is not held against anything.** The twin of the start above. When the DJ has pressed Play again before the failure arrives, on the same Spotify song or another, the transport goes on and the start that is due is sent. It replaces what did not stop. With a file due instead, the transport still holds, as before.
+
+**Opening another set only stops.** The lengths learned from files are put back on the songs while the store is still telling its subscribers about the new set. That second change reached the transport first, and looked like an edit to the set that was playing: a song of the new set could be started for a moment, and the old set's cursor was cut to the new set's length. The transport now compares the store with what it last followed, and not with what one notification says changed.
+
+**A place past a song's real end is moved on from every time.** A song whose audio is shorter than the library says is moved on from when it runs out. Going back into the stretch it does not have used to be silence. It is now answered as the first time: a file moves on to the start of the mix or of the next song, and a Spotify song to where the plan has the next one come in. Both by the same rule, at most twice a second, so that a loop with nothing in it does not spin. The length of Spotify's copy is kept by track for as long as the page is open, so no start is sent for a place that Spotify is known not to have.
+
+**Still so.**
+
+- The five seconds between looks, as above: a planned pause can still stop music the listener has just put on.
+- Closing the tab while a start is unanswered sends the last pause without waiting to hear. The DJ had just asked for the listener's music to be replaced, and there is no page left to hear the answer.
+- A start that is lost on the way can arrive after Spotify has said it is quiet. If a file was due it has begun by then.
+- Before Spotify has said how long its copy is, a start past the end of it is sent, and is moved on from at the first look, two seconds later. If Spotify has gone on to something by itself by then, that reads as the listener's choice, and the transport pauses.

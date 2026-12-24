@@ -239,6 +239,17 @@ test.describe("planning a set from a Serato library", () => {
     }
   });
 
+  test("a key Serato holds as a musical key is shown as its Camelot code", async () => {
+    // The library labels every key "Camelot", and sorts and filters on it as
+    // one. The fixture's local file carries a musical key, as a file tagged
+    // outside Serato does; shown as written it would read "Camelot Am".
+    for (const entry of FIXTURE_TRACKS) {
+      const row = page.getByRole("row", { name: new RegExp(`^${entry.title} by `) });
+      await expect(row).toHaveAccessibleName(new RegExp(`Camelot key ${entry.camelot}(,|$)`));
+      await expect(row.getByText(entry.camelot, { exact: true })).toBeVisible();
+    }
+  });
+
   test("a streaming track is shown as streaming, not as a missing file", async () => {
     // ADR-0010's correction, asserted where a user would see it. A regression
     // here puts a file-missing warning on most of a real library.

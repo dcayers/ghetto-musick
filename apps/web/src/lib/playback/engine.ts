@@ -23,6 +23,7 @@
 
 import type { EffectSettings } from "./effects.js";
 import {
+  MOVE_ON_SECONDS,
   heardSeconds,
   isAudible,
   nextThrough,
@@ -97,8 +98,8 @@ interface Slot {
   started: boolean;
   /** The file's length as it was last reported. */
   lengthSeconds: number | null;
-  /** The file ran out before the plan's end for it, and that has been said. */
-  ranOut: boolean;
+  /** Clock time it was last said that the file ran out before the plan's end for it. */
+  ranOutAt: number;
 }
 
 function keyOf(entry: PlaybackEntry): string {
@@ -153,7 +154,7 @@ export class PlaybackEngine {
           waitingSince: null,
           started: false,
           lengthSeconds: null,
-          ranOut: false,
+          ranOutAt: Number.NEGATIVE_INFINITY,
         };
         return slot;
       });
@@ -169,7 +170,7 @@ export class PlaybackEngine {
     slot.correctedAt = Number.NEGATIVE_INFINITY;
     slot.started = false;
     slot.lengthSeconds = null;
-    slot.ranOut = false;
+    slot.ranOutAt = Number.NEGATIVE_INFINITY;
   }
 
   /** Passes on the file's length when it is news. */
@@ -192,8 +193,9 @@ export class PlaybackEngine {
     entry: PlaybackEntry,
     plan: PlaybackPlan,
     positionSeconds: number,
+    nowSeconds: number,
   ): void {
-    if (slot.ranOut) return;
+    if (nowSeconds - slot.ranOutAt < MOVE_ON_SECONDS) return;
     if (soundingAt(plan, positionSeconds).some((other) => other.entry !== entry)) return;
     const next = plan.entries.find((other) => other.index > entry.index);
     const until =
@@ -202,7 +204,7 @@ export class PlaybackEngine {
         : entry.soundUntilSeconds;
     // A deck may be this far ahead of the clock, which is about to get there.
     if (until - positionSeconds <= DRIFT_TOLERANCE_SECONDS) return;
-    slot.ranOut = true;
+    slot.ranOutAt = nowSeconds;
     this.defer(() => this.options.onEnded(until));
   }
 
@@ -273,10 +275,8 @@ export class PlaybackEngine {
       const offset = want.sound.offsetSeconds;
       const isNews = this.measure(slot, want.entry.trackId);
       setSound(deck, want.sound, fresh);
-      const holder = slot;
       const move = () => {
         deck.seek(offset);
-        holder.ranOut = false;
         // A new place in the song is new settings, not a glide from the old.
         setSound(deck, want.sound, true);
       };
@@ -305,7 +305,7 @@ export class PlaybackEngine {
         slot.waitingSince = null;
         // With its length only now known, this plan was made without it, and
         // the one that takes its place may well end the song here.
-        if (!isNews) this.runOut(slot, want.entry, plan, positionSeconds);
+        if (!isNews) this.runOut(slot, want.entry, plan, positionSeconds, nowSeconds);
         continue;
       }
 

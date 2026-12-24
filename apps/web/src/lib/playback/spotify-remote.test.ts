@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PlaybackEntry, PlaybackPlan } from "./plan.js";
 import {
   STOP_PATIENCE_SECONDS,
+  SpotifyRefusal,
   SpotifyRemote,
   type SpotifyNowPlaying,
   type SpotifyObserved,
@@ -275,20 +276,80 @@ describe("SpotifyRemote: when a command fails", () => {
     expect(h.calls).toEqual(["play t0 0"]);
   });
 
-  it("tidies up quietly once the transport holds, and tries again on the next Play", async () => {
+  it("sends nothing after a start that was refused, and tries again on the next Play", async () => {
     const h = harness();
     h.at(ONE, 0);
-    await h.answer("play", new Error("Spotify is limiting requests right now"));
+    await h.answer("play", new SpotifyRefusal("Spotify is limiting requests right now"));
 
-    // The transport held. Whatever Spotify was doing, it is asked to stop.
+    // The transport held. Nothing of ours is on, so there is nothing to stop.
     h.at(ONE, 0.1, false);
-    expect(h.calls).toEqual(["play t0 0", "pause"]);
-    await h.answer("pause", new Error("Spotify is limiting requests right now"));
-    // The stop failing too is not a second thing to say.
+    expect(h.calls).toEqual(["play t0 0"]);
+    expect(h.remote.commanding).toBe(false);
     expect(h.failures).toHaveLength(1);
 
     h.remote.sync(ONE, 0.1, true, 20);
-    expect(h.calls).toEqual(["play t0 0", "pause", "play t0 100"]);
+    expect(h.calls).toEqual(["play t0 0", "play t0 100"]);
+  });
+
+  it("tidies up quietly after one that may have arrived", async () => {
+    const h = harness();
+    h.state.seen = playing({}, { title: "Track 0 ", artist: "" });
+    h.at(ONE, 0);
+    await h.answer("play", new Error("Spotify did not answer as expected."));
+    h.at(ONE, 0.1, false);
+    // Asked first, and stopped because what is on is what was asked for.
+    expect(h.calls).toEqual(["play t0 0", "look"]);
+    expect(h.remote.commanding).toBe(false);
+    await h.answer("look");
+    expect(h.calls).toEqual(["play t0 0", "look", "pause"]);
+    await h.answer("pause", new Error("Spotify did not answer as expected."));
+    // The stop failing too is not a second thing to say.
+    expect(h.failures).toHaveLength(1);
+  });
+
+  it("knows the song by its id once it has been played", async () => {
+    const h = harness();
+    await h.started(ONE);
+    h.at(ONE, 1, false);
+    await h.answer("pause");
+    h.at(ONE, 10);
+    await h.answer("play", new Error("Spotify did not answer as expected."));
+    h.at(ONE, 10, false);
+    // Under another title than the library's.
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 0", "pause", "play t0 10000", "pause"]);
+  });
+
+  it.each([
+    ["is quiet", { isPlaying: false }],
+    ["is not open", { deviceName: null, isPlaying: false, item: null }],
+    ["is playing something else", {}],
+    ["is playing something it does not name", { item: null }],
+  ])("sends nothing after one that may have arrived when Spotify %s", async (_name, seen) => {
+    const h = harness();
+    h.state.seen = playing(seen, { spotifyId: "own" });
+    h.at(ONE, 0);
+    await h.answer("play", new Error("Spotify did not answer as expected."));
+    h.at(ONE, 0.1, false);
+    await h.answer("look");
+    h.at(ONE, 0.1, false);
+    expect(h.calls).toEqual(["play t0 0", "look"]);
+    expect(h.failures).toHaveLength(1);
+    expect(h.interruptions).toEqual([]);
+  });
+
+  it("asks before it stops anything, of two starts that failed one after the other", async () => {
+    const h = harness();
+    h.at(TWO, 0);
+    // On the second song before the first has been answered, which may be on.
+    h.at(TWO, 110);
+    await h.answer("play", new Error("Spotify did not answer as expected."));
+    expect(h.calls).toEqual(["play t0 0", "play t1 10000"]);
+    await h.answer("play", new SpotifyRefusal("Spotify could not find this track."));
+    h.at(TWO, 110, false);
+    h.state.seen = playing({}, { spotifyId: "sp-t0", title: "Track 0", artist: "" });
+    await h.answer("look");
+    expect(h.calls).toEqual(["play t0 0", "play t1 10000", "look", "pause"]);
   });
 
   it("says so when a pause did not reach Spotify, and does not keep trying", async () => {
@@ -587,7 +648,7 @@ describe("a trimmed song on Spotify", () => {
 });
 
 describe("SpotifyRemote: a start that fails too late to matter", () => {
-  const CLOSED = new Error("Open Spotify on this computer, then press Play again.");
+  const CLOSED = new SpotifyRefusal("Open Spotify on this computer, then press Play again.");
 
   it("does not refuse the track on the next Play", async () => {
     const h = harness();
@@ -596,11 +657,10 @@ describe("SpotifyRemote: a start that fails too late to matter", () => {
     h.at(ONE, 0.1, false);
     await h.answer("play", CLOSED);
     expect(h.failures).toEqual([]);
-    expect(h.calls).toEqual(["play t0 0", "pause"]);
-    await h.answer("pause");
+    expect(h.calls).toEqual(["play t0 0"]);
 
     h.remote.sync(ONE, 0.1, true, 20);
-    expect(h.calls).toEqual(["play t0 0", "pause", "play t0 100"]);
+    expect(h.calls).toEqual(["play t0 0", "play t0 100"]);
   });
 
   it("says nothing once another song is on", async () => {
@@ -617,6 +677,95 @@ describe("SpotifyRemote: a start that fails too late to matter", () => {
     h.at(ONE, 50);
     await h.answer("play", CLOSED);
     expect(h.failures).toEqual([CLOSED.message]);
+  });
+});
+
+describe("SpotifyRemote: a pause that fails too late to matter", () => {
+  const LIMITED = new Error("Spotify is limiting requests right now.");
+
+  it.each([
+    ["the same track", 1, "play t0 1000"],
+    ["another track", 120, "play t1 20000"],
+  ])("does not hold the transport that has gone on with %s", async (_name, seconds, start) => {
+    const h = harness();
+    await h.started(TWO);
+    h.at(TWO, 1, false);
+    h.remote.sync(TWO, seconds, true, 1.2);
+    await h.answer("pause", LIMITED);
+
+    expect(h.failures).toEqual([]);
+    expect(h.commands()).toEqual(["play t0 0", "pause", start]);
+  });
+
+  it("still holds one that is at a file, which is not started over it", async () => {
+    const h = harness();
+    await h.started(THEN_FILE);
+    h.at(THEN_FILE, 1, false);
+    h.remote.sync(THEN_FILE, 120, true, 1.2);
+    await h.answer("pause", LIMITED);
+
+    expect(h.failures).toEqual([
+      `Spotify did not pause. ${LIMITED.message} Pause it there, then press Play.`,
+    ]);
+    expect(h.remote.blocking).toBe(true);
+  });
+});
+
+describe("SpotifyRemote: back past the end of Spotify's copy", () => {
+  /** Played to the end of a copy of ninety seconds, and on to what follows it. */
+  async function playedOut(plan: PlaybackPlan) {
+    const h = harness();
+    await h.started(plan);
+    h.at(plan, 2);
+    h.state.seen = playing({ progressSeconds: 1.5 }, { durationSeconds: 90 });
+    await h.answer("look");
+    h.at(plan, 90);
+    h.runDeferred();
+    expect(h.ended).toEqual([100]);
+    h.remote.sync(plan, 100, true, 90.05);
+    return h;
+  }
+
+  it("moves on again, each time", async () => {
+    const h = await playedOut(THEN_FILE);
+    await h.answer("pause");
+    for (const [now, times] of [[93, 2], [96, 3]] as const) {
+      h.remote.sync(THEN_FILE, 95, true, now);
+      h.runDeferred();
+      expect(h.ended).toHaveLength(times);
+      h.remote.sync(THEN_FILE, 100, true, now + 0.05);
+    }
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+  });
+
+  it("does not ask for a place that Spotify does not have, from another song", async () => {
+    const h = await playedOut(TWO);
+    await h.answer("play");
+    h.remote.sync(TWO, 95, true, 93);
+    h.runDeferred();
+    expect(h.ended).toEqual([100, 100]);
+    expect(h.commands()).toEqual(["play t0 0", "play t1 0"]);
+  });
+
+  it("does not either when the next song has yet to be answered", async () => {
+    const h = await playedOut(TWO);
+    // Straight back, before the transport is told a second time.
+    h.remote.sync(TWO, 95, true, 90.2);
+    h.runDeferred();
+    await h.answer("play");
+    expect(h.commands()).toEqual(["play t0 0", "play t1 0"]);
+    h.remote.sync(TWO, 95.4, true, 90.6);
+    h.runDeferred();
+    expect(h.ended).toEqual([100, 100]);
+  });
+
+  it("is not in a hurry where there is nothing else to go on to", async () => {
+    const h = await playedOut(THEN_FILE);
+    await h.answer("pause");
+    // Back there at every step, as in a loop with no audio in it.
+    for (let step = 0; step < 100; step += 1) h.remote.sync(THEN_FILE, 95, true, 93 + step / 100);
+    h.runDeferred();
+    expect(h.ended.length - 1).toBe(2);
   });
 });
 
