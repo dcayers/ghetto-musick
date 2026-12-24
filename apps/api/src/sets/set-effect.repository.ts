@@ -1,17 +1,16 @@
 import type { Prisma, PrismaClient, SetItemEffect } from "@flowgraph/db";
 import { newId, type SetEffectKind, type SetEffectParams } from "@flowgraph/contracts";
+import { lockSet } from "./set-lock.js";
 
 /**
  * Effect-clip persistence — ADR-0015.
  *
  * Every method takes `workspaceId` first and scopes in the query (§16.2).
  *
- * Every write bumps the set's version, as every item write does, and takes its
- * locks in the order the item writes do: the item, then the effect, then the
- * set. Removing an item locks it, deletes its effects through the cascade, and
- * only then touches the set. A write here that locked the set first could
- * deadlock with that, and an effect being dragged while its track is removed
- * is an ordinary thing for an editor to send.
+ * Every write bumps the set's version, as every item write does, and starts with
+ * `lockSet`, which gives the order the locks are taken in: the set, then the
+ * item, then the effect. An effect being dragged while its track is removed, or
+ * its set deleted, is an ordinary thing for an editor to send.
  */
 
 export interface NewSetEffect {
@@ -76,8 +75,8 @@ export class SetEffectRepository {
   /**
    * Adds one effect, unless the set already holds `limit` of them.
    *
-   * Counted under the set's row lock. Without it two requests arriving at one
-   * below the limit would both count the same number and both insert.
+   * Counted under the set's lock. Without it two requests arriving at one below
+   * the limit would both count the same number and both insert.
    */
   async createEffect(
     workspaceId: string,
@@ -86,20 +85,12 @@ export class SetEffectRepository {
     limit: number,
   ): Promise<CreateEffectResult> {
     return this.prisma.$transaction(async (tx) => {
-      const set = await tx.set.findFirst({
-        where: { id: setId, workspaceId },
-        select: { id: true },
-      });
-      if (!set) return { kind: "set-not-found" } as const;
+      if (!(await lockSet(tx, workspaceId, setId))) return { kind: "set-not-found" } as const;
 
       if (!(await lockItem(tx, workspaceId, setId, input.setItemId))) {
         return { kind: "item-not-found", itemId: input.setItemId } as const;
       }
 
-      // The lock an UPDATE takes, which is what the version bump below is.
-      await tx.$queryRaw`
-        SELECT "id" FROM "sets" WHERE "id" = ${setId}::uuid FOR NO KEY UPDATE
-      `;
       if ((await tx.setItemEffect.count({ where: { setId } })) >= limit) {
         return { kind: "limit-reached" } as const;
       }
@@ -129,6 +120,8 @@ export class SetEffectRepository {
     patch: SetEffectPatch,
   ): Promise<UpdateEffectResult> {
     return this.prisma.$transaction(async (tx) => {
+      if (!(await lockSet(tx, workspaceId, setId))) return { kind: "effect-not-found" } as const;
+
       if (
         patch.setItemId !== undefined &&
         !(await lockItem(tx, workspaceId, setId, patch.setItemId))
@@ -158,6 +151,8 @@ export class SetEffectRepository {
 
   async deleteEffect(workspaceId: string, setId: string, effectId: string): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
+      if (!(await lockSet(tx, workspaceId, setId))) return false;
+
       const { count } = await tx.setItemEffect.deleteMany({
         where: { id: effectId, setId, workspaceId },
       });
@@ -172,9 +167,11 @@ export class SetEffectRepository {
 /**
  * Whether the item is in this set, holding it there until the transaction ends.
  *
- * The lock a foreign key check takes. It stops the item being removed between
- * this answer and the write that relies on it, which would otherwise surface
- * as a constraint error; it does not stop the item being reordered.
+ * The lock a foreign key check takes. The set's lock already keeps the other
+ * writes here from removing the item between this answer and the write that
+ * relies on it. This one is for a writer that never asks for the set, as the
+ * cascade from deleting a track does not. A removal by that would otherwise
+ * surface as a constraint error.
  */
 async function lockItem(
   tx: Prisma.TransactionClient,

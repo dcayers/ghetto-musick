@@ -11,6 +11,7 @@ import {
   HttpCode,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   UnauthorizedException,
   ForbiddenException,
   type FastifyRequest,
@@ -22,6 +23,7 @@ import {
   ApiCreatedResponse,
   ApiNoContentResponse,
   ApiBadRequestResponse,
+  ApiConflictResponse,
   ApiUnauthorizedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
@@ -57,6 +59,7 @@ import {
   TrackNotInWorkspaceError,
   type SetService,
 } from "./set.service.js";
+import { WRITE_CONFLICT_MESSAGE, WRITE_CONFLICT_RESPONSE, isWriteConflict } from "./write-conflict.js";
 import {
   UnauthenticatedError,
   NoWorkspaceError,
@@ -154,6 +157,7 @@ export class SetController {
   @ApiOkResponse({ description: "Updated set.", schema: setSchema })
   @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
   @ApiNotFoundResponse({ description: "No such set.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async updateSet(
@@ -174,6 +178,7 @@ export class SetController {
   @ApiParam({ name: "setId", type: "string", description: "Set UUID." })
   @ApiNoContentResponse({ description: "Set deleted." })
   @ApiNotFoundResponse({ description: "No such set.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async deleteSet(
@@ -203,6 +208,7 @@ export class SetController {
   @ApiCreatedResponse({ description: "Item added.", schema: setItemSchema })
   @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
   @ApiNotFoundResponse({ description: "Set or track not found.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async addItem(
@@ -227,6 +233,7 @@ export class SetController {
   @ApiOkResponse({ description: "Moved item.", schema: setItemSchema })
   @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
   @ApiNotFoundResponse({ description: "Set or item not found.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async reorderItem(
@@ -260,6 +267,7 @@ export class SetController {
     schema: errorResponseSchema,
   })
   @ApiNotFoundResponse({ description: "Set or item not found.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async updateItem(
@@ -283,6 +291,7 @@ export class SetController {
   @ApiParam({ name: "itemId", type: "string", description: "Set item UUID." })
   @ApiNoContentResponse({ description: "Item removed." })
   @ApiNotFoundResponse({ description: "Set or item not found.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async removeItem(
@@ -319,6 +328,7 @@ export class SetController {
         // the set that needs repairing.
         throw new BadRequestException(error.message);
       }
+      if (isWriteConflict(error)) throw new ConflictException(WRITE_CONFLICT_MESSAGE);
       throw error;
     }
   }

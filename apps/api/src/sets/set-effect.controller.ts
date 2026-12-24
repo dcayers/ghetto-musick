@@ -51,6 +51,7 @@ import {
   SetEffectParamsMismatchError,
   type SetEffectService,
 } from "./set-effect.service.js";
+import { WRITE_CONFLICT_MESSAGE, WRITE_CONFLICT_RESPONSE, isWriteConflict } from "./write-conflict.js";
 import {
   UnauthenticatedError,
   NoWorkspaceError,
@@ -120,7 +121,9 @@ export class SetEffectController {
   @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
   @ApiNotFoundResponse({ description: "Set or item not found.", schema: errorResponseSchema })
   @ApiConflictResponse({
-    description: `The set already holds ${MAX_EFFECTS_PER_SET} effects, the most it can.`,
+    description:
+      `The set already holds ${MAX_EFFECTS_PER_SET} effects, the most it can. Or: ` +
+      WRITE_CONFLICT_RESPONSE.description,
     schema: errorResponseSchema,
   })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
@@ -152,6 +155,7 @@ export class SetEffectController {
     schema: errorResponseSchema,
   })
   @ApiNotFoundResponse({ description: "Set, effect or item not found.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async updateEffect(
@@ -175,6 +179,7 @@ export class SetEffectController {
   @ApiParam({ name: "effectId", type: "string", description: "Effect UUID." })
   @ApiNoContentResponse({ description: "Effect removed." })
   @ApiNotFoundResponse({ description: "Set or effect not found.", schema: errorResponseSchema })
+  @ApiConflictResponse(WRITE_CONFLICT_RESPONSE)
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
   async deleteEffect(
@@ -210,6 +215,7 @@ export class SetEffectController {
         // is well formed, and removing an effect makes it succeed.
         throw new ConflictException(error.message);
       }
+      if (isWriteConflict(error)) throw new ConflictException(WRITE_CONFLICT_MESSAGE);
       throw error;
     }
   }

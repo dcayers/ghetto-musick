@@ -1,12 +1,16 @@
 import type { PrismaClient, Set as SetRecord, SetItem, Track } from "@flowgraph/db";
 import type { CreateSetInput, UpdateSetInput } from "@flowgraph/contracts";
 import { newId } from "@flowgraph/contracts";
+import { lockSet } from "./set-lock.js";
 
 /**
  * Set persistence.
  *
  * Prisma appears here and nowhere above (ADR-0008), and every method takes
  * `workspaceId` positionally so it cannot be forgotten (plan §16.2).
+ *
+ * Every write to an item starts with `lockSet`, which says why and gives the
+ * order the locks are taken in.
  *
  * The Prisma model is called `Set` to match the plan's §7.3 outline, so it is
  * imported as `SetRecord` throughout: an unaliased `Set` would shadow the
@@ -86,11 +90,10 @@ export class SetRepository {
     setId: string,
     input: UpdateSetInput,
   ): Promise<SetRecord | null> {
-    const existing = await this.findSet(workspaceId, setId);
-    if (!existing) return null;
-
-    return this.prisma.set.update({
-      where: { id: setId },
+    // One statement that finds the set and changes it, so a set deleted
+    // meanwhile is not found rather than an error.
+    const [updated] = await this.prisma.set.updateManyAndReturn({
+      where: { id: setId, workspaceId },
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
         // `nullish` in the contract means "absent leaves it alone, explicit
@@ -101,6 +104,7 @@ export class SetRepository {
         version: { increment: 1 },
       },
     });
+    return updated ?? null;
   }
 
   async deleteSet(workspaceId: string, setId: string): Promise<boolean> {
@@ -120,10 +124,12 @@ export class SetRepository {
   /**
    * Adds one item at a computed rank.
    *
-   * The rank is computed by the caller from the current order, so the read and
-   * the write must be one transaction: without it, two concurrent adds at the
-   * same position would compute the same rank and the unique constraint would
-   * reject the loser with a constraint error rather than a retry.
+   * The rank is computed by the caller from the current order, so nothing may
+   * change that order between the read and the write. The transaction does not
+   * see to that; the set's lock does. Without it, two concurrent adds at the
+   * same position would both read the same ranks and compute the same new one,
+   * and the unique constraint would refuse the second. With it the second add
+   * waits, reads the first one's rank, and goes in after it.
    */
   async addItem(
     workspaceId: string,
@@ -132,8 +138,7 @@ export class SetRepository {
     rankFor: (ranks: readonly string[]) => string,
   ): Promise<SetItemWithTrack | null> {
     return this.prisma.$transaction(async (tx) => {
-      const set = await tx.set.findFirst({ where: { id: setId, workspaceId } });
-      if (!set) return null;
+      if (!(await lockSet(tx, workspaceId, setId))) return null;
 
       const existing = await tx.setItem.findMany({
         where: { setId },
@@ -168,9 +173,9 @@ export class SetRepository {
    * against the stored out point, and two requests each moving one of them
    * would otherwise both be judged against what the other is about to replace.
    *
-   * The item is locked before the set, the order every write here takes them
-   * in. The lock is the one the UPDATE takes anyway, so an effect being saved
-   * onto the item meanwhile does not wait for it.
+   * The set's lock already keeps the other writes here away from the item. The
+   * item's own is for a writer that never asks for the set, as the cascade from
+   * deleting a track does not.
    */
   async updateItem(
     workspaceId: string,
@@ -179,6 +184,8 @@ export class SetRepository {
     fieldsFor: (stored: SetItem) => SetItemFields,
   ): Promise<SetItemWithTrack | null> {
     return this.prisma.$transaction(async (tx) => {
+      if (!(await lockSet(tx, workspaceId, setId))) return null;
+
       const locked = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT i."id" FROM "set_items" i
         JOIN "sets" s ON s."id" = i."setId"
@@ -209,6 +216,8 @@ export class SetRepository {
 
   async removeItem(workspaceId: string, setId: string, itemId: string): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
+      if (!(await lockSet(tx, workspaceId, setId))) return false;
+
       const { count } = await tx.setItem.deleteMany({
         where: { id: itemId, setId, set: { workspaceId } },
       });
@@ -224,7 +233,10 @@ export class SetRepository {
    *
    * This is what fractional ranks buy (§7.4): the tail is not renumbered, so a
    * fifty-track set costs one UPDATE and two clients reordering different
-   * regions do not contend.
+   * regions do not undo each other.
+   *
+   * The order is read under the set's lock for the reason given on `addItem`.
+   * It also means that the item found in it is still there to be moved.
    */
   async moveItem(
     workspaceId: string,
@@ -233,8 +245,7 @@ export class SetRepository {
     rankFor: (ranks: readonly string[], fromIndex: number) => string,
   ): Promise<SetItemWithTrack | null> {
     return this.prisma.$transaction(async (tx) => {
-      const set = await tx.set.findFirst({ where: { id: setId, workspaceId } });
-      if (!set) return null;
+      if (!(await lockSet(tx, workspaceId, setId))) return null;
 
       const ordered = await tx.setItem.findMany({
         where: { setId },

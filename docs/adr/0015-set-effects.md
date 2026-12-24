@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-24
-- **Amended:** 2026-12-24. Published versions keep the set's effects (§6), which this record first deferred.
+- **Amended:** 2026-12-24. Published versions keep the set's effects (§6), which this record first deferred. Every write to a set takes the set's lock first (§5).
 - **Plan reference:** §7.2, §8.5, §10.4
 
 ## Context
@@ -63,6 +63,8 @@ A set, item or effect the caller cannot reach is a 404, as on the other set rout
 ### 5. An effect change is a change to the set
 
 Creating, updating or deleting an effect bumps `Set.version`, as every item change does. That number means "the set is not what you last saw", and an effect is part of the set. It also puts effect writes behind the same row lock publishing holds, which is what lets a snapshot include them (§6).
+
+Every write to a set, its items or its effects takes its locks in one order: the set, then the item, then the effect. Deleting a set takes them in that order and cannot take them in another, because the cascade starts from the set. Writes first took them the other way round, to agree with removing an item, and a save could then deadlock with the deletion of its set. Taking the set first also means that a rank chosen, or a cap counted, under the lock is still right when the row is written. The rule and the lock are in `apps/api/src/sets/set-lock.ts`.
 
 ### 6. A published version keeps its effects
 
