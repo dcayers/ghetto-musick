@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { clipPlan } from "./audition.js";
 import {
   carriedLoop,
   carriedPlace,
@@ -10,6 +11,7 @@ import {
   isLoopHeard,
   loopRefusal,
   loopedPlan,
+  restoredLoop,
 } from "./loop.js";
 import { buildPlan, type PlaybackPlan } from "./plan.js";
 import {
@@ -112,6 +114,10 @@ describe("the plan with a loop on", () => {
     const set = planOf([song("a"), silent("gone"), streamed("s")]);
     expect(firstInLoop(loopedPlan(set, region(90, 220)))?.trackId).toBe("a");
     expect(firstInLoop(loopedPlan(set, region(150, 220)))?.trackId).toBe("s");
+    // A mix that is heard on its own, again and again.
+    const window = { startSeconds: 90, endSeconds: 220 };
+    const mix = { ...clipPlan(set, window), repeatFromSeconds: 90 };
+    expect(firstInLoop(mix)?.trackId).toBe("a");
     expect(firstInLoop(set)).toBeNull();
   });
 });
@@ -149,6 +155,29 @@ describe("a loop when the set changes", () => {
     const after = planOf([a, c]);
     // Its end was in the song that has gone, which is where the next one starts.
     expect(carriedLoop(before, after, region(90, 110))).toEqual(region(90, 100));
+  });
+
+  it("ends with its song, whatever comes after that now", () => {
+    const n = song("n");
+    // The last bars of a song, up to where it goes out.
+    for (const after of [planOf([a, b, n, c]), planOf([a, b, n]), planOf([a, b])]) {
+      expect(carriedLoop(before, after, region(184, 200))).toEqual(region(184, 200));
+      expect(restoredLoop(before, after, region(184, 200))).toEqual(region(184, 200));
+    }
+    // And all of it.
+    expect(carriedLoop(before, planOf([n, a, b, n, c].slice(0, 4)), region(100, 200))).toEqual(
+      region(200, 300),
+    );
+  });
+
+  it("ends with its song in the middle of a mix too", () => {
+    const n = song("n");
+    const mixes = [
+      { id: "b>c", sourceTrackId: "b", targetTrackId: "c", technique: "blend", bars: 8 },
+    ] as unknown as WorkspaceTransition[];
+    // The next one has come in at 184, and both are heard until 200.
+    const mixed = planOf([a, b, c], undefined, mixes);
+    expect(carriedLoop(mixed, planOf([a, b, n, c]), region(180, 196))).toEqual(region(180, 196));
   });
 
   it("is gone with its song, and not round the next one", () => {
