@@ -1,6 +1,6 @@
 import type { ImportRun } from "@flowgraph/db";
 import type { ImportRunDto, SeratoRootDto } from "@flowgraph/contracts";
-import { musicalPositionAt } from "@flowgraph/domain";
+import { musicalPositionAt, toCamelot } from "@flowgraph/domain";
 import type { SeratoFileRead, SeratoTrackManifest } from "@flowgraph/serato";
 
 import type { AudioAnalysisSource } from "./audio-analysis-source.js";
@@ -291,7 +291,12 @@ function toTrackUpsert(manifest: SeratoTrackManifest): TrackUpsert {
     title: manifest.title,
     artist: manifest.artist,
     bpm: manifest.bpm,
-    keySignature: manifest.key,
+    // Serato hands the key over as it is written in the tag: a Camelot code
+    // for one track, "Em" for the next. The column holds Camelot codes, so it
+    // is converted here, where it comes in. A key that cannot be read is
+    // null: on a new row that is "unknown", and on an existing row the update
+    // leaves the stored key alone.
+    keySignature: toCamelot(manifest.key),
     album: manifest.album,
     genre: manifest.genre,
     durationSeconds: manifest.durationSeconds,

@@ -32,12 +32,17 @@ const track = (children: SeratoRecord[]): SeratoRecord => ({
  * The proportions matter. An all-local fixture would never exercise the
  * provider-id matching that most of a real library depends on, and the
  * streaming path is the one that was wrong the first time.
+ *
+ * `key` is what Serato's database holds and `camelot` is what the app shows.
+ * They differ on the local file, as they did in that library: its key came
+ * from the file's own tag as a musical key, and the streaming entries' keys
+ * were Camelot codes.
  */
 export const FIXTURE_TRACKS = [
-  { title: "Strobe", artist: "deadmau5", bpm: "128.00", key: "8A", local: true },
-  { title: "Innerbloom", artist: "RUFUS DU SOL", bpm: "122.00", key: "9A", local: false },
-  { title: "Opus", artist: "Eric Prydz", bpm: "126.00", key: "10A", local: false },
-  { title: "Losing It", artist: "FISHER", bpm: "125.00", key: "11A", local: false },
+  { title: "Strobe", artist: "deadmau5", bpm: "128.00", key: "Am", camelot: "8A", local: true },
+  { title: "Innerbloom", artist: "RUFUS DU SOL", bpm: "122.00", key: "9A", camelot: "9A", local: false },
+  { title: "Opus", artist: "Eric Prydz", bpm: "126.00", key: "10A", camelot: "10A", local: false },
+  { title: "Losing It", artist: "FISHER", bpm: "125.00", key: "11A", camelot: "11A", local: false },
 ] as const;
 
 export function writeFixtureLibrary(root: string): string {

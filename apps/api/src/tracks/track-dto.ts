@@ -11,6 +11,7 @@ import type {
   TrackDto,
   TrackSource,
 } from "@flowgraph/contracts";
+import { toCamelot } from "@flowgraph/domain";
 
 /**
  * The one place a `Track` row becomes a `TrackDto`.
@@ -55,7 +56,10 @@ export function toTrackDto(track: TrackWithFile): TrackDto {
     title: track.title,
     artist: track.artist,
     bpm: track.bpm === null ? null : Number(track.bpm),
-    keySignature: track.keySignature,
+    // A Camelot code or null, whatever the row holds. Rows imported before
+    // the import converted keys still hold what Serato wrote ("Em"), and every
+    // client sorts, filters and labels this field as a Camelot code.
+    keySignature: toCamelot(track.keySignature),
     timeSignature: track.timeSignature,
     album: track.album,
     genre: track.genre,
