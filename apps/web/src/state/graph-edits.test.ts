@@ -68,7 +68,7 @@ let releases: (() => void)[] = [];
 /** Every request that arrived, in order. */
 let arrived: string[] = [];
 
-const REFUSED = new ApiError("The server said no.", 500);
+const REFUSED = new ApiError("The server said no.", 422);
 const missing = (what: string) => new ApiError(`${what} not found`, 404);
 
 /**

@@ -5,7 +5,14 @@ import { ACTIVE_SET_KEY } from "../lib/active-set.js";
 import * as graphApi from "../lib/graph-api.js";
 import * as setApi from "../lib/set-api.js";
 import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
-import { EMPTY_SET, historySettled, setWritesSettled, useWorkspace } from "./workspace.js";
+import {
+  EMPTY_SET,
+  WRITE_LIMIT_MS,
+  hasOpenWork,
+  historySettled,
+  setWritesSettled,
+  useWorkspace,
+} from "./workspace.js";
 
 vi.mock("../lib/graph-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof graphApi>()),
@@ -309,7 +316,7 @@ describe("createSet", () => {
   });
 
   it("reports a refused create and leaves the open set alone", async () => {
-    sets.createSet.mockRejectedValueOnce(new ApiError("Failed to create set", 500));
+    sets.createSet.mockRejectedValueOnce(new ApiError("Failed to create set", 422));
 
     expect(await useWorkspace.getState().createSet("Saturday")).toBeNull();
     expect(useWorkspace.getState().setId).toBe("s1");
@@ -349,7 +356,7 @@ describe("renameSet", () => {
   });
 
   it("leaves the name alone when the server refuses", async () => {
-    sets.renameSet.mockRejectedValueOnce(new ApiError("Failed to rename the set", 500));
+    sets.renameSet.mockRejectedValueOnce(new ApiError("Failed to rename the set", 422));
 
     expect(await useWorkspace.getState().renameSet("Nope")).toBe(false);
     expect(useWorkspace.getState().set.name).toBe(OLD_SET.name);
@@ -399,7 +406,7 @@ describe("deleteSet", () => {
   });
 
   it("keeps the set on screen when the server refuses, and says so", async () => {
-    sets.deleteSet.mockRejectedValueOnce(new ApiError("Failed to delete the set", 500));
+    sets.deleteSet.mockRejectedValueOnce(new ApiError("Failed to delete the set", 422));
 
     expect(await useWorkspace.getState().deleteSet("s1")).toBe(false);
 
@@ -491,5 +498,149 @@ describe("deleteSet", () => {
 
     expect(await useWorkspace.getState().deleteSet("s1")).toBe(false);
     expect(sets.deleteSet).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A gateway's error, a dropped connection and no answer at all say nothing about
+ * whether the server did what it was asked. So none of them is taken for a "no".
+ */
+describe.each<[string, Error | null]>([
+  ["a gateway's error", new ApiError("Bad gateway", 502)],
+  ["a dropped connection", new TypeError("Failed to fetch")],
+  ["no answer", null],
+])("a set that is asked for something and answers with %s", (_what, error) => {
+  /** The next of these requests is answered like that. */
+  const lose = (request: { mockImplementationOnce: (answer: () => Promise<never>) => unknown }) =>
+    request.mockImplementationOnce(() =>
+      error === null ? new Promise(() => {}) : Promise.reject(error),
+    );
+  /** Until that has been taken in. */
+  const outlast = () => vi.advanceTimersByTimeAsync(error === null ? WRITE_LIMIT_MS : 0);
+  /** The open set as the server has it, under this name. */
+  const openSet = (name: string): SetDetail => ({
+    set: setRecord("s1", name),
+    items: OLD_SET.items.map((item) => ({ ...item, track: { ...TRACKS[0]!, artists: [], tags: [] } })) as never,
+  });
+  const state = () => useWorkspace.getState();
+  const said = () => state().messages.map(({ message }) => message);
+
+  it("shows the name it has got after all", async () => {
+    lose(sets.renameSet);
+    const read = deferred<SetDetail>();
+    sets.getSet.mockReturnValueOnce(read.promise);
+    const renamed = state().renameSet("Rooftop, extended");
+    expect(hasOpenWork()).toBe(true);
+    expect(state().saveState).toBe("saving");
+    await outlast();
+    expect(await renamed).toBe(false);
+
+    // Nobody knows yet what it is called.
+    expect(state().set.name).toBe(OLD_SET.name);
+    expect(hasOpenWork()).toBe(true);
+    expect(state().saveState).not.toBe("saved");
+    read.resolve(openSet("Rooftop, extended"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state().set.name).toBe("Rooftop, extended");
+    expect(state().set.items).toBe(OLD_SET.items);
+    expect(said().at(-1)).toContain("Rooftop, extended");
+    expect(state().saveState).toBe("saved");
+  });
+
+  it("keeps the name when it was not given another", async () => {
+    lose(sets.renameSet);
+    sets.getSet.mockResolvedValueOnce(openSet(OLD_SET.name));
+    const renamed = state().renameSet("Rooftop, extended");
+    await outlast();
+    expect(await renamed).toBe(false);
+
+    expect(state().set.name).toBe(OLD_SET.name);
+    expect(said()).toHaveLength(1);
+    expect(state().saveState).toBe("saved");
+    expect(hasOpenWork()).toBe(false);
+  });
+
+  it("can be given the name it is shown with, while the server may have another", async () => {
+    lose(sets.renameSet);
+    sets.getSet.mockReturnValueOnce(new Promise(() => {}));
+    sets.getSet.mockResolvedValue(openSet(OLD_SET.name));
+    void state().renameSet("Rooftop, extended");
+    await outlast();
+    sets.renameSet.mockResolvedValueOnce(setRecord("s1", OLD_SET.name));
+    expect(await state().renameSet(OLD_SET.name)).toBe(true);
+
+    expect(sets.renameSet).toHaveBeenLastCalledWith("s1", OLD_SET.name);
+    await vi.advanceTimersByTimeAsync(2 * WRITE_LIMIT_MS);
+    expect(state().set.name).toBe(OLD_SET.name);
+    expect(hasOpenWork()).toBe(false);
+  });
+
+  it("does not say that a new one was not made", async () => {
+    lose(sets.createSet);
+    const made = state().createSet("Saturday");
+    await outlast();
+    expect(await made).toBeNull();
+
+    expect(state().setId).toBe("s1");
+    expect(said()).toHaveLength(1);
+    expect(said()[0]).toContain("Look for Saturday in the list of sets");
+  });
+
+  it("is taken for gone when it is", async () => {
+    lose(sets.deleteSet);
+    sets.getSet.mockRejectedValueOnce(new ApiError("Set not found", 404));
+    sets.listSets.mockResolvedValueOnce([summary("s2", "Warehouse")]);
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+    const deleted = state().deleteSet("s1");
+    await outlast();
+    expect(await deleted).toBe(true);
+
+    expect(state().set.name).toBe("Warehouse");
+    expect(said()).toEqual([`Deleted ${OLD_SET.name}. Opened Warehouse.`]);
+    expect(hasOpenWork()).toBe(false);
+  });
+
+  it("stays when it is still there", async () => {
+    lose(sets.deleteSet);
+    sets.getSet.mockImplementation(async () => openSet(OLD_SET.name));
+    const deleted = state().deleteSet("s1");
+    await outlast();
+    expect(await deleted).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(state().set).toBe(OLD_SET);
+    expect(said()).toHaveLength(1);
+    expect(said()[0]).toContain("Could not delete");
+    expect(hasOpenWork()).toBe(false);
+  });
+
+  it("is closed as soon as it is known to be gone", async () => {
+    lose(sets.deleteSet);
+    // The server is away for a while.
+    sets.getSet.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    sets.getSet.mockRejectedValueOnce(new ApiError("Set not found", 404));
+    const deleted = state().deleteSet("s1");
+    await outlast();
+    expect(await deleted).toBe(false);
+    expect(said()[0]).toContain("Could not delete");
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(state().setId).toBeNull();
+    expect(said().at(-1)).toContain(`${OLD_SET.name} is no longer there`);
+    expect(hasOpenWork()).toBe(false);
+  });
+
+  it("is not in the way of the open one when it was another that was to go", async () => {
+    lose(sets.deleteSet);
+    sets.getSet.mockResolvedValueOnce(emptySet("s2", "Warehouse"));
+    const deleted = state().deleteSet("s2");
+    await outlast();
+    expect(await deleted).toBe(false);
+
+    expect(hasOpenWork()).toBe(false);
+    // Nothing about the open one is in doubt, so only the other was looked for.
+    expect(sets.getSet.mock.calls).toEqual([["s2"]]);
+    expect(state().set).toBe(OLD_SET);
+    expect(said()).toHaveLength(1);
   });
 });

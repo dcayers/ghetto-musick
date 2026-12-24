@@ -201,7 +201,7 @@ describe("rating a track's energy against the API", () => {
         track.id === TRACK_ID ? { ...track, energy: null } : track,
       ),
     }));
-    request.mockRejectedValueOnce(new apiModule.ApiError("Nope", 500));
+    request.mockRejectedValueOnce(new apiModule.ApiError("Nope", 422));
 
     useWorkspace.getState().setTrackEnergy(TRACK_ID, 2);
     await settle();
@@ -276,7 +276,7 @@ describe("rating a track's energy against the API", () => {
     it("falls back to the last rating the server took when a later one is refused", async () => {
       request
         .mockResolvedValueOnce(saved(4))
-        .mockRejectedValueOnce(new apiModule.ApiError("Server error", 500));
+        .mockRejectedValueOnce(new apiModule.ApiError("Server said no", 422));
 
       useWorkspace.getState().setTrackEnergy(TRACK_ID, 4);
       useWorkspace.getState().setTrackEnergy(TRACK_ID, 5);
