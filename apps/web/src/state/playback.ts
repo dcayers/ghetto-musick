@@ -358,14 +358,14 @@ const spotify = new SpotifyRemote({
     if (start?.error instanceof Error && start.error.message === message) {
       notStarted(message, start);
     } else {
-      controller.hold(message);
+      hold(message);
     }
   },
   onInterrupted: (why) => {
     if (why === "closed") {
       heardOfNoDevice();
       learnSpotifyDevices({ devices: [], defaultRef: null }, false);
-      controller.hold("Spotify is no longer open on any device. Open it, then press Play.");
+      hold("Spotify is no longer open on any device. Open it, then press Play.");
     } else {
       controller.interrupted(INTERRUPTED[why]);
     }
@@ -376,6 +376,14 @@ const spotify = new SpotifyRemote({
     if (now !== null) recovery.started(now.deviceName);
   },
 });
+
+/** What the set is held for. Each asks for Play, and is out of date once it plays. */
+const heldFor = new Set<string>();
+
+function hold(message: string): void {
+  controller.hold(message);
+  heldFor.add(message);
+}
 
 /* ------------------------------------------------ who asked for it -- */
 
@@ -730,7 +738,11 @@ const controller: TransportController = new TransportController({
       soundingNow: unlessSame(state.soundingNow, whatSounds(snapshot)),
     }));
     if (snapshot.loop?.isOn !== true) files.forgetLoop();
-    if (snapshot.status === "playing") sayWhatCannotBeHeard(snapshot);
+    if (snapshot.status === "playing") {
+      if (heldFor.size > 0) takeDown(({ message }) => heldFor.has(message));
+      heldFor.clear();
+      sayWhatCannotBeHeard(snapshot);
+    }
     recovery.transportChanged();
   },
 });

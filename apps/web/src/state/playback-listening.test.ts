@@ -33,6 +33,8 @@ vi.mock("../lib/spotify-api.js", async (original) => ({
 
 const announce = vi.fn();
 const announceFailure = vi.fn();
+/** Puts it on screen, where the mocks only listen. */
+const showFailure = useWorkspace.getState().announceFailure;
 
 const track = (id: string, over: Partial<WorkspaceTrack>): WorkspaceTrack => ({
   ...TRACKS[0]!,
@@ -1134,6 +1136,34 @@ describe("a set that comes to a song on Spotify by itself", () => {
     expect(world.spotify.heard).toBe("own-1");
     expect(world.spotify.commands).toEqual([]);
     expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
+  });
+
+  it("says what to press for as long as it is held, and not after the press", async () => {
+    announceFailure.mockImplementation(showFailure);
+    const shown = () => useWorkspace.getState().messages.map(({ message }) => message);
+    try {
+      open([file("f"), onSpotify("s")]);
+      state().play();
+      await skip(20);
+      world.spotify.listenerPlays("own-1");
+      await skip(200);
+      expect(shown()).toEqual([TAKEN]);
+      state().play();
+      expect(shown()).toEqual([]);
+
+      // Nor any other message of this kind.
+      await skip(20);
+      world.spotify.isOpen = false;
+      await skip(20);
+      expect(state().status).toBe("paused");
+      expect(shown()).toEqual([expect.stringMatching(/Open it, then press Play\.$/)]);
+      world.spotify.isOpen = true;
+      state().play();
+      expect(shown()).toEqual([]);
+    } finally {
+      announceFailure.mockReset();
+      useWorkspace.setState({ messages: [] });
+    }
   });
 
   it("leaves a song of the set alone that they have put on again themselves", async () => {
