@@ -461,6 +461,35 @@ describe("a loop when the set is edited", () => {
     expect(loop()).toMatchObject({ ...region(90, 110), isOn: false });
   });
 
+  it("comes back a step at a time, as it went", () => {
+    const { controller, pass, at, loop } = harness(THREE);
+    controller.setLoop(region(90, 110));
+    controller.play();
+    pass(4);
+    controller.setPlan(withoutOne, "Friday");
+    expect(loop()).toMatchObject(region(90, 100));
+    expect(at()).toBeCloseTo(94);
+    // And then the song that the rest of it is in.
+    const onlyLast = planOf({ ...entry(2, 0, 100), index: 0 });
+    controller.setPlan(onlyLast, "Friday");
+    expect(loop()).toBeNull();
+    expect(at()).toBe(0);
+    pass(3);
+    controller.setPlan(withoutOne, "Friday");
+    expect(loop()).toMatchObject(region(90, 100));
+    expect(at()).toBeCloseTo(94);
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject(region(90, 110));
+    expect(at()).toBeCloseTo(94);
+
+    // Both at once, as when the set is read again.
+    controller.setPlan(withoutOne, "Friday");
+    controller.setPlan(onlyLast, "Friday");
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject(region(90, 110));
+    expect(at()).toBeCloseTo(94);
+  });
+
   it("is not put back over one that was set since, or where the playhead was moved to", () => {
     const { controller, pass, at, loop } = harness(THREE);
     controller.setLoop(region(120, 136));

@@ -171,13 +171,17 @@ interface LostLoop {
   readonly loop: LoopNow;
   /** The set it was in, by which its music is known when it is back. */
   readonly plan: PlaybackPlan;
-  /** The playhead, when it was in the loop and was put on another song. */
-  playhead: {
-    readonly positionSeconds: number;
-    readonly originSeconds: number;
-    /** The place in the set it was put on. */
-    readonly setItemId: string;
-  } | null;
+}
+/** As many of them as are kept: more steps than anybody undoes by ear. */
+const LOST_LOOPS = 50;
+
+/** The playhead as it was in a loop that is gone, while it is on another song for it. */
+interface Away {
+  readonly plan: PlaybackPlan;
+  readonly positionSeconds: number;
+  readonly originSeconds: number;
+  /** The place in the set it was put on. */
+  readonly setItemId: string;
 }
 
 /** How far into the outgoing song's own audio the hearing of a mix starts. */
@@ -210,7 +214,9 @@ export class TransportController {
   private silentPasses = 0;
   /** When this pass began, in seconds. Null when it was not played from the loop's start. */
   private passSince: number | null = null;
-  private lost: LostLoop | null = null;
+  /** What edits have taken of the loop, the first of them first. */
+  private lost: readonly LostLoop[] = [];
+  private away: Away | null = null;
   /** Another set is being opened, whose songs are not where the last one's went. */
   private isOpening = false;
   private lastTickAt = 0;
@@ -393,7 +399,7 @@ export class TransportController {
   /** The playhead was put somewhere, so this pass is not a whole one, and no undo moves it back. */
   private forgetPlace(): void {
     this.passSince = null;
-    if (this.lost !== null) this.lost.playhead = null;
+    this.away = null;
   }
 
   /**
@@ -485,7 +491,7 @@ export class TransportController {
 
   /** Takes the loop along with the music it is on, and the playhead that is in it. */
   private carry(plan: PlaybackPlan, isEdit: boolean): void {
-    const { loop, lost, plan: before, position, origin } = this;
+    const { loop, lost, away, plan: before, position, origin } = this;
     if (this.isOpening || plan === before) return;
     const isInside =
       isEdit &&
@@ -493,15 +499,21 @@ export class TransportController {
       this.loopNow() !== null &&
       isInLoop(loop!, position);
 
-    const back = isEdit && lost !== null ? restoredLoop(lost.plan, plan, lost.loop) : null;
-    if (back !== null) {
+    // An edit that is undone gives back what it took, and with it what the
+    // ones after it did.
+    const step = isEdit
+      ? lost.findIndex((was) => restoredLoop(was.plan, plan, was.loop) !== null)
+      : -1;
+    if (step !== -1) {
+      const was = lost[step]!;
       // Turned off or on since, it is still the same loop.
-      this.loop = { ...lost!.loop, ...back, isOn: loop?.isOn ?? lost!.loop.isOn };
-      this.lost = null;
+      const isOn = loop?.isOn ?? was.loop.isOn;
+      this.loop = { ...was.loop, ...restoredLoop(was.plan, plan, was.loop)!, isOn };
+      this.lost = lost.slice(0, step);
     } else if (loop !== null) {
       const moved = carriedLoop(before, plan, loop, isEdit);
-      if (isEdit && lost === null && restoredLoop(before, plan, loop) === null) {
-        this.lost = { loop, plan: before, playhead: null };
+      if (isEdit && restoredLoop(before, plan, loop) === null) {
+        this.lost = [...lost, { loop, plan: before }].slice(-LOST_LOOPS);
       }
       this.loop = moved === null ? null : { ...loop, ...moved };
     }
@@ -514,19 +526,20 @@ export class TransportController {
         this.position = this.loop.startSeconds;
       }
       const now = soundingAt(plan, this.position).at(-1)?.entry;
-      if (this.loop === null && this.lost !== null && now !== undefined) {
-        this.lost.playhead = {
+      if (this.loop === null && now !== undefined) {
+        this.away = {
+          plan: before,
           positionSeconds: position,
           originSeconds: origin,
           setItemId: now.setItemId,
         };
       }
-    } else if (back !== null && lost!.playhead !== null && this.audition === null) {
+    } else if (step !== -1 && away !== null && this.audition === null) {
+      this.away = null;
       // The song it was put on is being played for want of the one that is back.
-      const { positionSeconds, originSeconds, setItemId } = lost!.playhead;
-      if (soundingAt(before, position).at(-1)?.entry.setItemId !== setItemId) return;
-      this.origin = carriedPlace(lost!.plan, plan, originSeconds);
-      this.position = carriedPlace(lost!.plan, plan, positionSeconds);
+      if (soundingAt(before, position).at(-1)?.entry.setItemId !== away.setItemId) return;
+      this.origin = carriedPlace(away.plan, plan, away.originSeconds);
+      this.position = carriedPlace(away.plan, plan, away.positionSeconds);
     }
   }
 
@@ -555,7 +568,7 @@ export class TransportController {
     const cut = cutToSet(this.plan, region);
     const refusal = loopRefusal(this.plan, cut);
     if (refusal !== null) return refusal;
-    this.lost = null;
+    this.lost = [];
     this.changeLoop(this.loopOf(cut, isOn));
     return null;
   }
@@ -565,7 +578,7 @@ export class TransportController {
   }
 
   clearLoop(): void {
-    this.lost = null;
+    this.lost = [];
     this.changeLoop(null);
   }
 
@@ -822,7 +835,7 @@ export class TransportController {
   open(cursorSeconds: number, loop: LoopNow | null = null): void {
     this.abandon();
     this.loop = loop;
-    this.lost = null;
+    this.lost = [];
     this.isOpening = true;
     this.origin = cursorSeconds;
     this.position = cursorSeconds;
