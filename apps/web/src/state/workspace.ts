@@ -501,8 +501,12 @@ interface WorkspaceState {
   /**
    * Folds a freshly-read library in, leaving the rest of the workspace alone.
    *
-   * `startedAt` is when the read began, from `timedRead`. One that something
-   * newer has overtaken is dropped, and a rating given since is kept.
+   * `startedAt` is when the read began, from `timedRead`. One that a newer read
+   * has overtaken is dropped, and what was edited here since is kept.
+   *
+   * Left out, `tracks` is the library on screen with the answer to a save in
+   * it. That is news about the songs it changes and no read of the others, so
+   * a read that is still open goes on to bring those.
    */
   replaceTracks: (
     tracks: readonly WorkspaceTrack[],
@@ -793,9 +797,11 @@ function persist(state: WorkspaceState): void {
  *
  * - **The set is not read again.** It, its undo history and the selection are
  *   this store's from the moment the workspace opens.
- * - **The library** is folded in track by track (`replaceTracks`). The energy
- *   rating is the one thing about a track that is edited here, so a rating
- *   given since the read began, or still being saved, is kept.
+ * - **The library** is folded in track by track (`replaceTracks`). What can be
+ *   edited here is a track's energy rating, tempo, key and first beat. A rating
+ *   given since the read began, or still being saved, is kept, and so are the
+ *   other three of a track that was saved since. This goes for an import too:
+ *   it does not hold up the page, and reads the whole library when it is done.
  * - **The graph** is taken whole or not at all (`refreshGraph`). It is not
  *   taken while any edit to it is queued or on its way, nor when one has been
  *   sent or answered since the read began. Working out which rows such a read
@@ -834,6 +840,9 @@ let graphWritesOpen = 0;
 
 /** When each track's energy was last changed here. */
 const energyEditedAt = new Map<string, number>();
+
+/** When the server last answered a save of each track's tempo, key or first beat. */
+const detailsSavedAt = new Map<string, number>();
 
 /**
  * A request that edits the graph. Every one goes through here rather than
@@ -920,7 +929,6 @@ const createTransitionRequest = graphWrite(createTransition);
 const updateTransitionRequest = graphWrite(updateTransition);
 const deleteTransitionRequest = graphWrite(deleteTransition);
 
-const addSetItemRequest = setWrite(addSetItem);
 const removeSetItemRequest = setWrite(removeSetItem);
 const reorderSetItemRequest = setWrite(reorderSetItem);
 const trimSetItemRequest = setWrite(trimSetItem);
@@ -1064,6 +1072,8 @@ type InDoubt = "set" | "graph" | `rating ${string}`;
 
 /** What has to be read again, because a write to it was given up on. */
 const inDoubt = new Set<InDoubt>();
+/** Sets that were, by an answer that came when they were not open. */
+const doubtedSets = new Set<string>();
 /** When the graph last was, counted by `tick`: a read from before that is no answer. */
 let graphDoubtedAt = 0;
 
@@ -1109,9 +1119,13 @@ export function inTime<Answer>(
 ): Promise<Answer> {
   const workspace = workspaceSeq;
   const { setId } = useWorkspace.getState();
-  /** The set it was about may not be the open one by the time it is late. */
   const doubt = () => {
-    if (about === null || (about === "set" && useWorkspace.getState().setId !== setId)) return;
+    if (about === null) return;
+    // The set it was about may not be the open one by the time it is late.
+    if (about === "set" && setId !== null && useWorkspace.getState().setId !== setId) {
+      doubtedSets.add(setId);
+      return;
+    }
     inDoubt.add(about);
     if (about === "graph") graphDoubtedAt = tick();
     requestsSent += 1;
@@ -1264,6 +1278,10 @@ function readAgain(): void {
 async function readSetAgain(): Promise<() => void> {
   const { setId } = useWorkspace.getState();
   if (setId === null) return () => {};
+  // What is on a song that is to be taken off has to be known first.
+  if (hasUnwantedRow(setId) && (await effectHistory?.known()) === false) {
+    throw new Error("The effects in this set could not be read.");
+  }
   const reading = inTime(() => getSet(setId)).then(adaptSet);
   // Without the set there are no effects to read either.
   const [read, effects] = await Promise.all([
@@ -1293,13 +1311,18 @@ async function readSetAgain(): Promise<() => void> {
           `The server has this set under the name ${read.set.name}, so that is what it is called here now.`,
         );
     }
-    const leftOver = halvesLeftOver(read.set.items, (id) => effects?.isOn(id) ?? false);
+    // Not one with an effect on it: that would go with it, and may be the only
+    // one of its kind there is.
+    const leftOver = unwantedRowsIn(setId, read.set.items).filter(
+      ({ id }) => !(effects?.isOn(id) ?? false),
+    );
+    forgetFoundRows(setId);
     const items = read.set.items.filter((item) => !leftOver.includes(item));
     for (const half of leftOver) trackSetWrite(takeOffQuietly(setId, read.set.items, half));
     const isSame =
       items.length === set.items.length &&
       items.every((item, index) => sameItem(item, set.items[index]!));
-    if (isSame && !effects?.isNew) return;
+    if (isSame && !effects?.isNew()) return;
 
     for (const { id } of items) remade.delete(id);
     const [kept, keptToo] = [historyForSet(past), historyForSet(future)];
@@ -1441,7 +1464,9 @@ function forgetOpenWork(): void {
   trimSaves.clear();
   trimsHeard.clear();
   givenUp.clear();
-  unwantedHalves.clear();
+  unheardRows.clear();
+  rowsHeardOf.clear();
+  doubtedSets.clear();
   settledTrimEntries.clear();
   energyWrites.clear();
 
@@ -3404,42 +3429,100 @@ const undoneEntries = new Set<number>();
  */
 const givenUp = new Set<string>();
 
-interface UnwantedHalf {
-  readonly trackId: string;
-  /** Where it was asked to come in and to go out. */
-  readonly points: TrimPoints;
-  /** The first half, which it was put after. */
-  readonly firstId: string;
+/**
+ * A song the server was asked to put in a set, or to take out, without anybody
+ * having said whether it did. It is not on screen, and may be there.
+ */
+interface UnheardRow {
+  readonly setId: string;
+  /** What it was asked for with. */
+  readonly song: Omit<WorkspaceSetItem, "id">;
+  /** The row it was to go after. Null for the first place. */
+  readonly afterId: string | null;
+  /** Its row as the server has it, once that is known. */
+  row: WorkspaceSetItem | null;
+  /**
+   * Whether it is looked for where the set is read. A whole song is not once
+   * that has been done: the next one can be another window's. From then on only
+   * an answer that comes too late says which it is.
+   */
+  isLookedFor: boolean;
+  /**
+   * Whether it is to be taken off again: the step that was to put it in has
+   * been taken back, or it has been put in another way since.
+   */
+  isUnwanted: boolean;
+}
+
+/** By the id each had here, the oldest first. */
+const unheardRows = new Map<string, UnheardRow>();
+
+/** Rows that were there before one of them was asked for, or that are another's. */
+const rowsHeardOf = new Set<string>();
+
+/**
+ * Finds those of them that are in a set as it was read.
+ *
+ * One is known by its row not having been there before, and by its being the
+ * song that was asked for in the place it was asked for: another window can have
+ * put the same song in. Songs may be moved around it after that, so this has to
+ * be done before anything else is sent. See `knowServerOrder`.
+ */
+function recogniseRows(setId: string, items: readonly WorkspaceSetItem[]): void {
+  if (unheardRows.size === 0) return;
+  for (const unheard of [...unheardRows.values()].reverse()) {
+    if (unheard.setId !== setId || !unheard.isLookedFor || unheard.row !== null) continue;
+    const row = items.find(
+      (item, index) =>
+        !rowsHeardOf.has(item.id) &&
+        (items[index - 1]?.id ?? null) === unheard.afterId &&
+        isSameSong(item, unheard.song),
+    );
+    if (row === undefined) continue;
+    unheard.row = row;
+    rowsHeardOf.add(row.id);
+  }
+  for (const { id } of items) rowsHeardOf.add(id);
+}
+
+/** Whether a row is what was asked for. */
+const isSameSong = (row: Omit<WorkspaceSetItem, "id">, asked: Omit<WorkspaceSetItem, "id">) =>
+  row.trackId === asked.trackId &&
+  (row.notes ?? null) === (asked.notes ?? null) &&
+  isStoredAs(trimOf(row), trimOf(asked));
+
+/** Whether it comes in later than its song does, as the second half of a split. */
+const isPartOfSong = (song: Omit<WorkspaceSetItem, "id">) => trimOf(song).inSeconds !== null;
+
+/** Whether there may be one in this set that has to be taken off it. */
+const hasUnwantedRow = (setId: string | null): boolean =>
+  [...unheardRows.values()].some(
+    ({ setId: of, isUnwanted, isLookedFor, row }) =>
+      of === setId && isUnwanted && (isLookedFor || row !== null),
+  );
+
+/** Those that have to be taken off a set, as it was read. */
+function unwantedRowsIn(
+  setId: string,
+  items: readonly WorkspaceSetItem[],
+): readonly WorkspaceSetItem[] {
+  recogniseRows(setId, items);
+  const shown = idsOf(useWorkspace.getState().set.items);
+  const isUnwanted = ({ id }: WorkspaceSetItem) =>
+    [...unheardRows.values()].some((unheard) => unheard.isUnwanted && unheard.row?.id === id);
+  return items.filter((item) => isUnwanted(item) && !shown.includes(item.id));
 }
 
 /**
- * Second halves that are not on screen, and that the server may have in the set
- * for all that is known: nobody has said whether they were added, or taken out.
- * By the id each had here. They are looked for whenever the set is read again.
+ * Lets go of those that have been found: the set has been read, so they are on
+ * screen or being taken off. Any other can still turn up.
  */
-const unwantedHalves = new Map<string, UnwantedHalf>();
-
-/**
- * Those of them that are in a set as it was read. Not one with an effect on it:
- * that would go with it, and may be the only one of its kind there is.
- */
-function halvesLeftOver(
-  items: readonly WorkspaceSetItem[],
-  hasEffects: (itemId: string) => boolean,
-): readonly WorkspaceSetItem[] {
-  const shown = idsOf(useWorkspace.getState().set.items);
-  return [...unwantedHalves].flatMap(([id, { trackId, points, firstId }]) => {
-    const row = rowIdOf(id);
-    const half = items.find((item, index) => {
-      if (shown.includes(item.id)) return false;
-      if (!isTempId(row)) return item.id === row;
-      const isAfterFirst = items[index - 1]?.id === idNow(firstId);
-      return isAfterFirst && item.trackId === trackId && isStoredAs(trimOf(item), points);
-    });
-    // One without a row can still turn up: it may be added after all.
-    if (half !== undefined || !isTempId(row)) unwantedHalves.delete(id);
-    return half === undefined || hasEffects(half.id) ? [] : [half];
-  });
+function forgetFoundRows(setId: string): void {
+  for (const [id, unheard] of unheardRows) {
+    if (unheard.setId !== setId) continue;
+    if (unheard.row !== null) unheardRows.delete(id);
+    else unheard.isLookedFor = isPartOfSong(unheard.song);
+  }
 }
 
 /** Whether these are the points that were asked for, which are rounded to be stored. */
@@ -3521,10 +3604,10 @@ export interface EffectHistory {
   readonly isSaving: () => boolean;
   /**
    * Reads the set's effects. `take` shows them in place of the ones here, and
-   * `isNew` is whether they are any different.
+   * `isNew` is whether they are any different from those by now.
    */
   readonly readAgain: () => Promise<{
-    readonly isNew: boolean;
+    readonly isNew: () => boolean;
     readonly take: () => void;
     /** Whether the server has any on this song. */
     readonly isOn: (itemId: string) => boolean;
@@ -4103,10 +4186,22 @@ async function runOp(op: ResolvedOp, entryId: number): Promise<string | null> {
       const { item, order, instead } = op;
       // The song was never added in the first place, which has been said.
       if (isTempId(rowIdOf(instead))) return null;
-      // Nobody has said whether its row went.
-      if (inDoubt.has("set")) await readServerOrder(requireSetId());
-      if (serverOrder.includes(rowIdOf(instead))) keepRow(item, instead);
-      else await sendAdd(requireSetId(), item, order);
+      // Nobody may have said whether its row went.
+      await knowServerOrder(requireSetId());
+      if (serverOrder.includes(rowIdOf(instead))) {
+        keepRow(item, instead);
+        return null;
+      }
+      try {
+        await addRow(requireSetId(), item, order);
+      } catch (error) {
+        // The step is offered again, so the song is not to be there until then.
+        // As it is read, it would be without its effects, and no step would lead
+        // to them.
+        const unheard = unheardRows.get(item.id);
+        if (unheard !== undefined) unheard.isUnwanted = true;
+        throw error;
+      }
       return null;
     }
 
@@ -4321,8 +4416,6 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
       () => null,
       (error: unknown) => error ?? new Error("The server refused the change."),
     );
-  const noteUnwanted = (half: WorkspaceSetItem, points = trimOf(half)) =>
-    unwantedHalves.set(half.id, { trackId: half.trackId, points, firstId: trim.itemId });
   // The song was itself refused, which has been said, and its halves with it.
   const isMoot = () => isTempId(rowIdOf(trim.itemId));
 
@@ -4331,12 +4424,8 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
   trimsHeard.delete(trim.itemId);
   try {
     const wanted = trimOf(itemById(trim.itemId)!);
-    /** What the second half is asked for with. It can be trimmed while it waits. */
-    let points: TrimPoints | undefined;
     const sendAddition = async () => {
-      if (isMoot()) return;
-      points = trimOf(asItIsNow(add!.item));
-      await send(add);
+      if (!isMoot()) await send(add);
     };
     const [refusal, trimmed] = await Promise.all([
       tried(add === undefined ? send(effects) : inTurn(before, sendAddition)),
@@ -4356,16 +4445,16 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
       // By now the rest of an undo has been done. Cut short again, the song
       // would stop at the cut if the second half has gone after all.
       if (removal !== undefined && (mayBeDone(error) || isNotFound(error))) {
-        noteUnwanted(removal.item);
+        const { id, ...song } = removal.item;
+        const row = { ...song, id: rowIdOf(id) };
+        const about = { setId: setId!, song, afterId: null, row };
+        unheardRows.set(id, { ...about, isLookedFor: true, isUnwanted: true });
         return true;
       }
     }
     if (error === null) return true;
 
-    if (add !== undefined) {
-      givenUp.add(rowIdOf(add.item.id));
-      if (mayBeDone(refusal)) noteUnwanted(add.item, points);
-    }
+    if (add !== undefined) givenUp.add(rowIdOf(add.item.id));
     // A trim that was refused has been taken back already, to what the server
     // has. An older trim can have been refused along with it.
     const items = step.change.items.filter((row) => isTrimmed || row.from === null || row.to === null);
@@ -4735,7 +4824,8 @@ function inTurn<T>(
   before: readonly WorkspaceSetItem[],
   write: () => Promise<T>,
 ): Promise<T> {
-  // With nothing open, what is on screen is what the server has.
+  // With nothing open, what is on screen is what the server has. Unless that is
+  // in doubt, and then it is read: see `knowServerOrder`.
   if (lastOrderWrite === null && !isOrderKept) serverOrder = idsOf(before);
   const turn = lastOrderWrite === null ? write() : lastOrderWrite.then(write);
   const isDone = () => {
@@ -4775,30 +4865,91 @@ function serverIndex(itemId: string, order: readonly string[]): number {
   );
 }
 
-/** Makes the row of a song that is on screen under a temporary id. Returns its id. */
+/** Makes the row of a song that is on screen under a temporary id. */
 async function sendAdd(
   setId: string,
   shown: WorkspaceSetItem,
   order: readonly string[],
-): Promise<string> {
+): Promise<void> {
+  await knowServerOrder(setId);
+  await addRow(setId, shown, order);
+}
+
+/** The same, for when the order that the server has is known. */
+async function addRow(
+  setId: string,
+  shown: WorkspaceSetItem,
+  order: readonly string[],
+): Promise<void> {
   const item = asItIsNow(shown);
   const { inSeconds, outSeconds } = trimOf(item);
+
+  // It may have been asked for before, and been made without that being said.
+  for (const [before, asked] of [...unheardRows].reverse()) {
+    if (asked.setId !== setId || asked.song.trackId !== item.trackId) continue;
+    const { row } = asked;
+    if (row !== null && serverOrder.includes(row.id) && isSameSong(item, asked.song)) {
+      unheardRows.delete(before);
+      takeRow(item, row);
+      // Where it was put then need not be where it goes now.
+      await moveRow(setId, row.id, order);
+      return;
+    }
+    // It is one too many now, whether it is there or still to be made.
+    asked.isUnwanted = true;
+  }
+
   const position = serverIndex(item.id, order);
-  const created = adaptSetItem(
-    await addSetItemRequest(setId, {
-      trackId: item.trackId,
-      position,
-      ...(item.notes !== null ? { notes: item.notes } : {}),
-      ...(inSeconds !== null ? { inSeconds } : {}),
-      ...(outSeconds !== null ? { outSeconds } : {}),
-    }),
-  );
-  serverOrder = serverOrder.toSpliced(position, 0, created.id);
-  trimsHeard.set(created.id, trimOf(created));
+  const { id: _, ...song } = item;
+  const unheard: UnheardRow = {
+    setId,
+    song,
+    afterId: serverOrder[position - 1] ?? null,
+    row: null,
+    isLookedFor: true,
+    isUnwanted: false,
+  };
+  const workspace = workspaceSeq;
+  let isGivenUp = false;
+  const add = async () => {
+    const row = adaptSetItem(
+      await addSetItem(setId, {
+        trackId: item.trackId,
+        position,
+        ...(item.notes !== null ? { notes: item.notes } : {}),
+        ...(inSeconds !== null ? { inSeconds } : {}),
+        ...(outSeconds !== null ? { outSeconds } : {}),
+      }),
+    );
+    const isShown = () => idsOf(useWorkspace.getState().set.items).includes(row.id);
+    if (isGivenUp && workspace === workspaceSeq && !isShown()) {
+      // Too late, but that is the row it has.
+      unheard.row = row;
+      unheardRows.set(item.id, unheard);
+    }
+    return row;
+  };
+  try {
+    const created = await answered(add, "set");
+    serverOrder = serverOrder.toSpliced(position, 0, created.id);
+    rowsHeardOf.add(created.id);
+    takeRow(item, created);
+  } catch (error) {
+    if (mayBeDone(error)) {
+      isGivenUp = true;
+      for (const id of serverOrder) rowsHeardOf.add(id);
+      unheardRows.set(item.id, unheard);
+    }
+    throw error;
+  }
+}
+
+/** Gives a song that is on screen under a temporary id the row that was made for it. */
+function takeRow(item: WorkspaceSetItem, row: WorkspaceSetItem): void {
+  trimsHeard.set(row.id, trimOf(row));
   const save = trimSaves.get(item.id);
-  if (save !== undefined) save.confirmed = trimOf(created);
-  showRow(item.id, created);
-  return created.id;
+  if (save !== undefined) save.confirmed = trimOf(row);
+  showRow(item.id, row);
 }
 
 /**
@@ -4846,11 +4997,16 @@ function showRow(tempId: string, row: WorkspaceSetItem): void {
  * they could not be, would come back without them and nobody would be told.
  */
 async function sendRemoval(setId: string, item: WorkspaceSetItem): Promise<void> {
+  const isRead = await knowServerOrder(setId);
   const known = rowIdOf(item.id);
   // Without a row it was never added, and that has been said. If that was not
-  // answered for at all, it may have one.
-  const id = isTempId(known) ? await rowMadeFor(setId, item) : known;
-  if (id === null) return;
+  // answered for at all, it may have one, or get one yet.
+  const unheard = unheardRows.get(known);
+  if (unheard !== undefined) unheard.isUnwanted = true;
+  const id = isTempId(known) ? unheard?.row?.id : known;
+  if (id === undefined) return;
+  // It has gone already, and only nobody said so.
+  if (isRead && !serverOrder.includes(id)) return;
   const reading = effectHistory?.known() ?? null;
   if (reading !== null && !(await reading)) {
     const title = titleOf(useWorkspace.getState(), item.trackId);
@@ -4864,29 +5020,35 @@ async function sendRemoval(setId: string, item: WorkspaceSetItem): Promise<void>
   serverOrder = serverOrder.filter((other) => other !== id);
 }
 
-/** Reads which songs the server has in the set, for when it has not said. */
-async function readServerOrder(setId: string): Promise<readonly WorkspaceSetItem[]> {
+/**
+ * Makes sure of the order that the server has, before anything is sent that goes
+ * by it: nobody may have said what became of the edit before. Where it cannot be
+ * read, the edit is not made. Sent on a guess, it would put a song in the wrong
+ * place, and that is what would be shown when the set is read again.
+ *
+ * Resolves to whether it had to be read.
+ */
+async function knowServerOrder(setId: string): Promise<boolean> {
+  if (!inDoubt.has("set")) return false;
   const { items } = adaptSet(await inTime(() => getSet(setId))).set;
   serverOrder = idsOf(items);
-  return items;
+  recogniseRows(setId, items);
+  return true;
 }
 
-/** The row the server has made for a song without saying so. Null if there is none. */
-async function rowMadeFor(setId: string, { trackId }: WorkspaceSetItem): Promise<string | null> {
-  if (!inDoubt.has("set")) return null;
-  const before = serverOrder;
-  const items = await readServerOrder(setId);
-  return items.find((item) => item.trackId === trackId && !before.includes(item.id))?.id ?? null;
-}
-
-/** Moves a song's row. One row: the server leaves the rest of the set alone (plan §7.4). */
+/** Moves a song's row. */
 async function sendMove(setId: string, itemId: string, order: readonly string[]): Promise<void> {
+  await knowServerOrder(setId);
   const id = rowIdOf(itemId);
-  if (isTempId(id)) return;
+  if (!isTempId(id)) await moveRow(setId, id, order);
+}
+
+/** The same, for when the order that the server has is known. */
+async function moveRow(setId: string, id: string, order: readonly string[]): Promise<void> {
   const toIndex = serverIndex(id, order);
-  // It is there: what this undoes was refused in the meantime. If that was not
-  // answered for at all, it may not be.
-  if (serverOrder[toIndex] === id && !inDoubt.has("set")) return;
+  // It is there: what this undoes was refused in the meantime.
+  if (serverOrder[toIndex] === id) return;
+  // One row: the server leaves the rest of the set alone (plan §7.4).
   await reorderSetItemRequest(setId, id, toIndex);
   serverOrder = serverOrder.filter((other) => other !== id).toSpliced(toIndex, 0, id);
 }
@@ -4946,6 +5108,25 @@ export async function setWritesSettled(): Promise<void> {
   }
 }
 
+/** How long leaving a set waits for what is left over in it. */
+const LEFT_OVER_LIMIT_MS = 5_000;
+
+/**
+ * Waits for a song that may be in the open set without being on screen to be
+ * looked for and taken off. Nothing looks for it once another set is open. But
+ * not for long: the server may be away. It is then done when the set is opened
+ * again, see `openSet`.
+ */
+async function unwantedRowsSettled(): Promise<void> {
+  if (!inDoubt.has("set") || !hasUnwantedRow(useWorkspace.getState().setId)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const isLate = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, LEFT_OVER_LIMIT_MS);
+  });
+  await Promise.race([everythingSaved(), closed.promise, isLate]);
+  clearTimeout(timer);
+}
+
 /**
  * Bumped by every switch, so a slow one that a later one overtook drops its
  * result instead of opening the set the DJ has already moved past.
@@ -4971,6 +5152,7 @@ async function switchTo(
 
   try {
     await setWritesSettled();
+    await unwantedRowsSettled();
     const adapted = await load();
     if (ticket !== switchTicket) return false;
     await setWritesSettled();
@@ -5043,10 +5225,19 @@ function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): vo
   const current = useWorkspace.getState();
   const past = historyForSet(current.past);
   const future = historyForSet(current.future);
+  // Only a step back to it could have asked for these again. And a whole song
+  // that turns up by the next time can be another window's.
+  for (const [id, { isUnwanted, row, song }] of unheardRows) {
+    if (!isUnwanted || (row === null && !isPartOfSong(song))) unheardRows.delete(id);
+  }
+  // What was left over in it when it was open before is not shown. It is taken
+  // off when the set has been read again, by which time its effects are known.
+  const leftOver = unwantedRowsIn(adapted.set.id, adapted.set.items);
+  const items = adapted.set.items.filter((item) => !leftOver.includes(item));
 
   useWorkspace.setState({
     setId: adapted.set.id,
-    set: adapted.set,
+    set: leftOver.length === 0 ? adapted.set : { ...adapted.set, items },
     switchingSetId: null,
     // Inline first, as in `hydrateLive`: an item whose track is not in the
     // library page would otherwise render as a gap in the timeline.
@@ -5061,6 +5252,11 @@ function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): vo
   });
   rememberActiveSet(adapted.set.id);
   forgetDoubtOfSet();
+  // What was heard of too late may have been done after this was read.
+  if (doubtedSets.delete(adapted.set.id) || leftOver.length > 0) {
+    inDoubt.add("set");
+    settleSaveState();
+  }
 
   const lost = past.dropped + future.dropped;
   useWorkspace
@@ -5510,18 +5706,33 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   replaceTracks: (tracks, { truncated, startedAt }) => {
-    if (startedAt !== undefined && startedAt <= libraryReadAt) return;
-    libraryReadAt = startedAt ?? tick();
-    const readAt = libraryReadAt;
+    const isRead = startedAt !== undefined;
+    if (isRead && startedAt <= libraryReadAt) return;
+    const readAt = startedAt ?? tick();
+    if (isRead) libraryReadAt = readAt;
 
     const state = get();
     const held = new Map(state.tracks.map((track) => [track.id, track]));
     const read = tracks.map((track) => {
       const here = held.get(track.id);
+      if (!isRead && track !== here) detailsSavedAt.set(track.id, readAt);
       if (here === undefined) return track;
       const isRatedSince =
         energyWrites.has(track.id) || (energyEditedAt.get(track.id) ?? 0) > readAt;
-      const next = isRatedSince ? { ...track, energy: here.energy } : track;
+      const isSavedSince = (detailsSavedAt.get(track.id) ?? 0) > readAt;
+      const next = {
+        ...track,
+        ...(isRatedSince ? { energy: here.energy } : {}),
+        ...(isSavedSince
+          ? {
+              bpm: here.bpm,
+              keySignature: here.keySignature,
+              firstBeatSeconds: here.firstBeatSeconds,
+              // Which of them the DJ set by hand.
+              provenance: here.provenance,
+            }
+          : {}),
+      };
       return sameRow(next, here) ? here : next;
     });
     const isSame = read.every((track) => held.get(track.id) === track);

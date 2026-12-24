@@ -726,6 +726,8 @@ describe("a write the server never answers", () => {
     expect(failures()[0]).toContain("did not answer");
     // The server never heard of it.
     open = open.filter(({ name }) => name !== "addSetItem");
+    // Which is found out before the move is sent: it goes by the order there.
+    await request("getSet").answer();
     await request("reorderSetItem").answer();
     await answerAll();
 

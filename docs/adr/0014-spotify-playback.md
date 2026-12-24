@@ -214,3 +214,81 @@ Inside the loop the set sends what it always sends there. Setting, moving, turni
 **It is approximate, and says so.** The clock goes back at the right moment and the music follows when Spotify gets there, so a loop set on bar lines does not stay in time with the bars. The transport says "Approximate: Spotify takes a moment to jump back." beside the loop. The clock goes round by the time that has passed, so the delay does not add up from pass to pass.
 
 A loop of files alone is on the audio clock and is exact (ADR-0016 §8). A loop with a Spotify song in it goes round on the page's clock throughout, the files in it included, because they have to wait for each other.
+
+## Amendment (2026-12-24): devices, and a Play that has none
+
+The first Play on a real account failed four times with "Spotify is not open anywhere on this account", and nobody could tell why. Four different situations ended in that sentence, and nothing was written down about which it had been. The DJ believed they were connected, and they were: the connection and the open app are two things, and the sentence did not say so.
+
+### What Spotify is sent and asked
+
+This is all of it. Nothing else goes to Spotify for playback.
+
+| | Request | When |
+|---|---|---|
+| Sent | play this track from this position, optionally on a named device | Play, and every jump, change of song or pass of a loop that lands on a Spotify song |
+| Sent | pause | Pause, Stop, the end of a set, a file that is due |
+| Read | the player's state | §5 |
+| Read | the device list | `GET /player/devices`; after a Play that was refused; before a Play on a chosen device; after a Play with none chosen, to name where it went |
+
+Nothing moves playback from one device to another, changes the volume, or touches the queue. No scope was added.
+
+### What the reference says about the assumptions
+
+Spotify's Web API reference was read again on 2026-12-24, in its general and its Personal-tier edition. They say the same about the player.
+
+| Assumed | The reference | Now |
+|---|---|---|
+| A 404 with `NO_ACTIVE_DEVICE` means nowhere to play | **Silent.** Play and pause list 204, 401, 403 and 429. A 404 is not listed for them, and the only `reason` documented anywhere is `QUOTA_EXCEEDED`. | Kept. Listeners' reports show this body. The log records the status and the reason. |
+| A 404 "Device not found" means a named device has gone | **Silent.** | No longer relied on alone. After the refusal the device list is read again, and a device that is not in it has gone, however Spotify put it. |
+| A 403 with `PREMIUM_REQUIRED` means a free account | That Premium is required is stated. How a refusal says so is not. | Kept. |
+| An open, idle app is in the device list | **Silent.** It says only that "some device models are not supported" and are left out. [Listeners report](https://community.spotify.com/t5/Spotify-for-Developers/v1-me-player-devices-returns-empty-array/m-p/5224904) an empty list with the desktop app open, until something was played in it. | An empty list is no longer called "not open". |
+| A restricted device can be the one to play on, if it is active | **Wrong.** A restricted device accepts no Web API commands. | It is never picked. When the active device is restricted and Play is refused, the command is aimed at another as if none were active. |
+| A command can be aimed at a listed device that is not active | Not said either way. `device_id` is "the device this command is targeting". Moving playback is a request of its own, nowhere called a condition, and the order of two player requests is "not guaranteed". | Kept, with nothing sent first. When Spotify will not wake the device the DJ is told to play something on it, and the log shows it. |
+| An unreadable device list means no devices | (Ours, not Spotify's.) | **Wrong.** It is now a failure of its own. |
+
+### A Play with nowhere to go says which
+
+Still a 409 with a sentence. Beside it, `code` says which case it is, and `details.devices` what Spotify listed.
+
+| `code` | When |
+|---|---|
+| `no-device` | Spotify lists nothing for the account. Closed, open under another account, or idle and not listed: Spotify does not say which, so the sentence covers all three. |
+| `device-unusable` | The chosen device, or every device when none was chosen, takes no commands from other apps. |
+| `device-gone` | The device this Play was going to is not there any more. |
+| `no-active-device` | Spotify says it has no active device, and the list does not explain it or could not be read. |
+
+The other refusals (no connection, no permission, no Premium, a track Spotify does not have) are as they were and carry no code. Device names are in `details` and not in the sentence, because the sentence is also written to the log.
+
+### What Spotify said is written down
+
+One line in the API log for every Play or pause in which Spotify turned something down, just above the line for the request itself:
+
+```
+[2026-12-24T12:44:18.410Z] Spotify player command failed: {"command":"play","case":"no-device","refused":[{"request":"play","device":"active","status":404,"reason":"NO_ACTIVE_DEVICE","wording":"no active device"}],"deviceCount":0,"devices":[]}
+```
+
+- `refused` has each request that was turned down, in order. `status` is null when Spotify did not answer. `reason` is Spotify's, when it is shaped like a code. `wording` is which of the sentences we know it used; an unknown one is null, and is not quoted.
+- `devices` has each device's type and flags. `deviceCount` is null when the list was not read, which is not the same as 0.
+- "recovered" in place of "failed" means that the DJ got what they wanted: an idle app was woken by naming it, or there was nothing to pause. That line is what will confirm the assumptions above.
+- There is no token, account, device name or id in it, and none of Spotify's own text.
+
+### The DJ can choose a device, by a name of ours for it
+
+`GET /v1/integrations/spotify/player/devices` lists the open devices: name, type, whether it is active, whether it takes commands, and a `ref`. `defaultRef` is where Play goes with none chosen: the active device, else a computer, else any that takes commands. Play takes an optional `deviceRef`.
+
+`ref` is a digest of the workspace and Spotify's id for the device. It is not the id itself, although the id is no secret of the kind the token is:
+
+- The rule so far, that Spotify's identifiers for the listener's hardware stay on the server, holds without an exception to remember.
+- Nothing that comes from the browser is put in a request to Spotify. A `ref` is only compared with the devices Spotify has just listed for this account.
+- Nothing has to be stored. The same id gives the same `ref`, after a restart as well.
+
+It costs a read of the list before a Play on a chosen device, where a Play with none chosen has one after it. The number of requests is the same, and the start is later by the length of one. The delay the transport measures (§4) includes it.
+
+A chosen device is used or the Play fails. It is never swapped for another: sound from a speaker nobody asked for is worse than a sentence. For the same reason nothing is sent when the device is not in the list.
+
+This replaces "Choosing the device in FlowGraph" under Deferred, and the last point under Consequences that the refusals carry no code, as far as devices go. The API has it; the control in the transport follows in a change of its own.
+
+### Still not known
+
+- What the owner's four failures were. The next one will be in the log.
+- Everything marked silent above, until a real account has shown it.

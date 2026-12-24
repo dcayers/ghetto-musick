@@ -120,6 +120,11 @@ export interface WorkspaceTrack extends ScorableTrack {
    * need not say: absent reads as none.
    */
   readonly streamingProvider?: string | null;
+  /**
+   * Where a bar of the song starts, in seconds from the start of its audio, as
+   * the DJ set it (ADR-0019). Absent reads as not set.
+   */
+  readonly firstBeatSeconds?: number | null;
   readonly hasStems: boolean;
   /**
    * When the track entered the workspace (ISO 8601), or null when nothing
@@ -146,6 +151,19 @@ export interface WorkspaceTrack extends ScorableTrack {
   /** Per-field origin, so the inspector can show why a value is what it is. */
   readonly provenance: Readonly<Record<string, Provenance>>;
 }
+
+/**
+ * Whether the DJ set the tempo or the key, over whatever an import says of it
+ * (ADR-0019).
+ */
+export const isSetByHand = (
+  { provenance }: WorkspaceTrack,
+  field: "bpm" | "keySignature",
+): boolean => provenance[field] === "manual";
+
+/** ", set by hand" for the end of a tempo or a key in words, or nothing. */
+export const byHandClause = (track: WorkspaceTrack, field: "bpm" | "keySignature"): string =>
+  isSetByHand(track, field) ? ", set by hand" : "";
 
 /**
  * Transition techniques.

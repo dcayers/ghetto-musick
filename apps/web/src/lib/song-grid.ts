@@ -4,10 +4,12 @@
  * A song Serato has analysed has a beat grid, and a real one does not start at
  * 0:00 of the file: the first beat of one is at 0:00.422, and a beat counted
  * from the start of the audio is off by most of a beat all the way through. So
- * the grid is used wherever there is one. A song without one is counted from
- * 0:00 at its tempo, which is right about how long a beat is and only guesses
- * where it falls; `isRead` tells the two apart, for anything that would name a
- * bar.
+ * the grid is used wherever there is one.
+ *
+ * A song without one is counted at its tempo from the first beat the DJ set for
+ * it (ADR-0019), or from 0:00 where none is set. The second is right about how
+ * long a beat is and only guesses where it falls, so it has no bars: `hasBars`
+ * tells it from the others, for anything that would name one or stop at it.
  *
  * Pure, and in the song's own seconds throughout, as trims and effects are.
  */
@@ -34,6 +36,12 @@ export interface SongGrid {
    */
   readonly isRead: boolean;
   /**
+   * True for one counted from a first beat that the DJ set. They said that it
+   * starts a bar, so it knows its bars too, and it is only as exact as they
+   * were: whatever draws it shows which of the two it is.
+   */
+  readonly isByHand?: true;
+  /**
    * In order, and never empty. The first is carried backwards to the start of
    * the audio, and each lasts until the next one starts.
    */
@@ -47,7 +55,7 @@ export type Beats = SongGrid | number | null;
 export interface SongBeats {
   /** Null when it is not known. */
   readonly bpm: number | null;
-  /** The grid read from its file, once there is one. */
+  /** The grid read from its file, or counted from the first beat the DJ set. */
   readonly grid?: SongGrid | null;
 }
 
@@ -96,13 +104,43 @@ export function readGrid(beatGrid: readonly BeatGridMarker[]): SongGrid | null {
   return first === undefined ? null : { isRead: true, sections: [first, ...rest] };
 }
 
+/**
+ * The grid a DJ makes with a tempo and the first beat of a bar. Null without
+ * either.
+ *
+ * They may have taken any bar for it, from the middle of the song where the
+ * drums are clear. So bar 1 is the first that starts in the song's audio, as
+ * far back from there as whole bars go, and the beat they set stays exactly
+ * where they put it whatever the tempo is changed to.
+ */
+export function handGrid(
+  bpm: number | null,
+  firstBeatSeconds: number | null | undefined,
+): SongGrid | null {
+  if (bpm === null || bpm <= 0 || firstBeatSeconds == null) return null;
+  const beatSeconds = secondsPerBar(bpm) / DEFAULT_BEATS_PER_BAR;
+  // A little over, for a first beat that is a whole number of bars in.
+  const barsBefore = Math.floor(firstBeatSeconds / secondsPerBar(bpm) + 1e-6);
+  return {
+    isRead: false,
+    isByHand: true,
+    sections: [
+      { startSeconds: firstBeatSeconds, beatSeconds, firstBeat: barsBefore * DEFAULT_BEATS_PER_BAR },
+    ],
+  };
+}
+
+/** Whether a song's bars are known, and not only how long one is. */
+export const hasBars = (grid: SongGrid | null): grid is SongGrid =>
+  grid !== null && (grid.isRead || grid.isByHand === true);
+
 /** The same for beats that may be only a tempo, which is counted from 0:00. */
 export function gridOf(beats: Beats): SongGrid | null {
   if (typeof beats !== "number") return beats;
   return beats > 0 ? steady(secondsPerBar(beats) / DEFAULT_BEATS_PER_BAR) : null;
 }
 
-/** A song's beats: the grid from its file, or its tempo until there is one. */
+/** A song's beats: its grid, or its tempo until there is one. */
 export function beatsOf(song: SongBeats): SongGrid | null {
   return song.grid ?? gridOf(song.bpm);
 }
@@ -174,11 +212,12 @@ export type Snap = GridLine | "free";
 
 /**
  * The line that can be used in a song. Which beat is the first of a bar is only
- * known from its file, so a song without a grid is held to its beats whatever
- * was asked for: a bar line that is off by a beat is worse than none.
+ * known from its file or from the DJ, so a song without a grid is held to its
+ * beats whatever was asked for: a bar line that is off by a beat is worse than
+ * none.
  */
 export const lineIn = (beats: Beats, line: GridLine): GridLine =>
-  gridOf(beats)?.isRead === true ? line : "beat";
+  hasBars(gridOf(beats)) ? line : "beat";
 
 const beatsPer = (line: GridLine): number => (line === "bar" ? DEFAULT_BEATS_PER_BAR : 1);
 
@@ -272,7 +311,7 @@ export function positionAt(grid: SongGrid, seconds: number): MusicalPosition {
  */
 export function barBeatText(beats: Beats, seconds: number): string | null {
   const grid = gridOf(beats);
-  if (grid === null || !grid.isRead) return null;
+  if (!hasBars(grid)) return null;
   const named = nameOfBeat(beatAt(grid, seconds));
   return named === null ? "before bar 1" : `bar ${named.bar} beat ${named.beat}`;
 }
