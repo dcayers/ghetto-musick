@@ -1604,6 +1604,7 @@ function Editor({
                               draggingEdge={draft?.position === position ? draft.edge : null}
                               snappedTo={draft?.position === position ? (draft.snap?.text ?? null) : null}
                               clearLeft={GUTTER_WIDTH + 8}
+                              shift={shift}
                               describedBy={describedBy.mix}
                               drag={{
                                 onPointerDown: (event, edge) => startResize(event, position, edge),
