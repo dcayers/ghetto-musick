@@ -26,7 +26,7 @@ import {
 } from "react-aria-components";
 import { Check, ChevronDown, Pause, Play } from "lucide-react";
 
-import { refusalOf, saveSong } from "./save-song.js";
+import { refusalOf, savedSentence, saveSong } from "./save-song.js";
 import { useSetTempo } from "./set-tempo.js";
 import { useSongPlace, type SongPlace } from "./song-place.js";
 import { cx } from "../primitives.js";
@@ -102,6 +102,18 @@ interface Draft {
   readonly isTapped?: boolean;
 }
 
+const tappedIn = (text: string): Draft => ({ text, isDone: true, isTapped: true });
+
+/**
+ * A field after another tap. One that was filled already is right as far as
+ * anybody knows, typed or imported, and closer than taps come. They then only
+ * offer theirs, in a button beside it.
+ */
+const fromTaps =
+  (text: string) =>
+  (was: Draft): Draft =>
+    was.text === "" || was.isTapped ? tappedIn(text) : was;
+
 function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: () => void }) {
   const announce = useWorkspace((state) => state.announce);
   const place = useSongPlace(track.id);
@@ -156,19 +168,16 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
     setTaps(run.current);
     const now = readTaps(run.current);
     if (now === null) return;
-    setTempo({ text: tempoText(now.bpm), isDone: true });
+    setTempo(fromTaps(tempoText(now.bpm)));
     const { firstBeatSeconds } = now;
     if (firstBeatSeconds === null || hasOwnGrid) return;
-    // One the DJ typed is theirs. The taps then only offer another.
-    setFirstBeat((was) =>
-      was.text === "" || was.isTapped
-        ? { text: firstBeatText(firstBeatSeconds), isDone: true, isTapped: true }
-        : was,
-    );
+    setFirstBeat(fromTaps(firstBeatText(firstBeatSeconds)));
   };
 
   const dialogRef = useRef<HTMLElement | null>(null);
+  const tapRef = useRef<HTMLButtonElement | null>(null);
   useTapKey(dialogRef, tap);
+  useKeptFocus(tapRef);
 
   /* -------------------------------------------------------------- saving -- */
 
@@ -187,20 +196,22 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
     if (edits === null) return;
     setIsSaving(true);
     setRefusal(null);
+    let saved: WorkspaceTrack;
     try {
-      await saveSong(track.id, edits);
+      saved = await saveSong(track.id, edits);
     } catch (error) {
       setRefusal(refusalOf(error));
       setIsSaving(false);
       return;
     }
-    announce(savedSentence(track.id, track.title));
+    announce(savedSentence(saved, edits));
     onClose();
   };
 
   /* ------------------------------------------------------------- drawing -- */
 
   const typedTempo = numberIn(tempo.text);
+  const isUntouched = problem === null && edits === null && taps.length === 0;
   const change = (to: number) => setTempo({ text: tempoText(to), isDone: true });
 
   return (
@@ -209,7 +220,8 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      isDismissable={!isSaving}
+      // A tap that lands beside the dialog must not take the others with it.
+      isDismissable={!isSaving && isUntouched}
       isKeyboardDismissDisabled={isSaving}
       // The column is held to the screen: left to itself it grows to the
       // longest title that is asked to be cut short.
@@ -231,6 +243,7 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
           <Form onSubmit={(event) => void save(event)} className="mt-3 flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
               <Button
+                ref={tapRef}
                 // The song is counted by hand far more often than typed in, so
                 // Space and Enter tap from the moment this opens.
                 autoFocus
@@ -280,6 +293,16 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
                   Double
                 </ChangeTempo>
                 <RoundTempo from={typedTempo} isDisabled={isSaving} onChange={change} />
+                {reading !== null && reading.bpm !== typedTempo && (
+                  <Button
+                    isDisabled={isSaving}
+                    onPress={() => setTempo(tappedIn(tempoText(reading.bpm)))}
+                    className={SMALL_BUTTON}
+                  >
+                    Use your taps
+                    <span className="text-ink-subtle tabular-nums"> {tempoText(reading.bpm)}</span>
+                  </Button>
+                )}
               </div>
               {isTempoByHand && (
                 <Text slot="description" className="text-ink-subtle text-label">
@@ -312,15 +335,17 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
                   seconds={reading?.firstBeatSeconds ?? null}
                   current={firstBeatEntry.value}
                   isDisabled={isSaving}
-                  onUse={(seconds) =>
-                    setFirstBeat({ text: firstBeatText(seconds), isDone: true, isTapped: true })
-                  }
+                  onUse={(seconds) => setFirstBeat(tappedIn(firstBeatText(seconds)))}
                 >
                   Use your first tap
                 </PlaceButton>
               </div>
               <Text slot="description" className="text-ink-subtle text-label">
-                {firstBeatHint(hasOwnGrid, firstBeat.isTapped === true)}
+                {hasOwnGrid
+                  ? "This song's file has a beat grid of its own, and beats and bars are counted from that."
+                  : firstBeat.isTapped
+                    ? tappedHint(place.isOnSpotify)
+                    : "A time in the song, like 0:00.42. Beats and bars are counted from here."}
               </Text>
               <Problem text={firstBeat.isDone ? firstBeatEntry.problem : null} />
             </TextField>
@@ -360,24 +385,11 @@ function SetTempoDialog({ track, onClose }: { track: WorkspaceTrack; onClose: ()
   );
 }
 
-function firstBeatHint(hasOwnGrid: boolean, isTapped: boolean): string {
-  if (hasOwnGrid) {
-    return "This song's file has a beat grid of its own, and beats and bars are counted from that.";
-  }
-  return isTapped
-    ? "Taken from your first tap, so it is approximate too. Beats and bars are counted from here."
-    : "A time in the song, like 0:00.42. Beats and bars are counted from here.";
-}
-
-/** What the song is now, for the status line. The saved row is in the library by then. */
-function savedSentence(trackId: string, title: string): string {
-  const saved = useWorkspace.getState().tracks.find((track) => track.id === trackId);
-  const facts = [
-    saved?.bpm == null ? "no tempo" : `${tempoText(saved.bpm)} BPM`,
-    saved?.keySignature == null ? "no key" : `key ${saved.keySignature}`,
-  ];
-  return `Saved ${title}: ${facts.join(", ")}.`;
-}
+/** `SLOWEST_ANSWER_MS` is what makes it a quarter of a second. */
+const tappedHint = (isOnSpotify: boolean): string =>
+  isOnSpotify
+    ? "Taken from your first tap. Spotify does not say exactly where a song is, so this can be a quarter of a second out, which is about half a beat."
+    : "Taken from your first tap, so it is approximate too. Beats and bars are counted from here.";
 
 /* --------------------------------------------------------------- tapping -- */
 
@@ -425,6 +437,54 @@ function useTapKey(dialogRef: RefObject<HTMLElement | null>, tap: () => void): v
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [dialogRef]);
+}
+
+/**
+ * How long nothing may have the focus before that is seen to. It has none for a
+ * moment on its way from a field to a button, and until the list of keys, once
+ * closed, has given it back to what opened it.
+ */
+const FOCUS_LOST_MS = 50;
+
+/**
+ * Keeps the focus in the dialog when the control that had it can do no more. A
+ * tempo that was rounded cannot be rounded again, and a disabled button lets
+ * the focus fall to the page behind, where T does not tap and Escape does not
+ * close. It goes to Tap, which is where it was when the dialog opened, or back
+ * to a control that works again: Save, after a save that failed.
+ */
+function useKeptFocus(tapRef: RefObject<HTMLButtonElement | null>): void {
+  // Noted as it is given, because by the time a disabled button has been drawn
+  // the browser has let go of it.
+  const lastRef = useRef<EventTarget | null>(null);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  const keep = useEffectEvent(() => {
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      const { activeElement } = document;
+      if (activeElement !== document.body && !activeElement?.matches(":disabled")) return;
+      const last = lastRef.current;
+      const works = last instanceof HTMLElement && last.isConnected && !last.matches(":disabled");
+      (works ? last : tapRef.current)?.focus();
+    }, FOCUS_LOST_MS);
+  });
+
+  // Not every browser says so when a button loses it by being disabled.
+  useEffect(() => keep());
+  useEffect(() => {
+    const onFocusIn = ({ target }: FocusEvent) => {
+      lastRef.current = target;
+    };
+    const onFocusOut = () => keep();
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+      window.clearTimeout(timerRef.current);
+    };
+  }, []);
 }
 
 /** Playing the song from here, and what tapping along to it will do. */

@@ -46,17 +46,19 @@ import {
   type LaidSong,
   type MixPlace,
 } from "./use-effect-editing.js";
-import { useEffectKeys } from "./use-effect-keys.js";
+import { useEffectKeys, useLetterKey } from "./use-effect-keys.js";
 import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
+import { useJoin } from "./use-join.js";
 import { useLoop } from "./use-loop.js";
 import { useSongMarks } from "./use-song-marks.js";
-import { useSplit, useSplitKey } from "./use-split.js";
+import { useSplit } from "./use-split.js";
 import { fixedEdge, trimRipple, useTrim, type TrimClip, type TrimDraft } from "./use-trim.js";
 import { placeEffects } from "../../lib/set-effects-layout.js";
 import { EFFECT_LABEL, spanReadout, toMs } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
 import { roomBeside } from "../../lib/timeline-clip-face.js";
+import { JOIN_KEY, SPLIT_KEY } from "../../lib/shortcuts.js";
 import { beatsOf } from "../../lib/song-grid.js";
 import { endOfSet, rippled } from "../../lib/timeline-cursor.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
@@ -1002,7 +1004,10 @@ export function TimelineEditor({
     useTimelineEditor.getState().scrubSeconds !== null;
   useEffectKeys({ hand, actions: fx.keyActions, scrollerRef, isEnabled: order !== null, isBusy });
   const split = useSplit((trackId) => marks.get(trackId)?.grid ?? null);
-  useSplitKey({ onSplit: () => split(null), scrollerRef, isEnabled: order !== null, isBusy });
+  const join = useJoin();
+  const letters = { scrollerRef, isEnabled: order !== null, isBusy };
+  useLetterKey({ letter: SPLIT_KEY, onPress: () => split(null), ...letters });
+  useLetterKey({ letter: JOIN_KEY, onPress: () => join(null), ...letters });
   useSnapKey(scrollerRef);
 
   /* --------------------------------------------------------------- menus -- */
@@ -1028,6 +1033,8 @@ export function TimelineEditor({
       addEffect: (kind) => fx.addAtCursor(kind, song),
       pasteEffects: fx.pasteOn === null ? null : () => fx.pasteOn!(song),
       split: () => split(slot.itemId),
+      join:
+        slots[position + 1]?.track.id === slot.track.id ? () => join(slot.itemId) : null,
       moveEarlier: slot.index === 0 ? null : move(-1),
       moveLater: slot.index >= total - 1 ? null : move(1),
       remove: (isFocusKept) => removeClip(slot, isFocusKept),

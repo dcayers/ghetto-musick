@@ -1,13 +1,9 @@
-import type { RefObject } from "react";
-
 import type { SongGrid } from "../../lib/song-grid.js";
 import { endOfSet, placeCursor } from "../../lib/timeline-cursor.js";
 import { cutAt, splitSentence, splitSongs } from "../../lib/timeline-split.js";
-import { SPLIT_KEY } from "../../lib/shortcuts.js";
 import { usePlayback } from "../../state/playback.js";
 import { snapNow } from "../../state/timeline-editor.js";
 import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
-import { isInEditor, useEditorKeys } from "./use-effect-keys.js";
 import { useSay } from "./use-say.js";
 
 /**
@@ -49,29 +45,4 @@ export function useSplit(gridOf: (trackId: string) => SongGrid | null): (itemId:
       splitSentence(cut.song.title, cut.atSeconds, items.findIndex(({ id }) => id === secondId)),
     );
   };
-}
-
-/** S, with the focus in the editor or nowhere. */
-export function useSplitKey({
-  onSplit,
-  scrollerRef,
-  isEnabled,
-  isBusy,
-}: {
-  onSplit: () => void;
-  scrollerRef: RefObject<HTMLElement | null>;
-  /** False for a lone pair, which has no set to split a song of. */
-  isEnabled: boolean;
-  /** True while something is in hand, which the song under it is part of. */
-  isBusy: () => boolean;
-}): void {
-  useEditorKeys(
-    (event) => {
-      if (event.metaKey || event.ctrlKey || event.key.toLowerCase() !== SPLIT_KEY) return;
-      if (!isInEditor() || isBusy()) return;
-      event.preventDefault();
-      if (!event.repeat) onSplit();
-    },
-    { scrollerRef, isEnabled },
-  );
 }
