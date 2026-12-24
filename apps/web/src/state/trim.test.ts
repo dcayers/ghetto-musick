@@ -382,6 +382,14 @@ describe("the selected item", () => {
     expect([selectedSetItem(state()), state().selectedTrackId]).toEqual([null, null]);
   });
 
+  it("leaves its song in the inspector when there is no other copy to be taken for it", () => {
+    state().selectSetItem(FIRST.id);
+    state().removeSetItem(FIRST.id);
+    expect([selectedSetItem(state()), state().selectedTrackId]).toEqual([null, FIRST.trackId]);
+    state().undo();
+    expect(selectedSetItem(state())?.id).toBe(FIRST.id);
+  });
+
   it("stays when another song or another copy is taken out", () => {
     const copy = pickCopy();
     state().removeSetItem(FIRST.id);

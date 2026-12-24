@@ -2308,9 +2308,10 @@ function applyRows<Row extends { readonly id: string }>(
 /**
  * The selected track, once the set has these songs in it.
  *
- * A place in the set that was picked and is gone takes its track with it. What
- * goes by the track alone would otherwise take another copy of the song for
- * the one that was picked. It is remembered, and is the selected one again if
+ * A place in the set that was picked and is gone takes its track with it where
+ * another copy of the song is left: what goes by the track alone would take
+ * that for the one that was picked. Where none is left, the inspector goes on
+ * showing the song. The place is remembered, and is the selected one again if
  * it comes back and nothing else has been picked since.
  */
 function trackSelectedIn(
@@ -2322,7 +2323,9 @@ function trackSelectedIn(
   const itemId = idNow(selectedItemId);
   const item = items.find((candidate) => candidate.id === itemId);
   if (item !== undefined) return selectedTrackId ?? item.trackId;
-  return selectedSetItem(state) === null ? selectedTrackId : null;
+  const isTaken =
+    selectedSetItem(state) !== null && items.some(({ trackId }) => trackId === selectedTrackId);
+  return isTaken ? null : selectedTrackId;
 }
 
 /** The workspace with one change taken to either side of it. */

@@ -293,11 +293,16 @@ test.describe("the plan and the server", () => {
 
     await page.getByRole("button", { name: "Legend", exact: true }).click();
     const legend = page.getByRole("region", { name: "Transition legend" });
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      if (isTo(request, "PATCH", TRANSITION)) sent.push(request.url());
+    });
     await legend.getByText("Cut", { exact: true }).last().dragTo(edge);
     await expect(
-      page.getByText("Those tracks are already connected with that technique.").first(),
+      page.getByText(/Those tracks are already connected with that technique/).first(),
     ).toBeVisible();
     await expect(page.getByText(/changed to Cut/)).toHaveCount(0);
+    expect(sent).toEqual([]);
     await expect(edge).toHaveText(/Blend/);
   });
 });
