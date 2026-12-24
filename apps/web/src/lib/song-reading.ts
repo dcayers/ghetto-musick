@@ -15,9 +15,11 @@ export interface PlaceReading {
 
 /**
  * The longest a question may take for its answer to be a place. The player
- * looked somewhere in between, so half of this is how far off it can be.
+ * looked somewhere in between, so half of this is how far off it can be: a
+ * quarter of a second, or half a beat at 120 BPM. Any further, and a first beat
+ * that is tapped along to it may be nearer to another beat.
  */
-export const SLOWEST_ANSWER_MS = 800;
+export const SLOWEST_ANSWER_MS = 500;
 
 /** Older than this, and the song may have been paused or moved since. */
 export const OLDEST_READING_MS = 12_000;
