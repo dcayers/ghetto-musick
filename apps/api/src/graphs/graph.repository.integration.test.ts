@@ -2,6 +2,7 @@ import { describe, expect, it, beforeEach } from "vitest";
 
 import { useDatabase, seedTrack, seedWorkspace } from "../testing/harness.js";
 import { GraphRepository, GraphVersionConflictError } from "./graph.repository.js";
+import { GraphService } from "./graph.service.js";
 
 /**
  * Optimistic concurrency, where it actually happens.
@@ -264,6 +265,146 @@ describe("graph persistence", () => {
 
     expect(reverse).not.toBeNull();
     expect(await repository.listTransitions(workspaceId)).toHaveLength(2);
+  });
+
+  describe("reading a graph", () => {
+    async function seedGraph() {
+      const repository = new GraphRepository(db());
+      const service = new GraphService(repository);
+      const graph = await repository.createGraph(workspaceId, { name: "G" });
+      const [placed, alsoPlaced, inSetOnly, alsoInSetOnly] = await Promise.all(
+        ["Placed", "Also placed", "In the set only", "Also in the set only"].map((title) =>
+          seedTrack(db(), workspaceId, { title }),
+        ),
+      );
+      await service.addNodes(workspaceId, graph.id, {
+        nodes: [
+          { trackId: placed!, x: 0, y: 0 },
+          { trackId: alsoPlaced!, x: 320, y: 0 },
+        ],
+      });
+      const mix = async (fromTrackId: string, toTrackId: string) =>
+        (await service.createTransition(workspaceId, {
+          fromTrackId,
+          toTrackId,
+          technique: "blend",
+          tags: [],
+        })).id;
+      return {
+        service,
+        graph,
+        mix,
+        placed: placed!,
+        alsoPlaced: alsoPlaced!,
+        inSetOnly: inSetOnly!,
+        alsoInSetOnly: alsoInSetOnly!,
+      };
+    }
+
+    it("returns a mix whether or not its songs are on the canvas", async () => {
+      // A set holds songs the canvas does not, and the read is where the web
+      // app learns of every mix. Leaving one out loses it from the Timeline.
+      const { service, graph, mix, placed, alsoPlaced, inSetOnly, alsoInSetOnly } =
+        await seedGraph();
+      const stored = [
+        await mix(placed, alsoPlaced),
+        await mix(alsoPlaced, inSetOnly),
+        await mix(inSetOnly, placed),
+        await mix(inSetOnly, alsoInSetOnly),
+      ];
+
+      const detail = await service.getGraphDetail(workspaceId, graph.id);
+
+      expect(detail.transitions.map((transition) => transition.id).sort()).toEqual(stored.sort());
+      // The canvas is told nothing it did not ask for: no node came with them.
+      expect(detail.nodes.map((node) => node.trackId).sort()).toEqual([placed, alsoPlaced].sort());
+    });
+
+    it("leaves out a deleted mix, and one from another workspace", async () => {
+      const { service, graph, mix, placed, inSetOnly } = await seedGraph();
+      const removed = await mix(placed, inSetOnly);
+      await service.deleteTransition(workspaceId, removed);
+
+      const elsewhere = (await seedWorkspace(db(), "Other")).workspaceId;
+      const [theirs, alsoTheirs] = [
+        await seedTrack(db(), elsewhere, { title: "Theirs" }),
+        await seedTrack(db(), elsewhere, { title: "Also theirs" }),
+      ];
+      await service.createTransition(elsewhere, {
+        fromTrackId: theirs,
+        toTrackId: alsoTheirs,
+        technique: "blend",
+        tags: [],
+      });
+
+      expect((await service.getGraphDetail(workspaceId, graph.id)).transitions).toEqual([]);
+    });
+  });
+
+  describe("creating a transition that is already stored", () => {
+    async function seedPair() {
+      const repository = new GraphRepository(db());
+      const a = await seedTrack(db(), workspaceId, { title: "A" });
+      const b = await seedTrack(db(), workspaceId, { title: "B" });
+      const pair = { fromTrackId: a, toTrackId: b, technique: "blend" as const };
+      const stored = (await repository.createTransition(
+        workspaceId,
+        { ...pair, tags: ["peak"] },
+        { value: 0.8, algorithmVersion: 1 },
+      ))!;
+      await repository.updateTransition(workspaceId, stored.id, {
+        bars: 32,
+        notes: "ride the low end",
+      });
+      return { repository, pair, stored };
+    }
+
+    it("returns the stored mix with its length, note and tags as they were", async () => {
+      // A second window, or a client that had not heard of the mix, asks for it
+      // again. Asking twice must not cost the DJ the work already in it.
+      const { repository, pair, stored } = await seedPair();
+
+      const again = await repository.createTransition(
+        workspaceId,
+        { ...pair, tags: [] },
+        { value: 0.1, algorithmVersion: 2 },
+      );
+
+      expect(again).toMatchObject({
+        id: stored.id,
+        bars: 32,
+        notes: "ride the low end",
+        tags: ["peak"],
+        scoreAlgorithm: 1,
+        deletedAt: null,
+      });
+      expect(Number(again!.score)).toBe(0.8);
+      expect(await repository.listTransitions(workspaceId)).toHaveLength(1);
+    });
+
+    it("makes a deleted mix anew, with nothing left of the old one", async () => {
+      // The deleted row still holds the pair and technique, so its id comes
+      // back. What the DJ deleted with it does not: the app has just said that
+      // the new mix has no length yet.
+      const { repository, pair, stored } = await seedPair();
+      await repository.deleteTransition(workspaceId, stored.id);
+
+      const again = await repository.createTransition(
+        workspaceId,
+        { ...pair, tags: ["warm-up"] },
+        { value: 0.1, algorithmVersion: 2 },
+      );
+
+      expect(again).toMatchObject({
+        id: stored.id,
+        bars: null,
+        notes: null,
+        tags: ["warm-up"],
+        scoreAlgorithm: 2,
+        deletedAt: null,
+      });
+      expect(Number(again!.score)).toBe(0.1);
+    });
   });
 
   it("removes a graph's nodes with it, and leaves the tracks and transitions alone", async () => {

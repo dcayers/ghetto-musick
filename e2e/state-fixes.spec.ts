@@ -122,7 +122,6 @@ test.describe("coming back to the tab", () => {
       "/v1/tracks?limit=100",
     );
     const idOf = (title: string) => items.find((track) => track.title === title)!.id;
-    // The graph lists the mixes between songs that are on its canvas.
     await call("post", `/v1/graphs/${graph.id}/nodes/batch`, {
       nodes: AUDIO_TRACKS.map(({ title }, index) => ({
         trackId: idOf(title),
@@ -212,22 +211,38 @@ test.describe("coming back to the tab", () => {
     await expect(undoButton()).toHaveAccessibleName(`Undo Trim ${LOW.title}`);
   });
 
-  test("keeps all of it through the screen for an API that has stopped answering", async () => {
+  test("stays on screen when the API has stopped answering, and says it could not refresh", async () => {
     await page.route("**/v1/**", (route) => route.fulfill({ status: 503, body: "{}" }));
     await leaveAndComeBack();
-    await expect(page.getByText("Can't reach the FlowGraph API.")).toBeVisible();
-
-    // The workspace is built again from the start, with the page load's reads
-    // still to hand.
-    await page.unroute("**/v1/**");
-    await page.getByRole("button", { name: "Try again" }).click();
+    // Said once the reads have given up, which is after two more tries each.
+    const notice = page.getByRole("status").filter({ hasText: "Could not check for changes" });
+    await expect(notice).toHaveCount(1);
+    await expect(page.getByText("Can't reach the FlowGraph API.")).toHaveCount(0);
     await expect(clip(1)).toHaveAccessibleName(/from 0:00.5 to 0:20/);
     await expect(mix()).toHaveAccessibleName(/, 4 bars/);
     await expect(undoButton()).toHaveAccessibleName(`Undo Trim ${LOW.title}`);
+
+    // Once it answers again, coming back reads what was missed.
+    await page.unroute("**/v1/**");
+    await call("patch", `/v1/transitions/${mixId}`, { bars: 8 });
+    await leaveAndComeBack();
+    await expect(mix()).toHaveAccessibleName(/, 8 bars/);
+    await expect(clip(1)).toHaveAccessibleName(/from 0:00.5 to 0:20/);
 
     const saved = landed("PATCH", SET_ITEM);
     await undoButton().click();
     await saved;
     await expect(clip(1)).not.toHaveAccessibleName(/plays/);
+  });
+
+  test("says that the API cannot be reached when there is nothing on screen to keep", async () => {
+    await page.route("**/v1/**", (route) => route.fulfill({ status: 503, body: "{}" }));
+    await page.reload();
+    await expect(page.getByText("Can't reach the FlowGraph API.")).toBeVisible();
+
+    await page.unroute("**/v1/**");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(clip(1)).toBeVisible();
+    await expect(mix()).toHaveAccessibleName(/, 8 bars/);
   });
 });

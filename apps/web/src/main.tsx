@@ -60,7 +60,7 @@ function App() {
   // screen renders before `Workspace` ever mounts.
   const [useDemo, setUseDemo] = useState(false);
 
-  const { error, isPending } = useQuery({
+  const { data: probed, error, isPending } = useQuery({
     queryKey: ["session-probe", sessionKey],
     queryFn: () => listTracks({ limit: 1 }),
     retry: false,
@@ -96,8 +96,13 @@ function App() {
    * screen blames the graphs — "Could not load your graphs" — for a server
    * that is not running. The status code was being discarded, so the one fact
    * that explains the failure never reached the person reading it.
+   *
+   * Only while it has never answered. The probe is made again when the DJ comes
+   * back to this browser tab, and one that fails then says nothing about the
+   * workspace that is open, which is as good as it was. `LiveWorkspace` says
+   * that it could not be refreshed.
    */
-  if (isUnreachable(error)) {
+  if (isUnreachable(error) && probed === undefined) {
     return (
       <div className="grid h-screen place-items-center">
         <EmptyState
@@ -181,11 +186,13 @@ function Workspace({ onSessionExpired }: { onSessionExpired: () => void }) {
     );
   }
 
-  if (graphs.isError) {
+  // A failed read of a list that is already here leaves the list, and the
+  // workspace opened from it, standing. A session that has run out does not.
+  if (graphs.data === undefined || isUnauthenticated(graphs.error)) {
     /*
-     * The session gate runs once, on mount. A session that expires after it
-     * passed surfaces here instead, and "Try again" can never recover from it —
-     * every retry is another 401. Offering the sign-in form is the only exit.
+     * A session can expire between the gate and this read, and "Try again" can
+     * never recover from it — every retry is another 401. Offering the sign-in
+     * form is the only exit.
      */
     if (isUnauthenticated(graphs.error)) {
       return (
@@ -280,9 +287,8 @@ function Workspace({ onSessionExpired }: { onSessionExpired: () => void }) {
  *
  * What these queries hold is the workspace as it was read. Once it is open the
  * store has the only copy that knows of any edit, so it is opened once, and
- * what is read afterwards is offered to the store rather than put in it. That
- * includes the first read again, when this mounts a second time: the screen
- * for an API that stopped answering takes it down and brings it back.
+ * what is read afterwards is offered to the store rather than put in it. A
+ * read that fails afterwards changes nothing at all.
  */
 function LiveWorkspace({ graphId }: { graphId: string }) {
   const hydrateLive = useWorkspace((state) => state.hydrateLive);
@@ -346,6 +352,23 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
       startedAt: trackRead.startedAt,
     });
   }, [isOpen, trackRead, replaceTracks]);
+
+  /*
+   * Said once for each time the API stops answering, not for each read: this
+   * stays true until a read succeeds. It fades, because there is nothing to do
+   * about it. The next return to the tab tries again, and an edit that cannot
+   * be saved speaks for itself.
+   */
+  const announce = useWorkspace((state) => state.announce);
+  const couldNotRefresh =
+    isOpen &&
+    [graph, tracks].some((read) => read.isRefetchError && !isUnauthenticated(read.error));
+  useEffect(() => {
+    if (!couldNotRefresh) return;
+    announce(
+      "Could not check for changes made in other windows. Everything here is as you left it.",
+    );
+  }, [couldNotRefresh, announce]);
 
   // Only while there is nothing to show. A read that failed on coming back to
   // the tab leaves the open workspace as good as it was.

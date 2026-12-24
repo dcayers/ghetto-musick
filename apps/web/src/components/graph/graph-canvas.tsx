@@ -97,7 +97,7 @@ import type {
   WorkspaceTransition,
 } from "../../lib/workspace-data.js";
 import { useSetEffects } from "../../state/set-effects.js";
-import { useWorkspace } from "../../state/workspace.js";
+import { isTempId, rowIdOf, useWorkspace } from "../../state/workspace.js";
 import { useSeratoImport } from "../../state/use-serato-import.js";
 
 /**
@@ -107,8 +107,8 @@ import { useSeratoImport } from "../../state/use-serato-import.js";
  * That is not ceremony: the prototype this replaces held edge data in a
  * `transitions` array *and* inside `edges[].data`, hand-synced on every
  * mutation, and the two drifted. Here the only way to produce an edge is to walk
- * the built graph, so a transition pointing at a track that is not on the canvas
- * cannot render as a dangling line — `buildTrackGraph` drops it.
+ * the built graph, and only from the transitions between two tracks that are on
+ * the canvas, so none can render as a dangling line.
  *
  * Every piece of selection state lives in the store (§13). This file reads it to
  * set React Flow's `selected` flags and writes it back on click, so selecting a
@@ -236,7 +236,6 @@ function project(input: ProjectionInput): {
   const {
     tracks,
     graphNodes,
-    transitions,
     activeSet,
     setPath,
     selectedTrackId,
@@ -254,13 +253,20 @@ function project(input: ProjectionInput): {
     // rendered as an untitled box.
     return track ? [{ node, track }] : [];
   });
+  const nodeByTrack = new Map(placed.map((entry) => [entry.track.id, entry.node]));
+
+  // The store has every mix in the workspace, and a set may hold one between
+  // songs that were never placed. Everything here is about those that are
+  // drawn, so that a mark on a node never stands for a route nobody can see.
+  const transitions = input.transitions.filter(
+    (tx) => nodeByTrack.has(tx.sourceTrackId) && nodeByTrack.has(tx.targetTrackId),
+  );
 
   const model = buildTrackGraph(
     placed.map((entry) => entry.track),
     transitions,
   );
 
-  const nodeByTrack = new Map(placed.map((entry) => [entry.track.id, entry.node]));
   const transitionById = new Map(transitions.map((tx) => [tx.id, tx]));
 
   // Top-left corners, in flow units. Only placements that actually render are
@@ -562,7 +568,9 @@ function idAt(
 /** The nodes a transition runs between, for `fitView`. Only those on the canvas. */
 function transitionEnds(transitionId: string): { id: string }[] {
   const { transitions, nodes } = useWorkspace.getState();
-  const transition = transitions.find((candidate) => candidate.id === transitionId);
+  // By the id it has now, if the server has answered for it since.
+  const id = rowIdOf(transitionId);
+  const transition = transitions.find((candidate) => candidate.id === id);
   if (!transition) return [];
   return nodes
     .filter(
@@ -1003,10 +1011,14 @@ function Canvas() {
       }
 
       const suggestion = suggestTechnique(from, to);
-      const refusal = state.createTransition(sourceTrackId, targetTrackId, suggestion.technique);
+      const { refused } = state.createTransition(
+        sourceTrackId,
+        targetTrackId,
+        suggestion.technique,
+      );
 
-      if (refusal !== null) {
-        state.announce(refusal);
+      if (refused !== null) {
+        state.announce(refused);
         return;
       }
 
@@ -1348,12 +1360,29 @@ function Canvas() {
     // after this. Bounded, because an edge with an end that is not on the
     // canvas never arrives.
     let frames = 0;
+    let isBeingPlaced = false;
     let handle = requestAnimationFrame(function attempt() {
-      if (focusEdgeLabel(openOn) || (frames += 1) >= LABEL_FOCUS_FRAMES) return;
+      const id = rowIdOf(openOn);
+      const ends = transitionEnds(id);
+      if (ends.some((node) => isTempId(node.id))) {
+        // A song that has only just been put here to show the edge. To React
+        // Flow it is another node once the server has named it, and focus on
+        // the edge's label would go with the first one.
+        isBeingPlaced = true;
+        handle = requestAnimationFrame(attempt);
+        return;
+      }
+      if (isBeingPlaced) {
+        isBeingPlaced = false;
+        // The DJ may have gone on to something else while that was open.
+        if (useWorkspace.getState().selectedTransitionId !== id) return;
+        if (ends.length > 0) void fitView({ ...TRANSITION_FRAMING, nodes: ends });
+      }
+      if (focusEdgeLabel(id) || (frames += 1) >= LABEL_FOCUS_FRAMES) return;
       handle = requestAnimationFrame(attempt);
     });
     return () => cancelAnimationFrame(handle);
-  }, [openOn]);
+  }, [openOn, fitView]);
 
   const handleFocusSelection = useCallback(() => {
     if (selectedTransitionId !== null) {

@@ -175,8 +175,12 @@ export function BoothView({ onExit }: { onExit: () => void }) {
 
   // Every authored route out of the track that is playing. Keyed by
   // transition id rather than by target, because two techniques into the same
-  // track are two different routes — that is what the graph is for.
-  const routes = currentId ? transitions.filter((tx) => tx.sourceTrackId === currentId) : [];
+  // track are two different routes — that is what the graph is for. One into a
+  // track that is not loaded, past the end of a very large library, has nothing
+  // to show and is not counted.
+  const routes = currentId
+    ? transitions.filter((tx) => tx.sourceTrackId === currentId && trackById.has(tx.targetTrackId))
+    : [];
   const plannedId = offPlanId === null ? order[index + 1] : undefined;
   const planned = routes.find((tx) => tx.targetTrackId === plannedId) ?? null;
   const route = tookInstead === null ? planned : (routes.find((tx) => tx.id === tookInstead) ?? null);

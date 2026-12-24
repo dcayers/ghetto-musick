@@ -3,6 +3,7 @@ import { Handle, Position, useConnection, type Node, type NodeProps } from "@xyf
 import { Layers, Sparkles, TriangleAlert } from "lucide-react";
 import { useIsTrackPlaying } from "../../state/playing-now.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
+import { NODE } from "../../lib/placement-layout.js";
 import { effectsSentence, type SongEffect } from "../../lib/song-effects.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
 import {
@@ -26,8 +27,8 @@ import { EffectCount, NodeEffects } from "./node-effects.js";
  * node whose height depends on how many badges it happens to carry makes edge
  * anchors drift as data changes.
  */
-export const NODE_WIDTH = 240;
-export const NODE_HEIGHT = 104;
+export const NODE_WIDTH = NODE.width;
+export const NODE_HEIGHT = NODE.height;
 
 export interface TrackNodeData extends Record<string, unknown> {
   readonly trackId: string;
