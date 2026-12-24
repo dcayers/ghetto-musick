@@ -20,7 +20,7 @@ import { DeviceTrouble } from "./spotify/device-trouble.js";
 import { SpotifyDevicesHost } from "./spotify/devices-host.js";
 import { SetTempoHost } from "./tempo/set-tempo-dialog.js";
 import { useTransportKeys } from "./transport-keys.js";
-import { recoveryNote } from "../lib/spotify-recovery.js";
+import { troubleNews, type SpotifyTrouble } from "../lib/spotify-recovery.js";
 import { NO_CARDS, nextCards } from "../lib/status-cards.js";
 import { useSpotifyDevices } from "../state/spotify-devices.js";
 import {
@@ -744,10 +744,9 @@ function StatusRegion() {
     /** The newest message or offer that has been. */
     id: number;
     /** What was last being done about Spotify not being open. */
-    note: string | null;
+    trouble: SpotifyTrouble | null;
     text: string;
-  }>({ turn: 0, id: 0, note: null, text: "" });
-  const note = trouble === null ? null : recoveryNote(trouble);
+  }>({ turn: 0, id: 0, trouble: null, text: "" });
   useEffect(() => {
     /*
      * Every message that has not been spoken yet, not just the newest.
@@ -777,19 +776,18 @@ function StatusRegion() {
       unspoken.push({ id: offer.id, text: `${offer.message} ${offer.label} is available.` });
     }
 
-    if (unspoken.length === 0 && note === spoken.note) return;
+    if (unspoken.length === 0 && trouble === spoken.trouble) return;
     unspoken.sort((a, b) => a.id - b.id);
     const texts = unspoken.map((entry) => entry.text);
-    // After the failure it is about. That music will start by itself is the
-    // one thing nobody should find out by hearing it.
-    if (note !== null && note !== spoken.note) texts.push(note);
+    // After the failure it is about.
+    texts.push(...troubleNews(spoken.trouble, trouble));
     setSpoken({
       turn: texts.length === 0 ? spoken.turn : spoken.turn + 1,
       id: unspoken.at(-1)?.id ?? spoken.id,
-      note,
+      trouble,
       text: texts.length === 0 ? spoken.text : texts.join(" "),
     });
-  }, [messages, offer, note, spoken]);
+  }, [messages, offer, trouble, spoken]);
 
   return (
     <>
@@ -824,19 +822,22 @@ function StatusRegion() {
          * scroll out of reach is not a recovery.
          */}
         <div className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
-          {cards.map((card) => (
-            <StatusCard
-              key={card.key}
-              tone={card.tone}
-              message={card.message}
-              times={card.times}
-              onDismiss={() => dismissMessage(card.id)}
-            >
-              {trouble !== null && trouble.message === card.message && (
-                <DeviceTrouble trouble={trouble} />
-              )}
-            </StatusCard>
-          ))}
+          {cards.map((card) => {
+            const about = trouble?.message === card.message ? trouble : null;
+            const update = about?.update ?? null;
+            return (
+              <StatusCard
+                key={card.key}
+                // Spotify is open by now, which is no failure.
+                tone={update === null ? card.tone : "info"}
+                message={update ?? card.message}
+                times={card.times}
+                onDismiss={() => dismissMessage(card.id)}
+              >
+                {about !== null && <DeviceTrouble trouble={about} />}
+              </StatusCard>
+            );
+          })}
         </div>
 
         {offer !== null && (

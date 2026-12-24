@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import type { SpotifyDeviceList, SpotifyOpenDevice } from "./spotify-api.js";
+import { ApiError } from "./api.js";
+import type {
+  SpotifyDeviceList,
+  SpotifyOpenDevice,
+  SpotifyPlayerDevice,
+} from "./spotify-api.js";
 import { LOOK_FOR_DEVICE_MS, type NoDevice } from "./device-wait.js";
-import { SpotifyRecovery, type HeldAt, type SpotifyTrouble } from "./spotify-recovery.js";
+import {
+  NOT_WAITING,
+  SpotifyRecovery,
+  troubleNews,
+  type HeldAt,
+  type SpotifyTrouble,
+} from "./spotify-recovery.js";
 
 const CLOSED = "Spotify lists no open app.";
 const ASLEEP = "Spotify says it has no active device.";
@@ -14,7 +25,10 @@ const MAC: SpotifyOpenDevice = {
   isActive: false,
   isControllable: true,
 };
-const NOTHING_OPEN = { devices: [], chosenRef: null };
+const PHONE: SpotifyOpenDevice = { ...MAC, ref: "phone", name: "Ada's phone", type: "Smartphone" };
+const NOTHING_OPEN: NoDevice = { devices: [], problem: "no-device" };
+const MAC_ASLEEP: NoDevice = { devices: [MAC], problem: "no-active-device" };
+const RAN_OUT = "Stopped waiting for Spotify after 3 minutes.";
 const listOf = (...devices: SpotifyOpenDevice[]): SpotifyDeviceList => ({
   devices,
   defaultRef: devices[0]?.ref ?? null,
@@ -35,11 +49,27 @@ function harness() {
     positionSeconds: 40,
     trackId: "song",
   };
-  const state = { open: listOf() };
+  const state = {
+    open: listOf(),
+    chosen: null as SpotifyOpenDevice | null,
+    /** Where music is on that is not ours. */
+    playingOn: null as SpotifyPlayerDevice | null,
+    lookError: null as Error | null,
+    /** What the question about it ends in, when that is not an answer. */
+    playerError: null as Error | null,
+    /** How long the answer takes, in seconds. */
+    answersIn: 0,
+    /** Another tab is starting a song. */
+    isTurnTaken: false,
+    /** A press in another tab takes the turn while Spotify is being asked. */
+    losesTurn: false,
+  };
+  let hasTurn = false;
   const said: string[] = [];
   const starts: (string | null)[] = [];
   const shown: { trouble: SpotifyTrouble | null } = { trouble: null };
   let looks = 0;
+  let questions = 0;
 
   const move = (to: Partial<HeldAt>) => {
     at = { ...at, ...to };
@@ -56,7 +86,29 @@ function harness() {
     },
     look: async () => {
       looks += 1;
+      if (state.lookError !== null) throw state.lookError;
       recovery.sawDevices(state.open);
+    },
+    chosen: () => (state.chosen === null ? null : { ref: state.chosen.ref!, name: state.chosen.name }),
+    player: async () => {
+      questions += 1;
+      const { answersIn, playerError, playingOn } = state;
+      if (answersIn > 0) {
+        await new Promise<void>((resolve) => {
+          timers.push({ at: clock + answersIn * 1000, callback: resolve });
+        });
+      }
+      if (state.losesTurn) hasTurn = false;
+      if (playerError !== null) throw playerError;
+      return { device: playingOn, isPlaying: playingOn !== null };
+    },
+    askForTurn: async () => {
+      hasTurn = !state.isTurnTaken;
+      return hasTurn;
+    },
+    hasTurn: () => hasTurn,
+    endTurn: () => {
+      hasTurn = false;
     },
     transport: () => at,
     playAgain: () => {
@@ -99,6 +151,8 @@ function harness() {
     },
     up: () => up,
     looks: () => looks,
+    questions: () => questions,
+    hasTurn: () => hasTurn,
     trouble: () => shown.trouble,
     phase: () => shown.trouble?.phase ?? null,
     async pass(seconds: number): Promise<void> {
@@ -107,7 +161,7 @@ function harness() {
         const due = timers.filter((timer) => timer.at <= clock);
         timers = timers.filter((timer) => timer.at > clock);
         for (const timer of due) timer.callback();
-        await Promise.resolve().then(() => undefined).then(() => undefined);
+        for (let step = 0; step < 12; step += 1) await Promise.resolve();
       }
     },
   };
@@ -117,12 +171,20 @@ describe("a Play that found no device", () => {
   it("starts the song on the device that appears, and says where", async () => {
     const h = harness();
     h.fail();
-    expect(h.trouble()).toEqual({ message: CLOSED, phase: "waiting", ranOut: false });
+    expect(h.trouble()).toEqual({
+      message: CLOSED,
+      phase: "waiting",
+      update: null,
+      note: "Waiting for Spotify. The song starts by itself when it is ready on a computer.",
+      offer: null,
+    });
 
     h.state.open = listOf(MAC);
     await h.pass(5);
     expect(h.starts).toEqual(["mac"]);
     expect(h.phase()).toBe("trying");
+    // Spotify was asked once whether it had anything on.
+    expect(h.questions()).toBe(1);
 
     h.recovery.started("Ada's MacBook");
     expect(h.said).toEqual(["Spotify opened on Ada's MacBook. Playing."]);
@@ -135,7 +197,7 @@ describe("a Play that found no device", () => {
 
   it("says so when it is a device that was only asleep", async () => {
     const h = harness();
-    h.fail(ASLEEP, { devices: [MAC], chosenRef: null });
+    h.fail(ASLEEP, MAC_ASLEEP);
     h.state.open = listOf(MAC);
     await h.pass(20);
     expect(h.starts).toEqual([]);
@@ -150,7 +212,7 @@ describe("a Play that found no device", () => {
     const h = harness();
     h.fail();
     await h.pass(LOOK_FOR_DEVICE_MS / 1000);
-    expect(h.trouble()).toEqual({ message: CLOSED, phase: "resting", ranOut: true });
+    expect(h.trouble()).toMatchObject({ message: CLOSED, phase: "resting", note: RAN_OUT });
 
     h.state.open = listOf(MAC);
     const looks = h.looks();
@@ -181,8 +243,11 @@ describe("music that nobody asked for", () => {
     const h = harness();
     h.fail();
     await h.pass(7);
+    const before = h.trouble();
     end(h);
     expect(h.phase()).toBe(phase);
+    // The last that was heard is that it would start by itself.
+    expect(troubleNews(before, h.trouble())).toEqual([NOT_WAITING]);
 
     const looks = h.looks();
     h.state.open = listOf(MAC);
@@ -190,6 +255,22 @@ describe("music that nobody asked for", () => {
     h.recovery.sawDevices(h.state.open);
     expect(h.starts).toEqual([]);
     expect(h.looks()).toBe(looks);
+  });
+
+  it.each(endings)("is not started once %s while Spotify is being asked", async (_n, end, phase) => {
+    const h = harness();
+    h.fail();
+    h.state.answersIn = 2;
+    h.state.open = listOf(MAC);
+    await h.pass(6);
+    expect(h.questions()).toBe(1);
+    expect(h.phase()).toBe("waiting");
+    end(h);
+    // Another tab need not wait for what will not happen.
+    expect(h.hasTurn()).toBe(false);
+    await h.pass(600);
+    expect(h.starts).toEqual([]);
+    expect(h.phase()).toBe(phase);
   });
 
   it("is stopped when the message is dismissed as the song is being started", async () => {
@@ -202,6 +283,151 @@ describe("music that nobody asked for", () => {
     h.recovery.sawDevices(h.state.open);
     expect(h.starts).toEqual(["mac"]);
     expect(h.trouble()).toBeNull();
+  });
+});
+
+describe("music that is on already", () => {
+  const onMac: SpotifyPlayerDevice = { ...MAC, ref: "mac", isActive: true };
+
+  it.each<[string, (h: ReturnType<typeof harness>) => void, string]>([
+    [
+      "on the device that opened",
+      (h) => (h.state.playingOn = onMac),
+      "Spotify is ready on Ada's MacBook and is playing something else. Press Try again to play the set.",
+    ],
+    [
+      "on another device of the account, which would fall silent",
+      (h) => (h.state.playingOn = { ...onMac, ref: "phone", name: "Ada's phone" }),
+      "Spotify is ready on Ada's MacBook, but is playing something else on Ada's phone. Press Try again to play the set.",
+    ],
+    [
+      "as far as anyone knows, when Spotify does not answer",
+      (h) => (h.state.playerError = new ApiError("Spotify did not answer as expected.", 502)),
+      "Spotify is ready on Ada's MacBook, but did not say whether it is playing something else. Press Try again to play the set.",
+    ],
+    [
+      "or about to be, from another tab",
+      (h) => (h.state.isTurnTaken = true),
+      "Spotify is ready on Ada's MacBook, and FlowGraph is starting a song from another tab. Press Try again to play the set.",
+    ],
+    [
+      "or about to be, by a press in another tab in the meantime",
+      (h) => (h.state.losesTurn = true),
+      "Spotify is ready on Ada's MacBook, and FlowGraph is starting a song from another tab. Press Try again to play the set.",
+    ],
+  ])("is not replaced: %s", async (_name, arrange, update) => {
+    const h = harness();
+    h.fail();
+    arrange(h);
+    h.state.open = listOf({ ...MAC, isActive: true });
+    await h.pass(5);
+    expect(h.starts).toEqual([]);
+    expect(h.trouble()).toEqual({ message: CLOSED, phase: "resting", update, note: null, offer: null });
+    expect(h.hasTurn()).toBe(false);
+
+    // And is left alone for good: only the DJ says that it may be.
+    const looks = h.looks();
+    await h.pass(600);
+    expect(h.looks()).toBe(looks);
+    h.recovery.tryAgain();
+    expect(h.starts).toEqual([null]);
+    expect(h.trouble()).toMatchObject({ phase: "trying", update: null });
+  });
+
+  it("may have been the DJ's own way of waking the device, which is no reason to start", async () => {
+    // "Play any song in the Spotify app for a moment."
+    const h = harness();
+    h.fail(ASLEEP, MAC_ASLEEP);
+    h.state.playingOn = onMac;
+    h.state.open = listOf({ ...MAC, isActive: true });
+    await h.pass(5);
+    expect(h.starts).toEqual([]);
+    expect(h.phase()).toBe("resting");
+  });
+
+  it("is not asked about again for a start that is pressed", () => {
+    const h = harness();
+    h.fail();
+    h.state.playingOn = onMac;
+    h.recovery.tryAgain();
+    expect(h.starts).toEqual([null]);
+    expect(h.questions()).toBe(0);
+  });
+
+  it("is not started over when the machine slept while Spotify was being asked", async () => {
+    const h = harness();
+    h.fail();
+    h.state.answersIn = 400;
+    h.state.open = listOf(MAC);
+    await h.pass(420);
+    expect(h.starts).toEqual([]);
+    expect(h.trouble()).toMatchObject({ phase: "resting", note: RAN_OUT });
+  });
+});
+
+describe("the device it starts on", () => {
+  it("is offered, and waited for no less, when it is not a computer and nobody chose it", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(PHONE);
+    const before = h.trouble();
+    await h.pass(20);
+    expect(h.starts).toEqual([]);
+    expect(h.trouble()).toMatchObject({ phase: "waiting", offer: { ref: "phone" } });
+    expect(troubleNews(before, h.trouble())).toEqual(["Ada's phone is open. Play there?"]);
+
+    h.state.open = { devices: [PHONE, MAC], defaultRef: "mac" };
+    await h.pass(5);
+    expect(h.starts).toEqual(["mac"]);
+  });
+
+  it("is the one the DJ has chosen by then", async () => {
+    const h = harness();
+    h.fail(ASLEEP, { devices: [MAC, PHONE], problem: "no-active-device" });
+    h.state.chosen = PHONE;
+    h.recovery.sawDevices(listOf(MAC, PHONE));
+    expect(h.trouble()?.note).toBe(
+      "Waiting for Ada's phone. The song starts by itself when it is ready.",
+    );
+    h.state.open = listOf({ ...MAC, isActive: true }, PHONE);
+    await h.pass(30);
+    expect(h.starts).toEqual([]);
+    h.state.open = listOf(MAC, { ...PHONE, isActive: true });
+    await h.pass(5);
+    expect(h.starts).toEqual(["phone"]);
+  });
+
+  it("is not started on when the DJ chooses another while Spotify is being asked", async () => {
+    const h = harness();
+    h.fail();
+    h.state.answersIn = 2;
+    h.state.open = listOf(MAC, PHONE);
+    await h.pass(5);
+    h.state.chosen = PHONE;
+    await h.pass(5);
+    expect(h.starts).toEqual([]);
+    expect(h.phase()).toBe("resting");
+  });
+});
+
+describe("a connection that is not there any more", () => {
+  it("ends the wait, with the reason", async () => {
+    for (const isAskedAboutDevices of [true, false]) {
+      const h = harness();
+      h.fail();
+      const why = "Spotify access has expired. Connect Spotify again.";
+      h.state.open = listOf(MAC);
+      if (isAskedAboutDevices) h.state.lookError = new ApiError(why, 409);
+      else h.state.playerError = new ApiError(why, 409);
+      await h.pass(60);
+      expect(h.starts).toEqual([]);
+      expect(h.looks()).toBe(1);
+      expect(h.trouble()).toMatchObject({
+        phase: "resting",
+        update: null,
+        note: `Not waiting for Spotify. ${why}`,
+      });
+    }
   });
 });
 
@@ -247,7 +473,7 @@ describe("a second Play", () => {
     const h = harness();
     h.fail();
     h.move({ status: "playing" });
-    h.fail(ASLEEP, { devices: [MAC], chosenRef: null });
+    h.fail(ASLEEP, MAC_ASLEEP);
     expect(h.up()).toEqual([ASLEEP]);
     h.move({ status: "playing" });
     h.fail("Spotify could not find this track.", null);
@@ -263,7 +489,7 @@ describe("a start of the app's own that fails", () => {
     h.state.open = listOf(MAC);
     await h.pass(5);
     expect(h.starts).toEqual(["mac"]);
-    h.fail(ASLEEP, { devices: [MAC], chosenRef: null });
+    h.fail(ASLEEP, MAC_ASLEEP);
     expect(h.up()).toEqual([ASLEEP]);
     expect(h.phase()).toBe("waiting");
 
@@ -271,6 +497,6 @@ describe("a start of the app's own that fails", () => {
     await h.pass(70);
     expect(h.starts).toEqual(["mac"]);
     await h.pass(10);
-    expect(h.trouble()).toEqual({ message: ASLEEP, phase: "resting", ranOut: true });
+    expect(h.trouble()).toMatchObject({ message: ASLEEP, phase: "resting", note: RAN_OUT });
   });
 });
