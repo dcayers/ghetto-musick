@@ -36,6 +36,7 @@ import {
 } from "../lib/set-api.js";
 import { ApiError, updateTrackEnergy as updateTrackEnergyRequest } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
+import { mixPlacements } from "../lib/placement-layout.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
 import {
   GraphConflictError,
@@ -253,6 +254,14 @@ export interface PlaceTracksOutcome {
   readonly placed: readonly string[];
   readonly skipped: readonly string[];
   readonly refused: string | null;
+}
+
+/** What came of drawing a transition, so the caller can say so. */
+export interface DrawTransitionOutcome {
+  /** Why it was not drawn, or null when it was. */
+  readonly refused: string | null;
+  /** The songs that had to go on the canvas with it, by track id. */
+  readonly placed: readonly string[];
 }
 
 /**
@@ -545,19 +554,24 @@ interface WorkspaceState {
   /**
    * Draws a transition between two tracks.
    *
-   * Returns why it refused, or null when it went ahead — the canvas needs to
-   * say something specific when a drag lands somewhere it cannot go, and a
-   * silent no-op reads as a broken gesture.
+   * A set can hold songs that are not on the canvas, and an edge needs both of
+   * its songs there. Any that is missing goes on with it, beside the song it
+   * mixes with, as part of the same undoable step.
+   *
+   * Says why it refused rather than doing nothing: the canvas needs something
+   * specific to say when a drag lands somewhere it cannot go, and a silent
+   * no-op reads as a broken gesture.
    */
   createTransition: (
     sourceTrackId: string,
     targetTrackId: string,
     technique: TransitionTechnique,
-  ) => string | null;
+  ) => DrawTransitionOutcome;
   removeTransition: (transitionId: string) => void;
   updateTransition: (transitionId: string, patch: Partial<WorkspaceTransition>) => void;
   /**
-   * Removes a node from the canvas. Its transitions go with it.
+   * Removes a node from the canvas. Its transitions stay in the workspace, and
+   * are drawn again once it is back.
    *
    * `title` is only for the message; the store does not otherwise know or care
    * what the track is called.
@@ -566,9 +580,8 @@ interface WorkspaceState {
   /**
    * Steps back one edit.
    *
-   * Returns why it refused, or null when it went ahead — the same convention
-   * `createTransition` uses. The store announces the refusal itself, so
-   * callers must not announce the returned string again.
+   * Returns why it refused, or null when it went ahead. The store announces
+   * the refusal itself, so callers must not announce the returned string again.
    */
   undo: () => string | null;
   redo: () => string | null;
@@ -898,23 +911,6 @@ function takeRows<Row extends { readonly id: string }>(
   return isSame ? held : next;
 }
 
-/**
- * The transitions there are, after a read of the graph.
- *
- * The read lists only those between two songs that are both on its canvas. It
- * says nothing about the others, which the server has all the same and a set
- * can use, so they stay as they are here.
- */
-function transitionsAfter(
-  read: AdaptedGraph,
-  held: readonly WorkspaceTransition[],
-): readonly WorkspaceTransition[] {
-  const placed = new Set(read.nodes.map((node) => node.trackId));
-  const isListed = (tx: WorkspaceTransition) =>
-    placed.has(tx.sourceTrackId) && placed.has(tx.targetTrackId);
-  return [...read.transitions, ...held.filter((tx) => !isListed(tx))];
-}
-
 /* ------------------------------------------------------- server writes -- */
 
 /**
@@ -995,6 +991,10 @@ export function idNow(id: string): string {
 
 function nameRow(tempId: string, id: string): void {
   rowIds.set(tempId, id);
+  // A mix that is made again after it was deleted has the id it had before, so
+  // it no longer needs anything to stand in for it. Left there, the stand-in
+  // would lead back to it, and `idNow` round in a circle.
+  remade.delete(id);
   // It may have been taken out and put back before it was answered for.
   moveKey(remade, tempId, id);
 }
@@ -1042,6 +1042,10 @@ export async function itemOnServer(itemId: string): Promise<string | null> {
  * orphan the client no longer references. The create's own success handler
  * checks this set and deletes what it just made, which is the only place that
  * knows the real id.
+ *
+ * An id is in here only while its create is open. So one that can still be
+ * taken out, because the DJ has put the row back, is one the create answers
+ * for after all, and there is nothing else to send.
  */
 const cancelledTempIds = new Set<string>();
 
@@ -1116,7 +1120,7 @@ async function reloadGraph(graphId: string, message: string): Promise<void> {
       graphId: detail.graphId,
       graphVersion: detail.graphVersion,
       nodes: detail.nodes,
-      transitions: transitionsAfter(detail, current.transitions),
+      transitions: detail.transitions,
       tracks: mergeTracks(current.tracks, detail.nodeTracks),
       saveState: "saved",
       // The reloaded graph is the truth. Every step on either stack — and
@@ -1814,7 +1818,11 @@ function takeBack(change: EditChange, since: number): void {
     };
   });
   for (const { id, from } of change.items) if (from === null) finishMaking(id);
-  for (const id of unmade) finishMaking(id);
+  for (const id of unmade) {
+    finishMaking(id);
+    cancelledTempIds.delete(id);
+    discardTransitionPatch(id);
+  }
   // A row that was to stand in for a deleted one does not, so the deleted one
   // goes by its own id again. The next undo starts from there.
   for (const [id, next] of remade) if (unmade.has(next)) remade.delete(id);
@@ -1870,6 +1878,40 @@ function takeBackEdit({ entryId, change }: Edit): void {
   }
   forgetHistoryEntry(entryId);
 }
+
+const isNodeBatch = ({ op }: EditOp): boolean => op === "placeNodes" || op === "removeNodes";
+
+/**
+ * Takes back only what an edit did to the nodes, where the server has made or
+ * deleted a mix and then refused the songs that were to go with it.
+ *
+ * The mix stands, and so does the edit, which from here on is about the mix
+ * alone. The arguments are those of `takeBack`.
+ */
+function takeBackNodes(entryId: number | null, change: EditChange, since: number): void {
+  takeBack({ ...change, transitions: [], items: [] }, since);
+  const withoutNodes = (entry: HistoryEntry): HistoryEntry =>
+    entry.id !== entryId
+      ? entry
+      : {
+          ...entry,
+          change: { ...entry.change, nodes: [] },
+          revert: entry.revert.filter((op) => !isNodeBatch(op)),
+          reapply: entry.reapply.filter((op) => !isNodeBatch(op)),
+        };
+  useWorkspace.setState(({ past, future }) => ({
+    past: past.map(withoutNodes),
+    future: future.map(withoutNodes),
+  }));
+}
+
+/** "Opus", "Opus and Strobe", from track ids. */
+const titlesOf = (state: WorkspaceState, trackIds: readonly string[]): string =>
+  trackIds.map((trackId) => titleOf(state, trackId)).join(" and ");
+
+/** What an error has to say, as a sentence with a space before it, or nothing. */
+const reasonOf = (error: unknown): string =>
+  error instanceof Error && error.message ? ` ${error.message.replace(/\.$/, "")}.` : "";
 
 /* ------------------------------------------------------ effects' history -- */
 
@@ -1936,7 +1978,8 @@ const REFUSE_NO_TRANSITION = "That transition no longer exists, so this cannot b
 const REFUSE_NO_SET_ITEM = "That track is no longer in the set, so this cannot be undone.";
 const REFUSE_NO_UNDO = "There is nothing to undo.";
 const REFUSE_NO_REDO = "There is nothing to redo.";
-const PARTIAL_TRANSITION = "Put the transition back, but could not restore its bar count.";
+const PARTIAL_TRANSITION =
+  "Put the transition back, but could not restore its length and notes.";
 
 /** An `EditOp` with every live id already looked up. */
 type ResolvedOp =
@@ -2147,21 +2190,32 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
  * longer knows: a drag or a refinement made during the round trip would be
  * written against it. Every edit path treats a temporary id as "still
  * saving", and the step's own success handler swaps the server's id in.
+ *
+ * A node or a mix may have been removed before the request that makes it was
+ * answered. That request is still open and answers for the row now that it is
+ * back, so the row keeps the id it has. Returns those ids: the step has
+ * nothing to send for them, and asking twice would have the first answer
+ * delete what the second had been given.
  */
-function nameNewRows(change: EditChange, side: Side): void {
+function nameNewRows(change: EditChange, side: Side): ReadonlySet<string> {
   const isNew = (row: RowChange<unknown>) =>
     row[side] !== null && row[otherSide(side)] === null;
+  const awaited = new Set<string>();
+  const nameAnew = (row: RowChange<unknown>, tempId: () => string) => {
+    const id = idNow(row.id);
+    if (cancelledTempIds.delete(id)) awaited.add(id);
+    else remade.set(id, tempId());
+  };
   for (const row of change.nodes.filter(isNew)) {
-    remade.set(idNow(row.id), tempNodeId(row[side]?.trackId ?? ""));
+    nameAnew(row, () => tempNodeId(row[side]?.trackId ?? ""));
   }
-  for (const row of change.transitions.filter(isNew)) {
-    remade.set(idNow(row.id), tempTransitionId());
-  }
+  for (const row of change.transitions.filter(isNew)) nameAnew(row, tempTransitionId);
   for (const row of change.items.filter(isNew)) {
     const tempId = tempItemId(row[side]?.trackId ?? "");
     remade.set(idNow(row.id), tempId);
     startMaking(tempId);
   }
+  return awaited;
 }
 
 function requireGraphId(): string {
@@ -2174,6 +2228,19 @@ function requireSetId(): string {
   const setId = useWorkspace.getState().setId;
   if (setId === null) throw new Error("This workspace has no set to write to.");
   return setId;
+}
+
+/** The rows of songs that are going on the canvas, until the server names them. */
+function newNodes(
+  placements: readonly TrackPlacement[],
+  live: boolean,
+): readonly WorkspaceGraphNode[] {
+  return placements.map(({ trackId, x, y }) => ({
+    id: live ? tempNodeId(trackId) : `node-${trackId}`,
+    trackId,
+    x,
+    y,
+  }));
 }
 
 /**
@@ -2305,15 +2372,20 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
         }),
       );
 
-      // POST then PATCH: `POST /v1/transitions` has no `bars` field, so the
-      // bar count is a second call and can fail on its own.
-      let bars = op.bars;
+      // POST then PATCH: `POST /v1/transitions` has no `bars` field, and it
+      // answers with the mix as it is when another window has made it since.
+      // What is not as the step has it is a second call, which can fail on
+      // its own.
+      let { bars, notes } = op;
       let warning: string | null = null;
-      if (op.bars !== null) {
+      if (created.bars !== bars || created.notes !== notes) {
         try {
-          await updateTransitionRequest(created.id, { bars: op.bars });
+          await updateTransitionRequest(created.id, {
+            ...(created.bars !== bars ? { bars } : {}),
+            ...(created.notes !== notes ? { notes } : {}),
+          });
         } catch {
-          bars = null;
+          ({ bars, notes } = created);
           warning = PARTIAL_TRANSITION;
         }
       }
@@ -2322,6 +2394,7 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       if (tempId === null) return warning;
 
       if (cancelledTempIds.delete(tempId)) {
+        discardTransitionPatch(tempId);
         void deleteTransitionRequest(created.id).catch(() => {
           useWorkspace
             .getState()
@@ -2341,7 +2414,7 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
                 // `confidence` is the server's freshly computed score, not the
                 // one it had: it is deterministic over the same pair and
                 // technique, so it comes back equal without being asserted.
-                { ...tx, id: created.id, confidence: created.confidence, bars },
+                { ...tx, id: created.id, confidence: created.confidence, bars, notes },
                 queued,
               )
             : tx,
@@ -2438,18 +2511,36 @@ const byAge = (entries: readonly HistoryEntry[]): readonly HistoryEntry[] =>
  * accepted, so a failure takes the step's own change back off the screen and
  * returns the entry to the stack it came from. Edits made while the request
  * was open are newer than the entry and stay where they are, on screen and on
- * the stack: a refused undo goes back in underneath them. Only a batch can
- * hold more than one awaiting op, and the only batch the app produces is a
- * marquee drag, whose ops do not await — so the ops before a failure have not
- * been accepted.
+ * the stack: a refused undo goes back in underneath them.
+ *
+ * Two kinds of step hold more than one op. A marquee drag's do not await, so
+ * none of them can fail here. A mix that took songs onto the canvas with it is
+ * the mix first and then the songs: refused at the first, nothing has been
+ * accepted, and refused at the second, the mix has. That one keeps the mix,
+ * gives up on the songs and says so.
  */
 async function runStep({ direction, entry, plan, change, since }: Step): Promise<boolean> {
   const { graphId, setId } = useWorkspace.getState();
   const warnings: string[] = [];
   try {
-    for (const op of plan) {
-      const warning = await runOp(op);
-      if (warning !== null) warnings.push(warning);
+    for (const [index, op] of plan.entries()) {
+      try {
+        const warning = await runOp(op);
+        if (warning !== null) warnings.push(warning);
+      } catch (error) {
+        const isAfterMix = index > 0 && (op.kind === "placeNodes" || op.kind === "removeNodes");
+        if (!isAfterMix || error instanceof GraphConflictError) throw error;
+        const songs = titlesOf(
+          useWorkspace.getState(),
+          change.nodes.flatMap(({ from, to }) => (to ?? from)?.trackId ?? []),
+        );
+        warnings.push(
+          op.kind === "placeNodes"
+            ? `Put the mix back, but could not put ${songs} on the canvas.${reasonOf(error)}`
+            : `Took the mix out, but could not take ${songs} off the canvas.${reasonOf(error)}`,
+        );
+        takeBackNodes(entry.id, change, since);
+      }
     }
   } catch (error) {
     /*
@@ -2487,8 +2578,7 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
     // Names the step and says the entry is still there: the recovery from a
     // refused undo is to press Undo again, and the DJ has to be told that it
     // is still available rather than left guessing whether it was spent.
-    const reason =
-      error instanceof Error && error.message ? ` ${error.message.replace(/\.$/, "")}.` : "";
+    const reason = reasonOf(error);
     const next = !isCovered
       ? `Nothing changed; ${direction === "undo" ? "Undo" : "Redo"} will try it again.`
       : direction === "undo"
@@ -2581,7 +2671,7 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
 
   if (direction === "undo") undoneEntries.add(entry.id);
   else undoneEntries.delete(entry.id);
-  if (live) nameNewRows(entry.change, side);
+  const awaited = live ? nameNewRows(entry.change, side) : new Set<string>();
   const shown = applyChange(state, entry.change, side);
   // A refused trim is taken back where it is saved, to the points the server
   // has. Those need not be the ones this step started from.
@@ -2601,7 +2691,11 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
   for (const op of ops) if (op.op === "changeEffect") effectHistory?.show(op);
 
   if (!live) return null;
-  const step: Step = { direction, entry, plan: resolved.plan(shown), change, since: historySeq };
+  const plan = resolved.plan(shown).filter((op) => {
+    const isMaking = op.kind === "placeNode" || op.kind === "createTransition";
+    return !(isMaking && op.tempId !== null && awaited.has(op.tempId));
+  });
+  const step: Step = { direction, entry, plan, change, since: historySeq };
   const running = ops.some((op) => ORDER_OPS.has(op.op))
     ? inTurn(state.set.items, () => runStep(step))
     : runStep(step);
@@ -3308,8 +3402,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     graphReadAt = startedAt;
 
     const nodes = takeRows(state.nodes, graph.nodes);
-    const listed = transitionsAfter(graph, state.transitions);
-    const transitions = takeRows(state.transitions, listed, (row, here) => ({
+    const transitions = takeRows(state.transitions, graph.transitions, (row, here) => ({
       ...here,
       // What the server stores, field by field: `adaptTransition` fills the
       // rest with blanks, and those must not replace what was set here.
@@ -3738,12 +3831,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (live && graphId === null) return refuse("This workspace has no graph to place tracks on.");
 
     const trackIds = placements.map((placement) => placement.trackId);
-    const additions = placements.map(({ trackId, x, y }) => ({
-      id: live ? tempNodeId(trackId) : `node-${trackId}`,
-      trackId,
-      x,
-      y,
-    }));
+    const additions = newNodes(placements, live);
 
     set((state) => ({
       nodes: [...state.nodes, ...additions],
@@ -3775,7 +3863,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         adoptPlacedNodes(graphId, created, idsOf(additions));
         set({ saveState: pendingPositions.size > 0 ? "unsaved" : "saved" });
       } catch (error) {
-        for (const { id } of additions) cancelledTempIds.delete(id);
         takeBackEdit(edit);
         set((state) => ({
           multiSelectedTrackIds: state.multiSelectedTrackIds.filter(
@@ -3796,15 +3883,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
   createTransition: (sourceTrackId, targetTrackId, technique) => {
     const before = get();
+    const live = before.source === "live";
+    const refuse = (refused: string): DrawTransitionOutcome => ({ refused, placed: [] });
 
     // A track does not mix into itself. The API rejects this too, but a round
     // trip to be told so would leave the drag looking like it worked.
-    if (sourceTrackId === targetTrackId) return "A track cannot mix into itself.";
+    if (sourceTrackId === targetTrackId) return refuse("A track cannot mix into itself.");
 
-    // The unique constraint includes technique, and the repository upserts
-    // against it — so an exact repeat would silently rewrite the existing row
-    // and return no error. Refusing here is what makes that visible, and
-    // selecting the existing edge is the useful thing to do with the gesture.
+    // The unique constraint includes technique, and the API answers an exact
+    // repeat with the row that is there, which looks like success. Refusing
+    // here is what makes it visible, and selecting the existing edge is the
+    // useful thing to do with the gesture.
     const existing = before.transitions.find(
       (tx) =>
         tx.sourceTrackId === sourceTrackId &&
@@ -3813,7 +3902,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     );
     if (existing) {
       set({ selectedTransitionId: existing.id, selectedTrackId: null, multiSelectedTrackIds: [] });
-      return "Those tracks are already connected with that technique.";
+      return refuse("Those tracks are already connected with that technique.");
     }
 
     const tempId = tempTransitionId();
@@ -3836,12 +3925,20 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       provenance: "manual",
     };
 
+    // With no graph open there is no canvas to put them on.
+    const graphId = before.graphId;
+    const placements: readonly TrackPlacement[] =
+      live && graphId === null ? [] : mixPlacements({ sourceTrackId, targetTrackId }, before.nodes);
+    const additions = newNodes(placements, live);
+    const trackIds = placements.map((placement) => placement.trackId);
+
     set((state) => ({
+      nodes: [...state.nodes, ...additions],
       transitions: [...state.transitions, draft],
       selectedTransitionId: tempId,
       selectedTrackId: null,
       multiSelectedTrackIds: [],
-      saveState: before.source === "live" ? "saving" : "unsaved",
+      saveState: live ? "saving" : "unsaved",
     }));
 
     const edge: TransitionIdentity = { sourceTrackId, targetTrackId, technique };
@@ -3850,11 +3947,37 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       kind: "draw-transition",
       label: `Draw ${techniqueSpec(technique).label} into ${into}`,
       before,
-      revert: [{ op: "deleteTransition", edge }],
-      reapply: [{ op: "createTransition", edge, bars: null, notes: "", tags: [] }],
+      // The mix first each way: see `runStep`.
+      revert: [
+        { op: "deleteTransition", edge },
+        ...(trackIds.length > 0 ? [{ op: "removeNodes" as const, trackIds }] : []),
+      ],
+      reapply: [
+        { op: "createTransition", edge, bars: null, notes: "", tags: [] },
+        ...(trackIds.length > 0 ? [{ op: "placeNodes" as const, nodes: placements }] : []),
+      ],
     });
 
-    if (before.source !== "live") return null;
+    const outcome: DrawTransitionOutcome = { refused: null, placed: trackIds };
+    if (!live) return outcome;
+
+    /** Once the mix is there, so that a refused one has put nothing on the canvas. */
+    const placeSongs = async (): Promise<void> => {
+      if (graphId === null || additions.length === 0) return;
+      set({ saveState: "saving" });
+      try {
+        const created = (await addNodesRequest(graphId, placements)).map(adaptNode);
+        adoptPlacedNodes(graphId, created, idsOf(additions));
+      } catch (error) {
+        takeBackNodes(edit.entryId, edit.change, edit.entryId ?? historySeq);
+        const { label } = techniqueSpec(technique);
+        get().announceFailure(
+          `The ${label} into ${into} is saved, but could not put ${titlesOf(before, trackIds)} on the canvas.${reasonOf(error)}`,
+        );
+      }
+      // The mix may have been refined, or one of the songs dragged, meanwhile.
+      set({ saveState: isGraphBusy() ? "saving" : "saved" });
+    };
 
     void (async () => {
       try {
@@ -3866,14 +3989,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           }),
         );
 
-        // Deleted while this was open — the row exists now, so remove it.
+        // Deleted while this was open — the row exists now, so remove it. The
+        // songs that came with it were not, and still go on the canvas.
         if (cancelledTempIds.delete(tempId)) {
+          discardTransitionPatch(tempId);
           void deleteTransitionRequest(created.id).catch(() => {
             get().announceFailure(
               "A removed transition may still be on the server. Reload to check.",
             );
           });
           set({ saveState: "saved" });
+          await placeSongs();
           return;
         }
 
@@ -3893,6 +4019,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           saveState: "saved",
         }));
         rekeyTransitionPatch(tempId, created.id);
+        await placeSongs();
       } catch (error) {
         takeBackEdit(edit);
         set({ saveState: "saved" });
@@ -3902,7 +4029,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       }
     })();
 
-    return null;
+    return outcome;
   },
 
   removeNode: (nodeId, title) => {
@@ -3915,16 +4042,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
      * Transitions are deliberately untouched.
      *
      * `removeNode` on the API deletes the graph node and nothing else —
-     * transitions are workspace-level and outlive any single graph. Dropping
-     * them from the store as well would desync the client from the server and
-     * lose them on the next reload. They stop being drawn on their own, because
-     * `buildTrackGraph` skips any transition whose endpoints are not placed.
+     * transitions are workspace-level and outlive any single graph. A set may
+     * be playing one, so dropping them from the store as well would lose a mix
+     * from the Timeline that the server still has. They stop being drawn on
+     * their own, because the canvas draws only those with both songs on it.
      *
      * That is also what makes the undo below honest: putting the node back is
      * the whole recovery, and its routes reappear with it.
+     *
+     * Counted for the message: only those that were drawn, and so went from
+     * sight with the node.
      */
+    const isPlaced = (trackId: string) => before.nodes.some((node) => node.trackId === trackId);
     const hidden = before.transitions.filter(
-      (tx) => tx.sourceTrackId === removed.trackId || tx.targetTrackId === removed.trackId,
+      ({ sourceTrackId, targetTrackId }) =>
+        (sourceTrackId === removed.trackId && isPlaced(targetTrackId)) ||
+        (targetTrackId === removed.trackId && isPlaced(sourceTrackId)),
     ).length;
 
     /*
@@ -3954,7 +4087,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       }));
 
       const state = get();
-      if (state.source !== "live" || state.graphId === null || isTempId(nodeId)) return;
+      if (state.source !== "live" || state.graphId === null) return;
+      // Its own create is still open, and answers for it after all.
+      if (cancelledTempIds.delete(nodeId)) return;
 
       // Re-placed rather than un-deleted: the row is gone, so this is a fresh
       // node at the same coordinates, and its id changes.
@@ -3967,7 +4102,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
               y: removed.y,
             }),
           );
-          remade.set(nodeId, recreated.id);
+          // The same id when the server had not taken it off yet.
+          if (recreated.id !== nodeId) remade.set(nodeId, recreated.id);
           set((current) => ({
             nodes: current.nodes.map((node) => (node.id === nodeId ? recreated : node)),
             saveState: "saved",
@@ -4074,8 +4210,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     // Drop any queued refinement first. Patching a row that is on its way out
     // fails with a 404 and reports "could not save that transition" about an
-    // edit the user already superseded by deleting the whole thing.
-    discardTransitionPatch(transitionId);
+    // edit the user already superseded by deleting the whole thing. One that
+    // waits for the row to be made is kept until the row is answered for, in
+    // case an undo has put it back by then.
+    if (!isTempId(transitionId)) discardTransitionPatch(transitionId);
 
     set((state) => ({
       transitions: state.transitions.filter((tx) => tx.id !== transitionId),

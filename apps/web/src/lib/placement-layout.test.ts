@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   CLEARANCE,
   COLUMN_PITCH,
+  NODE,
   ROW_GAP,
   blockSize,
   chromePadding,
@@ -10,12 +11,11 @@ import {
   gridColumns,
   isVisible,
   layoutPlacement,
+  mixPlacements,
   type Point,
   type Rect,
   type VisibleArea,
 } from "./placement-layout.js";
-
-const NODE = { width: 240, height: 104 };
 
 function collides(a: Point, b: Point): boolean {
   return (
@@ -295,5 +295,40 @@ describe("fallbackCentre", () => {
 
   it("starts an empty canvas at the origin", () => {
     expect(fallbackCentre([], NODE)).toEqual({ x: NODE.width / 2, y: NODE.height / 2 });
+  });
+});
+
+describe("mixPlacements", () => {
+  const mix = { sourceTrackId: "from", targetTrackId: "to" };
+  const at = (trackId: string, x: number, y: number) => ({ trackId, x, y });
+
+  it("puts a song one column on from the song it comes out of, or before the one it leads into", () => {
+    expect(mixPlacements(mix, [at("from", 100, 40)])).toEqual([at("to", 100 + COLUMN_PITCH, 40)]);
+    expect(mixPlacements(mix, [at("to", 100, 40)])).toEqual([at("from", 100 - COLUMN_PITCH, 40)]);
+  });
+
+  it("keeps clear of every other node, and stays in the next row when it can", () => {
+    const nodes = [at("from", 0, 0), at("other", COLUMN_PITCH, 0)];
+    const [song] = mixPlacements(mix, nodes);
+    expect(song).toEqual(at("to", COLUMN_PITCH, NODE.height + ROW_GAP));
+
+    const crowd = Array.from({ length: 60 }, (_, index) =>
+      at(`n${index}`, (index % 10) * 260 - 1000, Math.floor(index / 10) * 120 - 300),
+    );
+    const [squeezed] = mixPlacements(mix, [at("from", 0, 0), ...crowd]);
+    expect(crowd.some((node) => collides(node, squeezed!))).toBe(false);
+  });
+
+  it("puts two missing songs side by side in the order they are played", () => {
+    expect(mixPlacements(mix, [])).toEqual([at("from", -160, 0), at("to", 160, 0)]);
+
+    const nodes = [at("other", 0, 0), at("another", COLUMN_PITCH, 0)];
+    const [from, to] = mixPlacements(mix, nodes);
+    expect([to!.x - from!.x, to!.y - from!.y]).toEqual([COLUMN_PITCH, 0]);
+    expect(nodes.some((node) => collides(node, from!) || collides(node, to!))).toBe(false);
+  });
+
+  it("has nothing to place when both are there", () => {
+    expect(mixPlacements(mix, [at("from", 0, 0), at("to", 900, 900)])).toEqual([]);
   });
 });

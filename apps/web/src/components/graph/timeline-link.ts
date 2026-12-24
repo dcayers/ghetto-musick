@@ -1,3 +1,4 @@
+import { mixPlacements } from "../../lib/placement-layout.js";
 import { effectLine } from "../../lib/song-effects.js";
 import { techniqueSpec } from "../../lib/workspace-data.js";
 import { revealSurface } from "../../state/commands.js";
@@ -88,33 +89,39 @@ function arriveAtClip(effectId: string): void {
   });
 }
 
-/** Shows a transition on the graph, selected and centred. */
+/**
+ * Shows a transition on the graph, selected and centred.
+ *
+ * The set can play a song that was never placed on the graph, and an edge is
+ * only drawn between two nodes. The song goes on the graph then, as an edit of
+ * its own that can be undone. It is said, because the DJ asked to be shown
+ * something and got something moved as well.
+ */
 export function showInGraph(transitionId: string): void {
   const state = useWorkspace.getState();
   const transition = state.transitions.find((candidate) => candidate.id === transitionId);
   const name = describe(transitionId);
   if (!transition || name === null) return;
 
+  const { placed, refused } = state.addTracksToGraph(mixPlacements(transition, state.nodes));
+  if (refused !== null) {
+    state.announceFailure(`${name} cannot be shown on the graph. ${refused}`);
+    return;
+  }
+
   requestTransitionFocus(transitionId);
+  // After the placing, which selects what it placed.
   state.selectTransition(transitionId);
   state.setView("graph");
   revealSurface("graph");
 
-  // The set can play a track that was never placed on the graph, and an edge
-  // is only drawn between two nodes. Said, because the alternative is a graph
-  // that opens on something else with no sign of what was asked for.
-  const missing = [transition.sourceTrackId, transition.targetTrackId].filter(
-    (trackId) => !state.nodes.some((node) => node.trackId === trackId),
-  );
-  if (missing.length === 0) {
-    state.announce(`${name}, shown on the graph.`);
-    return;
-  }
-  const titles = missing.map(
-    (trackId) => state.tracks.find((track) => track.id === trackId)?.title ?? "A track",
+  const titles = placed.map(
+    (trackId) => state.tracks.find((track) => track.id === trackId)?.title ?? "A song",
   );
   state.announce(
-    `${titles.join(" and ")} ${titles.length === 1 ? "is" : "are"} not on the graph, so this transition has no edge to show. Place ${titles.length === 1 ? "it" : "them"} from the library first.`,
+    titles.length === 0
+      ? `${name}, shown on the graph.`
+      : `${name}, shown on the graph. ${titles.join(" and ")} ${titles.length === 1 ? "was" : "were"} not on it, and ${titles.length === 1 ? "is" : "are"} now.`,
   );
 }
 

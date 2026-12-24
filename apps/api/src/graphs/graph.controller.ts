@@ -139,8 +139,11 @@ export class GraphController {
   @ApiOperation({
     summary: "Get a graph with its nodes and transitions",
     description:
-      "One round trip for the whole canvas. Only transitions whose endpoints " +
-      "are both placed on this graph are returned.",
+      "One round trip for the whole canvas. `nodes` are the tracks placed on " +
+      "this graph. `transitions` are every transition in the workspace, " +
+      "including those with an endpoint that is not placed here: a set can " +
+      "hold a mix between tracks that are on no canvas. Draw the ones whose " +
+      "two endpoints both have a node.",
   })
   @ApiParam({ name: "graphId", type: "string", description: "Graph UUID." })
   @ApiOkResponse({ description: "Graph detail.", schema: graphDetailSchema })
@@ -297,7 +300,10 @@ export class GraphController {
     description:
       "Directed: A→B is not automatically valid as B→A. Scored " +
       "deterministically at authoring time and stored with the algorithm " +
-      "version that produced it.",
+      "version that produced it. One transition per pair and technique: if it " +
+      "is already stored, it is returned as it is, with its length, notes and " +
+      "tags, and the ones sent are ignored. A deleted one is made anew under " +
+      "its old id.",
   })
   @ApiBody({ description: "Transition to create.", schema: createTransitionSchema })
   @ApiCreatedResponse({ description: "Transition created.", schema: transitionSchema })

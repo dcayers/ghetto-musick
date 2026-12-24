@@ -1,10 +1,7 @@
-import { NODE_HEIGHT, NODE_WIDTH } from "../components/graph/track-node.js";
 import { canvasViewport } from "../lib/canvas-viewport.js";
 import { describePlacement } from "../lib/library-selection.js";
-import { fallbackCentre, layoutPlacement, type Point } from "../lib/placement-layout.js";
+import { NODE, fallbackCentre, layoutPlacement, type Point } from "../lib/placement-layout.js";
 import { useWorkspace, type PlaceTracksOutcome } from "./workspace.js";
-
-const NODE = { width: NODE_WIDTH, height: NODE_HEIGHT };
 
 /**
  * Where `count` new nodes land, top-left corners in reading order.
