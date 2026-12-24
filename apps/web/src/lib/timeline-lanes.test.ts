@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+
+import { layoutTimeline } from "./timeline-layout.js";
+import {
+  EDITOR_LANES,
+  LANE_GAP,
+  clipBox,
+  deckFor,
+  deckLane,
+  spanBox,
+  stackLanes,
+  timeScale,
+  timelineClips,
+  transitionLane,
+} from "./timeline-lanes.js";
+
+const set = (...mixes: (number | null)[]) =>
+  layoutTimeline(
+    [...mixes, null].map((mixBarsToNext) => ({ durationSeconds: 300, bpm: 120, mixBarsToNext })),
+  );
+const items = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({ itemId: `item-${index}`, trackId: `t${index}` }));
+
+describe("lane stack", () => {
+  it("runs the transitions between the two decks", () => {
+    const stack = stackLanes(EDITOR_LANES);
+    const a = deckLane(stack, "a");
+    const b = deckLane(stack, "b");
+    const mixes = transitionLane(stack);
+    expect(a.top + a.height).toBeLessThan(mixes.top);
+    expect(mixes.top + mixes.height).toBeLessThan(b.top);
+  });
+
+  it("makes room for a lane added under a deck without anything else moving out of order", () => {
+    const [deckA, mixes, deckB] = EDITOR_LANES;
+    const stack = stackLanes([
+      deckA!,
+      { id: "under-a", kind: "deck", deck: null, label: "Under A", height: 40 },
+      mixes!,
+      deckB!,
+    ]);
+    expect(transitionLane(stack).top).toBe(
+      transitionLane(stackLanes(EDITOR_LANES)).top + 40 + LANE_GAP,
+    );
+    expect(stack.height).toBe(stackLanes(EDITOR_LANES).height + 40 + LANE_GAP);
+  });
+
+  it("has no trailing gap, and no height at all with no lanes", () => {
+    expect(stackLanes([EDITOR_LANES[0]!]).height).toBe(EDITOR_LANES[0]!.height);
+    expect(stackLanes([]).height).toBe(0);
+  });
+});
+
+describe("deck assignment", () => {
+  it("alternates, starting on A", () => {
+    expect([0, 1, 2, 3].map(deckFor)).toEqual(["a", "b", "a", "b"]);
+  });
+
+  it("never puts two overlapping clips on one deck, even at the longest mixes", () => {
+    const layout = set(128, 128, 128, 128);
+    const clips = timelineClips(items(5), layout);
+    for (const deck of ["a", "b"]) {
+      const lane = clips.filter((clip) => clip.deck === deck);
+      lane.slice(1).forEach((clip, index) => {
+        const before = lane[index]!;
+        expect(clip.startSeconds).toBeGreaterThanOrEqual(
+          before.startSeconds + before.durationSeconds,
+        );
+      });
+    }
+  });
+});
+
+describe("time scale", () => {
+  it("turns seconds into pixels and back", () => {
+    const scale = timeScale(2);
+    expect(scale.toX(30)).toBe(60);
+    expect(scale.toSeconds(60)).toBe(30);
+  });
+
+  it("never reads a moment before the set starts", () => {
+    expect(timeScale(2).toSeconds(-40)).toBe(0);
+  });
+
+  it("does not divide by a scale it does not have yet", () => {
+    expect(timeScale(0).toSeconds(100)).toBe(0);
+  });
+});
+
+describe("clips", () => {
+  it("draws a track for its whole length, under the mix into the next one", () => {
+    // 16 bars at 120 BPM is 32 seconds.
+    const clips = timelineClips(items(2), set(16));
+    expect(clips[0]).toMatchObject({
+      itemId: "item-0",
+      trackId: "t0",
+      deck: "a",
+      startSeconds: 0,
+      durationSeconds: 300,
+    });
+    expect(clips[1]).toMatchObject({ deck: "b", startSeconds: 268 });
+
+    const scale = timeScale(1);
+    const [first, second] = clips.map((clip) => clipBox(clip, scale));
+    expect(first!.x + first!.width - second!.x).toBe(32);
+  });
+
+  it("shares an edge with the mix's block to the pixel at any zoom", () => {
+    const layout = set(7, 13);
+    const clips = timelineClips(items(3), layout);
+    for (const px of [0.137, 0.61, 1.9, 7.77]) {
+      const scale = timeScale(px);
+      const [out, into] = clips.map((clip) => clipBox(clip, scale));
+      const slot = layout.slots[0]!;
+      const block = spanBox(slot.handoverSeconds, slot.startSeconds + slot.durationSeconds, scale);
+      expect(block.x).toBe(into!.x);
+      expect(block.x + block.width).toBe(out!.x + out!.width);
+    }
+  });
+
+  it("says when a length is a stand-in", () => {
+    const layout = layoutTimeline([
+      { durationSeconds: 300, mixBarsToNext: null },
+      { durationSeconds: null, mixBarsToNext: null },
+    ]);
+    expect(timelineClips(items(2), layout).map((clip) => clip.assumed)).toEqual([false, true]);
+  });
+
+  it("never loses a clip to rounding", () => {
+    expect(spanBox(10, 10, timeScale(0.1)).width).toBe(1);
+  });
+});

@@ -1,22 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  CARD_GAP,
-  COMPACT_CHIP_WIDTH,
   FALLBACK_SECONDS,
-  MAX_BODY_FLOOR,
-  MAX_PX_PER_SECOND,
-  MIN_CARD_BODY,
-  MIN_PX_PER_SECOND,
   SECONDS_PER_BAR,
   assumedDuration,
-  bodyScale,
-  cardBox,
-  chipSizes,
-  fitScale,
   laneWidth,
   layoutTimeline,
-  mixCentreX,
+  longestOverlap,
   rulerTicks,
   secondsPerBar,
 } from "./timeline-layout.js";
@@ -125,67 +115,16 @@ describe("assumedDuration", () => {
   });
 });
 
-describe("cardBox", () => {
-  it("runs from the track's start to the next track's entry, less the gap", () => {
-    const layout = layoutTimeline([entry(300), entry(240)]);
-    expect(cardBox(layout.slots[0]!, 0.5, false)).toEqual({ x: 0, width: 150 - CARD_GAP });
-    expect(cardBox(layout.slots[1]!, 0.5, true)).toEqual({ x: 150, width: 120 });
-  });
-
-  it("is sized by duration: twice the length is twice the width", () => {
-    const layout = layoutTimeline([entry(200), entry(400), entry(100)]);
-    const first = cardBox(layout.slots[0]!, 1, false);
-    const second = cardBox(layout.slots[1]!, 1, false);
-    expect(second.width + CARD_GAP).toBe(2 * (first.width + CARD_GAP));
-  });
-
-  it("places each card from its own start time, so rounding never accumulates", () => {
-    // 19 tracks of 301s at a scale that rounds every width.
-    const layout = layoutTimeline(Array.from({ length: 20 }, () => entry(301)));
-    const last = cardBox(layout.slots[19]!, 0.37, true);
-    expect(last.x).toBe(Math.round(19 * 301 * 0.37));
-    expect(last.x + last.width).toBe(laneWidth(layout, 0.37));
+describe("longestOverlap", () => {
+  it("is half of the shorter track, whichever side that is", () => {
+    expect(longestOverlap(300, 90)).toBe(45);
+    expect(longestOverlap(90, 300)).toBe(45);
   });
 });
 
-describe("mixCentreX", () => {
-  it("sits in the middle of the overlap", () => {
-    const layout = layoutTimeline([entry(300, 10), entry(300)]);
-    const slot = layout.slots[0]!;
-    expect(mixCentreX(slot, 1)).toBe(
-      Math.round(slot.handoverSeconds + (10 * SECONDS_PER_BAR) / 2),
-    );
-  });
-
-  it("sits on the boundary when nothing overlaps", () => {
-    const layout = layoutTimeline([entry(300), entry(300)]);
-    expect(mixCentreX(layout.slots[0]!, 0.5)).toBe(150);
-  });
-});
-
-describe("fitScale", () => {
-  it("fits the set to the space it has", () => {
-    expect(fitScale(3_600, 1_800)).toBe(0.5);
-  });
-
-  it("stops at a floor and lets the lane scroll instead of crushing cards", () => {
-    expect(fitScale(4 * 3_600, 1_000)).toBe(MIN_PX_PER_SECOND);
-  });
-
-  it("stops at a ceiling so one track is not a wall", () => {
-    expect(fitScale(300, 2_000)).toBe(MAX_PX_PER_SECOND);
-  });
-
-  it("answers the floor for nothing to fit", () => {
-    expect(fitScale(0, 1_000)).toBe(MIN_PX_PER_SECOND);
-    expect(fitScale(600, 0)).toBe(MIN_PX_PER_SECOND);
-  });
-
-  it("rises to a body floor above the minimum, and never past the ceiling", () => {
-    expect(fitScale(3_600, 1_000, 0.6)).toBe(0.6);
-    // A floor below the fit changes nothing.
-    expect(fitScale(3_600, 1_800, 0.4)).toBe(0.5);
-    expect(fitScale(3_600, 1_800, 5)).toBe(MAX_PX_PER_SECOND);
+describe("laneWidth", () => {
+  it("is the set's length at a scale", () => {
+    expect(laneWidth(layoutTimeline([entry(300), entry(240)]), 0.5)).toBe(270);
   });
 });
 
@@ -205,75 +144,11 @@ describe("rulerTicks", () => {
     expect(ticks).toContain(540);
   });
 
+  it("reads in seconds when zoomed in far enough to edit a mix", () => {
+    expect(rulerTicks(60, 8)).toEqual([0, 10, 20, 30, 40, 50, 60]);
+  });
+
   it("is a single tick for an empty set", () => {
     expect(rulerTicks(0, 1)).toEqual([0]);
-  });
-});
-
-/**
- * Pixels of each card left uncovered by compact chips at a scale, measured
- * from the boxes and chip centres the view draws rather than from the
- * function under test.
- */
-function compactBodies(layout: ReturnType<typeof layoutTimeline>, pxPerSecond: number): number[] {
-  const last = layout.slots.length - 1;
-  return layout.slots.map((slot, index) => {
-    const box = cardBox(slot, pxPerSecond, index === last);
-    const left =
-      index > 0
-        ? mixCentreX(layout.slots[index - 1]!, pxPerSecond) + COMPACT_CHIP_WIDTH / 2
-        : box.x;
-    const right =
-      index < last
-        ? Math.min(box.x + box.width, mixCentreX(slot, pxPerSecond) - COMPACT_CHIP_WIDTH / 2)
-        : box.x + box.width;
-    return right - left;
-  });
-}
-
-describe("bodyScale", () => {
-  it("asks for nothing above the minimum on five-minute tracks", () => {
-    const layout = layoutTimeline([entry(300, 16), entry(300, 16), entry(300)]);
-    expect(bodyScale(layout)).toBeLessThan(MIN_PX_PER_SECOND);
-    expect(fitScale(layout.totalSeconds, 100, bodyScale(layout))).toBe(MIN_PX_PER_SECOND);
-  });
-
-  it("is the scale at which a short track keeps its body between compact chips", () => {
-    const layout = layoutTimeline([entry(300, 16), entry(150, 16), entry(300)]);
-    const floor = bodyScale(layout);
-
-    expect(floor).toBeGreaterThan(MIN_PX_PER_SECOND);
-    // Pixel rounding may take one.
-    for (const body of compactBodies(layout, floor)) {
-      expect(body).toBeGreaterThanOrEqual(MIN_CARD_BODY - 1);
-    }
-    // And it is the least such scale: a little narrower and the edit is lost.
-    expect(Math.min(...compactBodies(layout, floor * 0.9))).toBeLessThan(MIN_CARD_BODY);
-  });
-
-  it("never lifts the scale past its own ceiling for one very short card", () => {
-    // Both 32-bar mixes take half of the two-minute edit.
-    const layout = layoutTimeline([entry(300, 32), entry(120, 32), entry(300)]);
-    expect(bodyScale(layout)).toBe(MAX_BODY_FLOOR);
-  });
-
-  it("is zero for an empty set", () => {
-    expect(bodyScale(layoutTimeline([]))).toBe(0);
-  });
-});
-
-describe("chipSizes", () => {
-  it("gives every mix the full chip when the cards have room", () => {
-    const layout = layoutTimeline([entry(360, 16), entry(360, 16), entry(360)]);
-    expect(chipSizes(layout, 0.5)).toEqual(["full", "full"]);
-  });
-
-  it("compacts only the chips beside a short track", () => {
-    const layout = layoutTimeline([entry(360, 16), entry(360, 16), entry(150, 16), entry(360)]);
-    expect(chipSizes(layout, 0.5)).toEqual(["full", "compact", "compact"]);
-  });
-
-  it("has no chips for a single track", () => {
-    expect(chipSizes(layoutTimeline([entry(300)]), 0.5)).toEqual([]);
   });
 });
