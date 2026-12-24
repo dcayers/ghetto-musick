@@ -146,6 +146,19 @@ function TransitionBody({
   const [isConfirmingRemove, setIsConfirmingRemove] = useState(false);
 
   const spec = techniqueSpec(transition.technique);
+  // Two songs are connected once per technique, so one that another mix of
+  // theirs has is not to be had here.
+  const transitions = useWorkspace((state) => state.transitions);
+  const taken = new Set(
+    transitions
+      .filter(
+        (tx) =>
+          tx.id !== transition.id &&
+          tx.sourceTrackId === transition.sourceTrackId &&
+          tx.targetTrackId === transition.targetTrackId,
+      )
+      .map((tx) => tx.technique),
+  );
 
   const outBinding = resolveCue(from, transition.mixOutCueId);
   const inBinding = resolveCue(to, transition.mixInCueId);
@@ -215,10 +228,12 @@ function TransitionBody({
                           key={entry.id}
                           id={entry.id}
                           textValue={entry.label}
-                          className="text-ink-muted data-[selected]:text-accent-text hover:bg-surface-raised flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-label outline-none"
+                          isDisabled={taken.has(entry.id)}
+                          className="text-ink-muted data-[selected]:text-accent-text hover:bg-surface-raised data-[disabled]:text-ink-subtle flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-label outline-none data-[disabled]:cursor-default data-[disabled]:hover:bg-transparent"
                         >
                           <TechniqueMark spec={entry} />
                           {entry.label}
+                          {taken.has(entry.id) && <span className="ml-auto pl-2">Already drawn</span>}
                         </ListBoxItem>
                       ))}
                     </ListBox>

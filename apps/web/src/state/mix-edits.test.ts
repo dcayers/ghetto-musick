@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { adaptTransition } from "../lib/adapt.js";
 import { ApiError } from "../lib/api.js";
 import * as graphApi from "../lib/graph-api.js";
-import { NODE } from "../lib/placement-layout.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
 import { hasOpenWork, historySettled, timedRead, useWorkspace } from "./workspace.js";
 

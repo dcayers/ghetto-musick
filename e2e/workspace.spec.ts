@@ -527,6 +527,9 @@ test.describe("planning a set from a Serato library", () => {
     // branch matters because getting it wrong loses the user's edit silently:
     // the change shows on screen, the write fails, and nothing says so.
     //
+    // The picker does not offer what this window knows the pair to have, so the
+    // one that is clashed with is drawn from outside it, as another window would.
+    //
     // A second route between the same pair, which is legal precisely because
     // technique is part of the key. The technique here is whatever the scorer
     // proposes — deliberately not asserted, since it is a scoring detail and
@@ -542,9 +545,26 @@ test.describe("planning a set from a Serato library", () => {
     const second = page.getByRole("button", { name: /transition technique/i });
     const before = await second.textContent();
     expect(before).not.toBe("Cut");
+    expect(before).not.toBe("Backspin");
+
+    const read = async <T>(path: string): Promise<T> => {
+      const response = await page.request.get(path);
+      expect(response.ok(), path).toBe(true);
+      return (await response.json()) as T;
+    };
+    const graphs = await read<{ items: { id: string }[] }>("/v1/graphs");
+    const { transitions } = await read<{
+      transitions: { fromTrackId: string; toTrackId: string }[];
+    }>(`/v1/graphs/${graphs.items[0]!.id}`);
+    const { fromTrackId, toTrackId } = transitions[0]!;
+    const drawn = await page.request.post("/v1/transitions", {
+      data: { fromTrackId, toTrackId, technique: "backspin", tags: [] },
+    });
+    expect(drawn.ok()).toBe(true);
 
     await second.click();
-    await page.getByRole("option", { name: "Cut" }).click();
+    await expect(page.getByRole("option", { name: /^Cut/ })).toBeDisabled();
+    await page.getByRole("option", { name: "Backspin" }).click();
 
     // Said out loud, not just coloured — the server refused and the user has
     // to know before they walk away believing it saved.
@@ -555,6 +575,9 @@ test.describe("planning a set from a Serato library", () => {
     // And the optimistic edit is undone, so the inspector is not left showing
     // a technique that exists nowhere but this tab.
     await expect(second).toHaveText(before!);
+
+    const { id } = (await drawn.json()) as { id: string };
+    expect((await page.request.delete(`/v1/transitions/${id}`)).ok()).toBe(true);
   });
 
   test("removing a track is undone and redone from the keyboard, and the server follows", async () => {

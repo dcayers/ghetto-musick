@@ -1226,8 +1226,8 @@ function Canvas() {
    * Gives a transition the technique dropped on it.
    *
    * The same store action as the inspector's picker, which is this gesture's
-   * keyboard route, so a clash with another route on the pair is refused and
-   * rolled back in the same words.
+   * keyboard route, so a clash with another route on the pair is refused in
+   * the same words: the store's, and nothing is said over them here.
    */
   const applyTechnique = useCallback((transitionId: string, technique: string) => {
     const state = useWorkspace.getState();
@@ -1247,6 +1247,8 @@ function Canvas() {
       return;
     }
     state.updateTransition(transitionId, { technique });
+    const { transitions } = useWorkspace.getState();
+    if (transitions.find(({ id }) => id === transitionId)?.technique !== technique) return;
     state.announce(`${pair} changed to ${label}.`);
   }, []);
 
