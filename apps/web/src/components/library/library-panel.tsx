@@ -818,31 +818,33 @@ export function LibraryPanel() {
   });
 
   /*
-   * Closing the dialog gives the focus back to what opened it. While only
-   * songs with no tempo are listed that has gone, along with its row, and the
-   * focus would be left on the page: so it goes to the row that has moved up
-   * into its place, which is the next one to do.
+   * Closing the dialog gives the focus back to what opened it. Here that has
+   * often gone: the button with the tempo it asked for, and the whole row
+   * while only songs with no tempo are listed. So the focus goes to the row in
+   * that place, which is the next one to do. Not for a dialog that was opened
+   * from somewhere else, whose focus is no business of the library's.
    */
-  const tempoTrackId = useSetTempo((state) => state.trackId);
+  const isSettingTempo = useSetTempo((state) => state.trackId !== null);
   const settingAt = useRef<number | null>(null);
+  function setTempoOf(track: WorkspaceTrack) {
+    settingAt.current = collection.indexOf(track.id);
+    openSetTempo(track.id);
+  }
   useEffect(() => {
-    if (tempoTrackId !== null) {
-      settingAt.current = collection.indexOf(tempoTrackId);
-      return;
-    }
+    if (isSettingTempo) return;
     const index = settingAt.current;
     settingAt.current = null;
-    if (index === null || index < 0) return;
+    if (index === null) return;
     // After React Aria has looked for what had the focus before.
     const timer = window.setTimeout(() => {
       const next = collection.at(Math.min(index, collection.size - 1));
-      if (document.activeElement !== document.body || next == null) return;
+      if (document.activeElement !== document.body || next === null) return;
       state.selectionManager.setFocused(true);
       state.selectionManager.setFocusedKey(next.key);
     }, 50);
     return () => window.clearTimeout(timer);
-    // Only as it opens and closes, whatever the list does meanwhile.
-  }, [tempoTrackId]);
+    // Only as it closes, whatever the list does meanwhile.
+  }, [isSettingTempo]);
 
   /**
    * A new order starts from the top.
@@ -861,10 +863,6 @@ export function LibraryPanel() {
   // than on top of what is there — the same landing rules as a group place.
   function addToCanvas(track: WorkspaceTrack) {
     placeTrack(track.id);
-  }
-
-  function setTempoOf(track: WorkspaceTrack) {
-    openSetTempo(track.id);
   }
 
   /**
