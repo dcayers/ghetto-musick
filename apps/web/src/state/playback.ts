@@ -32,12 +32,14 @@ import { AudioOutput, RELEASE_MS } from "../lib/playback/audio-graph.js";
 import type { PlaybackEffect } from "../lib/playback/effects.js";
 import { PlaybackEngine, type DeckFailure } from "../lib/playback/engine.js";
 import {
+  BLOCKED,
   TransportController,
   type LoopNow,
   type TransportSnapshot,
 } from "../lib/playback/controller.js";
 import { FilesPlayer } from "../lib/playback/files-player.js";
 import { LoopAudio, decodeFrom } from "../lib/playback/loop-audio.js";
+import { HeldMessages } from "../lib/playback/held-messages.js";
 import type { LoopRegion } from "../lib/playback/loop.js";
 import {
   NOTHING_SOUNDING,
@@ -222,6 +224,7 @@ const decks: PlaybackEngine = new PlaybackEngine({
   onFailure: (trackId, failure) => {
     if (failure === "blocked") {
       controller.blocked();
+      heldFor.add(BLOCKED);
       return;
     }
     if (unplayable.has(trackId)) return;
@@ -365,7 +368,7 @@ const spotify = new SpotifyRemote({
       };
     },
   },
-  onFailure: (message) => {
+  onFailure: (message, why) => {
     const start = failedStart;
     failedStart = null;
     // The remote says the words of the start that failed, and its own about
@@ -373,7 +376,9 @@ const spotify = new SpotifyRemote({
     if (start?.error instanceof Error && start.error.message === message) {
       notStarted(message, start);
     } else {
-      hold(message);
+      // Play names the device that is known, and their music can be on another.
+      if (why === "theirs") refreshSpotifyDevices(true);
+      hold(message, why === "sounding");
     }
   },
   onInterrupted: (why) => {
@@ -394,12 +399,16 @@ const spotify = new SpotifyRemote({
   },
 });
 
-/** What the set is held for. Each asks for Play, and is out of date once it plays. */
-const heldFor = new Set<string>();
+/** What the set is held for. */
+const heldFor = new HeldMessages({
+  transport: () => controller.snapshot(),
+  setId: () => useWorkspace.getState().setId,
+  takeDown: (message) => takeDown((held) => held.message === message),
+});
 
-function hold(message: string): void {
+function hold(message: string, isSounding = false): void {
   controller.hold(message);
-  heldFor.add(message);
+  heldFor.add(message, isSounding);
 }
 
 /* ------------------------------------------------ who asked for it -- */
@@ -742,7 +751,10 @@ function notStarted(message: string, start: FailedStart): void {
 
   const cause = start.error instanceof Error ? start.error.cause : null;
   if (!(cause instanceof SpotifyDeviceError)) {
-    recovery.failed(message, () => holdAtStart(message, start));
+    recovery.failed(message, () => {
+      holdAtStart(message, start);
+      heldFor.add(message);
+    });
     return;
   }
   const { devices, problem } = cause;
@@ -863,11 +875,8 @@ const controller: TransportController = new TransportController({
       soundingNow: unlessSame(state.soundingNow, whatSounds(snapshot)),
     }));
     if (snapshot.loop?.isOn !== true) files.forgetLoop();
-    if (snapshot.status === "playing") {
-      if (heldFor.size > 0) takeDown(({ message }) => heldFor.has(message));
-      heldFor.clear();
-      sayWhatCannotBeHeard(snapshot);
-    }
+    heldFor.transportChanged();
+    if (snapshot.status === "playing") sayWhatCannotBeHeard(snapshot);
     giveUpWhatHasLeft();
     recovery.transportChanged();
   },
