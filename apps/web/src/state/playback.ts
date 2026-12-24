@@ -48,6 +48,7 @@ import {
   type SpotifyInterruption,
   type SpotifyNowPlaying,
 } from "../lib/playback/spotify-remote.js";
+import { Ticker } from "../lib/playback/ticker.js";
 import {
   getSpotifyPlayer,
   pauseSpotify,
@@ -250,6 +251,8 @@ const spotify = new SpotifyRemote({
   onNowPlaying: (now) => usePlayback.setState({ spotify: now }),
 });
 
+const ticker = new Ticker();
+
 const controller: TransportController = new TransportController({
   engine: {
     sync: (plan, positionSeconds, playing, nowSeconds, jumped) => {
@@ -273,10 +276,7 @@ const controller: TransportController = new TransportController({
     },
   },
   now: () => performance.now(),
-  startTicking: (tick) => {
-    const id = setInterval(tick, TICK_MS);
-    return () => clearInterval(id);
-  },
+  startTicking: (tick) => ticker.start(tick, TICK_MS),
   announce: (message) => useWorkspace.getState().announce(message),
   announceFailure: (message) => useWorkspace.getState().announceFailure(message),
   onChange: (snapshot) => {
