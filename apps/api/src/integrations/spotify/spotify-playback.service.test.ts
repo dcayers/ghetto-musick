@@ -766,6 +766,18 @@ describe("a set that plays on", () => {
     return world;
   }
 
+  /** The next song of a set that was on this device. */
+  const goOnFrom =
+    ({ service }: ReturnType<typeof setup>, deviceId = "mac") =>
+    (mayGoElsewhere: boolean) =>
+      service.play(WORKSPACE, {
+        trackId: TRACK,
+        positionMs: 0,
+        startedBy: "set",
+        deviceRef: deviceRef(WORKSPACE, deviceId),
+        mayGoElsewhere,
+      });
+
   it.each([5, 300, 3 * 3_600])("asks for no list, %s seconds after the last", async (age) => {
     const { spotify, playOn } = await playing(age);
 
@@ -810,32 +822,62 @@ describe("a set that plays on", () => {
   });
 
   it("goes where a set goes without a device when its own has gone and nobody chose it", async () => {
-    for (const isKnown of [true, false]) {
-      const world = isKnown ? await playing(5) : setup();
-      const { spotify, service } = world;
-      const goOn = (mayGoElsewhere: boolean) =>
-        service.play(WORKSPACE, {
-          trackId: TRACK,
-          positionMs: 0,
-          startedBy: "set",
-          deviceRef: deviceRef(WORKSPACE, "mac"),
-          mayGoElsewhere,
-        });
+    const world = await playing(5);
+    const { spotify } = world;
+    const goOn = goOnFrom(world);
+    spotify.devices = [device("office", { name: "Office iMac" }), device("tv", { type: "TV" })];
+    await expect(goOn(false)).rejects.toMatchObject({ code: "device-gone" });
+    expect((await goOn(true)).device.name).toBe("Office iMac");
 
-      spotify.devices = [device("office", { name: "Office iMac" }), device("tv", { type: "TV" })];
-      await expect(goOn(false)).rejects.toMatchObject({ code: "device-gone" });
-      expect((await goOn(true)).device.name).toBe("Office iMac");
-
-      // Two computers, or somebody's phone in use: that is for the DJ to say.
-      for (const other of [device("spare"), device("phone", { type: "Smartphone", isActive: true })]) {
-        spotify.playing = null;
-        spotify.devices = [device("office"), other];
-        await expect(goOn(true)).rejects.toMatchObject({ code: "device-gone" });
-        expect(spotify.playing).toBeNull();
-      }
-      spotify.devices = [];
-      await expect(goOn(true)).rejects.toMatchObject({ code: "no-device", devices: [] });
+    // Two computers, or somebody's phone in use: that is for the DJ to say.
+    for (const other of [device("spare"), device("phone", { type: "Smartphone", isActive: true })]) {
+      spotify.playing = null;
+      spotify.devices = [device("office"), other];
+      await expect(goOn(true)).rejects.toMatchObject({ code: "device-gone" });
+      expect(spotify.playing).toBeNull();
     }
+    spotify.devices = [];
+    await expect(goOn(true)).rejects.toMatchObject({ code: "no-device", devices: [] });
+  });
+
+  it("does not go there over music that is on, or when Spotify does not say", async () => {
+    const world = await playing(5);
+    const { spotify } = world;
+    const goOn = goOnFrom(world);
+    // The listener has put something on where the set would go.
+    spotify.devices = [device("office", { name: "Office iMac", isActive: true })];
+    spotify.playing = { trackId: "their-own", positionMs: 0, isPlaying: true };
+    const held = { code: "device-gone", devices: [{ name: "Office iMac", isActive: true }] };
+    await expect(goOn(true)).rejects.toMatchObject(held);
+
+    const getPlayback = spotify.getPlayback.bind(spotify);
+    spotify.getPlayback = async () => {
+      throw new SpotifyUpstreamError("Spotify answered 502");
+    };
+    await expect(goOn(true)).rejects.toMatchObject(held);
+    expect(spotify.playing.trackId).toBe("their-own");
+
+    // On the same screen, with the music paused.
+    spotify.getPlayback = getPlayback;
+    spotify.playing = { ...spotify.playing, isPlaying: false };
+    expect((await goOn(true)).device.name).toBe("Office iMac");
+  });
+
+  it("does not go there while its own device may still be there", async () => {
+    // Not heard of since the server started, and so not asked.
+    const restarted = setup();
+    restarted.spotify.devices = [device("office")];
+    await expect(goOnFrom(restarted)(true)).rejects.toMatchObject({ code: "device-gone" });
+    expect(restarted.spotify.playerCalls).toEqual(["devices"]);
+
+    // Refused by Spotify, and in its list.
+    const world = await playing(5);
+    world.spotify.devices = [device("phone", { type: "Smartphone" }), device("office")];
+    const { startPlayback } = world.spotify;
+    world.spotify.startPlayback = (token, input) =>
+      startPlayback.call(world.spotify, token, { ...input, deviceId: "not there" });
+    await expect(goOnFrom(world, "phone")(true)).rejects.toMatchObject({ code: "device-gone" });
+    expect(world.spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@0→not there`, "devices"]);
   });
 
   it("is still told when the device takes no commands any more", async () => {

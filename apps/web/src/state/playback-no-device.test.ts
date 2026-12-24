@@ -81,7 +81,8 @@ vi.mock("../lib/spotify-api.js", async (original) => {
       // As the server does it: the device that is named and no other, unless it
       // has gone and need not be that one. Without one a press goes to more
       // devices than a set that goes on. This is a copy of that rule
-      // (`spotify-playback.service.ts`), which has tests of its own.
+      // (`spotify-playback.service.ts`), which has tests of its own. The
+      // server also looks whether something is on before it goes elsewhere.
       let target = [...devices, ...world.unlisted].find((device) => device.ref === deviceRef);
       let { problem } = world;
       const isAnywhere = deviceRef === null || (mayGoElsewhere && target === undefined);

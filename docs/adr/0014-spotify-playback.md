@@ -620,7 +620,9 @@ A device that has closed costs one refused Play more than before. In return no l
 A list that had missed a device once, while a file played, closed it for the browser. The set then came to its Spotify song without naming a device, and with two computers open it was held, although its own was there.
 
 - A set names the device it was going to, whether or not the browser thinks that it is open.
-- When Spotify says that this one has gone, the set goes on where a set goes without a device: to the only computer that is open, while no other device is the active one. The DJ hears of it: "Playing on Office iMac." `mayGoElsewhere` in the Play allows it. The browser leaves it out for a device that the DJ chose, which is used or refused, and for every press.
+- When this one has gone, the set goes on where a set goes without a device: to the only computer that is open, while no other device is the active one. The DJ hears of it: "Playing on Office iMac." `mayGoElsewhere` in the Play allows it. The browser leaves it out for a device that the DJ chose, which is used or refused, and for every press.
+- It has gone when Spotify refuses the song there and does not list the device either. A device that Spotify was not asked about may still be there: after a restart of the server that is one it has not heard of. One that is refused and listed at once is not gone for certain. In both cases the set is held, and the DJ is asked.
+- Before the set goes elsewhere the server reads the player. When something is on, or Spotify does not say, the set is held as well: "The device Spotify was going to play on is no longer there …", with "Office iMac is in use. Play there?" below it. The first version of this rule did not look, and started the set over music that the DJ had put on at that computer.
 - A press on a paused set with no device on screen does not make the set forget where it was going. Starting one that was stopped does, as before.
 - When the wait begins without anything having been tried on the device that the set was going to, that device gets its try as soon as it is seen.
 
