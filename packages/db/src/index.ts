@@ -14,6 +14,7 @@ export type {
   // an unaliased `Set` shadows the global in any file that builds one.
   Set,
   SetItem,
+  SetItemEffect,
   SetVersion,
   SetVersionItem,
   SetVersionTransition,
