@@ -93,6 +93,9 @@ export const JOIN_KEY = "j";
 /** The letter that turns snapping off on the timeline, and back on. */
 export const SNAP_KEY = "n";
 
+/** The letter that fills the timeline's window with what is selected. */
+export const ZOOM_TO_SELECTED_KEY = "z";
+
 /** The letters that start and end the loop at the timeline's cursor, and the one that turns it on and off. */
 export const LOOP_START_KEY = "i";
 export const LOOP_END_KEY = "o";
@@ -431,8 +434,12 @@ export function shortcutGroups(
           action: "Everything that can be done to a track or an effect",
         },
         {
-          inputs: [chord("+"), chord("−"), chord(names.mod), gesture("scroll")],
+          inputs: [chord("+"), chord("−"), chord(names.mod), gesture("scroll"), gesture("pinch")],
           action: "Zoom in or out",
+        },
+        {
+          inputs: [chord(ZOOM_TO_SELECTED_KEY.toUpperCase())],
+          action: "Zoom to the selected song, mix or effects, or to the loop with none selected",
         },
         { inputs: [chord("0")], action: "Zoom all the way out, to the whole set where it fits" },
       ],
