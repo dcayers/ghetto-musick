@@ -1,5 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 
+import { editWaitsFor, type Hand } from "./hand.js";
+import { useSay } from "./use-say.js";
 import { isTypingTarget } from "../canvas-tools.js";
 import type { SetEffect } from "../../lib/set-effects-api.js";
 import { useSetEffects } from "../../state/set-effects.js";
@@ -98,18 +100,20 @@ export function useEditorKeys(
  * The keys that are about the selected effects, or the one with the focus.
  *
  * Delete and Cmd/Ctrl+D work wherever the focus is, as they did when only one
- * could be selected. Copying, pasting and selecting all are keys that every
+ * could be selected, and wait while something is in hand. Copying, pasting and selecting all are keys that every
  * page has, so they are taken only with the focus in the editor.
  *
  * Called before `useClipRemoval`, whose Delete comes second: with an effect
  * selected the key is for that.
  */
 export function useEffectKeys({
+  hand,
   actions,
   scrollerRef,
   isEnabled,
   isBusy,
 }: {
+  hand: Hand;
   actions: EffectKeyActions;
   scrollerRef: RefObject<HTMLElement | null>;
   /** False for a lone pair, which has no set to lay an effect in. */
@@ -117,6 +121,8 @@ export function useEffectKeys({
   /** True while something is in hand. Escape is for that, and the rest waits. */
   isBusy: () => boolean;
 }): void {
+  const say = useSay();
+
   function onKeyDown(event: KeyboardEvent): void {
     const isMod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
@@ -127,7 +133,10 @@ export function useEffectKeys({
       if (effects.length === 0) return;
       // The browser would bookmark the page, or go back one.
       event.preventDefault();
-      if (isRemove) actions.remove(effects);
+      const them = effects.length === 1 ? "the effect" : "the effects";
+      const waitsFor = editWaitsFor(hand.holding(), `${isRemove ? "remove" : "duplicate"} ${them}`);
+      if (waitsFor !== null) say(waitsFor);
+      else if (isRemove) actions.remove(effects);
       else if (!event.repeat) actions.duplicate(effects);
       return;
     }

@@ -192,6 +192,17 @@ export const OFF_BEAT_TRACK = {
   },
 } as const satisfies LibraryEntry;
 
+/** A song with no length and no file to read one from, so that it stays a guess. */
+export const UNKNOWN_LENGTH_TRACK = {
+  title: "No Telling",
+  artist: "Cloud",
+  bpm: "120.00",
+  key: "8A",
+  seconds: 0,
+  streaming: true,
+  lengthMissing: true,
+} as const satisfies LibraryEntry;
+
 /** Silence as MPEG audio: whole frames of 1,152 samples, with nothing in them. */
 function silentMp3Frames(seconds: number): Buffer {
   // MPEG 1 Layer III, 32 kbit/s, 44.1 kHz, one channel, which is 104 bytes.

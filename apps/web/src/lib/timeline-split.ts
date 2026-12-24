@@ -20,6 +20,8 @@ export interface SplitSong extends CursorClip {
   readonly itemId: string;
   /** True when where it ends is not known. */
   readonly assumed: boolean;
+  /** The whole song's length, or how long it is drawn where that is not known. */
+  readonly audioSeconds: number;
   /** The mix into it. Null for a song that is not mixed into. */
   readonly mixIn: SplitMix | null;
   readonly mixOut: SplitMix | null;
@@ -44,7 +46,8 @@ export function splitSongs(
   const mixWith = (at: number, seconds: number): SplitMix | null =>
     seconds > 0 ? { title: items[at]!.track.title, seconds } : null;
   return items.map(({ item, track }, at) => {
-    const { startSeconds, durationSeconds, inSeconds, assumed, overlapSeconds } = slots[at]!;
+    const { startSeconds, durationSeconds, inSeconds, audioSeconds, assumed, overlapSeconds } =
+      slots[at]!;
     return {
       itemId: item.id,
       title: track.title,
@@ -53,6 +56,7 @@ export function splitSongs(
       startSeconds,
       durationSeconds,
       inSeconds,
+      audioSeconds,
       assumed,
       mixIn: mixWith(at - 1, slots[at - 1]?.overlapSeconds ?? 0),
       mixOut: mixWith(at + 1, overlapSeconds),
@@ -139,8 +143,10 @@ function cutOf(song: SplitSong, seconds: number): Cut {
   if (before < beat - SAME) {
     return { reason: `${title} cannot be split less than ${beatText} after it comes in.` };
   }
-  // Of a song whose length is not known, the end that is drawn is a guess.
-  if (!song.assumed && after < beat - SAME) {
+  if (song.assumed && atSeconds > song.audioSeconds / 2 + SAME) {
+    return { reason: tooLateToGuess(song, Math.max(beat, 2 * (mixIn?.seconds ?? 0))) };
+  }
+  if (after < beat - SAME) {
     return { reason: `${title} cannot be split less than ${beatText} before it goes out.` };
   }
 
@@ -149,10 +155,28 @@ function cutOf(song: SplitSong, seconds: number): Cut {
   if (mixIn !== null && before < 2 * mixIn.seconds - SAME) {
     return { reason: tooShort(song, mixIn, "first", song.startSeconds + 2 * mixIn.seconds) };
   }
-  if (mixOut !== null && !song.assumed && after < 2 * mixOut.seconds - SAME) {
+  if (mixOut !== null && after < 2 * mixOut.seconds - SAME) {
     return { reason: tooShort(song, mixOut, "second", endOf(song) - 2 * mixOut.seconds) };
   }
   return { song, atSeconds };
+}
+
+/**
+ * Why a song is not cut past the middle of a length that is a guess. What comes
+ * in later than that is taken to go on for half of the guess (`playedStretch`),
+ * which is past where the song ends now, and every song after it would move.
+ */
+function tooLateToGuess(song: SplitSong, leastSeconds: number): string {
+  const why = `The library has no length for ${song.title}, so a second half from here would be drawn longer than what is left of it.`;
+  const limit = Math.min(
+    song.startSeconds + song.audioSeconds / 2 - song.inSeconds,
+    endOf(song) - 2 * (song.mixOut?.seconds ?? 0),
+  );
+  // Down to a tenth, or the time that is given could be one that is too late.
+  const shown = Math.floor(limit * 10 + 1e-6) / 10;
+  return shown < song.startSeconds + leastSeconds - SAME
+    ? `${why} Set where the song goes out first.`
+    : `${why} Move the cursor to ${clockTenths(shown)} or earlier, or set where the song goes out first.`;
 }
 
 /** Why a half that is shorter than its mix needs cannot be, and where there is room. */
