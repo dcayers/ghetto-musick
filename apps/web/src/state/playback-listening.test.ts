@@ -772,6 +772,110 @@ describe("the file after songs that are skipped", () => {
   });
 });
 
+describe("a loop with Spotify in it", () => {
+  /** Lets passes go by with no early look at what is sent. */
+  const commands = () => world.spotify.commands;
+
+  it("is one play command a pass, and nothing else", async () => {
+    open([file("a"), onSpotify("s"), file("b")]);
+    expect(state().setLoop({ startSeconds: 120, endSeconds: 132 })).toBeNull();
+    state().play();
+    await pass(12 * 5 + 1);
+    expect(commands()).toEqual(Array.from({ length: 6 }, () => "play s 20"));
+    expect(state().positionSeconds).toBeCloseTo(121, 0);
+    state().stop();
+    await pass(2);
+    expect(commands().slice(6)).toEqual(["pause"]);
+  });
+
+  it("is one a pass for two songs on Spotify in a row as well, each when it is due", async () => {
+    open([onSpotify("s"), onSpotify("t")]);
+    state().setLoop({ startSeconds: 92, endSeconds: 108 });
+    state().play();
+    await pass(16 * 3 + 1);
+    const round = ["play s 92", "play t 0"];
+    expect(commands()).toEqual([...round, ...round, ...round, "play s 92"]);
+  });
+
+  it("stops Spotify before a file, once a pass, as it does in the set", async () => {
+    open([onSpotify("s"), file("f")]);
+    state().setLoop({ startSeconds: 92, endSeconds: 108 });
+    state().play();
+    await pass(16 * 3 + 1);
+    const round = ["play s 92", "pause"];
+    expect(commands()).toEqual([...round, ...round, ...round, "play s 92"]);
+    expect(together).toBe(0);
+  });
+
+  it("stops the file before Spotify is told to play again", async () => {
+    open([file("f"), onSpotify("s")]);
+    state().setLoop({ startSeconds: 92, endSeconds: 112 });
+    state().play();
+    await pass(20 * 3 + 1);
+    expect(commands()).toEqual(Array.from({ length: 3 }, () => ["play s 0", "pause"]).flat());
+    expect(files()).toEqual(["f"]);
+    expect(together).toBe(0);
+  });
+
+  it("sends nothing for a loop that is set, moved, turned and cleared while stopped", async () => {
+    open([onSpotify("s"), file("f")]);
+    state().setLoop({ startSeconds: 20, endSeconds: 40 });
+    state().setLoop({ startSeconds: 24, endSeconds: 40 });
+    state().turnLoop(false);
+    state().turnLoop(true);
+    state().clearLoop();
+    await pass(2);
+    expect(commands()).toEqual([]);
+  });
+
+  it("sends nothing for a loop that is put round the playhead", async () => {
+    open([onSpotify("s")]);
+    state().play();
+    await pass(20);
+    state().setLoop({ startSeconds: 10, endSeconds: 30 });
+    await pass(5);
+    state().setLoop({ startSeconds: 12, endSeconds: 34 });
+    await pass(5);
+    expect(commands()).toEqual(["play s 0"]);
+    await pass(5);
+    expect(commands()).toEqual(["play s 0", "play s 12"]);
+  });
+
+  it("is refused when it is shorter than ten seconds, and says what to do", () => {
+    open([onSpotify("s"), file("f")]);
+    expect(state().setLoop({ startSeconds: 20, endSeconds: 28 })).toBe(
+      "A loop with a Spotify song in it has to be at least 10 seconds long, because Spotify takes a moment to jump back. Make it longer.",
+    );
+    expect(state().loop).toBeNull();
+    // The files beside it can be looped as short as they like.
+    expect(state().setLoop({ startSeconds: 120, endSeconds: 121 })).toBeNull();
+  });
+
+  it("does not pause what the listener has put on instead", async () => {
+    open([onSpotify("s")]);
+    state().setLoop({ startSeconds: 20, endSeconds: 40 });
+    state().play();
+    await pass(8);
+    world.spotify.listenerPlays("own-choice");
+    await skip(30);
+    expect(state().status).toBe("paused");
+    expect(commands()).toEqual(["play s 20"]);
+    expect(world.spotify.heard).toBe("own-choice");
+    expect(world.spotify.wronged).toEqual([]);
+  });
+
+  it("comes round when Spotify's copy of the song is over before the loop is", async () => {
+    world.spotify.lengths.set("sp-short", 96);
+    open([onSpotify("short")]);
+    state().setLoop({ startSeconds: 80, endSeconds: 100 });
+    state().play();
+    await pass(18);
+    expect(state().positionSeconds).toBeGreaterThan(80);
+    expect(state().positionSeconds).toBeLessThan(84);
+    expect(commands()).toEqual(["play short 80", "play short 80"]);
+  });
+});
+
 describe("whatever is pressed", () => {
   /** The same numbers for the same seed, so that a failure can be played again. */
   function dice(seed: number): (below: number) => number {
@@ -826,9 +930,15 @@ describe("whatever is pressed", () => {
         () => state().playFrom(roll(170)),
         () => state().hearMix(transitions[roll(transitions.length)]!.id),
         () => state().stop(),
+        // A loop, of songs and lengths as they come: one that cannot be is refused.
+        () => {
+          const from = roll(170);
+          state().setLoop({ startSeconds: from, endSeconds: from + 4 + roll(30) }, true);
+        },
+        () => state().turnLoop(!(state().loop?.isOn ?? false)),
       ];
       const said: string[] = [];
-      for (let press = 0; press < 25; press += 1) {
+      for (let press = 0; press < 32; press += 1) {
         const index = roll(presses.length);
         // A slow Spotify, a quick one, one that sometimes says no, and one
         // that sometimes is not heard from.

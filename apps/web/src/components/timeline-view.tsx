@@ -26,6 +26,7 @@ import { cutReason, mixLengthText, stepBars, type MixSpan } from "../lib/timelin
 import { outsideSetReason } from "../lib/timeline-pair.js";
 import {
   TECHNIQUES,
+  barCount,
   techniqueSpec,
   transitionBetween,
   type WorkspaceSet,
@@ -223,7 +224,7 @@ export function TimelineView() {
     }
     say(
       direction === 1
-        ? `${span.longestBars} bars is the longest these two tracks have room for.`
+        ? `${barCount(span.longestBars)} is the longest these two tracks have room for.`
         : "One bar is the shortest a mix can be.",
       KEY_REST_MS,
     );

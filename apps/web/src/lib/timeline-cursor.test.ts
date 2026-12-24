@@ -50,7 +50,7 @@ describe("placing the cursor with a pointer", () => {
   });
 
   it("puts it just there when it is free, or there are no beats to count", () => {
-    expect(placeCursor(30.2345, CLIPS, TOTAL, true)).toBe(30.235);
+    expect(placeCursor(30.2345, CLIPS, TOTAL, "free")).toBe(30.235);
     expect(placeCursor(30.2, [clip("Opus", 0, { bpm: null })], TOTAL)).toBe(30.2);
   });
 

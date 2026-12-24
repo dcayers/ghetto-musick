@@ -39,7 +39,7 @@ describe("where a new clip goes", () => {
   });
 
   it("goes exactly where it is put when it is placed freely, to the millisecond", () => {
-    expect(placeSpan(60.23456, song, true)).toEqual(span(60.235, 16));
+    expect(placeSpan(60.23456, song, "free")).toEqual(span(60.235, 16));
   });
 
   it("is cut short where the song ends", () => {
@@ -57,9 +57,9 @@ describe("where a new clip goes", () => {
 
   it("starts on the first beat that plays when its song comes in late", () => {
     // In at 30.2: the beat before that would be half unheard.
-    expect(placeSpan(4, song, false, 30.2)).toEqual(span(30.5, 16));
-    expect(placeSpan(4, song, true, 30.2)).toEqual(span(30.2, 16));
-    expect(placeSpan(60, song, false, 30.2)).toEqual(span(60, 16));
+    expect(placeSpan(4, song, "beat", 30.2)).toEqual(span(30.5, 16));
+    expect(placeSpan(4, song, "free", 30.2)).toEqual(span(30.2, 16));
+    expect(placeSpan(60, song, "beat", 30.2)).toEqual(span(60, 16));
   });
 
   it("starts at the beginning when it is dropped before it", () => {
@@ -74,7 +74,7 @@ describe("where a new clip goes", () => {
 describe("moving a clip", () => {
   it("snaps its start and keeps its length", () => {
     expect(moveSpan(span(60, 16), 70.2, song)).toEqual(span(70, 16));
-    expect(moveSpan(span(60, 16), 70.2, song, true)).toEqual(span(70.2, 16));
+    expect(moveSpan(span(60, 16), 70.2, song, "free")).toEqual(span(70.2, 16));
   });
 
   it("stops where its end meets the end of the song, and at the beginning", () => {
@@ -115,7 +115,7 @@ describe("stretching a clip", () => {
   it("moves one edge to a beat and leaves the other where it was", () => {
     expect(stretchSpan(span(60, 16), "end", 80.2, song)).toEqual(span(60, 20));
     expect(stretchSpan(span(60, 16), "start", 50.2, song)).toEqual(span(50, 26));
-    expect(stretchSpan(span(60, 16), "end", 80.2, song, true)).toEqual(span(60, 20.2));
+    expect(stretchSpan(span(60, 16), "end", 80.2, song, "free")).toEqual(span(60, 20.2));
   });
 
   it("cannot leave the song", () => {

@@ -7,6 +7,7 @@ import {
   placeSpan,
   spanReadout,
   spanText,
+  stepText,
   stretchSpan,
 } from "./set-effects.js";
 import { dragged, type EffectSong } from "./set-effects-layout.js";
@@ -23,7 +24,20 @@ import {
   stepCursor,
   type CursorClip,
 } from "./timeline-cursor.js";
-import { edgeSnapPoints, pointsNear, snapPoints, snapReach, withSnap } from "./timeline-snap.js";
+import {
+  DEFAULT_SNAP,
+  SNAP_MODES,
+  edgeSnapPoints,
+  pointsNear,
+  snapChosen,
+  snapFor,
+  snapPoints,
+  snapReach,
+  snapSentence,
+  snapToggled,
+  stepLineFor,
+  withSnap,
+} from "./timeline-snap.js";
 import {
   nudgeTrim,
   shortestStretch,
@@ -119,6 +133,112 @@ describe("a trim of a song with a beat grid", () => {
   });
 });
 
+describe("snapping to bars", () => {
+  // Bar lines at 0.4, 2.4, 4.4 and so on.
+  const whole: Stretch = { inSeconds: 0, outSeconds: 300.9 };
+  const trimmed: TrimSong = { audioSeconds: 300.9, bpm: 120, grid: GRID };
+
+  it("puts an effect and either of its edges on bar lines", () => {
+    expect(placeSpan(61.2, song, "bar")).toEqual(span(60.4, 16));
+    expect(moveSpan(span(60.4, 16), 71.5, song, "bar")).toEqual(span(72.4, 16));
+    expect(stretchSpan(span(60.4, 16), "end", 70.1, song, "bar")).toEqual(span(60.4, 10));
+    expect(stretchSpan(span(60.4, 16), "start", 69.2, song, "bar")).toEqual(span(68.4, 8));
+  });
+
+  it("leaves an edge on a bar line however short the effect gets", () => {
+    expect(stretchSpan(span(60.4, 16), "end", 0, song, "bar")).toEqual(span(60.4, 2));
+    expect(stretchSpan(span(61.9, 14.5), "end", 0, song, "bar")).toEqual(span(61.9, 0.5));
+    expect(stretchSpan(span(60.4, 16), "start", 200, song, "bar")).toEqual(span(74.4, 2));
+  });
+
+  it("goes a bar at a time by key, and never the wrong way", () => {
+    expect(nudgeSpan(span(60.4, 16), 1, song, "bar")).toEqual(span(62.4, 16));
+    // Between two, the nearer end of the gap comes first.
+    expect(nudgeSpan(span(60.9, 16), 1, song, "bar")).toEqual(span(62.4, 16));
+    expect(nudgeSpan(span(60.9, 16), -1, song, "bar")).toEqual(span(60.4, 16));
+    expect(growSpan(span(60.4, 16), -1, song, "bar")).toEqual(span(60.4, 14));
+    expect(growSpan(span(60.4, 2), -1, song, "bar")).toBeNull();
+    // Less than a beat before a bar line, which is the least there is to have.
+    expect(growSpan(span(60.9, 1), -1, song, "bar")).toBeNull();
+  });
+
+  it("trims to bar lines, or to either end of the audio when that is nearer", () => {
+    expect(trimTo(whole, "in", 33.1, trimmed, "bar").inSeconds).toBe(32.4);
+    expect(trimTo(whole, "in", 0.1, trimmed, "bar").inSeconds).toBe(0);
+    expect(trimTo(whole, "out", 200.1, trimmed, "bar").outSeconds).toBe(200.4);
+    // The last bar line is at 300.4, half a second before the end.
+    expect(trimTo(whole, "out", 300.5, trimmed, "bar").outSeconds).toBe(300.4);
+    expect(trimTo(whole, "out", 300.8, trimmed, "bar").outSeconds).toBe(300.9);
+    expect(nudgeTrim(whole, "out", -1, trimmed, "bar")?.outSeconds).toBe(300.4);
+    expect(nudgeTrim({ ...whole, outSeconds: 300.4 }, "out", 1, trimmed, "bar")?.outSeconds).toBe(300.9);
+    expect(nudgeTrim({ ...whole, inSeconds: 32.4 }, "in", 1, trimmed, "bar")?.inSeconds).toBe(34.4);
+  });
+
+  it("does not turn a trim back to find a bar line", () => {
+    const short: Stretch = { inSeconds: 33.5, outSeconds: 36 };
+    expect(nudgeTrim(short, "in", 1, trimmed, "bar")).toBeNull();
+    expect(nudgeTrim(short, "in", -1, trimmed, "bar")?.inSeconds).toBe(32.4);
+  });
+
+  it("puts the cursor on the bar lines of the song it is in", () => {
+    const clips: CursorClip[] = [
+      { title: "Opus", startSeconds: 0, durationSeconds: 100, inSeconds: 10, bpm: 120, grid: GRID },
+    ];
+    expect(placeCursor(11.1, clips, 100, "bar")).toBe(10.4);
+    expect(placeCursor(99.9, clips, 100, "bar")).toBe(100);
+    expect(stepCursor(10.4, 1, clips, 100, "bar")).toBe(12.4);
+    expect(stepCursor(11, -1, clips, 100, "bar")).toBe(10.4);
+  });
+
+  it("goes by the beat in a song whose bars are not known, and by half seconds without a tempo", () => {
+    const noGrid = { durationSeconds: 300, bpm: 120 };
+    expect(placeSpan(61.2, noGrid, "bar")).toEqual(placeSpan(61.2, noGrid));
+    expect(nudgeSpan(span(60, 16), 1, noGrid, "bar")).toEqual(span(60.5, 16));
+    expect(trimTo(whole, "in", 33.1, { audioSeconds: 300.9, bpm: 120 }, "bar").inSeconds).toBe(33);
+    const untimed = { durationSeconds: 300, bpm: null };
+    expect(moveSpan(span(60, 16), 61.2, untimed, "bar")).toEqual(span(61, 16));
+    expect([GRID, noGrid.bpm, null].map((beats) => stepText(beats, "bar"))).toEqual([
+      "a bar",
+      "a beat",
+      "half a second",
+    ]);
+    expect(stepText(GRID)).toBe("a beat");
+  });
+
+  it("lays an effect on a beat where what plays has no bar line", () => {
+    // From 60.9 to 62.3, between the bar lines at 60.4 and 62.4.
+    const part = { ...song, durationSeconds: 62.3 };
+    expect(placeSpan(61.5, part, "bar", 60.9)).toEqual(span(61.4, 0.9));
+  });
+});
+
+describe("the snap setting", () => {
+  const beats = DEFAULT_SNAP;
+  const bars = snapChosen(beats, "bars");
+
+  it("goes off and back on to what it was", () => {
+    expect(snapToggled(bars)).toEqual({ mode: "off", last: "bars" });
+    expect(snapToggled(snapToggled(bars))).toEqual(bars);
+    expect(snapToggled(snapToggled(beats))).toEqual(beats);
+    expect(snapToggled(snapChosen(bars, "off"))).toEqual(bars);
+  });
+
+  it("is turned round by Alt", () => {
+    expect([snapFor(beats, false), snapFor(beats, true)]).toEqual(["beat", "free"]);
+    expect([snapFor(bars, false), snapFor(bars, true)]).toEqual(["bar", "free"]);
+    const off = snapToggled(bars);
+    expect([snapFor(off, false), snapFor(off, true)]).toEqual(["free", "bar"]);
+  });
+
+  it("gives the arrow keys a bar only with bars", () => {
+    expect([bars, beats, snapToggled(bars)].map(stepLineFor)).toEqual(["bar", "beat", "beat"]);
+  });
+
+  it("says what it is", () => {
+    expect(SNAP_MODES.map(snapSentence)).toEqual(["Snap to bars.", "Snap to beats.", "Snap off."]);
+  });
+});
+
 describe("snapping to a cue", () => {
   const placed = { itemId: "opus", title: "Opus", startSeconds: 100, inSeconds: 10, playedSeconds: 200 };
   const opus = { ...placed, cues: CUES, mixInSeconds: 0, mixOutSeconds: 0 };
@@ -152,7 +272,7 @@ describe("snapping to a cue", () => {
       "in 0:32.4 · plays 4:27.6 · at cue 2",
     );
     // Freely, there is nothing near and nothing to be on.
-    expect(snapTrim(whole, "in", 32.38, trimmed, [], true).stretch.inSeconds).toBe(32.38);
+    expect(snapTrim(whole, "in", 32.38, trimmed, [], "free").stretch.inSeconds).toBe(32.38);
   });
 
   it("takes either edge of an effect that is being moved", () => {
@@ -170,7 +290,7 @@ describe("snapping to a cue", () => {
     const near = (_: EffectSong, seconds: number) =>
       pointsNear(snapPoints({ ...opus, startSeconds: 0, inSeconds: 0 }, still), seconds, 0.3);
     const to = (seconds: number) =>
-      dragged({ part: "body", origin, offsetSeconds: 0 }, { seconds, deck: "a" }, [laid], "opus", false, near);
+      dragged({ part: "body", origin, offsetSeconds: 0 }, { seconds, deck: "a" }, [laid], "opus", "beat", near);
     expect(to(32.3)).toMatchObject({ startSeconds: 32.41, snap: { text: "at cue 2" } });
     expect(to(56.3)).toMatchObject({ startSeconds: 56.4, snap: { text: "at cue 3" } });
   });

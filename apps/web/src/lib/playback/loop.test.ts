@@ -1,0 +1,171 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  carriedLoop,
+  carriedPlace,
+  cutToSet,
+  firstInLoop,
+  hasSpotify,
+  isInLoop,
+  isLoopHeard,
+  loopRefusal,
+  loopedPlan,
+} from "./loop.js";
+import { buildPlan, type PlaybackPlan } from "./plan.js";
+import {
+  TRACKS,
+  type WorkspaceSetItem,
+  type WorkspaceTrack,
+  type WorkspaceTransition,
+} from "../workspace-data.js";
+
+const song = (id: string, over: Partial<WorkspaceTrack> = {}): WorkspaceTrack => ({
+  ...TRACKS[0]!,
+  id,
+  title: id.toUpperCase(),
+  bpm: 120,
+  durationSeconds: 100,
+  isDemo: false,
+  source: "local",
+  ...over,
+});
+const streamed = (id: string) => song(id, { source: "streaming", streamingProvider: "spotify" });
+const silent = (id: string) => song(id, { source: "missing" });
+
+type Place = string | [id: string, itemId: string, trim?: Partial<WorkspaceSetItem>];
+
+/** A set of these songs. An item is named for its song unless it says otherwise. */
+function planOf(
+  songs: WorkspaceTrack[],
+  places: Place[] = songs.map(({ id }) => id),
+  transitions: WorkspaceTransition[] = [],
+): PlaybackPlan {
+  const items = places.map((place) => {
+    const [trackId, id, trim] = typeof place === "string" ? [place, place] : place;
+    return { id, trackId, notes: null, ...trim };
+  });
+  return buildPlan(
+    { id: "set", name: "Friday", targetBpm: null, targetKey: null, items },
+    songs,
+    transitions,
+    new Map(),
+    "ready",
+  );
+}
+const region = (startSeconds: number, endSeconds: number) => ({ startSeconds, endSeconds });
+
+describe("which stretches can be looped", () => {
+  const files = planOf([song("a"), song("b")]);
+  const mixed = planOf([song("a"), streamed("s"), song("b")]);
+
+  it("takes a beat and refuses less", () => {
+    expect(loopRefusal(files, region(10, 10.5))).toBeNull();
+    expect(loopRefusal(files, region(10, 10.4))).toMatch(/at least a beat long/);
+    expect(loopRefusal(files, region(10, 10))).toMatch(/at least a beat long/);
+  });
+
+  it("goes by the tempo of the song it starts in", () => {
+    const slow = planOf([song("a", { bpm: 60 }), song("b")]);
+    expect(loopRefusal(slow, region(10, 10.6))).toMatch(/at least a beat long/);
+    expect(loopRefusal(slow, region(110, 110.6))).toBeNull();
+  });
+
+  it("wants ten seconds where Spotify plays any of it", () => {
+    expect(loopRefusal(mixed, region(120, 129))).toMatch(/at least 10 seconds long/);
+    expect(loopRefusal(mixed, region(96, 101))).toMatch(/at least 10 seconds long/);
+    expect(loopRefusal(mixed, region(120, 130))).toBeNull();
+    // Up to where the song on Spotify comes in, and from where it is over.
+    expect(loopRefusal(mixed, region(96, 100))).toBeNull();
+    expect(loopRefusal(mixed, region(200, 204))).toBeNull();
+    expect(hasSpotify(mixed, region(96, 100))).toBe(false);
+    expect(hasSpotify(mixed, region(96, 101))).toBe(true);
+  });
+
+  it("goes no further than the set", () => {
+    expect(cutToSet(files, region(-4, 260))).toEqual(region(0, 200));
+  });
+
+  it("knows when nothing of it would be heard", () => {
+    const plan = planOf([song("a"), silent("gone"), song("b")]);
+    expect(isLoopHeard(plan, region(120, 140))).toBe(false);
+    expect(isLoopHeard(plan, region(90, 140))).toBe(true);
+  });
+
+  it("holds its start and not its end", () => {
+    expect([9.9, 10, 19.9, 20].map((at) => isInLoop(region(10, 20), at))).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ]);
+  });
+});
+
+describe("the plan with a loop on", () => {
+  it("is over at the loop's end and goes back to its start", () => {
+    const plan = loopedPlan(planOf([song("a"), song("b")]), region(90, 110));
+    expect(plan).toMatchObject({ totalSeconds: 110, repeatFromSeconds: 90, isRegion: true });
+    expect(plan.entries.map((entry) => entry.soundUntilSeconds)).toEqual([100, 110]);
+  });
+
+  it("knows what the loop starts over with", () => {
+    const set = planOf([song("a"), silent("gone"), streamed("s")]);
+    expect(firstInLoop(loopedPlan(set, region(90, 220)))?.trackId).toBe("a");
+    expect(firstInLoop(loopedPlan(set, region(150, 220)))?.trackId).toBe("s");
+    expect(firstInLoop(set)).toBeNull();
+  });
+});
+
+describe("a loop when the set changes", () => {
+  const [a, b, c] = [song("a"), song("b"), song("c")];
+  const before = planOf([a, b, c]);
+
+  it("goes with its song when one before it is taken out, and comes back with it", () => {
+    const after = planOf([b, c]);
+    expect(carriedLoop(before, after, region(120, 136))).toEqual(region(20, 36));
+    expect(carriedLoop(after, before, region(20, 36))).toEqual(region(120, 136));
+  });
+
+  it("stays on the music when its song comes in later", () => {
+    const after = planOf([a, b, c], ["a", ["b", "b", { inSeconds: 10 }], "c"]);
+    expect(carriedLoop(before, after, region(120, 136))).toEqual(region(110, 126));
+  });
+
+  it("starts where its song now does when its first bars were trimmed off", () => {
+    const after = planOf([a, b, c], ["a", ["b", "b", { inSeconds: 30 }], "c"]);
+    expect(carriedLoop(before, after, region(120, 136))).toEqual(region(100, 106));
+  });
+
+  it("is still round the same music when its song is split inside it", () => {
+    const after = planOf(
+      [a, b, c],
+      ["a", ["b", "b", { outSeconds: 28 }], ["b", "b2", { inSeconds: 28 }], "c"],
+    );
+    expect(carriedLoop(before, after, region(120, 136))).toEqual(region(120, 136));
+    expect(carriedPlace(before, after, 134)).toBe(134);
+  });
+
+  it("is round what is left when a song in it is taken out", () => {
+    const after = planOf([a, c]);
+    // Its end was in the song that has gone, which is where the next one starts.
+    expect(carriedLoop(before, after, region(90, 110))).toEqual(region(90, 100));
+    // And all of it was.
+    expect(carriedLoop(before, after, region(120, 136))).toEqual(region(100, 116));
+  });
+
+  it("is as long as it was when its songs changed places", () => {
+    const after = planOf([b, a, c]);
+    expect(carriedLoop(before, after, region(90, 110))).toEqual(region(190, 210));
+  });
+
+  it("is gone with the end of the set", () => {
+    expect(carriedLoop(before, planOf([a, b]), region(250, 266))).toBeNull();
+  });
+
+  it("does not move to another copy of its song", () => {
+    const twice = planOf([a, b], ["a", ["b", "b1"], ["b", "b2"]]);
+    const after = planOf([a, b], ["a", ["b", "b2"]]);
+    // The second copy is where the first was, and is not the first.
+    expect(carriedPlace(twice, after, 120)).toBe(100);
+  });
+});

@@ -144,6 +144,8 @@ export function useEffectKeys({
 
     if (!isInEditor() || isBusy()) return;
     if (!isMod && key === "escape") {
+      // On a handle of the loop it is for the loop.
+      if (document.activeElement?.closest("[data-loop-handle]")) return;
       if (useSetEffects.getState().selectedEffectIds.length === 0) return;
       event.preventDefault();
       event.stopPropagation();

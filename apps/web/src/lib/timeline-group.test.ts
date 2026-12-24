@@ -17,6 +17,7 @@ import {
   songsAt,
   stillHeld,
 } from "./timeline-group.js";
+import type { Snap } from "./song-grid.js";
 import { editorLanes, stackLanes } from "./timeline-lanes.js";
 
 /** Two songs at 120 BPM, where a beat is half a second. The second is mixed in for 10 seconds. */
@@ -121,10 +122,10 @@ describe("how far a group goes", () => {
     const members = membersOf([near, far], SONGS);
     const [held] = members;
     // The one in hand starts at 5 on the set's clock.
-    const by = (seconds: number, isFree = false) =>
-      groupDraggedBy(held!, seconds, members, isFree, nothingNear).seconds;
+    const by = (seconds: number, snap: Snap = "beat") =>
+      groupDraggedBy(held!, seconds, members, snap, nothingNear).seconds;
     expect(by(6.1)).toBe(1);
-    expect(by(6.1, true)).toBe(1.1);
+    expect(by(6.1, "free")).toBe(1.1);
     expect(by(40)).toBe(3);
     expect(by(-40)).toBe(-5);
   });
@@ -133,15 +134,15 @@ describe("how far a group goes", () => {
     const members = membersOf([near, far], SONGS);
     const cue = (seconds: number) => () => [{ seconds, text: "at cue 1" }];
     // Its end, at 35, to a cue at 36.7.
-    expect(groupDraggedBy(members[0]!, 6.6, members, false, cue(36.7))).toEqual({
+    expect(groupDraggedBy(members[0]!, 6.6, members, "beat", cue(36.7))).toEqual({
       seconds: 1.7,
       snap: { seconds: 36.7, text: "at cue 1" },
     });
     // Past what the other has room for it is no place to be, and the beat has it.
-    const past = groupDraggedBy(members[0]!, 8.4, members, false, cue(38.4));
+    const past = groupDraggedBy(members[0]!, 8.4, members, "beat", cue(38.4));
     expect(past).toEqual({ seconds: 3 });
     // Alt frees it of both.
-    expect(groupDraggedBy(members[0]!, 6.6, members, true, cue(36.7))).toEqual({ seconds: 1.6 });
+    expect(groupDraggedBy(members[0]!, 6.6, members, "free", cue(36.7))).toEqual({ seconds: 1.6 });
   });
 });
 

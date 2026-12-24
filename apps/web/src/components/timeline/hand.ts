@@ -7,8 +7,11 @@
  * hand for all of them, and it is asked before any of them is taken.
  */
 
-/** An edge of a clip or of a mix, the cursor on the ruler, an effect, or the box that selects. */
-export type Holdable = "edge" | "cursor" | "effect" | "box";
+/**
+ * An edge of a clip or of a mix, the cursor on the ruler, an end of the loop
+ * there, an effect, or the box that selects.
+ */
+export type Holdable = "edge" | "cursor" | "loop" | "effect" | "box";
 
 export interface Hand {
   /** Takes hold of something for `owner`. False when something is held already. */
@@ -36,6 +39,7 @@ export function createHand(): Hand {
 const NAMES: Readonly<Record<Holdable, string>> = {
   edge: "edge",
   cursor: "cursor",
+  loop: "loop",
   effect: "effect",
   box: "selection box",
 };

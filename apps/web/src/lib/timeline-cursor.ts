@@ -9,7 +9,16 @@
 import { clockTenths } from "./set-effect-text.js";
 import { clamp, toMs } from "./set-effects.js";
 import { cuesName, isPlayed, type SongCue } from "./song-cues.js";
-import { barBeatText, beatsOf, nearestLine, nextLine, type SongBeats } from "./song-grid.js";
+import {
+  barBeatText,
+  beatsOf,
+  lineIn,
+  nearestLine,
+  nextLine,
+  type GridLine,
+  type Snap,
+  type SongBeats,
+} from "./song-grid.js";
 import { onSetClock, type TimelineClip } from "./timeline-lanes.js";
 import { formatDuration } from "./workspace-data.js";
 
@@ -57,33 +66,35 @@ export function clipUnder<T extends CursorClip>(clips: readonly T[], seconds: nu
   );
 }
 
-/** Where a pointer puts the cursor: the nearest beat of the song there, or just there. */
+/** Where a pointer puts the cursor: the nearest line of the song there, or just there. */
 export function placeCursor(
   seconds: number,
   clips: readonly CursorClip[],
   totalSeconds: number,
-  isFree = false,
+  snap: Snap = "beat",
 ): number {
   const at = clamp(seconds, 0, totalSeconds);
-  const clip = isFree ? null : clipUnder(clips, at);
+  if (snap === "free") return toMs(at);
+  const clip = clipUnder(clips, at);
   const grid = clip === null ? null : beatsOf(clip);
   if (clip === null || grid === null) return toMs(at);
-  const beat = nearestLine(grid, inSong(clip, at));
-  // Not past either end of the song: a beat of it that is not played is no
+  const line = nearestLine(grid, inSong(clip, at), lineIn(grid, snap));
+  // Not past either end of the song: a line of it that is not played is no
   // place on the clock.
-  return toMs(clamp(onSetClock(clip, beat), clip.startSeconds, Math.min(endOf(clip), totalSeconds)));
+  return toMs(clamp(onSetClock(clip, line), clip.startSeconds, Math.min(endOf(clip), totalSeconds)));
 }
 
 /**
- * Where one press of an arrow key takes the cursor: the next beat of the song
- * it is over, stopping at the ends of that song, or a second along where there
- * is no song or its tempo is not known.
+ * Where one press of an arrow key takes the cursor: the next beat, or bar
+ * line, of the song it is over, stopping at the ends of that song, or a second
+ * along where there is no song or its tempo is not known.
  */
 export function stepCursor(
   seconds: number,
   direction: -1 | 1,
   clips: readonly CursorClip[],
   totalSeconds: number,
+  line: GridLine = "beat",
 ): number {
   // Going back from the very start of a song, the beats are the one before's.
   const clip = clipUnder(clips, direction === -1 ? seconds - SAME * 2 : seconds);
@@ -91,7 +102,7 @@ export function stepCursor(
   if (clip === null || grid === null) {
     return toMs(clamp(seconds + direction * PLAIN_STEP_SECONDS, 0, totalSeconds));
   }
-  const next = nextLine(grid, inSong(clip, seconds), direction);
+  const next = nextLine(grid, inSong(clip, seconds), direction, lineIn(grid, line));
   return toMs(
     clamp(onSetClock(clip, next), clip.startSeconds, Math.min(endOf(clip), totalSeconds)),
   );

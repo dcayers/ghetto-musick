@@ -34,6 +34,7 @@
  *    pause is the listener's.
  */
 
+import { firstInLoop } from "./loop.js";
 import {
   MOVE_ON_SECONDS,
   goOf,
@@ -666,7 +667,11 @@ function wantedAt(plan: PlaybackPlan, positionSeconds: number): Want | null {
   // A song that was split is one song to Spotify. It is told to play it once,
   // and what comes after it is what comes after the last part of it.
   const last = runOf(plan, entry).at(-1)!;
-  const next = plan.entries.find((other) => other.index > last.index && isAudible(other));
+  // At the end of a loop that is what the loop starts over with: with Spotify at
+  // both ends the jump is the one command to play from there, and no pause.
+  const next =
+    plan.entries.find((other) => other.index > last.index && isAudible(other)) ??
+    firstInLoop(plan);
   return {
     key: goOf(plan, entry),
     trackId: entry.trackId,
@@ -676,6 +681,6 @@ function wantedAt(plan: PlaybackPlan, positionSeconds: number): Want | null {
     stopOffset: songSecondsAt(last, last.soundUntilSeconds),
     wholeSeconds: entry.audioSeconds,
     untilSeconds: last.soundUntilSeconds,
-    continues: next !== undefined && next.medium === "spotify",
+    continues: next?.medium === "spotify",
   };
 }
