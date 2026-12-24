@@ -1,0 +1,67 @@
+import { createHash } from "node:crypto";
+
+import type { SpotifyOpenDeviceDto } from "@flowgraph/contracts";
+
+import type { SpotifyDevice } from "./spotify-api.js";
+
+/**
+ * The account's devices, as the browser may know them — ADR-0014, amendment
+ * on devices.
+ */
+
+/** A device a command can be aimed at. */
+export type TargetDevice = SpotifyDevice & { readonly id: string };
+
+/**
+ * Whether Spotify will take a command for this device.
+ *
+ * Restricted means it takes none from any app, in the reference's words. One
+ * with no id cannot be named in a request.
+ */
+export function isControllable(device: SpotifyDevice): device is TargetDevice {
+  return device.id !== null && !device.isRestricted;
+}
+
+/**
+ * The name the browser uses for a device: a digest of Spotify's id for it.
+ *
+ * The same id gives the same reference, so nothing has to be remembered here
+ * between the list and the Play that uses it, and a choice outlives a restart
+ * of the API. It is good only against the account's own device list: a
+ * reference to anything else matches nothing, and nothing the browser sends
+ * is ever put in a request to Spotify. Each workspace gets its own.
+ */
+export function deviceRef(workspaceId: string, deviceId: string): string {
+  return createHash("sha256")
+    .update(`flowgraph/spotify-device\n${workspaceId}\n${deviceId}`)
+    .digest("base64url")
+    .slice(0, 22);
+}
+
+export function toOpenDevice(workspaceId: string, device: SpotifyDevice): SpotifyOpenDeviceDto {
+  // The id stops here.
+  return {
+    ref: device.id === null ? null : deviceRef(workspaceId, device.id),
+    name: device.name,
+    type: device.type,
+    isActive: device.isActive,
+    isControllable: isControllable(device),
+  };
+}
+
+/**
+ * Where to play when the DJ has not said.
+ *
+ * The active device; otherwise a computer, because the person pressing Play
+ * is at one; otherwise anything that will take a command.
+ */
+export function pickDevice(devices: readonly SpotifyDevice[]): TargetDevice | null {
+  const targets = devices.filter(isControllable);
+
+  return (
+    targets.find((device) => device.isActive) ??
+    targets.find((device) => device.type?.toLowerCase() === "computer") ??
+    targets[0] ??
+    null
+  );
+}

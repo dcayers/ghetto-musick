@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { SpotifyConnectionDto } from "@flowgraph/contracts";
 
+import { HttpSpotifyApi } from "./http-spotify-api.js";
 import {
-  SpotifyNoDeviceError,
+  SpotifyForbiddenError,
   SpotifyPremiumRequiredError,
+  SpotifyRateLimitedError,
+  SpotifyUnauthorizedError,
   SpotifyUpstreamError,
+  type SpotifyApi,
 } from "./spotify-api.js";
 import {
   SpotifyNotConnectedError,
@@ -14,17 +18,18 @@ import {
 import {
   NotASpotifyTrackError,
   PlaybackTrackNotFoundError,
+  SpotifyDeviceProblemError,
   SpotifyPlaybackPermissionError,
   SpotifyPlaybackService,
   SpotifyTrackUnavailableError,
-  pickDevice,
   type StreamingIdentityLookup,
 } from "./spotify-playback.service.js";
+import { deviceRef, pickDevice } from "./spotify-devices.js";
 import { spotifyHttpFailure } from "./spotify-http-errors.js";
 import { FakeSpotifyApi, READ_ONLY_SCOPES, device } from "./testing/fake-spotify-api.js";
 
 /**
- * Three guarantees, and the tests are arranged around them.
+ * Four guarantees, and the tests are arranged around them.
  *
  * **Only the workspace's own Spotify tracks can be played.** A track is named
  * by FlowGraph's id and looked up in the caller's workspace; anything else
@@ -35,6 +40,10 @@ import { FakeSpotifyApi, READ_ONLY_SCOPES, device } from "./testing/fake-spotify
  *
  * **Someone who wants silence gets it.** Pausing what is already silent is
  * success.
+ *
+ * **A Play with nowhere to go says which nowhere.** To the DJ in a sentence
+ * that claims no more than Spotify said, to the web app in a code, and to the
+ * log in the facts.
  *
  * Spotify is the in-memory fake, which plays, and refuses, as the real one is
  * understood to. The assertions are about what ends up playing and on what.
@@ -52,7 +61,7 @@ const PLAYBACK_SCOPES = [
 
 type Identity = { sourceProvider: string | null; sourceExternalId: string | null };
 
-function setup(over: Partial<SpotifyConnectionDto> = {}) {
+function setup(over: Partial<SpotifyConnectionDto> = {}, api?: SpotifyApi) {
   const spotify = new FakeSpotifyApi();
   spotify.accessTokens.add("token");
 
@@ -86,12 +95,46 @@ function setup(over: Partial<SpotifyConnectionDto> = {}) {
       library.get(`${workspaceId}/${trackId}`) ?? null,
   };
 
-  const service = new SpotifyPlaybackService(connection, spotify, tracks);
+  const log: string[] = [];
+  const service = new SpotifyPlaybackService(connection, api ?? spotify, tracks, (line) => {
+    log.push(line);
+  });
   const play = (trackId = TRACK, positionMs = 0, workspaceId = WORKSPACE) =>
     service.play(workspaceId, { trackId, positionMs });
+  /** Play on the device with this Spotify id, chosen the way the web app does. */
+  const playOn = (deviceId: string) =>
+    service.play(WORKSPACE, {
+      trackId: TRACK,
+      positionMs: 0,
+      deviceRef: deviceRef(WORKSPACE, deviceId),
+    });
 
-  return { service, spotify, library, play };
+  return { service, spotify, library, play, playOn, log };
 }
+
+/** Closes what `closing` names as soon as the devices have been listed once. */
+function closeAfterListing(spotify: FakeSpotifyApi, closing: string) {
+  const listDevices = spotify.listDevices.bind(spotify);
+  spotify.listDevices = async (token) => {
+    const listed = await listDevices(token);
+    spotify.devices = spotify.devices.filter((entry) => entry.id !== closing);
+    return listed;
+  };
+}
+
+/** What a log line says, past its opening words. */
+function facts(line: string | undefined): Record<string, unknown> {
+  expect(line).toMatch(/^Spotify player command (failed|recovered): \{.*\}$/);
+  return JSON.parse((line ?? "").replace(/^[^{]*/, "")) as Record<string, unknown>;
+}
+
+const REFUSED_NO_ACTIVE = {
+  request: "play",
+  device: "active",
+  status: 404,
+  reason: "NO_ACTIVE_DEVICE",
+  wording: "no active device",
+};
 
 describe("playing a track", () => {
   it("plays the workspace's track on the device Spotify has active", async () => {
@@ -131,34 +174,6 @@ describe("playing a track", () => {
     expect(started.device).toEqual({ name: "Device mac", type: "Computer", isActive: true });
   });
 
-  it("says there is nowhere to play when no Spotify is open", async () => {
-    const { spotify, play } = setup();
-
-    const failure = await play().catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(SpotifyNoDeviceError);
-    expect(spotify.playing).toBeNull();
-    expect(spotifyHttpFailure(failure)).toEqual({
-      status: 409,
-      message:
-        "Spotify is not open anywhere on this account. Open Spotify on this " +
-        "computer or on a phone, then press Play again.",
-    });
-  });
-
-  it("says so when the device it aimed at has gone", async () => {
-    const { spotify, play } = setup();
-    spotify.devices = [device("mac")];
-    const listDevices = spotify.listDevices.bind(spotify);
-    spotify.listDevices = async (token) => {
-      const listed = await listDevices(token);
-      spotify.devices = []; // Closed between the listing and the command.
-      return listed;
-    };
-
-    await expect(play()).rejects.toBeInstanceOf(SpotifyNoDeviceError);
-  });
-
   it("never hands the device id to the caller", async () => {
     const { spotify, play, service } = setup();
     // Named, because the helper's default name repeats the id.
@@ -166,8 +181,9 @@ describe("playing a track", () => {
 
     const started = await play();
     const state = await service.state(WORKSPACE);
+    const devices = await service.devices(WORKSPACE);
 
-    expect(JSON.stringify([started, state])).not.toContain("secret-device-id");
+    expect(JSON.stringify([started, state, devices])).not.toContain("secret-device-id");
   });
 
   it("does not fail a track that is playing because the device could not be named", async () => {
@@ -209,6 +225,427 @@ describe("playing a track", () => {
     expect(failure).toBeInstanceOf(SpotifyTrackUnavailableError);
     expect(spotifyHttpFailure(failure)).toMatchObject({ status: 409 });
     expect(String(failure)).not.toMatch(/playlist/i);
+  });
+});
+
+describe("a Play with no device to go to", () => {
+  it("says that Spotify lists no app, and not that none is open", async () => {
+    const { spotify, play, log } = setup();
+
+    const failure = await play().catch((error: unknown) => error);
+
+    expect(spotify.playing).toBeNull();
+    expect(spotifyHttpFailure(failure)).toEqual({
+      status: 409,
+      code: "no-device",
+      message:
+        "Spotify lists no open app for the connected account. Open Spotify on this computer or " +
+        "on a phone, signed in to that same account, then press Play again. If it is open " +
+        "already, play any song in it for a moment first.",
+      details: { devices: [] },
+    });
+    expect(log).toHaveLength(1);
+    expect(log[0]).toContain("failed");
+    expect(facts(log[0])).toEqual({
+      command: "play",
+      case: "no-device",
+      refused: [REFUSED_NO_ACTIVE],
+      deviceCount: 0,
+      devices: [],
+    });
+  });
+
+  it("names the devices that are open when none of them takes commands", async () => {
+    const { spotify, play, log } = setup();
+    spotify.devices = [
+      device("car", { name: "Car", type: "Automobile", isRestricted: true }),
+      { ...device("x", { name: "Hall", type: "Speaker" }), id: null },
+    ];
+
+    const failure = await play().catch((error: unknown) => error);
+
+    expect(spotifyHttpFailure(failure)).toEqual({
+      status: 409,
+      code: "device-unusable",
+      message:
+        "Spotify is open, but only on devices that other apps may not control. Open Spotify on " +
+        "this computer or on a phone, then press Play again.",
+      details: {
+        devices: [
+          {
+            ref: deviceRef(WORKSPACE, "car"),
+            name: "Car",
+            type: "Automobile",
+            isActive: false,
+            isControllable: false,
+          },
+          { ref: null, name: "Hall", type: "Speaker", isActive: false, isControllable: false },
+        ],
+      },
+    });
+    expect(facts(log[0])).toMatchObject({
+      case: "device-unusable",
+      deviceCount: 2,
+      devices: [
+        { type: "Automobile", active: false, restricted: true },
+        { type: "Speaker", active: false, restricted: false, id: false },
+      ],
+    });
+  });
+
+  it("says so when the device it aimed at has gone", async () => {
+    const { spotify, play, log } = setup();
+    spotify.devices = [device("mac"), device("car", { isRestricted: true })];
+    closeAfterListing(spotify, "mac");
+
+    const failure = await play().catch((error: unknown) => error);
+
+    expect(spotifyHttpFailure(failure)).toMatchObject({
+      status: 409,
+      code: "device-gone",
+      message:
+        "The device Spotify was going to play on is no longer there. Open Spotify on it again, " +
+        "or use another device, then press Play again.",
+      // As it is now, not as it was when the device was picked.
+      details: { devices: [{ name: "Device car" }] },
+    });
+    expect(facts(log[0])).toMatchObject({
+      case: "device-gone",
+      refused: [
+        REFUSED_NO_ACTIVE,
+        {
+          request: "play",
+          device: "Computer",
+          status: 404,
+          reason: null,
+          wording: "device not found",
+        },
+      ],
+      deviceCount: 1,
+    });
+  });
+
+  it("goes by the list, not the wording, for whether the device has gone", async () => {
+    // How Spotify refuses a device that has left is not in the reference.
+    const { spotify, play } = setup();
+    spotify.devices = [device("mac")];
+    spotify.refusesIdleDevices = true;
+    const startPlayback = spotify.startPlayback.bind(spotify);
+    spotify.startPlayback = async (token, input) => {
+      try {
+        await startPlayback(token, input);
+      } finally {
+        if (input.deviceId !== null) spotify.devices = [];
+      }
+    };
+
+    await expect(play()).rejects.toMatchObject({ code: "device-gone" });
+  });
+
+  it("says no more than Spotify did when an open device is refused all the same", async () => {
+    const { spotify, play, log } = setup();
+    spotify.devices = [device("mac")];
+    spotify.refusesIdleDevices = true;
+
+    const failure = await play().catch((error: unknown) => error);
+
+    expect(spotifyHttpFailure(failure)).toMatchObject({
+      status: 409,
+      code: "no-active-device",
+      message:
+        "Spotify says it has no active device to play on. Play any song in the Spotify app for " +
+        "a moment, then press Play here again.",
+      details: { devices: [{ name: "Device mac", isControllable: true }] },
+    });
+    expect(facts(log[0])).toMatchObject({
+      case: "no-active-device",
+      refused: [REFUSED_NO_ACTIVE, { ...REFUSED_NO_ACTIVE, device: "Computer" }],
+      deviceCount: 1,
+      devices: [{ type: "Computer", active: false, restricted: false }],
+    });
+  });
+
+  it("does not call an unread device list an empty one", async () => {
+    const { spotify, play, log } = setup();
+    spotify.listDevices = async () => {
+      throw new SpotifyRateLimitedError(30, false, { status: 429, reason: null, wording: null });
+    };
+
+    const failure = await play().catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ code: "no-active-device", devices: null });
+    expect(spotifyHttpFailure(failure)).not.toHaveProperty("details");
+    expect(facts(log[0])).toMatchObject({
+      refused: [REFUSED_NO_ACTIVE, { request: "devices", status: 429, reason: null }],
+      deviceCount: null,
+    });
+  });
+
+  it("plays elsewhere when the active device is one that takes no commands", async () => {
+    // The reference: a restricted device accepts none. Spotify answers such a
+    // command with a 403, which says nothing about devices.
+    const { spotify, play } = setup();
+    spotify.devices = [
+      device("car", { type: "Automobile", isActive: true, isRestricted: true }),
+      device("phone", { type: "Smartphone" }),
+    ];
+
+    const started = await play();
+
+    expect(spotify.playing?.isPlaying).toBe(true);
+    expect(started.device.name).toBe("Device phone");
+  });
+
+  it("leaves a refusal that is not about the device as it was", async () => {
+    const { spotify, play, log } = setup();
+    spotify.devices = [device("mac", { isActive: true })];
+    spotify.startPlayback = async () => {
+      throw new SpotifyForbiddenError({ status: 403, reason: "UNKNOWN", wording: null });
+    };
+
+    await expect(play()).rejects.toBeInstanceOf(SpotifyForbiddenError);
+    expect(facts(log[0])).toMatchObject({
+      case: "SpotifyForbiddenError",
+      refused: [{ status: 403, reason: "UNKNOWN" }],
+      devices: [{ type: "Computer", active: true, restricted: false }],
+    });
+  });
+
+  it("lets a dead token through, to be refreshed and the Play run again", async () => {
+    const { spotify, play } = setup();
+    spotify.listDevices = async () => {
+      throw new SpotifyUnauthorizedError();
+    };
+
+    await expect(play()).rejects.toBeInstanceOf(SpotifyUnauthorizedError);
+  });
+});
+
+describe("a device the DJ chose", () => {
+  it("is played on, wherever Spotify is active, with one read and one command", async () => {
+    const { spotify, playOn, log } = setup();
+    spotify.devices = [
+      device("mac", { isActive: true }),
+      device("speaker", { name: "Booth", type: "Speaker" }),
+    ];
+
+    const started = await playOn("speaker");
+
+    expect(started.device).toEqual({ name: "Booth", type: "Speaker", isActive: true });
+    expect(spotify.playerCalls).toEqual(["devices", `play:${SPOTIFY_ID}@0→speaker`]);
+    expect(log).toEqual([]);
+  });
+
+  it("is not swapped for another when it has gone, and nothing is sent", async () => {
+    const { spotify, playOn, log } = setup();
+    spotify.devices = [device("mac", { isActive: true, name: "Studio Mac" })];
+
+    const failure = await playOn("speaker").catch((error: unknown) => error);
+
+    expect(spotifyHttpFailure(failure)).toMatchObject({
+      status: 409,
+      code: "device-gone",
+      details: { devices: [{ name: "Studio Mac", isControllable: true }] },
+    });
+    expect(spotify.playerCalls).toEqual(["devices"]);
+    // Nothing was refused, and the line is still there to be read.
+    expect(facts(log[0])).toMatchObject({ case: "device-gone", refused: [], deviceCount: 1 });
+  });
+
+  it("has gone, too, when nothing at all is listed", async () => {
+    const { playOn } = setup();
+
+    await expect(playOn("speaker")).rejects.toMatchObject({ code: "device-gone", devices: [] });
+  });
+
+  it("can go between the read and the command", async () => {
+    const { spotify, playOn } = setup();
+    spotify.devices = [device("mac"), device("speaker")];
+    closeAfterListing(spotify, "speaker");
+
+    await expect(playOn("speaker")).rejects.toMatchObject({ code: "device-gone" });
+    expect(spotify.playing).toBeNull();
+  });
+
+  it("is refused in its own words when it takes no commands", async () => {
+    const { spotify, playOn } = setup();
+    spotify.devices = [device("mac"), device("car", { isRestricted: true })];
+
+    const failure = await playOn("car").catch((error: unknown) => error);
+
+    expect(spotifyHttpFailure(failure)).toMatchObject({
+      status: 409,
+      code: "device-unusable",
+      message:
+        "Spotify does not let other apps control the device you chose. Choose another device, " +
+        "then press Play again.",
+    });
+    expect(spotify.playerCalls).toEqual(["devices"]);
+  });
+
+  it("cannot be named by anything but its reference in this workspace", async () => {
+    const { service, spotify } = setup();
+    spotify.devices = [device("mac")];
+
+    for (const ref of ["mac", deviceRef("workspace-2", "mac")]) {
+      await expect(
+        service.play(WORKSPACE, { trackId: TRACK, positionMs: 0, deviceRef: ref }),
+      ).rejects.toBeInstanceOf(SpotifyDeviceProblemError);
+    }
+    expect(spotify.playing).toBeNull();
+  });
+});
+
+describe("the device list", () => {
+  it("says which are active, which take commands, and where Play would go", async () => {
+    const { service, spotify } = setup();
+    spotify.devices = [
+      device("phone", { name: "Phone", type: "Smartphone" }),
+      device("mac", { name: "Studio Mac" }),
+      device("car", { name: "Car", type: "Automobile", isActive: true, isRestricted: true }),
+    ];
+
+    expect(await service.devices(WORKSPACE)).toEqual({
+      devices: [
+        {
+          ref: deviceRef(WORKSPACE, "phone"),
+          name: "Phone",
+          type: "Smartphone",
+          isActive: false,
+          isControllable: true,
+        },
+        {
+          ref: deviceRef(WORKSPACE, "mac"),
+          name: "Studio Mac",
+          type: "Computer",
+          isActive: false,
+          isControllable: true,
+        },
+        {
+          ref: deviceRef(WORKSPACE, "car"),
+          name: "Car",
+          type: "Automobile",
+          isActive: true,
+          isControllable: false,
+        },
+      ],
+      defaultRef: deviceRef(WORKSPACE, "mac"),
+    });
+    // A read, and nothing but.
+    expect(spotify.playerCalls).toEqual(["devices"]);
+  });
+
+  it("is empty, with nowhere to play, when Spotify lists none", async () => {
+    const { service } = setup();
+
+    expect(await service.devices(WORKSPACE)).toEqual({ devices: [], defaultRef: null });
+  });
+});
+
+describe("the log", () => {
+  it("is quiet about a Play that works and a pause that pauses", async () => {
+    const { service, spotify, play, log } = setup();
+    spotify.devices = [device("mac", { isActive: true })];
+
+    await play();
+    await service.pause(WORKSPACE);
+
+    expect(log).toEqual([]);
+  });
+
+  it("is quiet when Spotify was never asked", async () => {
+    const { play, log } = setup({ connected: false });
+
+    await expect(play()).rejects.toBeInstanceOf(SpotifyNotConnectedError);
+    expect(log).toEqual([]);
+  });
+
+  it("records that an idle device was woken, which was only assumed to work", async () => {
+    const { spotify, play, log } = setup();
+    spotify.devices = [device("mac")];
+
+    await play();
+
+    expect(log[0]).toContain("recovered");
+    expect(facts(log[0])).toMatchObject({
+      case: "playing",
+      refused: [REFUSED_NO_ACTIVE],
+      deviceCount: 1,
+    });
+  });
+
+  it("records a pause Spotify refused, though the DJ has the silence they wanted", async () => {
+    const { service, log } = setup();
+
+    await service.pause(WORKSPACE);
+
+    expect(facts(log[0])).toMatchObject({
+      command: "pause",
+      case: "nothing to pause",
+      refused: [{ request: "pause", device: "active", status: 404 }],
+      deviceCount: null,
+    });
+  });
+
+  it("records a free account, a missing track and a Spotify that did not answer", async () => {
+    const { spotify, play, log } = setup();
+    spotify.devices = [device("mac", { isActive: true })];
+
+    spotify.withdrawn.add(SPOTIFY_ID);
+    await play().catch(() => undefined);
+    spotify.premium = false;
+    await play().catch(() => undefined);
+    spotify.failNextWith = new SpotifyUpstreamError("Spotify could not be reached");
+    await play().catch(() => undefined);
+
+    expect(log.map((line) => [facts(line).case, facts(line).refused])).toMatchObject([
+      ["SpotifyTrackUnavailableError", [{ status: 404 }]],
+      ["SpotifyPremiumRequiredError", [{ status: 403, reason: "PREMIUM_REQUIRED" }]],
+      ["SpotifyUpstreamError", [{ status: null }]],
+    ]);
+  });
+
+  it("holds no token, no name, no id and none of Spotify's text, whatever Spotify sends", async () => {
+    // Through the real adapter, with a Spotify that puts secrets everywhere.
+    const secrets = ["token", "dee@example.com", "0d1841b0976bae2a3a310dd74c0f3df354899bc8"];
+    const [token, email, deviceId] = secrets;
+    const error = {
+      status: 404,
+      message: `No active device found for ${email} Bearer ${token}`,
+      reason: `leaked ${email}`,
+    };
+    const devices = [
+      { id: deviceId, name: `${email}'s Mac`, type: `Computer ${email}`, is_restricted: true },
+    ];
+    const http = new HttpSpotifyApi({
+      fetch: (async (url: string) =>
+        url.endsWith("/devices")
+          ? Response.json({ devices })
+          : Response.json({ error }, { status: 404 })) as typeof fetch,
+    });
+    const { play, log } = setup({}, http);
+
+    const failure = await play().catch((thrown: unknown) => thrown);
+
+    expect(log).toHaveLength(1);
+    expect(facts(log[0])).toEqual({
+      command: "play",
+      case: "device-unusable",
+      refused: [
+        {
+          request: "play",
+          device: "active",
+          status: 404,
+          reason: null,
+          wording: "no active device",
+        },
+      ],
+      deviceCount: 1,
+      devices: [{ type: "unknown", active: false, restricted: true }],
+    });
+    // The message goes to the log as well: the error handler writes it there.
+    const written = `${log[0]} ${spotifyHttpFailure(failure)?.message}`;
+    for (const secret of secrets) expect(written).not.toContain(secret);
   });
 });
 
@@ -265,6 +702,7 @@ describe("permission", () => {
     const attempts = [
       () => play(),
       () => service.state(WORKSPACE),
+      () => service.devices(WORKSPACE),
       () => service.pause(WORKSPACE),
     ];
     for (const attempt of attempts) {
@@ -411,6 +849,15 @@ describe("pickDevice", () => {
   it("passes over a computer that takes no commands", () => {
     const picked = pickDevice([
       device("locked", { isRestricted: true }),
+      device("phone", { type: "Smartphone" }),
+    ]);
+
+    expect(picked?.id).toBe("phone");
+  });
+
+  it("passes over an active device that takes no commands", () => {
+    const picked = pickDevice([
+      device("car", { isActive: true, isRestricted: true }),
       device("phone", { type: "Smartphone" }),
     ]);
 
