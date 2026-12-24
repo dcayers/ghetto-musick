@@ -28,18 +28,18 @@ export interface LoopRegion {
   readonly endSeconds: number;
 }
 
+const MINUTE_SECONDS = 60;
 /**
- * The shortest loop with a song on Spotify in it. Spotify takes up to a second
- * to do what it is told, and every pass is one command to it: much shorter, and
- * most of what is heard is the wait.
- *
- * It is also what keeps the commands to six a minute, so it is counted in
- * seconds that are heard, and goes up with the songs on Spotify that a pass
- * starts (`shortestLoop`).
+ * How often Spotify is told to play in any minute, at the most, without a press
+ * of the DJ: by going round, and by putting a song back in its place.
  */
-export const SHORTEST_SPOTIFY_LOOP_SECONDS = 10;
-/** How often Spotify is told to play in any minute, at the most, by going round. */
-export const MOST_PLAYS_A_MINUTE = 60 / SHORTEST_SPOTIFY_LOOP_SECONDS;
+export const MOST_PLAYS_A_MINUTE = 6;
+/**
+ * The shortest loop with a song on Spotify in it, for each of them. Spotify
+ * takes up to a second to do what it is told, and every pass is one command to
+ * it: much shorter, and most of what is heard is the wait.
+ */
+export const SHORTEST_SPOTIFY_LOOP_SECONDS = MINUTE_SECONDS / MOST_PLAYS_A_MINUTE;
 
 /** Two times closer than this are the same one: points are kept to the millisecond. */
 const SAME = 0.0015;
@@ -59,27 +59,71 @@ const isHeardIn = (region: LoopRegion) => (entry: PlaybackEntry) =>
 export const hasSpotify = (plan: PlaybackPlan, region: LoopRegion): boolean =>
   plan.entries.some((entry) => entry.medium === "spotify" && isHeardIn(region)(entry));
 
-/** The songs on Spotify in it: how often Spotify is told to play in one pass. */
-const startsIn = (plan: PlaybackPlan, region: LoopRegion): number =>
-  new Set(
-    plan.entries
-      .filter((entry) => entry.medium === "spotify" && isHeardIn(region)(entry))
-      .map((entry) => goOf(plan, entry)),
-  ).size;
+/** When Spotify is told to play each of its songs, in seconds that are heard from the start on. */
+function startsIn(plan: PlaybackPlan, region: LoopRegion): readonly number[] {
+  const starts = new Map<string, number>();
+  for (const entry of plan.entries) {
+    if (entry.medium !== "spotify" || !isHeardIn(region)(entry)) continue;
+    const song = goOf(plan, entry);
+    if (!starts.has(song)) {
+      starts.set(song, heardSeconds(plan, region.startSeconds, entry.soundFromSeconds));
+    }
+  }
+  return [...starts.values()];
+}
+
+/** The most of these times, in seconds, that there are in any one minute. */
+export const mostInAMinute = (times: readonly number[]): number =>
+  Math.max(
+    0,
+    ...times.map(
+      (from) => times.filter((at) => at >= from && at < from + MINUTE_SECONDS - SAME).length,
+    ),
+  );
+
+/** The starts of one pass, and those of the passes after it for as long. */
+function rounds(starts: readonly number[], passSeconds: number, untilSeconds: number): number[] {
+  const all: number[] = [];
+  for (let at = 0; at < untilSeconds; at += passSeconds) {
+    all.push(...starts.map((start) => at + start));
+  }
+  return all;
+}
+
+/** How long until each time in the next minute that the clock comes to a song on Spotify by itself. */
+export function playsAhead(plan: PlaybackPlan, positionSeconds: number): readonly number[] {
+  const { repeatFromSeconds, totalSeconds: endSeconds } = plan;
+  // The one that is on now is at nought, and has been sent.
+  const ahead = startsIn(plan, { startSeconds: positionSeconds, endSeconds }).filter(
+    (at) => at > SAME,
+  );
+  if (repeatFromSeconds !== undefined) {
+    const left = heardSeconds(plan, positionSeconds, endSeconds);
+    const pass = heardSeconds(plan, repeatFromSeconds, endSeconds);
+    const starts = startsIn(plan, { startSeconds: repeatFromSeconds, endSeconds });
+    if (pass > SAME) ahead.push(...rounds(starts, pass, MINUTE_SECONDS).map((at) => left + at));
+  }
+  return ahead.filter((at) => at < MINUTE_SECONDS);
+}
 
 /**
  * How much of the loop has to be heard. Nothing much where Spotify plays none of it.
  *
- * The songs can all start within a few seconds of each other, so what counts is
- * how many whole passes a minute can have in it: three with two songs, two with
- * three, one with four to six. More than that is what the set itself asks for.
+ * Ten seconds for each song on Spotify in it. When some of them start close
+ * together, that can still be more than six in a minute: the end of one pass
+ * and the start of the next. Then it is as long as it takes to be six, and
+ * infinity when there are more than that in a minute of one pass.
  */
 export function shortestLoop(plan: PlaybackPlan, region: LoopRegion): number {
   const starts = startsIn(plan, region);
-  if (starts === 0) return 0;
-  return starts > MOST_PLAYS_A_MINUTE
-    ? starts * SHORTEST_SPOTIFY_LOOP_SECONDS
-    : 60 / Math.floor(MOST_PLAYS_A_MINUTE / starts);
+  if (starts.length === 0) return 0;
+  const until = Math.max(...starts) + MINUTE_SECONDS;
+  let shortest = starts.length * SHORTEST_SPOTIFY_LOOP_SECONDS;
+  while (mostInAMinute(rounds(starts, shortest, until)) > MOST_PLAYS_A_MINUTE) {
+    if (shortest >= until) return Number.POSITIVE_INFINITY;
+    shortest += 1;
+  }
+  return shortest;
 }
 
 /**
@@ -141,10 +185,16 @@ export function loopRefusal(plan: PlaybackPlan, region: LoopRegion): string | nu
   }
   const shortest = shortestLoop(plan, region);
   if (shortest === 0) return null;
-  const starts = startsIn(plan, region);
-  const songs = `A loop with ${spotifySongs(starts)} in it`;
+  const { length } = startsIn(plan, region);
+  if (shortest === Number.POSITIVE_INFINITY) {
+    return (
+      `More than ${MOST_PLAYS_A_MINUTE} of the ${spotifySongs(length)} in this loop start within ` +
+      "one minute, and Spotify is not told to play more often than that. Loop fewer of them."
+    );
+  }
+  const songs = `A loop with ${spotifySongs(length)} in it`;
   const because =
-    starts === 1
+    length === 1
       ? "because Spotify takes a moment to jump back"
       : "because Spotify is told to play each of them at every pass";
   if (lengthOf(region) < shortest - SAME) {
@@ -165,7 +215,7 @@ export function loopRefusal(plan: PlaybackPlan, region: LoopRegion): string | nu
 export function mixRefusal(plan: PlaybackPlan, region: LoopRegion): string | null {
   const shortest = shortestLoop(plan, region);
   if (heardSeconds(plan, region.startSeconds, region.endSeconds) >= shortest - SAME) return null;
-  const songs = `with ${spotifySongs(startsIn(plan, region))} in it`;
+  const songs = `with ${spotifySongs(startsIn(plan, region).length)} in it`;
   return lengthOf(region) < shortest - SAME
     ? `${songs}, it has to be at least ${shortest} seconds long to repeat.`
     : `${songs}, at least ${shortest} seconds of it have to be heard for it to repeat.`;
@@ -175,7 +225,7 @@ export function mixRefusal(plan: PlaybackPlan, region: LoopRegion): string | nul
 const shortPass = (plan: PlaybackPlan, region: LoopRegion): string =>
   "A song in it is over sooner than your library says, and what is left is under " +
   `${shortestLoop(plan, region)} seconds, which is too short with ` +
-  `${spotifySongs(startsIn(plan, region))} in it.`;
+  `${spotifySongs(startsIn(plan, region).length)} in it.`;
 
 /** Why a loop was stopped that came round too soon. */
 export const shortPassMessage = (plan: PlaybackPlan, region: LoopRegion): string =>

@@ -153,6 +153,11 @@ export class FakeSpotify {
    */
   readonly needless: string[] = [];
   landsMs = 200;
+  /**
+   * How long after a start the music begins, on a slow speaker or connection.
+   * It says that it is playing all the while, and that it has not moved.
+   */
+  beginsMs = 0;
   answersMs = 300;
   /** How long after a question what it is doing is looked at. As it answers, without one. */
   seesMs: number | null = null;
@@ -212,7 +217,7 @@ export class FakeSpotify {
     if (!this.isPlaying) {
       return { spotifyId: sound.spotifyId, seconds: this.pausedAt, isPlaying: false };
     }
-    const seconds = sound.fromSeconds + (performance.now() - sound.since) / 1000;
+    const seconds = sound.fromSeconds + Math.max(0, performance.now() - sound.since) / 1000;
     if (seconds < this.lengthOf(sound.spotifyId)) {
       return { spotifyId: sound.spotifyId, seconds, isPlaying: true };
     }
@@ -272,7 +277,7 @@ export class FakeSpotify {
         this.sound = {
           spotifyId,
           fromSeconds: positionMs / 1000,
-          since: performance.now(),
+          since: performance.now() + this.beginsMs,
           isOurs: true,
         };
         this.isPlaying = true;

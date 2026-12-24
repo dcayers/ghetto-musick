@@ -11,7 +11,9 @@ import {
   isLoopHeard,
   loopRefusal,
   loopedPlan,
+  playsAhead,
   restoredLoop,
+  shortestLoop,
 } from "./loop.js";
 import { buildPlan, type PlaybackPlan } from "./plan.js";
 import {
@@ -31,7 +33,8 @@ const song = (id: string, over: Partial<WorkspaceTrack> = {}): WorkspaceTrack =>
   source: "local",
   ...over,
 });
-const streamed = (id: string) => song(id, { source: "streaming", streamingProvider: "spotify" });
+const streamed = (id: string, over: Partial<WorkspaceTrack> = {}) =>
+  song(id, { source: "streaming", streamingProvider: "spotify", ...over });
 const silent = (id: string) => song(id, { source: "missing" });
 
 type Place = string | [id: string, itemId: string, trim?: Partial<WorkspaceSetItem>];
@@ -83,6 +86,47 @@ describe("which stretches can be looped", () => {
     expect(hasSpotify(mixed, region(96, 101))).toBe(true);
   });
 
+  /** This many songs on Spotify, all of them this long but for the last. */
+  const inARow = (count: number, durationSeconds: number) =>
+    planOf(
+      Array.from({ length: count }, (_, at) =>
+        streamed(`s${at}`, { durationSeconds: at === count - 1 ? 300 : durationSeconds }),
+      ),
+    );
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])(
+    "wants ten seconds for each of %i songs on Spotify",
+    (count) => {
+      const plan = inARow(count, 10);
+      expect(shortestLoop(plan, region(0, 10 * count))).toBe(10 * count);
+      expect(loopRefusal(plan, region(0, 10 * count))).toBeNull();
+      expect(loopRefusal(plan, region(0, 10 * count - 1))).toMatch(
+        new RegExp(`at least ${10 * count} seconds long`),
+      );
+    },
+  );
+
+  it("wants more of songs that start close together, so that a minute has six at most", () => {
+    // Four in the first three seconds. In a loop of 40 seconds a minute has eight.
+    const four = inARow(4, 1);
+    const shortest = shortestLoop(four, region(0, 40));
+    expect(shortest).toBe(58);
+    expect(loopRefusal(four, region(0, 57))).toMatch(/4 Spotify songs .* at least 58 seconds long/);
+    expect(loopRefusal(four, region(0, 58))).toBeNull();
+    // Two or three can be as close as they like.
+    expect(shortestLoop(inARow(2, 1), region(0, 20))).toBe(20);
+    expect(shortestLoop(inARow(3, 1), region(0, 30))).toBe(30);
+  });
+
+  it("does not go round more than six songs that start within a minute, however long it is", () => {
+    const seven = inARow(7, 9);
+    expect(loopRefusal(seven, region(0, 300))).toBe(
+      "More than 6 of the 7 Spotify songs in this loop start within one minute, and Spotify is " +
+        "not told to play more often than that. Loop fewer of them.",
+    );
+    expect(loopRefusal(seven, region(9, 300))).toBeNull();
+  });
+
   it("goes no further than the set", () => {
     expect(cutToSet(files, region(-4, 260))).toEqual(region(0, 200));
   });
@@ -119,6 +163,29 @@ describe("the plan with a loop on", () => {
     const mix = { ...clipPlan(set, window), repeatFromSeconds: 90 };
     expect(firstInLoop(mix)?.trackId).toBe("a");
     expect(firstInLoop(set)).toBeNull();
+  });
+});
+
+describe("when Spotify will be told to play by itself", () => {
+  const plan = planOf([
+    song("a", { durationSeconds: 20 }),
+    streamed("s", { durationSeconds: 15 }),
+    streamed("t", { durationSeconds: 45 }),
+    silent("m"),
+    streamed("u"),
+  ]);
+
+  it("is at the start of each song of the next minute that is still to come", () => {
+    expect(playsAhead(plan, 0)).toEqual([20, 35]);
+    // What has no audio is passed over.
+    expect(playsAhead(plan, 25)).toEqual([10, 55]);
+    expect(playsAhead(plan, 40)).toEqual([40]);
+  });
+
+  it("is at every pass of a loop", () => {
+    const looped = loopedPlan(plan, region(25, 45));
+    expect(playsAhead(looped, 30)).toEqual([5, 15, 25, 35, 45, 55]);
+    expect(playsAhead(loopedPlan(plan, region(0, 10)), 5)).toEqual([]);
   });
 });
 

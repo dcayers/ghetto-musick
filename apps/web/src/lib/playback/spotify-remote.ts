@@ -45,7 +45,7 @@
  * for as long as Spotify answers at all. What the DJ presses here is sent at once.
  */
 
-import { firstInLoop } from "./loop.js";
+import { MOST_PLAYS_A_MINUTE, firstInLoop, mostInAMinute, playsAhead } from "./loop.js";
 import {
   MOVE_ON_SECONDS,
   goOf,
@@ -308,6 +308,12 @@ export class SpotifyRemote {
   /** Spotify has been asked ahead of that one. */
   private isAskedAhead = false;
   private due: Due | null = null;
+  /** Clock times of the plays of the last minute, since the transport was last stopped. */
+  private plays: readonly number[] = [];
+  /** How long until each play of the next minute that the clock will come to by itself. */
+  private ahead: () => readonly number[] = () => [];
+  /** Where the loop goes round, and since when it has gone round there without a press. */
+  private round: { from: number | undefined; until: number; since: number } | null = null;
   private now = 0;
   private latency = ASSUMED_LATENCY_SECONDS;
   /**
@@ -366,7 +372,12 @@ export class SpotifyRemote {
 
     let want = playing ? wantedAt(plan, positionSeconds) : null;
     const held = this.held;
-    this.isRepeating = playing && plan.repeatFromSeconds !== undefined;
+    const { repeatFromSeconds: from, totalSeconds: until } = plan;
+    this.isRepeating = playing && from !== undefined;
+    if (this.round?.from !== from || this.round?.until !== until) {
+      this.round = { from, until, since: nowSeconds };
+    }
+    this.ahead = () => playsAhead(plan, positionSeconds);
     const { isComeTo } = this;
     let isShort = false;
 
@@ -438,6 +449,8 @@ export class SpotifyRemote {
     this.isRepeating = false;
     this.due = null;
     this.dueAt = Number.POSITIVE_INFINITY;
+    this.plays = [];
+    this.round = null;
     this.publish(null);
     this.reconcile();
   }
@@ -465,7 +478,8 @@ export class SpotifyRemote {
     return held.offsetAtStart + (this.now - held.startedAt);
   }
 
-  private reconcile(): void {
+  /** `isPressed` is false for what a loop has come to, and has asked Spotify about. */
+  private reconcile(isPressed = true): void {
     if (this.busy) return;
     const { want, held } = this;
 
@@ -484,7 +498,10 @@ export class SpotifyRemote {
       held.state === "playing" &&
       Math.abs(this.expected(held) - want.offset) <= RESTART_TOLERANCE_SECONDS;
     if (isInStep || want.key === this.refused) this.due = null;
-    else if (this.mayGo()) this.sendPlay(want);
+    else if (this.mayGo()) {
+      if (isPressed && this.round !== null) this.round.since = this.now;
+      this.sendPlay(want);
+    }
   }
 
   /**
@@ -499,6 +516,7 @@ export class SpotifyRemote {
   }
 
   private sendPlay(want: Want): void {
+    this.plays = [...this.plays.filter((at) => at > this.now - 60), this.now];
     const previous = this.held?.state === "paused" ? null : this.held;
     const held: Held = {
       key: want.key,
@@ -801,8 +819,31 @@ export class SpotifyRemote {
       due.hasFailed = false;
       return;
     }
+    if (due.offset !== null && this.freeAt > this.now + DUE_TOLERANCE_SECONDS) {
+      due.silentSince = this.freeAt;
+      due.askFrom = this.freeAt - this.answerTime;
+      return;
+    }
     this.due = null;
-    this.reconcile();
+    this.reconcile(false);
+  }
+
+  /**
+   * When a loop may next tell Spotify to play. It is long enough for that
+   * (`shortestLoop`) by what the library says of its songs, and Spotify's copy
+   * of one can be over sooner.
+   */
+  private get freeAt(): number {
+    const since = this.round?.since ?? 0;
+    const sixth = this.plays.filter((at) => at >= since).at(-MOST_PLAYS_A_MINUTE);
+    return sixth === undefined ? Number.NEGATIVE_INFINITY : sixth + 60;
+  }
+
+  /** Whether a play that nobody asked for leaves every minute with no more than there may be. */
+  private hasRoom(): boolean {
+    const { now, plays } = this;
+    const ahead = this.ahead().map((seconds) => now + seconds);
+    return mostInAMinute([...plays, now, ...ahead]) <= MOST_PLAYS_A_MINUTE;
   }
 
   /**
@@ -896,7 +937,8 @@ export class SpotifyRemote {
       Math.abs(drift) > DRIFT_TOLERANCE_SECONDS &&
       this.now - held.correctedAt >= CORRECTION_INTERVAL_SECONDS &&
       // In a loop the next command puts it right, and is not far off.
-      !(this.isRepeating && this.dueAt - this.now < CORRECTION_INTERVAL_SECONDS)
+      !(this.isRepeating && this.dueAt - this.now < CORRECTION_INTERVAL_SECONDS) &&
+      this.hasRoom()
     ) {
       this.sendPlay(want);
       return;

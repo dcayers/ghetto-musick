@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FakeSpotify, TimedAudioElement } from "../lib/playback/fake-listening.js";
+import { loopRefusal } from "../lib/playback/loop.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
 import {
   TRACKS,
@@ -110,6 +111,19 @@ const DOWN = {
 } as const;
 const UP = { loses: {}, failsMs: null } as const;
 
+/** Songs that start one soon after the other, in a loop that is as short as it may be. */
+function clustered(count: number, everySeconds: number) {
+  const songs = Array.from({ length: count }, (_, at) =>
+    onSpotify(fresh(`c${at}-`), { durationSeconds: at === count - 1 ? 200 : everySeconds }),
+  );
+  open(songs);
+  let until = 10 * count;
+  while (until < 180 && loopRefusal(state().plan, { startSeconds: 0, endSeconds: until }) !== null) {
+    until += 1;
+  }
+  return { songs, from: 0, until };
+}
+
 /** The most starts there were in any one minute. */
 function mostInAMinute(): number {
   const { playsAt } = world.spotify;
@@ -120,7 +134,7 @@ function mostInAMinute(): number {
 }
 
 async function end(): Promise<void> {
-  Object.assign(world.spotify, { refuses: {}, ...UP, landsMs: 200, answersMs: 300 });
+  Object.assign(world.spotify, { refuses: {}, ...UP, landsMs: 200, beginsMs: 0, answersMs: 300 });
   state().stop();
   state().stop();
   state().clearLoop();
@@ -882,6 +896,7 @@ describe("how often Spotify is told to play", () => {
     make: () => { songs: WorkspaceTrack[]; from: number; until: number },
     arrange?: (spotify: FakeSpotify) => void,
   ];
+  const SHORTEST = "as short as it may be";
   const scenes: Scene[] = [
     ["the shortest loop there is", () => ({ songs: [onSpotify(fresh("s"))], from: 40, until: 50 })],
     [
@@ -948,6 +963,28 @@ describe("how often Spotify is told to play", () => {
         until: 40,
       }),
     ],
+    ...[
+      ...[3, 4, 5, 6].map((count) => [count, 1] as const),
+      ...[4, 5, 7, 8].map((count) => [count, 10] as const),
+    ].map(([count, everySeconds]): Scene => [
+      `one over ${count} songs that start ${everySeconds} s apart, as short as it may be`,
+      () => clustered(count, everySeconds),
+    ]),
+    [
+      // Ten seconds apart, until the third turns out to be over sooner.
+      "one over four songs, with a shorter copy in the middle of it",
+      () => ({
+        songs: [
+          onSpotify(fresh("s"), { durationSeconds: 10 }),
+          onSpotify(fresh("t"), { durationSeconds: 10 }),
+          onSpotify(fresh("u"), { durationSeconds: 10 }),
+          onSpotify(fresh("v")),
+        ],
+        from: 0,
+        until: 47,
+      }),
+      (spotify) => spotify.lengths.set(`sp-${fresh("t")}`, 4),
+    ],
     [
       "one that Spotify never says it is moving in",
       () => ({ songs: [onSpotify(fresh("s"))], from: 40, until: 56 }),
@@ -960,14 +997,33 @@ describe("how often Spotify is told to play", () => {
     ],
   ];
 
-  it.each(scenes)("is six times a minute at most: %s", async (_name, make, arrange) => {
-    const { songs, from, until } = make();
-    open(songs);
-    arrange?.(world.spotify);
-    loop(from, until);
+  describe.each([
+    ["when its music begins at once", 0],
+    ["when its music begins 3.5 s late", 3500],
+    ["when its music begins 5 s late", 5000],
+  ])("%s", (_when, beginsMs) => {
+    it.each(scenes)("is six times a minute at most: %s", async (name, make, arrange) => {
+      const { songs, from, until } = make();
+      open(songs);
+      world.spotify.beginsMs = beginsMs;
+      arrange?.(world.spotify);
+      loop(from, until);
+      state().play();
+      await pass(60 * MINUTES);
+      expect(plays().length).toBeGreaterThan(0);
+      expect(mostInAMinute()).toBeLessThanOrEqual(6);
+      if (name.endsWith(SHORTEST)) expect(state().status).toBe("playing");
+    });
+  });
+
+  it("puts a song back in its place while there is room for it", async () => {
+    const s = fresh("s");
+    open([onSpotify(s)]);
+    world.spotify.beginsMs = 3500;
+    loop(0, 60);
     state().play();
-    await pass(60 * MINUTES);
-    expect(mostInAMinute()).toBeLessThanOrEqual(6);
+    await pass(59);
+    expect(plays().length).toBeGreaterThan(1);
   });
 
   it.each(
