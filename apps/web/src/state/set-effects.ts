@@ -55,14 +55,19 @@ import { setSetEffects } from "./playback.js";
 import {
   answered,
   connectEffectHistory,
+  doubtSet,
+  hasLeftServer,
   idNow,
   inTime,
+  isEntryUndone,
   isTempId,
+  isYetToBeSent,
   itemOnServer,
   leaveEffectOut,
   mayBeDone,
   openOrderWrite,
   recordEffectEdit,
+  recordEffectLeft,
   rowIdOf,
   settleSaveState,
   takeEffectBack,
@@ -274,6 +279,11 @@ interface Save {
   isOvertaken: boolean;
   /** The song it is asking for a new row on, while that request is open. */
   makingOn: string | null;
+  /**
+   * The request that is open, and what comes of its answer. Null while it waits
+   * for something else, which can be for a song that is still to be added.
+   */
+  asking: Promise<unknown> | null;
 }
 
 const saving = new Map<string, Save>();
@@ -322,6 +332,7 @@ async function saveClip(effectId: string): Promise<unknown> {
       running: Promise.resolve(null),
       isOvertaken: false,
       makingOn: null,
+      asking: null,
     };
     saving.set(effectId, started);
     started.running = sync(setId, effectId, started).finally(() => {
@@ -339,21 +350,23 @@ async function saveClip(effectId: string): Promise<unknown> {
 }
 
 /**
- * Saves several clips at once. Gives how each went, as `saveClip` does.
+ * Saves several clips at once. Gives how each went, by clip, as `saveClip` does.
  *
  * Whatever order they are given in, each new one waits for one that is under
  * it. In any other order two could wait for each other, and for ever: the first
  * wait can still be on when the same clips are saved again.
  */
-function saveTogether(effectIds: readonly string[]): readonly Promise<unknown>[] {
+function saveTogether(effectIds: readonly string[]): ReadonlyMap<string, Promise<unknown>> {
   let before: Promise<unknown> | null = null;
-  return [...effectIds].sort((a, b) => orderOf(a) - orderOf(b)).map((effectId) => {
+  const saves = new Map<string, Promise<unknown>>();
+  for (const effectId of [...effectIds].sort((a, b) => orderOf(a) - orderOf(b))) {
     const isNew = !rows.has(effectId) && wantedRow(effectId) !== null;
     if (isNew && before !== null) madeAfter.set(effectId, before);
     const saved = saveClip(effectId);
     if (isNew) before = saved;
-    return saved;
-  });
+    saves.set(effectId, saved);
+  }
+  return saves;
 }
 
 /** The clip there should be a row for: none while its song is out of the set. */
@@ -401,80 +414,115 @@ async function sync(setId: string, effectId: string, self: Save): Promise<unknow
       await removal;
       continue;
     }
-    const sent = [...(unsettled.get(effectId) ?? [])];
-    const asked = unheard.get(effectId);
-    const isUnheard = unheard.delete(effectId);
-    try {
-      if (row === undefined && asked) {
-        // Not made a second time, and not left there if it is not wanted.
-        const made = await rowMadeFor(setId, asked);
-        if (!isOpen()) return null;
-        if (made !== undefined) rows.set(effectId, made);
-        continue;
-      }
-      if (wanted === null) {
-        await answered(() => deleteSetEffect(setId, row!.id), "set");
-        if (isOpen()) rows.delete(effectId);
-        if (isOpen()) settle(effectId, sent);
-        continue;
-      }
-      self.makingOn = row === undefined ? wanted.setItemId : null;
-      const answer =
-        row === undefined
-          ? await answered(() => createSetEffect(setId, wanted), "set")
-          : await answered(
-              () => updateSetEffect(setId, row.id, isUnheard ? all(wanted) : difference(row, wanted)!),
-              "set",
-            );
-      self.makingOn = null;
-      if (!isOpen()) return null;
-      rows.set(effectId, answer);
-      settle(effectId, sent);
-      // The answer is what was stored, times rounded. Unless the clip has
-      // been changed again since, in which case that is the newer claim.
-      if (find(effectId) === wanted) put(effectId, { ...answer, id: effectId });
-    } catch (error) {
-      self.makingOn = null;
-      if (!isOpen()) return null;
-      // `restore` drops a row whose song has been put back on a new one.
-      const isDropped = row !== undefined && !rows.has(effectId);
-      const isMove = row !== undefined && row.setItemId !== wanted?.setItemId;
-      // The song it was to go to can be what was not found.
-      const isSongGone =
-        isMove && wanted !== null && !isDropped && isNotFound(error)
-          ? await isOnServer(setId, row.id)
-          : false;
-      if (!isOpen()) return null;
-      const isGone = isDropped || (isNotFound(error) && !isSongGone);
-      if (isGone && row !== undefined) rows.delete(effectId);
-      // Already deleted is what was being asked for.
-      if (isGone && wanted === null) continue;
-      // It was moved off a song that has been taken out since, and its row went
-      // with that song before the move got there. It needs a row of its own.
-      if (isGone && isMove && !isInSet(row.setItemId)) continue;
-      // Or it was to be deleted before that, and was: only nobody said so.
-      if (isGone && isUnheard) continue;
-      if (mayBeDone(error)) unheard.set(effectId, row === undefined ? wanted : null);
-      // This one was not done, and what became of the one before is as it was.
-      else if (isUnheard && row !== undefined) unheard.set(effectId, null);
-      // Changed again since: that one gets a try of its own. So does one whose
-      // song has been taken out, which mostly leaves nothing to say.
-      if (wantedRow(effectId) !== wanted) continue;
-      backToRow(effectId);
-      // Done with here, so that putting it right can be asked for already.
-      if (saving.get(effectId) === self) saving.delete(effectId);
-      const refusal = isSongGone
-        ? new Error(SONG_GONE)
-        : (error ?? new Error("The server refused the change."));
-      if (row === undefined && restoring.has(effectId)) unmade.add(effectId);
-      else sayNotSaved(effectId, refusal);
-      return refusal;
-    }
+    self.asking = ask(setId, effectId, self);
+    const refusal = await self.asking;
+    self.asking = null;
+    if (refusal !== null) return refusal;
   }
   // Nothing is sent for one whose song is out of the set, so nothing has been
   // agreed to either. It is saved when the song is back.
   if (isOpen() && !isAway(effectId)) settleAll(effectId);
   return null;
+}
+
+/**
+ * Asks the server for the next thing there is to ask of it about a clip.
+ * Resolves to why it was refused, when that has been seen to here, or to null:
+ * there may be more to ask.
+ */
+async function ask(setId: string, effectId: string, self: Save): Promise<unknown> {
+  const isOpen = () => useSetEffects.getState().setId === setId && !self.isOvertaken;
+  const wanted = wantedRow(effectId);
+  const row = rows.get(effectId);
+  const sent = [...(unsettled.get(effectId) ?? [])];
+  const isUnheard = unheard.has(effectId);
+  const asked = unheard.get(effectId);
+  try {
+    if (row === undefined && asked) {
+      // Not made a second time, and not left there if it is not wanted.
+      const made = await rowMadeFor(setId, asked);
+      if (!isOpen()) return null;
+      unheard.delete(effectId);
+      if (made !== undefined) rows.set(effectId, made);
+      return null;
+    }
+    if (wanted === null) {
+      if (row !== undefined) await answered(() => deleteSetEffect(setId, row.id), "set");
+      if (!isOpen()) return null;
+      rows.delete(effectId);
+      unheard.delete(effectId);
+      settle(effectId, sent);
+      return null;
+    }
+    self.makingOn = row?.setItemId === wanted.setItemId ? null : wanted.setItemId;
+    const answer =
+      row === undefined
+        ? await answered(() => createSetEffect(setId, wanted), "set")
+        : await answered(
+            () => updateSetEffect(setId, row.id, isUnheard ? all(wanted) : difference(row, wanted)!),
+            "set",
+          );
+    self.makingOn = null;
+    if (!isOpen()) return null;
+    rows.set(effectId, answer);
+    unheard.delete(effectId);
+    settle(effectId, sent);
+    // The answer is what was stored, times rounded. Unless the clip has
+    // been changed again since, in which case that is the newer claim.
+    if (find(effectId) === wanted) put(effectId, { ...answer, id: effectId });
+    return null;
+  } catch (error) {
+    self.makingOn = null;
+    if (!isOpen()) return null;
+    // `restore` drops a row whose song has been put back on a new one.
+    const isDropped = row !== undefined && !rows.has(effectId);
+    const isMove = row !== undefined && row.setItemId !== wanted?.setItemId;
+    // The song it was to go to can be what was not found.
+    const isSongGone =
+      isMove && wanted !== null && !isDropped && isNotFound(error)
+        ? await isOnServer(setId, row.id)
+        : false;
+    if (!isOpen()) return null;
+    const isGone = isDropped || (isNotFound(error) && !isSongGone);
+    if (isGone) {
+      rows.delete(effectId);
+      unheard.delete(effectId);
+    }
+    // Already deleted is what was being asked for.
+    if (isGone && wanted === null) return null;
+    // It was moved off a song that has been taken out since, and its row went
+    // with that song before the move got there. It needs a row of its own.
+    if (isGone && isMove && !isInSet(row.setItemId)) return null;
+    // Or it was to be deleted before that, and was: only nobody said so.
+    if (isGone && isUnheard) return null;
+    // One that was not done leaves what became of the one before as it was, and
+    // the set may have been read since that.
+    if (mayBeDone(error)) unheard.set(effectId, row === undefined ? (asked ?? wanted) : null);
+    else if (unheard.has(effectId)) doubtSet();
+    // Changed again since: that one gets a try of its own. So does one whose
+    // song has been taken out, which mostly leaves nothing to say.
+    if (wantedRow(effectId) !== wanted) return null;
+    // Its song has been taken out and put back since, and the row went with it.
+    // Unless it had left the song before that: see `restore`.
+    const isRowLost = row !== undefined && hasNewRow(row.setItemId);
+    if (isRowLost && !unheard.has(effectId)) rows.delete(effectId);
+    const isWaitedFor = !isGone && isYetToBeSent(effectId);
+    // Nobody took it off: it was to go with its song, and comes back with that.
+    const isAsked = owed.has(effectId) || unsettledOf(effectId).length > 0;
+    const isWithSong = wanted === null && isAway(effectId) && !isAsked;
+    if (!isWaitedFor && !isWithSong) backToRow(effectId);
+    // Done with here, so that putting it right can be asked for already.
+    if (saving.get(effectId) === self) saving.delete(effectId);
+    const refusal = isSongGone
+      ? new Error(SONG_GONE)
+      : (error ?? new Error("The server refused the change."));
+    if (row === undefined && restoring.has(effectId)) unmade.add(effectId);
+    else {
+      const hasNoRow = row === undefined || isRowLost;
+      sayNotSaved(effectId, refusal, { wanted, hasNoRow, isWaitedFor });
+    }
+    return refusal;
+  }
 }
 
 const SONG_GONE =
@@ -497,22 +545,23 @@ async function isOnServer(setId: string, rowId: string): Promise<boolean> {
 async function rowMadeFor(setId: string, asked: SetEffect): Promise<SetEffect | undefined> {
   const known = new Set([...rows.values()].map((row) => row.id));
   const read = await inTime(() => listSetEffects(setId));
-  // It rounds the times that it stores.
-  const isSame = (a: number, b: number) => Math.abs(a - b) < 0.01;
   return read.find(
     (row) =>
       !known.has(row.id) &&
       row.setItemId === asked.setItemId &&
       row.kind === asked.kind &&
-      isSame(row.startSeconds, asked.startSeconds) &&
-      isSame(row.durationSeconds, asked.durationSeconds),
+      isSameTime(row.startSeconds, asked.startSeconds) &&
+      isSameTime(row.durationSeconds, asked.durationSeconds),
   );
 }
+
+/** The server rounds the times that it stores. */
+const isSameTime = (a: number, b: number): boolean => Math.abs(a - b) < 0.01;
 
 /** Puts a clip as the server last confirmed it, which may be nowhere. */
 function backToRow(effectId: string): void {
   const row = rows.get(effectId);
-  put(effectId, row === undefined ? null : { ...row, id: effectId });
+  put(effectId, row === undefined ? null : { ...onItemNow(row), id: effectId });
 }
 
 /** The edits to a clip that the server has not agreed to, oldest first. */
@@ -551,11 +600,11 @@ function persist(given: Omit<Edit, "seq">): void {
   for (const { effectId } of edit.ops) {
     unsettled.set(effectId, (unsettled.get(effectId) ?? new Set()).add(edit));
   }
-  track(saveTogether(edit.ops.map((op) => op.effectId)));
+  track(saveTogether(edit.ops.map((op) => op.effectId)).values());
 }
 
 /** Counts saves as open work until all of them are done. */
-const track = (saves: readonly Promise<unknown>[]): void =>
+const track = (saves: Iterable<Promise<unknown>>): void =>
   trackSetWrite(Promise.all(saves).then(() => {}));
 
 let editSeq = 0;
@@ -564,22 +613,42 @@ let editSeq = 0;
 const restoring = new Set<string>();
 /** Those of them that the server would not make. */
 const unmade = new Set<string>();
-/** The undo entry of the step that is being sent, which the workspace reports on. */
-let stepInHand: number | null = null;
+/**
+ * The undo entry of the step that is being sent, which the workspace reports on,
+ * and the clips whose part in it is still to be answered.
+ */
+let stepInHand: { readonly entryId: number; readonly effectIds: Set<string> } | null = null;
+
+/** What there is to know of a clip that was refused, besides what its row says. */
+interface Refused {
+  /** The clip as it was to be, or null for one that was to be deleted. */
+  readonly wanted: SetEffect | null;
+  /** Whether it has no row to go back to, though it may have been there before. */
+  readonly hasNoRow: boolean;
+  /** Whether a step has put it where it is, and is still to send that. */
+  readonly isWaitedFor: boolean;
+}
 
 /**
  * Gives up what was to be saved of a clip that has been put back to its row,
  * and says what that was. Says nothing where another clip of the same group was
  * refused first.
  */
-function sayNotSaved(effectId: string, refusal: unknown): void {
-  const owedAs = owed.get(effectId);
-  const refused = giveUp(effectId, refusal);
+function sayNotSaved(effectId: string, refusal: unknown, left: Refused): void {
+  // No edit may be waiting for it: what is sent when its song is back in the set
+  // was asked for before that. A step says for itself what it could not do.
+  const wanted = isInHand(effectId) ? undefined : left.wanted;
+  const isAsked = owed.has(effectId);
+  const owedAs = isAsked ? owed.get(effectId) : wanted;
+  const refused = giveUp(effectId, refusal, left);
   if (refused.length > 0) {
     sayRefused(
-      refused.filter(({ entryId }) => entryId === null || entryId !== stepInHand),
+      refused.filter(({ entryId }) => entryId === null || entryId !== stepInHand?.entryId),
       refusal,
     );
+  } else if (owedAs !== undefined && !isAsked && isAway(effectId)) {
+    // Still with its song, and the row it has on another can be left there.
+    doubtSet();
   } else if (owedAs !== undefined) {
     sayItStays(effectId, owedAs, refusal);
   }
@@ -618,12 +687,23 @@ function reasonFor(refusal: unknown, it: string): string {
  *
  * Returns the edits, newest first. None when they have been given up already.
  */
-function giveUp(effectId: string, refusal: unknown): readonly Edit[] {
+function giveUp(
+  effectId: string,
+  refusal: unknown,
+  { hasNoRow, isWaitedFor }: Refused,
+): readonly Edit[] {
   const refused = unsettledOf(effectId);
   const start = refused[0] === undefined ? undefined : opOn(refused[0], effectId)?.from;
   // Its row is not what it was, so it is put as it was and the server told.
-  // Unless there is no such clip any more: see `sayRefused`.
-  const isOwed = owed.delete(effectId) && start !== undefined && !isNotFound(refusal);
+  // Unless there is no such clip any more: see `sayRefused`. One that was there
+  // before all of them and has no row went with a song, and is made again. And
+  // one whose row is somewhere else is moved from there: it can be on the second
+  // half of a split that has been refused since.
+  const wasOwed = owed.delete(effectId) && !isNotFound(refusal);
+  const row = rows.get(effectId);
+  const isElsewhere = start != null && row !== undefined && !isInPlace(row, onItemNow(start));
+  const isLeft = start != null && (hasNoRow || isElsewhere);
+  const isOwed = start !== undefined && !isWaitedFor && (wasOwed || isLeft);
   if (isOwed) put(effectId, start === null ? null : onItemNow(start));
 
   const others = new Set<string>();
@@ -636,7 +716,7 @@ function giveUp(effectId: string, refusal: unknown): readonly Edit[] {
         entryId: edit.entryId,
         since: edit.entryId ?? Infinity,
         isNewer: (held) => held.seq > edit.seq,
-        isShown: isOther,
+        isShown: isOther || isWaitedFor,
       });
       if (isOther) others.add(op.effectId);
     }
@@ -644,6 +724,24 @@ function giveUp(effectId: string, refusal: unknown): readonly Edit[] {
   putRight(isOwed ? [effectId, ...others] : [...others]);
   return newestFirst;
 }
+
+/** Whether a song has another row than this by now: it was taken out, and has been put back. */
+const hasNewRow = (setItemId: string): boolean => {
+  const now = idNow(setItemId);
+  return now !== setItemId && !isTempId(now);
+};
+
+/** Whether a row is where a clip is, as near as the server stores times. */
+const isInPlace = (row: SetEffect, clip: SetEffect): boolean =>
+  row.setItemId === clip.setItemId &&
+  isSameTime(row.startSeconds, clip.startSeconds) &&
+  isSameTime(row.durationSeconds, clip.durationSeconds);
+
+/** Whether a clip is one of those that a step is sending, and has yet to hear of. */
+const isInHand = (effectId: string): boolean => stepInHand?.effectIds.has(effectId) ?? false;
+
+/** Whether an edit has been undone, by a step that need not have been answered. */
+const isUndone = ({ entryId }: Edit): boolean => entryId !== null && isEntryUndone(entryId);
 
 const opOn = (edit: Edit, effectId: string): EffectOp | undefined =>
   edit.ops.find((op) => op.effectId === effectId);
@@ -667,11 +765,14 @@ function takeOut(
 ): void {
   const { effectId } = op;
   const left = takeEffectBack(op, find(effectId), place);
-  const { next } = without(op);
+  const standing = without(op);
   // Those that are still open for another of their clips as well.
   const open = new Set([...unsettled.values()].flatMap((edits) => [...edits]));
-  const newer = [...open].filter((edit) => isNewer(edit) && opOn(edit, effectId) !== undefined);
-  for (const edit of newer.sort(bySeq)) {
+  const newer = [...open]
+    .filter((edit) => isNewer(edit) && opOn(edit, effectId) !== undefined)
+    .sort(bySeq);
+  for (const edit of newer) {
+    const { next } = isUndone(edit) ? standing.aside() : standing;
     edit.ops = edit.ops.flatMap((held) => (held.effectId === effectId ? (next(held) ?? []) : [held]));
     if (opOn(edit, effectId) === undefined) unsettled.get(effectId)?.delete(edit);
   }
@@ -684,20 +785,62 @@ function putRight(effectIds: readonly string[]): void {
   // One on a song that is out of the set has to wait until that is back.
   for (const id of effectIds) if (apart.includes(id) || isAway(id)) owed.set(id, find(id));
   if (apart.length === 0) return;
-  track(saveTogether(apart));
+  track(saveTogether(apart).values());
 }
 
-/** Says that a clip could not be put right, and is as the server has it. */
-function sayItStays(effectId: string, wanted: SetEffect | null, refusal: unknown): void {
-  const clip = wanted ?? find(effectId);
-  if (clip === null) return;
+/**
+ * Says that a clip could not be put right, and is as the server has it.
+ *
+ * No edit says that it is there. So that is put on the undo stack as a step of
+ * its own, which is also the way to try it again: a song that an undo takes out
+ * would otherwise take the clip along, and no step would bring that back.
+ */
+function sayItStays(effectId: string, owedAs: SetEffect | null, refusal: unknown): void {
+  const wanted = owedAs && onItemNow(owedAs);
+  const here = find(effectId);
+  // Its row is on a song that is being taken out, and may be on screen again by
+  // now. What comes of that says whether it can still be put right, or is to be
+  // made again elsewhere. As it is when that song has gone already, and the row
+  // with it.
+  const row = rows.get(effectId);
+  const isLeaving = isAway(effectId) || (row !== undefined && isTempId(idNow(row.setItemId)));
+  const removal = isLeaving ? openOrderWrite() : null;
+  const isSongGone = here !== null && isAway(effectId) && hasLeftServer(here.setItemId);
+  // Unless it never got there: then its row is on the song it was to leave.
+  if (isSongGone && row !== undefined && hasLeftServer(row.setItemId)) rows.delete(effectId);
+  if (removal !== null || isSongGone) {
+    put(effectId, wanted);
+    owed.set(effectId, wanted);
+    track([Promise.resolve(removal).then(() => saveClip(effectId))]);
+    return;
+  }
+  const clip = wanted ?? here;
+  // It is where it was to be, as far as is known here.
+  if (clip === null || (wanted && here && difference(wanted, here) === null)) return;
   const what = `the ${inWords(clip.kind)}`;
   const song = titleOn(clip.setItemId);
   const said =
     wanted === null
       ? `Could not take ${what} off ${song} again.`
       : `Could not put ${what} on ${song} back as it was.`;
-  useWorkspace.getState().announceFailure(`${said}${reasonFor(refusal, "It")}`);
+  const isStep = [wanted, here].every((effect) => effect === null || isInSet(effect.setItemId));
+  if (isStep) {
+    const op: EffectOp = { op: "changeEffect", effectId, from: wanted, to: here };
+    recordEffectLeft(...nameOf(op), op);
+  }
+  const next = isStep ? " Undo will try it again." : "";
+  useWorkspace.getState().announceFailure(`${said}${reasonFor(refusal, "It")}${next}`);
+}
+
+/** What one change to one clip is called on the undo stack. */
+function nameOf({ from, to }: EffectOp): [EditKind, string] {
+  if (from === null) return ["add-effect", `Add ${effectsText([to!])}${songText("to", [to!])}`];
+  if (to === null) {
+    return ["remove-effect", `Remove ${effectsText([from])}${songText("from", [from])}`];
+  }
+  const { kind, verb } = editOf([difference(from, to) ?? {}]);
+  const word = from.setItemId === to.setItemId ? "on" : "to";
+  return [kind, `${verb} ${effectsText([to])}${songText(word, [to])}`];
 }
 
 /* ------------------------------------------------------------- loading -- */
@@ -1027,13 +1170,15 @@ connectEffectHistory({
   save: (ops) => putRight(ops.map((op) => op.effectId)),
 
   send: async (ops, entryId) => {
-    stepInHand = entryId;
+    const effectIds = new Set(ops.map((op) => op.effectId));
+    stepInHand = { entryId, effectIds };
     try {
-      const saves = saveTogether(ops.map((op) => op.effectId));
+      const saves = saveTogether([...effectIds]);
       await Promise.all(
-        saves.map(async (save) => {
+        [...saves].map(async ([effectId, save]) => {
           const refusal = await save;
           if (refusal !== null) throw refusal;
+          effectIds.delete(effectId);
         }),
       );
     } finally {
@@ -1067,7 +1212,10 @@ connectEffectHistory({
   },
 
   areOff: async (itemId) => {
-    const staying = useSetEffects.getState().effects.map(({ id }) => id);
+    // Those on a song that is being taken out come back if that is refused, and so
+    // does one that is being deleted.
+    const isAsked = (id: string) => (unsettled.get(id)?.size ?? 0) > 0;
+    const staying = [...everyEffect().map(({ id }) => id), ...[...unsettled.keys()].filter(isAsked)];
     const open = [...saving.keys()];
     for (;;) {
       const runs = open.flatMap((id) => saving.get(id)?.running ?? []);
@@ -1075,9 +1223,28 @@ connectEffectHistory({
       await Promise.all(runs);
     }
     return !staying.some((id) => {
-      const isAsked = open.includes(id) && unheard.has(id);
-      return isAsked || rows.get(id)?.setItemId === itemId;
+      const isUnheard = open.includes(id) && unheard.has(id);
+      return isUnheard || rows.get(id)?.setItemId === itemId;
     });
+  },
+
+  bringOff: async (itemId) => {
+    const mayBeOnIt = (id: string) => {
+      const here = wantedRow(id);
+      const isElsewhere = here !== null && here.setItemId !== itemId;
+      return isElsewhere && rows.has(id) && unheard.get(id) === null;
+    };
+    const ids = [...unheard.keys()].filter(mayBeOnIt);
+    putRight(ids);
+    for (;;) {
+      const open = ids.flatMap((id) => saving.get(id)?.asking ?? []);
+      if (open.length === 0) break;
+      await Promise.all(open);
+    }
+    // One that is on its way to a song that is still to be added may be waiting
+    // for the very removal this is for. It is sent after that in any case, and
+    // is given a new row then if it has lost the one it had.
+    return !ids.some((id) => mayBeOnIt(id) && !saving.has(id));
   },
 
   known: () => {
@@ -1110,6 +1277,9 @@ connectEffectHistory({
       const row = rows.get(id);
       // Moved here from another song, which still has the row.
       if (row !== undefined && !isGone(row)) continue;
+      // It may have left the song before that was taken out, without anybody
+      // saying so. The row is asked for first, and a new one made if it is gone.
+      if (unheard.get(id) === null) continue;
       const open = saving.get(id);
       // Or it is being given one there, which is still to be heard of. The
       // save goes on from that row to this song.
@@ -1126,7 +1296,7 @@ connectEffectHistory({
       madeAfter.delete(id);
     }
     const ids = back.map(({ id }) => id);
-    await Promise.all(saveTogether(ids));
+    await Promise.all(saveTogether(ids).values());
     // One that has a row was made, and what was refused is a change made to it
     // since. That has been said.
     for (const id of ids) restoring.delete(id);

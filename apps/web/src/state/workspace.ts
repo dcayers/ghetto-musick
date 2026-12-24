@@ -815,6 +815,7 @@ function persist(state: WorkspaceState): void {
  *   given since the read began, or still being saved, is kept, and so are the
  *   other three of a track that was saved since. This goes for an import too:
  *   it does not hold up the page, and reads the whole library when it is done.
+ *   And for the songs in a set that is being opened, which come with it.
  * - **The graph** is taken whole or not at all (`refreshGraph`). It is not
  *   taken while any edit to it is queued or on its way, nor when one has been
  *   sent or answered since the read began. Working out which rows such a read
@@ -856,6 +857,35 @@ const energyEditedAt = new Map<string, number>();
 
 /** When the server last answered a save of each track's tempo, key or first beat. */
 const detailsSavedAt = new Map<string, number>();
+
+/**
+ * A track as it was read, with what it has been given here since that read
+ * began. The one that is `here` already when that comes to the same.
+ */
+function withSavedSince(
+  track: WorkspaceTrack,
+  here: WorkspaceTrack | undefined,
+  readAt: number,
+): WorkspaceTrack {
+  if (here === undefined) return track;
+  const isRatedSince =
+    energyWrites.has(track.id) || (energyEditedAt.get(track.id) ?? 0) > readAt;
+  const isSavedSince = (detailsSavedAt.get(track.id) ?? 0) > readAt;
+  const next = {
+    ...track,
+    ...(isRatedSince ? { energy: here.energy } : {}),
+    ...(isSavedSince
+      ? {
+          bpm: here.bpm,
+          keySignature: here.keySignature,
+          firstBeatSeconds: here.firstBeatSeconds,
+          // Which of them the DJ set by hand.
+          provenance: here.provenance,
+        }
+      : {}),
+  };
+  return sameRow(next, here) ? here : next;
+}
 
 /**
  * A request that edits the graph. Every one goes through here rather than
@@ -1489,6 +1519,7 @@ function forgetOpenWork(): void {
   queuedSteps.length = 0;
   stepInFlight = null;
   entryInFlight = null;
+  isSplitToBeSent = false;
 }
 
 /* ------------------------------------------------------- server writes -- */
@@ -3101,8 +3132,10 @@ function followedBy(first: EditChange, last: EditChange): EditChange {
  * operation rather than two that can point at different edits. A tool change
  * or a rail toggle pushes nothing, so the offer survives those — which is the
  * whole point of splitting the two channels.
+ *
+ * `isApart` is for one that is never to be folded into the entry before it.
  */
-function commitHistory(edit: Omit<HistoryEntry, "id" | "at">): number {
+function commitHistory(edit: Omit<HistoryEntry, "id" | "at">, isApart = false): number {
   historySeq += 1;
   const state = useWorkspace.getState();
   const entry: HistoryEntry = { ...edit, id: historySeq, at: nowMs() };
@@ -3111,10 +3144,11 @@ function commitHistory(edit: Omit<HistoryEntry, "id" | "at">): number {
   // One that is about to be undone is not added to: that would undo this too.
   // Nor is one that is just being redone, and may be refused, or one from before
   // the edit an undo is still taking back: refused, that comes in between.
-  const isMoving =
+  const isKeptApart =
+    isApart ||
     (entryInFlight !== null && previous !== undefined && previous.id <= entryInFlight.id) ||
     queuedSteps.some((step) => step.entryId === previous?.id);
-  const merged = previous === undefined || isMoving ? null : coalesceRefinement(previous, entry);
+  const merged = previous === undefined || isKeptApart ? null : coalesceRefinement(previous, entry);
   const past = merged
     ? [...state.past.slice(0, -1), merged]
     : [...state.past, entry].slice(-HISTORY_LIMIT);
@@ -3139,6 +3173,18 @@ function pushHistory({ before, ...edit }: PendingEdit): Edit {
  * the step has put it on, and a refusal still has to put it back where it was.
  */
 let entryInFlight: HistoryEntry | null = null;
+/** Whether that is a split that has put effects on its second half, and is still to send that. */
+let isSplitToBeSent = false;
+
+/**
+ * Whether the step in flight has moved an effect, and is still to send that. An
+ * edit to it that is refused before then leaves it where the step has put it,
+ * although its row is still where it was.
+ */
+export const isYetToBeSent = (effectId: string): boolean =>
+  isSplitToBeSent &&
+  entryInFlight !== null &&
+  effectOps(entryInFlight).some((op) => op.effectId === effectId);
 
 /** Corrects every entry there is, or drops those `correct` answers null for. */
 function correctHistory(correct: (entry: HistoryEntry) => HistoryEntry | null): void {
@@ -3276,8 +3322,17 @@ function concerns({ change, reapply }: HistoryEntry, ids: ReadonlySet<string>): 
  *   put on such a song goes back to where it was before that, or stays where
  *   it has been moved to since. So does the other half of a song that has been
  *   split since.
+ *
+ * A song that nobody said was added is not shown again because taking it out was
+ * refused as well: no edit says that it is there. What the server has is read.
  */
-function takeBack(change: EditChange, since: number): void {
+function takeBack(refused: EditChange, since: number): void {
+  const isUnheard = ({ id, to }: RowChange<WorkspaceSetItem>) => to === null && unheardRows.has(id);
+  const change: EditChange = {
+    ...refused,
+    items: refused.items.filter((row) => !isUnheard(row)),
+  };
+  if (change.items.length < refused.items.length) inDoubt.add("set");
   const unmade = new Set(
     [...change.nodes, ...change.transitions, ...change.items]
       .filter((row) => row.from === null)
@@ -3291,11 +3346,20 @@ function takeBack(change: EditChange, since: number): void {
   const isMoot = (entry: HistoryEntry) =>
     unmade.size > 0 && entry.id > since && concerns(entry, unmade);
   const strays = new Map<string, SetEffect | null>();
+  const inFlight = entryInFlight;
 
   useWorkspace.setState((state) => {
     let left = change;
-    const past = state.past
-      .flatMap((entry) => (isMoot(entry) ? leaveOut(entry, unmade, strays) : [entry]))
+    // One that is being undone is on neither stack when something has been done
+    // since. Refused, it goes back, and must not lead to such a song either.
+    const undone = inFlight !== null && !state.past.some(({ id }) => id === inFlight.id);
+    const entries = undone ? byAge([...state.past, inFlight]) : state.past;
+    const corrected = entries
+      .flatMap((entry) => {
+        if (!isMoot(entry)) return [entry];
+        // What it did is not on screen, so it says nothing of where an effect is.
+        return leaveOut(entry, unmade, undone && entry === inFlight ? new Map(strays) : strays);
+      })
       .map((entry) => {
         if (entry.id <= since) return entry;
         const nodes = handOver(left.nodes, entry.change.nodes);
@@ -3307,6 +3371,8 @@ function takeBack(change: EditChange, since: number): void {
           change: { nodes: nodes.newer, transitions: transitions.newer, items: items.newer },
         };
       });
+    if (inFlight !== null) entryInFlight = corrected.find(({ id }) => id === inFlight.id) ?? null;
+    const past = undone ? corrected.filter(({ id }) => id !== inFlight.id) : corrected;
     const { nodes, transitions } = state;
     return {
       ...applyChange(
@@ -3436,6 +3502,9 @@ function handOver<Row>(
  * edit to be answered, so the refusal can come after it.
  */
 const undoneEntries = new Set<number>();
+
+/** Whether an entry has been undone, and not redone since. */
+export const isEntryUndone = (entryId: number): boolean => undoneEntries.has(entryId);
 
 /**
  * Second halves of splits the server refused part-way, by the row they had. One
@@ -3662,9 +3731,16 @@ export interface EffectHistory {
   /**
    * For a song that is about to be taken off the server, and what is on it with
    * it. Waits for every save of an effect that is open, and resolves to whether
-   * none of the effects on screen now is on that song there, or may be.
+   * none of the effects that are on another song here is on that song there, or
+   * may be.
    */
   readonly areOff: (itemId: string) => Promise<boolean>;
+  /**
+   * The same, for a removal in its turn. An effect that is shown on another song
+   * may be on this one, where nobody said whether a move of it was done. Asks for
+   * each of those to be where it is shown, and resolves to whether they are.
+   */
+  readonly bringOff: (itemId: string) => Promise<boolean>;
   /**
    * Null when every effect of the set is known here. Otherwise they are read,
    * again if that has failed before, and this resolves to whether they are
@@ -3729,6 +3805,16 @@ export function recordEffectEdit(
     revert: ops.map(inverseEffect),
     reapply: ops,
   }).entryId;
+}
+
+/**
+ * Records where the server has left an effect that it would not have put back,
+ * as a step on top of the others. Nothing was edited, so this is never folded
+ * into the edit before it.
+ */
+export function recordEffectLeft(kind: EditKind, label: string, op: EffectOp): void {
+  const change: EditChange = { nodes: [], transitions: [], items: [] };
+  commitHistory({ kind, label, change, revert: [inverseEffect(op)], reapply: [op] }, true);
 }
 
 /* --------------------------------------------------- history: execution -- */
@@ -4374,11 +4460,31 @@ const isStillOpen = (then: Pick<WorkspaceState, "graphId" | "setId">): boolean =
   return graphId === then.graphId && setId === then.setId;
 };
 
+/**
+ * What the step in flight did, with the songs it took out as its entry has them
+ * by now: a trim made to one before that can have been refused since.
+ */
+function asCorrected(change: EditChange): EditChange {
+  const items = change.items.map((row) => {
+    const held = entryInFlight?.change.items.find(({ id }) => idNow(id) === idNow(row.id));
+    return row.to === null && held?.from ? { ...row, from: held.from } : row;
+  });
+  return { ...change, items };
+}
+
 /** Takes a step the server refused off the screen, puts its entry back and says so. */
 function refuseStep({ direction, entry, change, since, isNew }: Step, error: unknown): void {
   if (direction === "undo") undoneEntries.delete(entry.id);
   else undoneEntries.add(entry.id);
-  takeBack(change, since);
+  // The song was given up while the undo of adding it was on its way, and that
+  // has been said. No step is about it, so it is not shown again for this: what
+  // the server has after all is read.
+  const isAddUndone = direction === "undo" && change.items.some(({ to }) => to === null);
+  if (isAddUndone && entryInFlight === null) {
+    inDoubt.add("set");
+    return;
+  }
+  takeBack(direction === "redo" ? asCorrected(change) : change, since);
   if (entryInFlight !== null) {
     const ops = effectOps(entryInFlight);
     effectHistory?.takeBack(direction === "undo" ? ops.map(inverseEffect) : ops, since);
@@ -4484,6 +4590,7 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
 
   if (lastOrderWrite === null) serverOrder = idsOf(before);
   isOrderKept = true;
+  isSplitToBeSent = add !== undefined;
   trimsHeard.delete(trim.itemId);
   notesHeard.delete(trim.itemId);
   try {
@@ -4497,14 +4604,16 @@ async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promis
       isNoted ? tried(sendNotes(setId!, trim.itemId)) : null,
     ]);
     if (!isOpen()) return false;
+    isSplitToBeSent = false;
     if (isMoot()) return true;
 
-    // A trim made since may be what was refused, after this one was taken.
-    const isTrimmed =
-      trimmed.refusal === null || trimmed.confirmed.outSeconds === wanted.outSeconds;
+    // A trim made since may be what was refused, after this one was taken. Unless
+    // it had that end from before, and has agreed to nothing since.
+    const isTaken =
+      trimsHeard.has(rowIdOf(trim.itemId)) && trimmed.confirmed.outSeconds === wanted.outSeconds;
+    const isTrimmed = trimmed.refusal === null || isTaken;
     let error = refusal ?? (isTrimmed ? null : trimmed.refusal) ?? noted;
     if (error === null) {
-      if (add !== undefined) effectHistory?.show(asRecorded());
       error = await tried(add === undefined ? inTurn(before, () => send(removal)) : send(effects));
       if (!isOpen()) return false;
       // By now the rest of an undo has been done. Cut short again, the song
@@ -4544,22 +4653,6 @@ function withoutTrim(row: RowChange<WorkspaceSetItem>): RowChange<WorkspaceSetIt
   const rest = ({ inSeconds: _in, outSeconds: _out, ...others }: Partial<WorkspaceSetItem>) =>
     others;
   return { ...row, from: rest(row.from), to: rest(row.to) };
-}
-
-/**
- * Where the step in flight and the edits since have put the effects it is about.
- *
- * One of those edits can have been refused before the step's own part was sent,
- * and that puts an effect where its row is, which is from before the step.
- */
-function asRecorded(): readonly EffectOp[] {
-  if (entryInFlight === null) return [];
-  const ids = new Set(effectOps(entryInFlight).map((op) => op.effectId));
-  const newest = new Map<string, EffectOp>();
-  for (const op of useWorkspace.getState().past.flatMap(effectOps)) {
-    if (ids.has(op.effectId)) newest.set(op.effectId, op);
-  }
-  return [...newest.values()];
 }
 
 /** Trims a song on the server to what it is here again, if it has been trimmed there since. */
@@ -4921,6 +5014,13 @@ export const openOrderWrite = (): Promise<void> | null => lastOrderWrite;
 
 /** The running order as the server has it, by id, while a write is open. */
 let serverOrder: readonly string[] = [];
+
+/** Has the set read again as soon as nothing is open: what the server has of it is not known. */
+export const doubtSet = (): void => void inDoubt.add("set");
+
+/** Whether a song that is not on screen has been taken off the server, and that has been answered. */
+export const hasLeftServer = (itemId: string): boolean =>
+  lastOrderWrite === null && !serverOrder.includes(itemId);
 /**
  * True while a split is under way. The server can then have a song that is not
  * on screen with no write open, so what is on screen is not to be taken for
@@ -5071,6 +5171,8 @@ function takeRow(item: WorkspaceSetItem, row: WorkspaceSetItem): void {
 function keepRow(shown: WorkspaceSetItem, instead: string): void {
   const id = rowIdOf(instead);
   remade.delete(id);
+  // It is wanted again, also where nobody had said whether it was taken out.
+  for (const [asked, { row }] of unheardRows) if (row?.id === id) unheardRows.delete(asked);
   showRow(shown.id, { ...asItIsNow(shown), id });
 }
 
@@ -5128,6 +5230,12 @@ async function sendRemoval(setId: string, item: WorkspaceSetItem): Promise<void>
   }
   // A trim that is still open is about the same row, and was made first.
   await trimSaves.get(id)?.running;
+  if ((await effectHistory?.bringOff(id)) === false) {
+    const title = titleOf(useWorkspace.getState(), item.trackId);
+    throw new Error(
+      `An effect may be on ${title} that is not shown there, so it was not removed: the effect would have been lost for good. Try again in a moment.`,
+    );
+  }
   await removeSetItemRequest(setId, id);
   serverOrder = serverOrder.filter((other) => other !== id);
 }
@@ -5265,11 +5373,11 @@ async function switchTo(
   try {
     await setWritesSettled();
     await unwantedRowsSettled();
-    const adapted = await load();
+    const { startedAt, data: adapted } = await timedRead(load);
     if (ticket !== switchTicket) return false;
     await setWritesSettled();
     if (ticket !== switchTicket) return false;
-    openSet(adapted, verb);
+    openSet(adapted, startedAt, verb);
     return true;
   } catch (error) {
     if (ticket !== switchTicket) return false;
@@ -5330,11 +5438,22 @@ function forgetDoubtOfSet(): void {
 /**
  * Puts a loaded set on screen. Synchronous, so nothing can interleave.
  *
+ * `startedAt` is when the read of it began. What has been saved of a song since
+ * is not in it, and neither is what a later read of the library has found.
  * `lead` is said first, for an open that is the second half of something
  * else: one message, so "deleted" is not overwritten by "opened".
  */
-function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): void {
+function openSet(
+  adapted: AdaptedSet,
+  startedAt: number,
+  verb: "Opened" | "Created",
+  lead = "",
+): void {
   const current = useWorkspace.getState();
+  const held = new Map(current.tracks.map((track) => [track.id, track]));
+  const itemTracks = adapted.itemTracks.map((track) =>
+    withSavedSince(track, held.get(track.id), startedAt),
+  );
   const past = historyForSet(current.past);
   const future = historyForSet(current.future);
   // Only a step back to it could have asked for these again. And a whole song
@@ -5353,7 +5472,10 @@ function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): vo
     switchingSetId: null,
     // Inline first, as in `hydrateLive`: an item whose track is not in the
     // library page would otherwise render as a gap in the timeline.
-    tracks: mergeTracks(adapted.itemTracks, current.tracks),
+    tracks:
+      libraryReadAt > startedAt
+        ? mergeTracks(current.tracks, itemTracks)
+        : mergeTracks(itemTracks, current.tracks),
     past: past.kept,
     future: future.kept,
     // An offer describes the workspace before the switch; taking it now
@@ -5836,24 +5958,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const read = tracks.map((track) => {
       const here = held.get(track.id);
       if (!isRead && track !== here) detailsSavedAt.set(track.id, readAt);
-      if (here === undefined) return track;
-      const isRatedSince =
-        energyWrites.has(track.id) || (energyEditedAt.get(track.id) ?? 0) > readAt;
-      const isSavedSince = (detailsSavedAt.get(track.id) ?? 0) > readAt;
-      const next = {
-        ...track,
-        ...(isRatedSince ? { energy: here.energy } : {}),
-        ...(isSavedSince
-          ? {
-              bpm: here.bpm,
-              keySignature: here.keySignature,
-              firstBeatSeconds: here.firstBeatSeconds,
-              // Which of them the DJ set by hand.
-              provenance: here.provenance,
-            }
-          : {}),
-      };
-      return sameRow(next, here) ? here : next;
+      return withSavedSince(track, here, readAt);
     });
     const isSame = read.every((track) => held.get(track.id) === track);
     set({
@@ -7004,13 +7109,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // switch that was still loading.
     switchTicket += 1;
     const ticket = switchTicket;
-    let next: AdaptedSet | null = null;
+    let next: { readonly startedAt: number; readonly data: AdaptedSet } | null = null;
     let readFailure: string | null = null;
     try {
       // Newest first, as the API lists them. The filter is for a list read
       // before the delete had settled.
       const newest = (await listSets()).find((entry) => entry.id !== setId);
-      if (newest) next = adaptSet(await getSet(newest.id));
+      if (newest) next = await timedRead(async () => adaptSet(await getSet(newest.id)));
     } catch (error) {
       readFailure = error instanceof Error ? error.message : "Could not open another set.";
     }
@@ -7024,7 +7129,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
 
     if (next !== null) {
-      openSet(next, "Opened", `Deleted ${name}. `);
+      openSet(next.data, next.startedAt, "Opened", `Deleted ${name}. `);
       return true;
     }
     closeSet();
