@@ -701,10 +701,12 @@ describe("undo and redo against the server", () => {
     expect(failure?.message).toContain("Could not undo Remove");
     expect(failure?.message).toContain("Undo will try it again");
 
-    // Recoverable: the same press works once the server does.
-    api.createTransition.mockResolvedValueOnce(
-      transitionDto("tx-new", "trk-awake", "trk-afterglow", "long-blend"),
-    );
+    // Recoverable: the same press works once the server does. It answers with
+    // the note it was sent.
+    api.createTransition.mockImplementationOnce(async ({ notes }) => ({
+      ...transitionDto("tx-new", "trk-awake", "trk-afterglow", "long-blend"),
+      notes: notes ?? null,
+    }));
     api.updateTransition.mockResolvedValueOnce(
       transitionDto("tx-new", "trk-awake", "trk-afterglow", "long-blend"),
     );

@@ -235,13 +235,18 @@ export function TimelineView() {
 
     const link = saved[position];
     if (!link) {
-      const refusal = createTransition(
+      const { refused, placed } = createTransition(
         from.track.id,
         to.track.id,
         technique as TransitionTechnique,
       );
-      announce(refusal ?? `${label} added from ${between}. Its length is not set yet.`);
-      return refusal === null;
+      const songs = [from.track, to.track].filter((track) => placed.includes(track.id));
+      const onCanvas =
+        songs.length === 0
+          ? ""
+          : ` ${songs.map((track) => track.title).join(" and ")} ${songs.length === 1 ? "is" : "are"} now on the canvas too.`;
+      announce(refused ?? `${label} added from ${between}. Its length is not set yet.${onCanvas}`);
+      return refused === null;
     }
     if (link.technique === technique) {
       announce(`The mix from ${between} is already ${label}.`);

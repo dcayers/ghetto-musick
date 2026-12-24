@@ -23,6 +23,9 @@ export interface Size {
 
 export interface Rect extends Point, Size {}
 
+/** The size every node is drawn at, in flow units. */
+export const NODE: Size = { width: 240, height: 104 };
+
 /**
  * What the DJ can actually see of the canvas, in flow coordinates.
  *
@@ -294,4 +297,37 @@ export function layoutPlacement({
   // right edge is left of this by at least the clearance.
   const right = Math.max(...occupied.map((point) => point.x + node.width));
   return gridPositions(count, { x: right + step.width - node.width, y: start.y }, node);
+}
+
+/**
+ * Where the songs of a mix go when they are not on the canvas.
+ *
+ * A mix reads left to right, so a song goes one column to the right of the
+ * song it comes out of, or to the left of the one it leads into, and from
+ * there to the nearest free spot. With neither song placed the two go side by
+ * side, by what is already there. Empty when both are placed.
+ */
+export function mixPlacements(
+  mix: { readonly sourceTrackId: string; readonly targetTrackId: string },
+  nodes: readonly (Point & { readonly trackId: string })[],
+): readonly (Point & { readonly trackId: string })[] {
+  const [source, target] = [mix.sourceTrackId, mix.targetTrackId].map((trackId) =>
+    nodes.find((node) => node.trackId === trackId),
+  );
+  if (source !== undefined && target !== undefined) return [];
+
+  const beside = source ?? target;
+  const centre =
+    beside === undefined
+      ? fallbackCentre(nodes, NODE)
+      : {
+          x: beside.x + (source === undefined ? -COLUMN_PITCH : COLUMN_PITCH) + NODE.width / 2,
+          y: beside.y + NODE.height / 2,
+        };
+  const missing = [
+    ...(source === undefined ? [mix.sourceTrackId] : []),
+    ...(target === undefined ? [mix.targetTrackId] : []),
+  ];
+  const positions = layoutPlacement({ count: missing.length, centre, occupied: nodes, node: NODE });
+  return missing.map((trackId, index) => ({ trackId, ...positions[index]! }));
 }

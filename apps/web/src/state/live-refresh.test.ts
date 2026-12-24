@@ -231,17 +231,16 @@ describe("reading the graph again", () => {
     expect(state()).toBe(before);
   });
 
-  it("keeps a mix between songs that are not on the canvas, which the read leaves out", async () => {
+  it("takes a mix between songs that are not on the canvas like any other", async () => {
     const offCanvas = NODES.filter((node) => node.trackId !== MIX.sourceTrackId);
-    const read = graph({
-      nodes: offCanvas,
-      transitions: TRANSITIONS.filter(
-        (tx) => tx.sourceTrackId !== MIX.sourceTrackId && tx.targetTrackId !== MIX.sourceTrackId,
-      ),
-    });
-    (await readGraph(read))();
+    (await readGraph(graph({ nodes: offCanvas, transitions: withBars(64) })))();
     expect(state().nodes).toEqual(offCanvas);
-    expect(state().transitions.find((tx) => tx.id === MIX.id)).toBe(MIX);
+    expect(barsOf(MIX.id)).toBe(64);
+
+    // The read has every mix there is, so one it leaves out was deleted.
+    const without = TRANSITIONS.filter((tx) => tx.id !== MIX.id);
+    (await readGraph(graph({ nodes: offCanvas, transitions: without })))();
+    expect(state().transitions.some((tx) => tx.id === MIX.id)).toBe(false);
   });
 
   it("lets go of a transition that is gone", async () => {
