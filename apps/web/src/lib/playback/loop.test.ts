@@ -149,8 +149,17 @@ describe("a loop when the set changes", () => {
     const after = planOf([a, c]);
     // Its end was in the song that has gone, which is where the next one starts.
     expect(carriedLoop(before, after, region(90, 110))).toEqual(region(90, 100));
-    // And all of it was.
-    expect(carriedLoop(before, after, region(120, 136))).toEqual(region(100, 116));
+  });
+
+  it("is gone with its song, and not round the next one", () => {
+    const after = planOf([a, c]);
+    expect(carriedLoop(before, after, region(120, 136))).toBeNull();
+    // Its last bars, up to where the next song comes in.
+    expect(carriedLoop(before, after, region(184, 200))).toBeNull();
+    expect(carriedLoop(before, after, region(100, 200))).toBeNull();
+    // What was trimmed off is as gone as what was taken out.
+    const trimmed = planOf([a, b, c], ["a", ["b", "b", { inSeconds: 60 }], "c"]);
+    expect(carriedLoop(before, trimmed, region(120, 136))).toBeNull();
   });
 
   it("is as long as it was when its songs changed places", () => {
@@ -160,6 +169,21 @@ describe("a loop when the set changes", () => {
 
   it("is gone with the end of the set", () => {
     expect(carriedLoop(before, planOf([a, b]), region(250, 266))).toBeNull();
+  });
+
+  it("is round the song that is heard where a mix is a cut", () => {
+    const mix = [
+      { id: "a>s", sourceTrackId: "a", targetTrackId: "s", technique: "blend", bars: 8 },
+    ] as unknown as WorkspaceTransition[];
+    const s = streamed("s");
+    const cut = planOf([a, s], undefined, mix);
+    const [first, second] = cut.entries;
+    // Both have started and only the first is heard: up to the cut.
+    expect(second!.startSeconds).toBeLessThan(first!.soundUntilSeconds);
+    const at = first!.soundUntilSeconds - 1;
+    // The second is trimmed, which moves nothing of the first.
+    const after = planOf([a, s], ["a", ["s", "s", { inSeconds: 30 }]], mix);
+    expect(carriedPlace(cut, after, at)).toBeCloseTo(at, 6);
   });
 
   it("does not move to another copy of its song", () => {

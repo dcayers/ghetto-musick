@@ -229,6 +229,31 @@ describe("playing round a loop", () => {
     expect(at()).toBeCloseTo(83);
   });
 
+  it("goes on from where it was paused, past the loop too, and from a stop at the loop's start", () => {
+    const { controller, pass, at, said } = harness();
+    controller.setLoop(region(80, 96));
+    controller.playFrom(120);
+    pass(5);
+    controller.pause();
+    controller.play();
+    expect(at()).toBe(125);
+    expect(said.at(-1)).toBe("Playing from 2:05.");
+    pass(1);
+    expect(at()).toBe(126);
+    // Put somewhere while paused, that is where it goes on.
+    controller.pause();
+    controller.seek(40);
+    controller.play();
+    expect(at()).toBe(40);
+    // Which is before the loop, so it plays into it.
+    pass(57);
+    expect(at()).toBe(81);
+    controller.stop();
+    controller.seek(120);
+    controller.play();
+    expect(at()).toBe(80);
+  });
+
   it("comes round when a song in it runs out early", () => {
     const { controller, pass, at } = harness();
     controller.setLoop(region(80, 100));
@@ -273,6 +298,62 @@ describe("playing round a loop", () => {
       controller.songEnded(100);
     }
     expect(status()).toBe("playing");
+  });
+});
+
+describe("a loop with a song on Spotify in it that is over too soon", () => {
+  const streamed = { medium: "spotify" } as const;
+  const plan = planOf(entry(0, 0, 100, streamed), entry(1, 100, 200));
+
+  it("stops at the end of the first whole pass, and says why", () => {
+    const { controller, pass, failures, status } = harness(plan);
+    controller.setLoop(region(80, 100));
+    controller.play();
+    pass(6);
+    controller.songEnded(100);
+    expect(status()).toBe("stopped");
+    expect(failures).toEqual([
+      "The loop has stopped. A song in it is over sooner than your library says, and what is left " +
+        "is under 10 seconds, which is too short with a Spotify song in it. " +
+        "Move the loop, or turn it off.",
+    ]);
+  });
+
+  it("does not count a pass that was begun in the middle, paused in or moved in", () => {
+    const { controller, pass, at, status } = harness(plan);
+    controller.setLoop(region(80, 100));
+    controller.playFrom(95);
+    pass(5);
+    expect(at()).toBe(80);
+    pass(2);
+    controller.pause();
+    controller.play();
+    pass(1);
+    controller.songEnded(100);
+    pass(1);
+    controller.seek(97);
+    pass(3);
+    expect(at()).toBe(80);
+    expect(status()).toBe("playing");
+    for (let time = 0; time < 5; time += 1) pass(20);
+    expect(status()).toBe("playing");
+    pass(9);
+    controller.songEnded(100);
+    expect(status()).toBe("stopped");
+  });
+
+  it("goes on round what can still be heard, when that is long enough", () => {
+    const { controller, pass, failures, loop, status } = harness(plan);
+    controller.setLoop(region(88, 110));
+    controller.play();
+    pass(1);
+    // Found out without an edit: a file that would not load.
+    controller.correctPlan(planOf(entry(0, 0, 100, streamed), entry(1, 100, 200, silent)), "Friday");
+    expect(failures).toEqual([]);
+    for (let tick = 0; tick < 40; tick += 1) pass(1);
+    // Twelve seconds of it are heard.
+    expect(status()).toBe("playing");
+    expect(loop()?.refusal).toBeNull();
   });
 });
 
@@ -325,6 +406,122 @@ describe("a loop when the set is edited", () => {
     expect(at()).toBeCloseTo(125);
     controller.stop();
     expect(at()).toBe(120);
+  });
+
+  const THREE = planOf(entry(0, 0, 100), entry(1, 100, 200), entry(2, 200, 300));
+  const withoutOne = planOf(entry(0, 0, 100), { ...entry(2, 100, 200), index: 1 });
+
+  it("is gone with its song and is back with it, and the playhead with it", () => {
+    const { controller, pass, at, loop, status } = harness(THREE);
+    controller.setLoop(region(120, 136));
+    const was = loop();
+    controller.play();
+    pass(5);
+    controller.setPlan(withoutOne, "Friday");
+    expect(loop()).toBeNull();
+    expect(status()).toBe("playing");
+    // The song after it is played, and not round and round.
+    expect(at()).toBe(100);
+    pass(40);
+    expect(at()).toBe(140);
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toEqual(was);
+    expect(at()).toBeCloseTo(125);
+    controller.stop();
+    expect(at()).toBe(120);
+  });
+
+  it("is back with its song while nothing plays, and off when it was off", () => {
+    const { controller, at, loop } = harness(THREE);
+    // Its last bars, up to where the next song comes in.
+    controller.setLoop(region(184, 200), false);
+    controller.seek(190);
+    controller.setPlan(withoutOne, "Friday");
+    expect(loop()).toBeNull();
+    expect(at()).toBe(190);
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject({ ...region(184, 200), isOn: false });
+    expect(at()).toBe(190);
+  });
+
+  it("is as long as it was once the half of it that was taken out is back", () => {
+    const { controller, loop } = harness(THREE);
+    controller.setLoop(region(90, 110));
+    controller.setPlan(withoutOne, "Friday");
+    expect(loop()).toMatchObject(region(90, 100));
+    // Turned off meanwhile, which is not a new loop.
+    controller.turnLoop(false);
+    // And back behind a song that is longer now.
+    controller.setPlan(
+      planOf(entry(0, 0, 130), entry(1, 130, 230), entry(2, 230, 330)),
+      "Friday",
+    );
+    expect(loop()).toMatchObject({ isOn: false });
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject({ ...region(90, 110), isOn: false });
+  });
+
+  it("comes back a step at a time, as it went", () => {
+    const { controller, pass, at, loop } = harness(THREE);
+    controller.setLoop(region(90, 110));
+    controller.play();
+    pass(4);
+    controller.setPlan(withoutOne, "Friday");
+    expect(loop()).toMatchObject(region(90, 100));
+    expect(at()).toBeCloseTo(94);
+    // And then the song that the rest of it is in.
+    const onlyLast = planOf({ ...entry(2, 0, 100), index: 0 });
+    controller.setPlan(onlyLast, "Friday");
+    expect(loop()).toBeNull();
+    expect(at()).toBe(0);
+    pass(3);
+    controller.setPlan(withoutOne, "Friday");
+    expect(loop()).toMatchObject(region(90, 100));
+    expect(at()).toBeCloseTo(94);
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject(region(90, 110));
+    expect(at()).toBeCloseTo(94);
+
+    // Both at once, as when the set is read again.
+    controller.setPlan(withoutOne, "Friday");
+    controller.setPlan(onlyLast, "Friday");
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject(region(90, 110));
+    expect(at()).toBeCloseTo(94);
+  });
+
+  it("is not put back over one that was set since, or where the playhead was moved to", () => {
+    const { controller, pass, at, loop } = harness(THREE);
+    controller.setLoop(region(120, 136));
+    controller.play();
+    pass(5);
+    controller.setPlan(withoutOne, "Friday");
+    controller.seek(150);
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject(region(120, 136));
+    expect(at()).toBe(150);
+
+    controller.setPlan(withoutOne, "Friday");
+    controller.setLoop(region(20, 36));
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toMatchObject(region(20, 36));
+
+    controller.setLoop(region(120, 136));
+    controller.setPlan(withoutOne, "Friday");
+    controller.clearLoop();
+    controller.setPlan(THREE, "Friday");
+    expect(loop()).toBeNull();
+  });
+
+  it("is not put back into another set", () => {
+    const { controller, loop } = harness(THREE);
+    controller.setLoop(region(120, 136));
+    controller.setPlan(withoutOne, "Friday");
+    controller.open(0);
+    controller.setPlan(THREE, "Saturday");
+    controller.setPlan(withoutOne, "Saturday");
+    controller.setPlan(THREE, "Saturday");
+    expect(loop()).toBeNull();
   });
 
   it("is kept, and not played round, when Spotify has come into it and it is too short", () => {
