@@ -69,6 +69,11 @@ export function secondsPerBar(bpm: number | null | undefined): number {
 export const FALLBACK_SECONDS = 360;
 
 export interface TimelineEntryInput {
+  /**
+   * Which track it is, for one the set plays in more than one place or in
+   * parts. Null or absent is one that nothing else in the set is.
+   */
+  readonly trackId?: string | null;
   /** The whole track's length, however much of it plays. */
   readonly durationSeconds: number | null;
   /** Where in its own audio the track comes in. Null or absent is its start. */
@@ -190,9 +195,15 @@ export function longestOverlap(ownSeconds: number, nextSeconds: number): number 
 
 export function layoutTimeline(entries: readonly TimelineEntryInput[]): TimelineLayout {
   // Whole lengths, not played ones: what is being guessed is how long a song
-  // is, and a trim says nothing about that.
+  // is, and a trim says nothing about that. Each song once, for the same
+  // reason: cut in two it is still one, and says no more about the others.
+  const isFirst = (entry: TimelineEntryInput, at: number): boolean =>
+    entry.trackId === null ||
+    entry.trackId === undefined ||
+    entries.findIndex(({ trackId }) => trackId === entry.trackId) === at;
   const stand = assumedDuration(
     entries
+      .filter(isFirst)
       .map((entry) => entry.durationSeconds)
       .filter((value): value is number => value !== null),
   );

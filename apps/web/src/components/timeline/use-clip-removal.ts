@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 import { afterMenu } from "./after-menu.js";
+import { editWaitsFor, type Hand } from "./hand.js";
 import { isTypingTarget } from "../canvas-tools.js";
 import type { Slot } from "../set-lane.js";
 import { useSay } from "./use-say.js";
@@ -17,21 +18,22 @@ export const EMPTY_SET = { "data-empty-set": "" } as const;
  * without selecting it, so a second press of the key does not take that as
  * well: it says how to.
  *
- * Not while an edge is held. The song that would go can be the one the edge is
- * of, and any other moves what is in hand along the set.
+ * Not while anything is held. The song that would go can be the one it is on,
+ * and any other moves what is in hand along the set.
  *
  * Called after `useEffectEditing`, whose Delete comes first: with an effect
  * selected the key is for that.
  */
 export function useClipRemoval({
+  hand,
   slots,
   isLit,
   onRemove,
   lanesRef,
   scrollerRef,
   isEnabled,
-  isEdgeHeld,
 }: {
+  hand: Hand;
   slots: readonly Slot[];
   /** Whether a clip is drawn as the selected one. */
   isLit: (slot: Slot) => boolean;
@@ -39,7 +41,6 @@ export function useClipRemoval({
   lanesRef: RefObject<HTMLElement | null>;
   scrollerRef: RefObject<HTMLElement | null>;
   isEnabled: boolean;
-  isEdgeHeld: boolean;
 }): (slot: Slot, isFocusKept: boolean) => void {
   const say = useSay();
 
@@ -57,8 +58,9 @@ export function useClipRemoval({
   });
 
   function remove(slot: Slot, isFocusKept: boolean): void {
-    if (isEdgeHeld) {
-      say("Let go of the edge first, then remove the song.");
+    const waitsFor = editWaitsFor(hand.holding(), "remove the song");
+    if (waitsFor !== null) {
+      say(waitsFor);
       return;
     }
     const at = slots.findIndex(({ itemId }) => itemId === slot.itemId);

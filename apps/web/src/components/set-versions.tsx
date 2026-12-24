@@ -386,6 +386,7 @@ export function VersionDetail({
     items.map((item, index) => {
       const bars = index < items.length - 1 ? byFrom.get(item.position)?.bars : null;
       return {
+        trackId: item.trackId,
         durationSeconds: item.durationSeconds,
         inSeconds: item.inSeconds,
         outSeconds: item.outSeconds,

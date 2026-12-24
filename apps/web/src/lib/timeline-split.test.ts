@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { effectSettingsAt, type PlaybackEffect } from "./playback/effects.js";
 import type { SetEffect } from "./set-effects-api.js";
 import { DEFAULT_PARAMS } from "./set-effects.js";
+import { setClock } from "./set-clock.js";
 import { cutAt, splitEffect, splitSentence, splitSongs, type SplitSong } from "./timeline-split.js";
 import { ACTIVE_SET, TRACKS, TRANSITIONS } from "./workspace-data.js";
 
@@ -14,6 +15,7 @@ const song = (over: Partial<SplitSong> = {}): SplitSong => ({
   startSeconds: 0,
   durationSeconds: 100,
   inSeconds: 10,
+  audioSeconds: 110,
   assumed: false,
   mixIn: null,
   mixOut: null,
@@ -57,8 +59,30 @@ describe("cutAt", () => {
     );
   });
 
-  it("does not hold the guessed end of a song of unknown length against it", () => {
-    expect(where([song({ assumed: true })], 99.8)).toBe("one at 109.8");
+  it("cuts a song of unknown length only where the second half ends where it is drawn to", () => {
+    // Drawn at five minutes, from its start.
+    const guessed = song({ assumed: true, inSeconds: 0, durationSeconds: 300, audioSeconds: 300 });
+    expect(where([guessed], 150)).toBe("one at 150");
+    expect(where([guessed], 250)).toBe(
+      "The library has no length for Opus, so a second half from here would be drawn longer than what is left of it. Move the cursor to 2:30 or earlier, or set where the song goes out first.",
+    );
+    // From further in, by its own time and not by the set's.
+    const later = { ...guessed, startSeconds: 100, inSeconds: 60, durationSeconds: 240 };
+    expect(where([later], 190)).toBe("one at 150");
+    expect(where([later], 190.1)).toMatch(/Move the cursor to 3:10 or earlier/);
+    // A place that is not a round tenth is never given as later than it is.
+    const odd = { ...guessed, durationSeconds: 299.5, audioSeconds: 299.5 };
+    expect(where([odd], 200)).toMatch(/Move the cursor to 2:29\.7 or earlier/);
+    // Nor one where the second half would be too short for the mix at its end.
+    const long = { ...guessed, mixOut: { title: "Strobe", seconds: 80 } };
+    expect(where([long], 200)).toMatch(/Move the cursor to 2:20 or earlier/);
+    expect(where([long], 140)).toBe("one at 140");
+    expect(where([long], 145)).toMatch(/^Splitting Opus here would shorten its mix with Strobe/);
+    // It comes in so late that there is nowhere before the middle.
+    const last = { ...guessed, inSeconds: 200, durationSeconds: 150, audioSeconds: 350 };
+    expect(where([last], 20)).toBe(
+      "The library has no length for Opus, so a second half from here would be drawn longer than what is left of it. Set where the song goes out first.",
+    );
   });
 
   it("does not cut inside a mix, and says which of the two it was asked about", () => {
@@ -203,4 +227,72 @@ describe("splitSongs", () => {
       },
     ]);
   });
+});
+
+it("moves nothing after a song of unknown length, wherever that lets itself be cut", () => {
+  const [one, two, three] = TRACKS;
+  const lengths = new Map([[one!.id, 200], [three!.id, 100]]);
+  const tracks = [one!, two!, three!].map((track) => ({
+    ...track,
+    bpm: 120,
+    durationSeconds: lengths.get(track.id) ?? null,
+  }));
+  const mix = (from: string, to: string, bars: number) => ({
+    ...TRANSITIONS[0]!,
+    id: `${from}-${to}`,
+    sourceTrackId: from,
+    targetTrackId: to,
+    bars,
+  });
+  // Sixteen seconds into it and forty out of it. It is drawn at 2:30.
+  const transitions = [mix(one!.id, two!.id, 8), mix(two!.id, three!.id, 20)];
+  const item = (id: string, trackId: string, inSeconds: number | null, outSeconds: number | null) =>
+    ({ id, trackId, notes: null, inSeconds, outSeconds });
+  const setOf = (...middle: readonly ReturnType<typeof item>[]) => ({
+    ...ACTIVE_SET,
+    items: [item("first", one!.id, null, null), ...middle, item("last", three!.id, null, null)],
+  });
+
+  for (const inSeconds of [null, 20]) {
+    const whole = setOf(item("it", two!.id, inSeconds, null));
+    const before = setClock(whole, tracks, transitions);
+    const songs = splitSongs(whole, tracks, transitions, () => null);
+    const cuts = Array.from({ length: 700 }, (_, tenth) => 184 + tenth / 4).flatMap((seconds) => {
+      const cut = cutAt(songs, seconds, { itemId: "it" });
+      return "reason" in cut ? [] : [cut.atSeconds];
+    });
+    expect(cuts.length).toBeGreaterThan(50);
+    for (const at of cuts) {
+      const halves = setOf(item("it", two!.id, inSeconds, at), item("rest", two!.id, at, null));
+      const after = setClock(halves, tracks, transitions);
+      expect(after.slots.at(-1)!.startSeconds, `cut at ${at}`).toBeCloseTo(
+        before.slots.at(-1)!.startSeconds,
+        3,
+      );
+    }
+  }
+});
+
+it("moves nothing after a song of a known length either, with one in the set that is a guess", () => {
+  const [one, two, three] = TRACKS;
+  const lengths = new Map([[one!.id, 300], [three!.id, 200]]);
+  const tracks = [one!, two!, three!].map((track) => ({
+    ...track,
+    durationSeconds: lengths.get(track.id) ?? null,
+  }));
+  const item = (id: string, trackId: string, trim = {}) => ({
+    ...{ id, trackId, notes: null, inSeconds: null, outSeconds: null },
+    ...trim,
+  });
+  const rest = [item("guess", two!.id), item("last", three!.id)];
+  const clock = (...first: readonly ReturnType<typeof item>[]) =>
+    setClock({ ...ACTIVE_SET, items: [...first, ...rest] }, tracks, []);
+  const whole = clock(item("it", one!.id));
+  const halves = clock(
+    item("it", one!.id, { outSeconds: 150 }),
+    item("more", one!.id, { inSeconds: 150 }),
+  );
+  // Its length is one song's, however many clips play it.
+  expect([whole.assumedSeconds, halves.assumedSeconds]).toEqual([250, 250]);
+  expect(halves.totalSeconds).toBe(whole.totalSeconds);
 });

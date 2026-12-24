@@ -11,6 +11,7 @@ import {
   AUDIO_TRACKS,
   CUED_TRACKS,
   OFF_BEAT_TRACK,
+  UNKNOWN_LENGTH_TRACK,
   swapInAudioLibrary,
 } from "./fixture-library.js";
 
@@ -18,7 +19,8 @@ import {
  * What a review of the Timeline found: an effect that started a beat after its
  * song did, an undo that a held edge took back, keys and fingers that got at
  * the timeline while something on it was held, cues that the keyboard could
- * not get to, and keys that worked in one view only.
+ * not get to, and keys that worked in one view only. After it, what two more
+ * found in splitting a song and in several effects at once.
  *
  * Every step opens a set of its own, so none of them rests on the one before.
  */
@@ -37,6 +39,7 @@ const [MARKED] = CUED_TRACKS;
 /** As close as the timeline goes. */
 const PX_PER_SECOND = 8;
 
+const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
 const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
 const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
 const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
@@ -138,11 +141,38 @@ test.describe("what a review of the timeline found", () => {
       }>("get", `/v1/sets/${setId}`)
     ).items;
 
+  /** Each effect of the set as [position of its song, start, length], in that order. */
+  const storedEffects = async () => {
+    const ids = (await itemsOf()).map(({ id }) => id);
+    const { items } = await call<{
+      items: { setItemId: string; startSeconds: number; durationSeconds: number }[];
+    }>("get", `/v1/sets/${setId}/effects`);
+    return items
+      .map((effect) => [
+        ids.indexOf(effect.setItemId) + 1,
+        effect.startSeconds,
+        effect.durationSeconds,
+      ])
+      .toSorted((one, two) => one[0]! - two[0]! || one[1]! - two[1]!);
+  };
   /** Where in its song each effect of the set starts. */
-  const effectStarts = async () =>
-    (
-      await call<{ items: { startSeconds: number }[] }>("get", `/v1/sets/${setId}/effects`)
-    ).items.map(({ startSeconds }) => startSeconds);
+  const effectStarts = async () => (await storedEffects()).map(([, startSeconds]) => startSeconds);
+  /** Filters on the songs at these positions, each from here for this long. */
+  const addEffects = async (
+    ...effects: readonly (readonly [position: number, start: number, length: number])[]
+  ) => {
+    const items = await itemsOf();
+    for (const [position, startSeconds, durationSeconds] of effects) {
+      await call("post", `/v1/sets/${setId}/effects`, {
+        setItemId: items[position - 1]!.id,
+        kind: "filter",
+        startSeconds,
+        durationSeconds,
+        params: { mode: "highpass", from: 0, to: 1 },
+      });
+    }
+    await openTimeline();
+  };
 
   /** Opens the set from the server, as close as the timeline goes. */
   const openTimeline = async () => {
@@ -218,7 +248,13 @@ test.describe("what a review of the timeline found", () => {
     await page.getByRole("button", { name: /create account/i }).click();
     await expect(page.getByRole("button", { name: /create a graph/i })).toBeVisible();
 
-    restoreLibrary = swapInAudioLibrary(root, [LOW, HIGH, MARKED, OFF_BEAT_TRACK]);
+    restoreLibrary = swapInAudioLibrary(root, [
+      LOW,
+      HIGH,
+      MARKED,
+      OFF_BEAT_TRACK,
+      UNKNOWN_LENGTH_TRACK,
+    ]);
     await call("post", "/v1/graphs", { name: "Friday's graph" });
     await call("post", "/v1/imports/serato", {});
     const { items: tracks } = await call<{ items: { id: string; title: string }[] }>(
@@ -231,6 +267,7 @@ test.describe("what a review of the timeline found", () => {
   test.afterEach(async () => {
     // However a step ended, the next one starts with nothing in hand.
     await page.mouse.up();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     expect(consoleErrors.splice(0)).toEqual([]);
   });
 
@@ -429,6 +466,158 @@ test.describe("what a review of the timeline found", () => {
       await fingers("touchEnd", { ...other, x: other.x - 32 });
       await saved;
     });
+  });
+
+  test("an undo of an effect while it is held stays undone when it is let go", async () => {
+    await open([LOW.title, HIGH.title]);
+    await addEffects([1, 2, 8]);
+    const grip = (side: string) => order().locator(`[data-effect-edge="${side}"]`);
+    await effectBody().click();
+    const changed = landed("PATCH", EFFECT);
+    await pull(grip("start"), 2);
+    await page.mouse.up();
+    await changed;
+    expect(await storedEffects()).toEqual([[1, 4, 6]]);
+
+    await pull(grip("end"), 2);
+    await expect(effectReadout()).toBeVisible();
+    const undone = landed("PATCH", EFFECT);
+    await undo();
+    await undone;
+    await expect(effectReadout()).toHaveCount(0);
+    await expect(said("The set changed while this was held, so nothing was saved.")).toBeAttached();
+    const edits = sentTo("PATCH", EFFECT).length;
+    await page.mouse.move(700, 600);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    expect(sentTo("PATCH", EFFECT)).toHaveLength(edits);
+    expect(await storedEffects()).toEqual([[1, 2, 8]]);
+
+    // And it can be taken hold of again.
+    await pull(grip("end"), 2);
+    await expect(effectReadout()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(effectReadout()).toHaveCount(0);
+  });
+
+  for (const [what, count] of [
+    ["several effects", 2],
+    ["the edge of one", 1],
+  ] as const) {
+    test(`a drag of ${what} goes on when their song gets its row`, async () => {
+      await open([LOW.title, HIGH.title]);
+      await addEffects([1, 11, 2], [1, 15, 2]);
+      let answer = () => undefined as void;
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      await page.route(
+        (url) => SET_ITEMS.test(url.pathname),
+        async (route) => {
+          await answered;
+          await route.continue();
+        },
+      );
+      // The second half has no row until the server has answered.
+      await seek(10);
+      await clip(1).focus();
+      await page.keyboard.press("s");
+      await expect(clip(3)).toBeVisible();
+      const pending = await itemAt(2).getAttribute("data-item");
+      await effectBody().first().click();
+      if (count === 2) {
+        await effectBody().last().click({ modifiers: ["Shift"] });
+        await pull(effectBody().first(), 2);
+      } else {
+        await pull(order().locator('[data-effect-edge="end"]').first(), 1);
+      }
+      await expect(effectReadout()).toBeVisible();
+
+      answer();
+      await expect.poll(() => itemAt(2).getAttribute("data-item")).not.toBe(pending);
+      await expect(effectBody()).toHaveCount(2);
+      await expect(effectReadout()).toBeVisible();
+      await page.mouse.up();
+      await expect
+        .poll(storedEffects)
+        .toEqual(count === 2 ? [[2, 13, 2], [2, 17, 2]] : [[2, 11, 3], [2, 15, 2]]);
+      await expect(effectBody()).toHaveCount(2);
+    });
+  }
+
+  test("Delete waits while a box is drawn over the effects, and while one is dragged", async () => {
+    await open([LOW.title, HIGH.title]);
+    await addEffects([1, 3, 3], [1, 9, 3]);
+    await effectBody().first().click();
+    await effectBody().last().click({ modifiers: ["Shift"] });
+
+    const box = await boxOf(ruler());
+    const { y } = await centreOf(effectBody().first());
+    await page.mouse.move(box.x + 1 * PX_PER_SECOND, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 14 * PX_PER_SECOND, y + 4, { steps: 5 });
+    await expect(page.getByTestId("selection-box")).toBeVisible();
+    await page.keyboard.press("Delete");
+    await expect(
+      said("Let go of the selection box first, then remove the effects."),
+    ).toBeAttached();
+    await expect(effectBody()).toHaveCount(2);
+    await page.mouse.up();
+
+    await pull(effectBody().first(), 1);
+    await page.keyboard.press("Delete");
+    await expect(said("Let go of the effect first, then remove the effects.")).toBeAttached();
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    expect(sent).toEqual([]);
+
+    // With nothing in hand it is what it was.
+    const removed = landed("DELETE", EFFECT);
+    await page.keyboard.press("Delete");
+    await removed;
+    await expect(effectBody()).toHaveCount(0);
+  });
+
+  /* ------------------------------------------- several effects, and a split -- */
+
+  test("moving effects to a song leaves the ones that are on it alone", async () => {
+    await open([LOW.title, HIGH.title]);
+    // The one on the second song is off the beat, and the first ends its own.
+    await addEffects([1, 14, 6], [2, 3.25, 4]);
+    await effectBody().last().click();
+    await effectBody().first().click({ modifiers: ["Shift"] });
+    await effectBody().first().click({ button: "right" });
+    const moved = landed("PATCH", EFFECT);
+    await menuItem(new RegExp(`^Move to ${HIGH.title}`)).click();
+    await moved;
+    await expect(said(`Filter moved to ${HIGH.title}.`)).toBeAttached();
+    expect(await storedEffects()).toEqual([[2, 3.25, 4], [2, 14, 6]]);
+    expect(sentTo("PATCH", EFFECT)).toHaveLength(1);
+
+    await undo();
+    await expect.poll(storedEffects).toEqual([[1, 14, 6], [2, 3.25, 4]]);
+  });
+
+  test("a song of unknown length is cut only where nothing after it moves", async () => {
+    // It is drawn as long as the others are, which is twenty seconds.
+    await open([LOW.title, UNKNOWN_LENGTH_TRACK.title, HIGH.title]);
+    await expect(total()).toHaveText(/1:00/);
+    await clip(1).focus();
+    await seek(35);
+    await page.keyboard.press("s");
+    await expect(
+      said("Move the cursor to 0:30 or earlier, or set where the song goes out first."),
+    ).toBeAttached();
+    expect(sent).toEqual([]);
+
+    const startOf = async (position: number) =>
+      (await boxOf(itemAt(position).locator("[data-clip-body]"))).x;
+    const before = await startOf(3);
+    await seek(29);
+    const split = landed("POST", SET_ITEMS);
+    await page.keyboard.press("s");
+    await split;
+    await expect(clip(4)).toBeVisible();
+    expect(await startOf(4)).toBeCloseTo(before, 0);
+    await expect(total()).toHaveText(/1:00/);
   });
 
   /* --------------------------------------------------------------- cues -- */

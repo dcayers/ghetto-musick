@@ -1000,20 +1000,20 @@ export function TimelineEditor({
     fx.held !== null ||
     effectBox.isHeld ||
     useTimelineEditor.getState().scrubSeconds !== null;
-  useEffectKeys({ actions: fx.keyActions, scrollerRef, isEnabled: order !== null, isBusy });
+  useEffectKeys({ hand, actions: fx.keyActions, scrollerRef, isEnabled: order !== null, isBusy });
   const split = useSplit((trackId) => marks.get(trackId)?.grid ?? null);
   useSplitKey({ onSplit: () => split(null), scrollerRef, isEnabled: order !== null, isBusy });
 
   /* --------------------------------------------------------------- menus -- */
 
   const removeClip = useClipRemoval({
+    hand,
     slots,
     isLit: (slot) => isItemSelected(slot.itemId, slot.track.id),
     onRemove: (slot) => order?.remove(slot),
     lanesRef,
     scrollerRef,
     isEnabled: order !== null,
-    isEdgeHeld,
   });
 
   /** Everything that can be done to a song's clip, wherever its menu is opened from. */

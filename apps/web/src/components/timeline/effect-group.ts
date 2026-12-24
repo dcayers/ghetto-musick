@@ -167,9 +167,15 @@ export function groupEditing({
       say(movedSentence(effects, now, own.song), KEY_REST_MS);
     },
 
-    /** All of them to one song. */
+    /**
+     * All of them to one song. Any that is on it already stays as it is, and
+     * is no part of how far the others go: its place is by another clock.
+     */
     moveToSong: (effects: readonly SetEffect[], song: EffectSong): void => {
-      const members = membersOf(effects, songs);
+      const members = membersOf(effects, songs).filter(
+        (member) => member.song.itemId !== song.itemId,
+      );
+      if (members.length === 0) return;
       const spans = movedToSong(members, song);
       useSetEffects.getState().updateAll(
         members.map(({ effect }, index) => ({
@@ -177,7 +183,8 @@ export function groupEditing({
           patch: { setItemId: song.itemId, ...spans[index]! },
         })),
       );
-      say(`${named(effects)} moved to ${song.title}.${plannedNote(song.itemId)}`);
+      const moved = members.map(({ effect }) => effect);
+      say(`${named(moved)} moved to ${song.title}.${plannedNote(song.itemId)}`);
     },
   };
 }

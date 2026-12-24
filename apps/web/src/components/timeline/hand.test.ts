@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createHand, cursorWaitsFor } from "./hand.js";
+import { createHand, cursorWaitsFor, editWaitsFor } from "./hand.js";
 
 describe("the hand", () => {
   const [first, second] = [{}, {}];
@@ -23,6 +23,20 @@ describe("the hand", () => {
     hand.letGo(first);
     expect(hand.holding()).toBeNull();
     expect(hand.take(second, "cursor")).toBe(true);
+  });
+});
+
+describe("Delete", () => {
+  it("waits for whatever is in hand, and says what that is", () => {
+    expect(editWaitsFor("edge", "remove the song")).toBe(
+      "Let go of the edge first, then remove the song.",
+    );
+    expect(editWaitsFor("box", "remove the effects")).toBe(
+      "Let go of the selection box first, then remove the effects.",
+    );
+    expect(editWaitsFor("effect", "remove the effect")).toMatch(/^Let go of the effect first/);
+    expect(editWaitsFor("cursor", "remove the effect")).toMatch(/^Let go of the cursor first/);
+    expect(editWaitsFor(null, "remove the song")).toBeNull();
   });
 });
 
