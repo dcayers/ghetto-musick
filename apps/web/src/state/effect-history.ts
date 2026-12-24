@@ -48,24 +48,46 @@ export const isNoChange = ({ from, to }: EffectOp): boolean =>
     ? from === to
     : PARTS.every((part) => isSamePart(part, from, to));
 
-/**
- * Takes one edit to a clip out from under the newer ones.
- *
- * `next` is given those in the order they were made, and answers with each as
- * it is without the refused one, or with null where nothing is left of it. An
- * edit that says the same thing again (where the clip is, or what it does)
- * stands, and starts from where the refused one did. `clip` is then the clip
- * itself, given what is on screen.
- */
-export function without({ from, to }: EffectOp): {
+/** What takes one edit to a clip out from under the newer ones: see `without`. */
+export interface Without {
+  /**
+   * To be given the newer ones in the order they were made. Answers with each as
+   * it is without the refused one, or with null where nothing is left of it. An
+   * edit that says the same thing again (where the clip is, or what it does)
+   * stands, and starts from where the refused one did.
+   */
   readonly next: (op: EffectOp) => EffectOp | null;
+  /** The clip itself without it, given what is on screen. */
   readonly clip: (here: SetEffect | null) => SetEffect | null;
-} {
-  let parts: readonly Part[] =
-    from === null || to === null ? [] : PARTS.filter((part) => !isSamePart(part, from, to));
+  /**
+   * The same from here on, for edits that have been undone. They were made on
+   * those given so far, and the ones that come after were not made on them.
+   */
+  readonly aside: () => Without;
+}
+
+/** Takes one edit to a clip out from under the newer ones. */
+export function without(refused: EffectOp): Without {
+  const { from, to } = refused;
+  const isBoth = from !== null && to !== null;
+  return withoutParts(
+    refused,
+    isBoth ? PARTS.filter((part) => !isSamePart(part, from, to)) : [],
+    false,
+  );
+}
+
+function withoutParts(
+  refused: EffectOp,
+  given: readonly Part[],
+  wasEditedSince: boolean,
+): Without {
+  const { from, to } = refused;
+  let parts = given;
   // One that was taken out can have been put back, by an undo, and edited since.
-  let isEditedSince = false;
+  let isEditedSince = wasEditedSince;
   return {
+    aside: () => withoutParts(refused, parts, isEditedSince),
     next: (op) => {
       // Never made, so there was nothing to edit.
       if (from === null) return null;
@@ -88,9 +110,13 @@ export function without({ from, to }: EffectOp): {
 /**
  * An entry with other effect ops in place of its own, or null with nothing
  * left. Splitting a song is more than what it does to the effects on it.
+ *
+ * One of its own that comes to nothing stays. Two moves of a group can be one
+ * entry that ends where it began, and the second be refused for each in turn.
  */
 export function withOps(entry: HistoryEntry, ops: readonly EffectOp[]): HistoryEntry | null {
-  const left = ops.filter((op) => !isNoChange(op));
+  const own = effectOps(entry);
+  const left = ops.filter((op) => own.includes(op) || !isNoChange(op));
   const besides = (held: readonly EditOp[]) => held.filter((op) => op.op !== "changeEffect");
   const reapply = [...besides(entry.reapply), ...left];
   if (reapply.length === 0) return null;
