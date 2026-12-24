@@ -14,17 +14,22 @@ import {
   Label,
   ListBox,
   ListBoxItem,
+  Menu,
+  MenuItem,
+  MenuTrigger,
   NumberField,
   Popover,
   SearchField,
   Select,
   SelectValue,
+  ToggleButton,
 } from "react-aria-components";
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   Check,
   ChevronDown,
+  Ellipsis,
   Music4,
   PanelLeftClose,
   Plus,
@@ -44,7 +49,7 @@ import {
   Truncate,
   cx,
 } from "../primitives.js";
-import { IconButton, Waveform } from "../ui.js";
+import { Hint, IconButton, Waveform } from "../ui.js";
 import { EMPTY_FILTERS, useWorkspace, type LibraryFilters } from "../../state/workspace.js";
 import { placeTrack, placeTracks } from "../../state/place-tracks.js";
 import { MAX_NODES_PER_BATCH } from "../../lib/graph-api.js";
@@ -71,8 +76,12 @@ import {
   sortTracks,
   type SortField,
 } from "../../lib/library-sort.js";
+import { DEMO_TEMPO_HINT, useSetTempo } from "../tempo/set-tempo.js";
+import { SetTempoHost } from "../tempo/set-tempo-dialog.js";
 import { settleLibraryRequest, useLibraryRequest } from "./library-commands.js";
+import { useNoTempoFilter } from "./no-tempo-filter.js";
 import { SpotifyImportButton } from "./spotify-import.js";
+import { MENU_ITEM, MENU_POPOVER } from "../timeline/effect-menu.js";
 
 /**
  * The track library.
@@ -317,6 +326,8 @@ interface LibraryRowProps {
   readonly inGroup: boolean;
   readonly isDragging: boolean;
   readonly onAdd: (track: WorkspaceTrack) => void;
+  /** Null in the demo, whose songs cannot be changed. */
+  readonly onSetTempo: ((track: WorkspaceTrack) => void) | null;
   readonly onDragStart: (event: DragEvent<HTMLDivElement>, track: WorkspaceTrack) => void;
   readonly onDragEnd: () => void;
 }
@@ -326,9 +337,8 @@ interface LibraryRowProps {
  *
  * The row is the focus and selection target; React Aria gives it the roving
  * tab stop, `aria-selected`, and the pointer and keyboard conventions (see
- * `library-selection.ts`). The add control is a cell child reached with
- * ArrowRight, as the grid pattern has it, rather than a second tab stop per
- * row.
+ * `library-selection.ts`). The controls are cell children reached with
+ * ArrowRight, as the grid pattern has it, rather than more tab stops per row.
  */
 function LibraryRow({
   node,
@@ -337,6 +347,7 @@ function LibraryRow({
   inGroup,
   isDragging,
   onAdd,
+  onSetTempo,
   onDragStart,
   onDragEnd,
 }: LibraryRowProps) {
@@ -420,7 +431,23 @@ function LibraryRow({
 
         <span className="flex shrink-0 flex-col items-end gap-1">
           <span className="flex items-center gap-1.5">
-            <Bpm value={track.bpm} />
+            {track.bpm === null && onSetTempo !== null ? (
+              // In place of the dash, and one word, so that it takes no more of
+              // the title than a tempo would: a DJ working through these has
+              // the title and nothing else to know a song by.
+              <Hint label="Set the tempo">
+                <Button
+                  excludeFromTabOrder
+                  aria-label={`Set the tempo of ${track.title}`}
+                  onPress={() => onSetTempo(track)}
+                  className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control h-6 border px-1.5 text-label transition-colors"
+                >
+                  Set
+                </Button>
+              </Hint>
+            ) : (
+              <Bpm value={track.bpm} />
+            )}
             <CamelotKey value={track.keySignature} />
           </span>
           <span className="flex items-center gap-1.5">
@@ -429,20 +456,59 @@ function LibraryRow({
           </span>
         </span>
 
-        {/* The single-track place, for a pointer that does not double-click
-            and a keyboard that reaches it with ArrowRight. Enter on the row
-            does the same — or places the whole group when the row is part of
-            one. */}
-        <Button
-          excludeFromTabOrder
-          aria-label={`Add ${track.title} to canvas`}
-          onPress={() => onAdd(track)}
-          className="text-ink-subtle hover:bg-surface-hover hover:text-ink rounded-control absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center transition-colors"
-        >
-          <Plus size={14} aria-hidden="true" />
-        </Button>
+        <span className="absolute inset-y-0 right-1.5 flex flex-col justify-center">
+          {/* The single-track place, for a pointer that does not double-click
+              and a keyboard that reaches it with ArrowRight. Enter on the row
+              does the same — or places the whole group when the row is part of
+              one. */}
+          <Button
+            excludeFromTabOrder
+            aria-label={`Add ${track.title} to canvas`}
+            onPress={() => onAdd(track)}
+            className={ROW_CONTROL}
+          >
+            <Plus size={14} aria-hidden="true" />
+          </Button>
+          <RowMenu track={track} onAdd={onAdd} onSetTempo={onSetTempo} />
+        </span>
       </div>
     </div>
+  );
+}
+
+const ROW_CONTROL =
+  "text-ink-subtle hover:bg-surface-hover hover:text-ink rounded-control grid size-6 place-items-center transition-colors";
+
+/** Everything that can be done to one track from its row. */
+function RowMenu({
+  track,
+  onAdd,
+  onSetTempo,
+}: Pick<LibraryRowProps, "onAdd" | "onSetTempo"> & { track: WorkspaceTrack }) {
+  const announce = useWorkspace((state) => state.announce);
+  return (
+    <MenuTrigger>
+      <Button
+        excludeFromTabOrder
+        aria-label={`More for ${track.title}`}
+        className={ROW_CONTROL}
+      >
+        <Ellipsis size={14} aria-hidden="true" />
+      </Button>
+      <Popover placement="bottom end" className={MENU_POPOVER}>
+        <Menu aria-label={`More for ${track.title}`} className="outline-none">
+          <MenuItem
+            onAction={() => (onSetTempo === null ? announce(DEMO_TEMPO_HINT) : onSetTempo(track))}
+            className={MENU_ITEM}
+          >
+            Set tempo and key…
+          </MenuItem>
+          <MenuItem onAction={() => onAdd(track)} className={MENU_ITEM}>
+            Add to canvas
+          </MenuItem>
+        </Menu>
+      </Popover>
+    </MenuTrigger>
   );
 }
 
@@ -461,6 +527,10 @@ export function LibraryPanel() {
   const selectTrack = useWorkspace((state) => state.selectTrack);
   const announce = useWorkspace((state) => state.announce);
   const togglePanel = useWorkspace((state) => state.togglePanel);
+  const isLive = useWorkspace((state) => state.source === "live");
+  const noTempoOnly = useNoTempoFilter((state) => state.isOn);
+  const turnNoTempoOnly = useNoTempoFilter((state) => state.turn);
+  const openSetTempo = useSetTempo((state) => state.open);
   const seratoImport = useSeratoImport();
 
   // Memoised on the store's own arrays rather than read through
@@ -511,10 +581,15 @@ export function LibraryPanel() {
   // two compose without re-sorting. `sort` is either the hook's state or the
   // DEFAULT_SORT constant, so its identity only changes when the order does.
   const sorted = useMemo(() => sortTracks(tracks, sort), [tracks, sort]);
-  const visible = useMemo(
+  const matching = useMemo(
     () => sorted.filter((track) => matches(track, filters, placed, inSet)),
     [sorted, filters, placed, inSet],
   );
+  // Counted among what the other filters let through, so that the number is
+  // how many rows turning this on will leave.
+  const withoutTempo = useMemo(() => matching.filter((track) => track.bpm === null), [matching]);
+  const visible = noTempoOnly ? withoutTempo : matching;
+  const isTempoMissing = useMemo(() => tracks.some((track) => track.bpm === null), [tracks]);
   const total = visible.length;
   const collection = useMemo(() => new TrackCollection(visible, rowLabel), [visible]);
 
@@ -587,7 +662,12 @@ export function LibraryPanel() {
 
   /* Windowing ------------------------------------------------------------ */
 
-  const filtered = hasActiveFilters(filters);
+  const filtered = hasActiveFilters(filters) || noTempoOnly;
+
+  function clearFilters() {
+    resetFilters();
+    turnNoTempoOnly(false);
+  }
 
   // The stored offset outlives the list it was measured against: narrowing a
   // filter shrinks the content under a viewport that is still scrolled down, and
@@ -707,7 +787,7 @@ export function LibraryPanel() {
       if (track && filtered) {
         // Clearing is the honest way to show it: a track the filters hide is
         // still in the library. Said aloud, because the list just changed.
-        resetFilters();
+        clearFilters();
         announce(`Cleared the library filters to show ${track.title}.`);
         return;
       }
@@ -737,6 +817,33 @@ export function LibraryPanel() {
     return () => cancelAnimationFrame(frame);
   });
 
+  /*
+   * Closing the dialog gives the focus back to what opened it. While only
+   * songs with no tempo are listed that has gone, along with its row, and the
+   * focus would be left on the page: so it goes to the row that has moved up
+   * into its place, which is the next one to do.
+   */
+  const tempoTrackId = useSetTempo((state) => state.trackId);
+  const settingAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (tempoTrackId !== null) {
+      settingAt.current = collection.indexOf(tempoTrackId);
+      return;
+    }
+    const index = settingAt.current;
+    settingAt.current = null;
+    if (index === null || index < 0) return;
+    // After React Aria has looked for what had the focus before.
+    const timer = window.setTimeout(() => {
+      const next = collection.at(Math.min(index, collection.size - 1));
+      if (document.activeElement !== document.body || next == null) return;
+      state.selectionManager.setFocused(true);
+      state.selectionManager.setFocusedKey(next.key);
+    }, 50);
+    return () => window.clearTimeout(timer);
+    // Only as it opens and closes, whatever the list does meanwhile.
+  }, [tempoTrackId]);
+
   /**
    * A new order starts from the top.
    *
@@ -754,6 +861,10 @@ export function LibraryPanel() {
   // than on top of what is there — the same landing rules as a group place.
   function addToCanvas(track: WorkspaceTrack) {
     placeTrack(track.id);
+  }
+
+  function setTempoOf(track: WorkspaceTrack) {
+    openSetTempo(track.id);
   }
 
   /**
@@ -906,6 +1017,29 @@ export function LibraryPanel() {
         />
       </div>
 
+      {/* Only while there is such a song, or the list is held to them: for a
+          library that Serato has been through this row would never say
+          anything. */}
+      {(isTempoMissing || noTempoOnly) && (
+        <div className="border-border-quiet shrink-0 border-b px-2 py-1.5">
+          <ToggleButton
+            isSelected={noTempoOnly}
+            onChange={turnNoTempoOnly}
+            className={cx(
+              "rounded-control flex h-6 w-full items-center gap-1.5 border px-2 text-label transition-colors",
+              noTempoOnly
+                ? "border-border-strong bg-surface-hover text-ink"
+                : "border-border text-ink-muted hover:border-border-strong hover:text-ink",
+            )}
+          >
+            {/* A tick, not a tint, as in the lists above. */}
+            {noTempoOnly && <Check size={12} className="shrink-0" aria-hidden="true" />}
+            <span className="min-w-0 truncate">Only songs with no tempo</span>
+            <span className="ml-auto tabular-nums">{withoutTempo.length}</span>
+          </ToggleButton>
+        </div>
+      )}
+
       {/* Standing, not a toast: every sort and filter below is over this
           partial list, and a notice that faded would leave them looking like
           answers about the whole library. */}
@@ -959,7 +1093,7 @@ export function LibraryPanel() {
 
           <Button
             isDisabled={!filtered}
-            onPress={resetFilters}
+            onPress={clearFilters}
             className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex w-full items-center justify-center gap-1.5 border px-2 py-1 text-label transition-colors disabled:opacity-40"
           >
             <X size={12} aria-hidden="true" />
@@ -981,15 +1115,17 @@ export function LibraryPanel() {
         <EmptyState
           title="No matching tracks"
           hint={
-            filtered
-              ? "Nothing in the library satisfies every active filter."
-              : "The library is empty."
+            matching.length > 0
+              ? "Every song here has a tempo."
+              : filtered
+                ? "Nothing in the library satisfies every active filter."
+                : "The library is empty."
           }
           {...(filtered
             ? {
                 actions: (
                   <Button
-                    onPress={resetFilters}
+                    onPress={clearFilters}
                     className="border-border text-ink-muted hover:text-ink rounded-control border px-2 py-1 text-body"
                   >
                     Clear filters
@@ -1017,6 +1153,7 @@ export function LibraryPanel() {
                   inGroup={chosen.length > 1}
                   isDragging={dragging.has(String(node.key))}
                   onAdd={addToCanvas}
+                  onSetTempo={isLive ? setTempoOf : null}
                   onDragStart={startDrag}
                   onDragEnd={endDrag}
                 />
@@ -1098,6 +1235,7 @@ export function LibraryPanel() {
             crates live (ADR-0013). */}
         <SpotifyImportButton className={IMPORT_BUTTON_CLASS} />
       </div>
+      <SetTempoHost />
     </Panel>
   );
 }

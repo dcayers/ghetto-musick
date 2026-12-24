@@ -77,30 +77,65 @@ export async function listTracks(params?: {
 }
 
 /**
- * Sets the caller's energy rating for a track, 1–5, or clears it with null.
+ * Why a request was turned down, in the server's words, or `fallback` when it
+ * gave none.
  *
- * The one field of a track the web app writes: everything else on the row is
- * Serato's, and a re-import would overwrite an edit to it.
+ * A value that is not allowed comes back as "Validation failed for body" with
+ * the reasons in a list beside it. The reasons are the sentences for the DJ.
  */
-export async function updateTrackEnergy(
+function refusalText(error: unknown, fallback: string): string {
+  if (typeof error !== "object" || error === null) return fallback;
+  const { message, details } = error as {
+    message?: unknown;
+    details?: { errors?: readonly { message?: unknown }[] };
+  };
+  const reasons = Array.isArray(details?.errors)
+    ? details.errors.flatMap((reason) =>
+        typeof reason?.message === "string" ? [reason.message.replace(/\.$/, "")] : [],
+      )
+    : [];
+  if (reasons.length > 0) return `${[...new Set(reasons)].join(". ")}.`;
+  return message === undefined ? fallback : String(message);
+}
+
+/** What the DJ may set on a track. Null takes back what they had set. */
+export interface TrackEdits {
+  readonly energy?: number | null;
+  readonly bpm?: number | null;
+  /** In Camelot notation: "8A". */
+  readonly keySignature?: string | null;
+  /** The first beat of a bar, in seconds from the start of the song. */
+  readonly firstBeatSeconds?: number | null;
+}
+
+/**
+ * Writes what the DJ says about a track, and answers with the track as it then
+ * is. Everything else on the row is Serato's, and a re-import would overwrite
+ * an edit to it (ADR-0019).
+ */
+export async function updateTrack(
   trackId: string,
-  energy: number | null,
+  edits: TrackEdits,
+  fallbackMessage = "The song could not be saved.",
 ): Promise<TrackPage["items"][number]> {
   const { data, error, response } = await api.PATCH("/v1/tracks/{trackId}", {
     params: { path: { trackId } },
-    body: { energy },
+    body: edits,
   });
 
   if (error || !data) {
-    throw new ApiError(
-      typeof error === "object" && error && "message" in error
-        ? String((error as { message: unknown }).message)
-        : "Failed to save the energy rating",
-      response.status,
-    );
+    throw new ApiError(refusalText(error, fallbackMessage), response.status);
   }
 
   return data;
+}
+
+/** Sets the caller's energy rating for a track, 1–5, or clears it with null. */
+export function updateTrackEnergy(
+  trackId: string,
+  energy: number | null,
+): Promise<TrackPage["items"][number]> {
+  return updateTrack(trackId, { energy }, "Failed to save the energy rating");
 }
 
 /**
