@@ -201,11 +201,14 @@ test.describe("effects in a published version", () => {
     const dialog = page.getByRole("dialog", { name: "Export to Serato" });
     const setPath = effectsPath.replace(/\/effects$/, "");
     const { items } = await call<{ items: { id: string }[] }>("get", setPath);
+    // Of these two only the first is written: the other is streamed, and a trim
+    // on a song that is not in the crate is not one the crate loses.
+    await call("patch", `${setPath}/items/${items[0]!.id}`, { inSeconds: 30 });
     await call("patch", `${setPath}/items/${items[1]!.id}`, { inSeconds: 30 });
     await page.reload();
 
     await page.getByRole("button", { name: "Export set to Serato" }).click();
-    // It opens on the newest version, which was published before the trim.
+    // It opens on the newest version, which was published before the trims.
     await expect(dialog.getByText(/so this version’s 3 effects will not be in it/)).toBeVisible();
     await expect(dialog.getByText(/trim/i)).toHaveCount(0);
 
