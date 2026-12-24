@@ -25,7 +25,7 @@ import { playedEffect, playedSong } from "../lib/song-effects.js";
 import { layoutTimeline, type TimelineSlot } from "../lib/timeline-layout.js";
 import { isTrimmed, playsText } from "../lib/timeline-trim.js";
 import { barsText, formatDuration, isUnsetBars, techniqueSpec } from "../lib/workspace-data.js";
-import { useWorkspace } from "../state/workspace.js";
+import { everythingSaved, useWorkspace } from "../state/workspace.js";
 import { useRegisterCommands } from "../state/commands.js";
 
 /**
@@ -106,7 +106,12 @@ function usePublishSet() {
 
   const publish = useMutation({
     mutationKey: publishKey(setId),
-    mutationFn: () => publishSet(setId!),
+    // The controls are off while anything is unsaved. This is for an edit made
+    // in the moment before they are: a version that is cut without it stays so.
+    mutationFn: async () => {
+      await everythingSaved();
+      return publishSet(setId!);
+    },
     onSuccess: (detail) => {
       queryClient.setQueryData(versionKey(setId, detail.version.number), detail);
       void queryClient.invalidateQueries({ queryKey: versionsKey(setId) });
@@ -126,8 +131,9 @@ function usePublishSet() {
   });
   const isPublishing = useIsMutating({ mutationKey: publishKey(setId) }) > 0;
 
-  // A publish while an edit is still in flight would snapshot the server's
-  // order, not the one on screen. Waiting for "saved" makes the two the same.
+  // A publish while an edit is still in flight would snapshot what the server
+  // has, not what is on screen. "Saved" is said when nothing of any kind is
+  // unsent or unanswered (`hasOpenWork`), and then the two are the same.
   const publishBlocker = !isAvailable
     ? DEMO_HINT
     : itemCount === 0

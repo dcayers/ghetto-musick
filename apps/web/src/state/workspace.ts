@@ -23,18 +23,18 @@ import {
   type AdaptedSet,
 } from "../lib/adapt.js";
 import {
-  addSetItem as addSetItemRequest,
+  addSetItem,
   createSet as createSetRequest,
   deleteSet as deleteSetRequest,
   getSet,
   listSets,
-  removeSetItem as removeSetItemRequest,
+  removeSetItem,
   renameSet as renameSetRequest,
-  reorderSetItem as reorderSetItemRequest,
-  trimSetItem as trimSetItemRequest,
+  reorderSetItem,
+  trimSetItem,
   type TrimPoints,
 } from "../lib/set-api.js";
-import { ApiError, updateTrackEnergy as updateTrackEnergyRequest } from "../lib/api.js";
+import { ApiError, updateTrackEnergy } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
 import { mixPlacements } from "../lib/placement-layout.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
@@ -839,27 +839,44 @@ const energyEditedAt = new Map<string, number>();
  */
 function graphWrite<Args extends unknown[], Answer>(
   send: (...args: Args) => Promise<Answer>,
+  about: InDoubt | null = "graph",
 ): (...args: Args) => Promise<Answer> {
   return async (...args) => {
     graphWritesOpen += 1;
     graphEditedAt = tick();
     try {
-      return await send(...args);
+      return await answered(() => send(...args), about);
     } finally {
       graphWritesOpen -= 1;
       graphEditedAt = tick();
+      // For one that nobody waits for. Whoever does wait still has its answer
+      // to take in, and is counted until that is done.
+      settleSaveState();
     }
   };
 }
+
+/** The same for one that edits the set. */
+const setWrite =
+  <Args extends unknown[], Answer>(send: (...args: Args) => Promise<Answer>) =>
+  (...args: Args): Promise<Answer> =>
+    answered(() => send(...args), "set");
 
 const addNodeRequest = graphWrite(addNode);
 const addNodesRequest = graphWrite(addNodes);
 const removeNodeRequest = graphWrite(removeNode);
 const removeNodesRequest = graphWrite(removeNodes);
-const saveLayoutRequest = graphWrite(saveLayout);
+// Not in doubt when it is not answered: the positions are kept and sent again,
+// and the version it goes by says whether the server had taken them.
+const saveLayoutRequest = graphWrite(saveLayout, null);
 const createTransitionRequest = graphWrite(createTransition);
 const updateTransitionRequest = graphWrite(updateTransition);
 const deleteTransitionRequest = graphWrite(deleteTransition);
+
+const addSetItemRequest = setWrite(addSetItem);
+const removeSetItemRequest = setWrite(removeSetItem);
+const reorderSetItemRequest = setWrite(reorderSetItem);
+const trimSetItemRequest = setWrite(trimSetItem);
 
 /** True while an edit to the graph is queued or on its way. */
 function isGraphBusy(): boolean {
@@ -909,6 +926,343 @@ function takeRows<Row extends { readonly id: string }>(
   });
   const isSame = next.length === held.length && next.every((row, index) => row === held[index]);
   return isSame ? held : next;
+}
+
+/**
+ * A mix as the server has it, with what it does not store as it is here.
+ *
+ * Field by field: `adaptTransition` fills the columns the API does not have
+ * with blanks, and those must not replace what was set here.
+ */
+const asStored = (row: WorkspaceTransition, here: WorkspaceTransition): WorkspaceTransition => ({
+  ...here,
+  sourceTrackId: row.sourceTrackId,
+  targetTrackId: row.targetTrackId,
+  technique: row.technique,
+  confidence: row.confidence,
+  bars: row.bars,
+  notes: row.notes,
+  ...(row.tags !== undefined ? { tags: row.tags } : {}),
+});
+
+/* ----------------------------------------------------------- open work -- */
+
+/**
+ * What the server has not been told, or has not agreed to.
+ *
+ * The bar's "Saved", Publish and the question asked before the page is left
+ * all go by `hasOpenWork`, and nothing sets the save state to "saved" but
+ * `settleSaveState`. A kind of edit that is saved some other way has to be
+ * added to the one list there: a published version cannot be changed, so it
+ * must never be cut while an edit that is on screen is still on its way.
+ *
+ * ## A request that is not answered
+ *
+ * Edits to the running order wait for each other, so one that is never
+ * answered would hold up every one after it for good. Past `WRITE_LIMIT_MS` a
+ * request counts as refused: its edit is taken back and the DJ is told which.
+ *
+ * That is only what is on screen. The server may have done what was asked and
+ * the answer been lost, or may yet do it. So what the request was about is in
+ * doubt (`inDoubt`) and is read again as soon as nothing else is open, and
+ * once more if the answer does come. Where the server has something else, that
+ * is what is shown. Work in doubt is open work.
+ */
+
+/**
+ * How long a request may take. Each is a few hundred bytes and is answered in
+ * well under a second, so a minute is not a slow connection: it is one that
+ * has gone. A browser may otherwise wait for several.
+ */
+export const WRITE_LIMIT_MS = 60_000;
+
+/** The server has not answered in time. It may have done what was asked. */
+export class NoAnswerError extends Error {
+  constructor() {
+    super("The server did not answer within a minute.");
+    this.name = "NoAnswerError";
+  }
+}
+
+type InDoubt = "set" | "graph";
+
+/** What has to be read again, because a write to it was given up on. */
+const inDoubt = new Set<InDoubt>();
+
+/** Counts requests, so that a read can tell whether one was sent meanwhile. */
+let requestsSent = 0;
+
+/**
+ * Which workspace is open, counting up. Nothing that was asked for in one is
+ * heard of in another.
+ */
+let workspaceSeq = 0;
+/** Resolves when this one is closed, for what would wait for its writes. */
+let closed = promiseToKeep();
+
+function promiseToKeep(): { readonly promise: Promise<void>; readonly keep: () => void } {
+  let keep!: () => void;
+  const promise = new Promise<void>((resolve) => (keep = resolve));
+  return { promise, keep };
+}
+
+/** Sends an edit, and gives up on it when it has not been answered in time. */
+export function answered<Answer>(
+  send: () => Promise<Answer>,
+  about: InDoubt | null,
+): Promise<Answer> {
+  requestsSent += 1;
+  return inTime(send, about);
+}
+
+/**
+ * Asks the server something, for no longer than it may take. For a read there
+ * is nothing to be in doubt about.
+ *
+ * What was asked in a workspace that is closed meanwhile is never answered at
+ * all: whatever would be done with the answer was for that workspace.
+ */
+export function inTime<Answer>(
+  send: () => Promise<Answer>,
+  about: InDoubt | null = null,
+): Promise<Answer> {
+  const workspace = workspaceSeq;
+  const { setId } = useWorkspace.getState();
+  /** The set it was about may not be the open one by the time it is late. */
+  const doubt = () => {
+    if (about === null || (about === "set" && useWorkspace.getState().setId !== setId)) return;
+    inDoubt.add(about);
+  };
+  return new Promise((resolve, reject) => {
+    let isGivenUp = false;
+    const timer = setTimeout(() => {
+      if (workspace !== workspaceSeq) return;
+      isGivenUp = true;
+      doubt();
+      reject(new NoAnswerError());
+    }, WRITE_LIMIT_MS);
+    const hear = (take: () => void) => {
+      clearTimeout(timer);
+      if (workspace !== workspaceSeq) return;
+      if (!isGivenUp) return take();
+      doubt();
+      settleSaveState();
+    };
+    send().then(
+      (answer) => hear(() => resolve(answer)),
+      (error: unknown) => hear(() => reject(error)),
+    );
+  });
+}
+
+/**
+ * How many edits to the graph are being seen through: sent, and the answer or
+ * the refusal taken in.
+ */
+let graphJobs = 0;
+
+/** Runs one. `job` handles its own failures. */
+function seeThrough(job: () => Promise<void>): void {
+  const workspace = workspaceSeq;
+  graphJobs += 1;
+  void job().finally(() => {
+    if (workspace !== workspaceSeq) return;
+    graphJobs -= 1;
+    settleSaveState();
+  });
+}
+
+/** Whether anything is on its way to the server, or waiting to be sent, but positions. */
+const hasOpenEdits = (): boolean =>
+  graphJobs > 0 ||
+  graphWritesOpen > 0 ||
+  pendingTransitionEdits.size > 0 ||
+  transitionPatchesInFlight.size > 0 ||
+  lastOrderWrite !== null ||
+  trimSaves.size > 0 ||
+  setWritesInFlight.size > 0 ||
+  (effectHistory?.isSaving() ?? false) ||
+  energyWrites.size > 0 ||
+  stepInFlight !== null;
+
+/** The same, with songs that have been dragged and not been saved there yet. */
+const hasUnansweredWork = (): boolean =>
+  hasOpenEdits() || pendingPositions.size > 0 || layoutInFlight;
+
+/**
+ * Whether anything done here is unsent or unanswered, or was given up on and
+ * has not been read again since. Never in the demo, which has no server.
+ */
+export const hasOpenWork = (): boolean =>
+  useWorkspace.getState().source === "live" && (hasUnansweredWork() || inDoubt.size > 0);
+
+/** Who is waiting for everything to be saved. */
+let waitingForAll: (() => void)[] = [];
+
+/** Resolves once there is no open work. */
+export function everythingSaved(): Promise<void> {
+  if (!hasOpenWork()) return Promise.resolve();
+  return new Promise((resolve) => waitingForAll.push(resolve));
+}
+
+/**
+ * Says how things stand. To be called whenever something has been answered,
+ * and by nothing else: this is the only thing that says "saved".
+ */
+export function settleSaveState(): void {
+  const { source, saveState } = useWorkspace.getState();
+  if (source !== "live") return;
+  const next = !hasOpenWork() ? "saved" : hasOpenEdits() ? "saving" : "unsaved";
+  if (saveState !== next) useWorkspace.setState({ saveState: next });
+  if (next === "saved") {
+    const waiting = waitingForAll;
+    waitingForAll = [];
+    for (const done of waiting) done();
+  } else if (!hasUnansweredWork()) readAgain();
+}
+
+/** Asks before the page is left with something that would be lost. */
+export function warnBeforeLeaving(event: Pick<BeforeUnloadEvent, "preventDefault">): void {
+  if (hasOpenWork()) event.preventDefault();
+}
+if (typeof window !== "undefined") window.addEventListener("beforeunload", warnBeforeLeaving);
+
+/** Between two tries at reading what is in doubt, while the server is away. */
+const READ_AGAIN_MS = { first: 2_000, most: 30_000 };
+
+let isReadingAgain = false;
+let readAgainTimer: ReturnType<typeof setTimeout> | null = null;
+let readAgainWait = READ_AGAIN_MS.first;
+
+/** Reads what is in doubt, and shows what the server has if that is not what is here. */
+function readAgain(): void {
+  if (isReadingAgain || readAgainTimer !== null) return;
+  isReadingAgain = true;
+  const workspace = workspaceSeq;
+  const after = requestsSent;
+  const about = [...inDoubt];
+  void Promise.all(about.map((one) => (one === "set" ? readSetAgain() : readGraphAgain()))).then(
+    (takes) => {
+      if (workspace !== workspaceSeq) return;
+      isReadingAgain = false;
+      // Something was done meanwhile, and the answer may be from before it.
+      // Read once more when that has been answered.
+      if (after === requestsSent && !hasUnansweredWork()) {
+        for (const one of about) inDoubt.delete(one);
+        for (const take of takes) take();
+        readAgainWait = READ_AGAIN_MS.first;
+      }
+      settleSaveState();
+    },
+    () => {
+      if (workspace !== workspaceSeq) return;
+      isReadingAgain = false;
+      readAgainTimer = setTimeout(() => {
+        readAgainTimer = null;
+        settleSaveState();
+      }, readAgainWait);
+      readAgainWait = Math.min(2 * readAgainWait, READ_AGAIN_MS.most);
+    },
+  );
+}
+
+/** Reads the open set. Resolves to what shows it, where it is not as it is here. */
+async function readSetAgain(): Promise<() => void> {
+  const { setId } = useWorkspace.getState();
+  if (setId === null) return () => {};
+  const [read, effects] = await Promise.all([
+    inTime(() => getSet(setId)).then(adaptSet),
+    effectHistory?.readAgain() ?? null,
+  ]);
+  return () => {
+    const { set, past, future } = useWorkspace.getState();
+    const isSame =
+      read.set.items.length === set.items.length &&
+      read.set.items.every((item, index) => sameItem(item, set.items[index]!));
+    if (isSame && !effects?.isNew) return;
+
+    const [kept, keptToo] = [historyForSet(past), historyForSet(future)];
+    useWorkspace.setState((state) => ({
+      set: { ...state.set, items: read.set.items },
+      tracks: mergeTracks(state.tracks, read.itemTracks),
+      past: kept.kept,
+      future: keptToo.kept,
+      undoOffer: null,
+    }));
+    effects?.take();
+    const lost = kept.dropped + keptToo.dropped > 0;
+    useWorkspace
+      .getState()
+      .announceFailure(
+        `The server has the set differently from how it was shown here, so it was read again.${
+          lost ? " Undo no longer reaches the edits made to it before that." : ""
+        }`,
+      );
+  };
+}
+
+const sameItem = (a: WorkspaceSetItem, b: WorkspaceSetItem): boolean =>
+  a.id === b.id && a.trackId === b.trackId && a.notes === b.notes && sameTrim(a, b);
+
+/** The same for the graph. */
+async function readGraphAgain(): Promise<() => void> {
+  const { graphId } = useWorkspace.getState();
+  if (graphId === null) return () => {};
+  const read = adaptGraph(await inTime(() => getGraph(graphId)));
+  return () => {
+    const { nodes, transitions } = useWorkspace.getState();
+    const isSame =
+      takeRows(nodes, read.nodes) === nodes &&
+      takeRows(transitions, read.transitions, asStored) === transitions;
+    if (isSame) useWorkspace.setState({ graphVersion: read.graphVersion });
+    else {
+      showGraph(
+        read,
+        "The server has the graph differently from how it was shown here, so it was read again.",
+      );
+    }
+  };
+}
+
+/**
+ * Lets go of everything that is on its way, for a workspace that is closed.
+ * What it had asked for is not heard of again: see `answered`.
+ */
+function forgetOpenWork(): void {
+  workspaceSeq += 1;
+  closed.keep();
+  closed = promiseToKeep();
+  // What they were waiting to do was for this workspace, too.
+  waitingForAll = [];
+
+  inDoubt.clear();
+  isReadingAgain = false;
+  if (readAgainTimer !== null) clearTimeout(readAgainTimer);
+  readAgainTimer = null;
+  readAgainWait = READ_AGAIN_MS.first;
+
+  graphJobs = 0;
+  graphWritesOpen = 0;
+  pendingPositions.clear();
+  if (layoutTimer !== null) clearTimeout(layoutTimer);
+  layoutTimer = null;
+  layoutInFlight = false;
+  for (const id of [...pendingTransitionEdits.keys()]) discardTransitionPatch(id);
+  transitionPatchesInFlight.clear();
+  cancelledTempIds.clear();
+  beingMade.clear();
+
+  lastOrderWrite = null;
+  serverOrder = [];
+  setWritesInFlight.clear();
+  trimSaves.clear();
+  settledTrimEntries.clear();
+  energyWrites.clear();
+
+  undoneEntries.clear();
+  queuedSteps.length = 0;
+  stepInFlight = null;
+  entryInFlight = null;
 }
 
 /* ------------------------------------------------------- server writes -- */
@@ -1077,12 +1431,7 @@ async function flushLayout(): Promise<void> {
 
   try {
     const version = await saveLayoutRequest(graphId, state.graphVersion, batch);
-    useWorkspace.setState((current) => ({
-      graphVersion: version,
-      // Another move may have been queued while this request was open; saying
-      // "saved" then would describe the request rather than the workspace.
-      saveState: pendingPositions.size > 0 ? "unsaved" : current.saveState === "saving" ? "saved" : current.saveState,
-    }));
+    useWorkspace.setState({ graphVersion: version });
   } catch (error) {
     if (error instanceof GraphConflictError) {
       // The version moved under us, so these positions were computed against a
@@ -1095,53 +1444,69 @@ async function flushLayout(): Promise<void> {
       for (const position of batch) {
         if (!pendingPositions.has(position.id)) pendingPositions.set(position.id, position);
       }
-      useWorkspace.setState({ saveState: "unsaved" });
       useWorkspace
         .getState()
-        .announceFailure(error instanceof Error ? error.message : "Could not save the layout.");
+        .announceFailure(failureText(error, "Could not save where the songs are on the canvas."));
     }
   } finally {
     layoutInFlight = false;
     if (pendingPositions.size > 0) scheduleLayoutFlush();
+    settleSaveState();
   }
+}
+
+/**
+ * What is said of a write that did not go through. The server's own words when
+ * it refused. It has none when it did not answer, so `attempt` says what it was
+ * that was not saved.
+ */
+function failureText(error: unknown, attempt: string): string {
+  if (error instanceof NoAnswerError) return `${attempt} ${error.message}`;
+  return error instanceof Error ? error.message : attempt;
 }
 
 async function reloadGraph(graphId: string, message: string): Promise<void> {
   try {
-    const detail = adaptGraph(await getGraph(graphId));
-    pendingPositions.clear();
-    // Read before the stacks are emptied: losing history the DJ could have
-    // used is not chatter, and a message that fades would hide it.
-    const before = useWorkspace.getState();
-    const hadHistory = before.past.length > 0 || before.future.length > 0;
-    queuedSteps.length = 0;
-    graphReadAt = tick();
-    useWorkspace.setState((current) => ({
-      graphId: detail.graphId,
-      graphVersion: detail.graphVersion,
-      nodes: detail.nodes,
-      transitions: detail.transitions,
-      tracks: mergeTracks(current.tracks, detail.nodeTracks),
-      saveState: "saved",
-      // The reloaded graph is the truth. Every step on either stack — and
-      // any standing offer — describes the workspace this one replaced, so
-      // taking one would reinstate rows the other window deleted.
-      past: [],
-      future: [],
-      undoOffer: null,
-    }));
-    if (hadHistory) {
-      useWorkspace
-        .getState()
-        .announceFailure(`${message} Undo history was cleared — it described the graph before that change.`);
-    } else {
-      useWorkspace.getState().announce(message);
-    }
+    showGraph(adaptGraph(await inTime(() => getGraph(graphId))), message);
   } catch (error) {
-    useWorkspace.setState({ saveState: "unsaved" });
+    // What is on screen is not what the server has, and that is all that is
+    // known. It is read again until it is.
+    inDoubt.add("graph");
     useWorkspace
       .getState()
-      .announceFailure(error instanceof Error ? error.message : "Could not reload the graph.");
+      .announceFailure(failureText(error, "Could not reload the graph."));
+  }
+}
+
+/** Puts a graph that has been read in place of the one on screen, and says so. */
+function showGraph(detail: AdaptedGraph, message: string): void {
+  pendingPositions.clear();
+  // Read before the stacks are emptied: losing history the DJ could have
+  // used is not chatter, and a message that fades would hide it.
+  const before = useWorkspace.getState();
+  const hadHistory = before.past.length > 0 || before.future.length > 0;
+  queuedSteps.length = 0;
+  graphReadAt = tick();
+  inDoubt.delete("graph");
+  useWorkspace.setState((current) => ({
+    graphId: detail.graphId,
+    graphVersion: detail.graphVersion,
+    nodes: detail.nodes,
+    transitions: detail.transitions,
+    tracks: mergeTracks(current.tracks, detail.nodeTracks),
+    // The reloaded graph is the truth. Every step on either stack — and
+    // any standing offer — describes the workspace this one replaced, so
+    // taking one would reinstate rows the other window deleted.
+    past: [],
+    future: [],
+    undoOffer: null,
+  }));
+  if (hadHistory) {
+    useWorkspace
+      .getState()
+      .announceFailure(`${message} Undo history was cleared — it described the graph before that change.`);
+  } else {
+    useWorkspace.getState().announce(message);
   }
 }
 
@@ -1271,24 +1636,28 @@ async function flushTransitionPatch(transitionId: string): Promise<void> {
             }
           : tx,
       ),
-      saveState: "saved",
     }));
   } catch (error) {
     useWorkspace.setState((state) => ({
       transitions: state.transitions.map((tx) =>
         tx.id === transitionId ? { ...tx, ...entry.rollback } : tx,
       ),
-      saveState: "saved",
     }));
-    useWorkspace
-      .getState()
-      .announceFailure(
-        error instanceof Error ? error.message : "Could not save that transition.",
-      );
+    const state = useWorkspace.getState();
+    const tx = state.transitions.find((held) => held.id === transitionId);
+    const name = tx === undefined ? "that mix" : mixName(state, tx);
+    state.announceFailure(failureText(error, `Could not save the change to ${name}.`));
   } finally {
     transitionPatchesInFlight.delete(transitionId);
+    settleSaveState();
   }
 }
+
+/** "the Blend into Opus". */
+const mixName = (
+  state: WorkspaceState,
+  tx: { readonly technique: string; readonly targetTrackId: string },
+): string => `the ${techniqueSpec(tx.technique).label} into ${titleOf(state, tx.targetTrackId)}`;
 
 /** Forgets a queued refinement, for a transition that is being removed. */
 function discardTransitionPatch(transitionId: string): void {
@@ -1964,6 +2333,13 @@ const reasonOf = (error: unknown): string =>
  * over when it loads instead, and one undo covers both.
  */
 export interface EffectHistory {
+  /** Whether an edit to one is unsent or unanswered. */
+  readonly isSaving: () => boolean;
+  /**
+   * Reads the set's effects. `take` shows them in place of the ones here, and
+   * `isNew` is whether they are any different.
+   */
+  readonly readAgain: () => Promise<{ readonly isNew: boolean; readonly take: () => void }>;
   /** Shows what an op leads to, at once. */
   readonly show: (op: EffectOp) => void;
   /**
@@ -2615,7 +2991,6 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
       // A new edit is what empties the redo stack, and there has been one.
       future:
         direction === "undo" || isCovered ? others(future) : [...others(future), ...back],
-      saveState: "saved",
     });
     // Names the step and says the entry is still there: the recovery from a
     // refused undo is to press Undo again, and the DJ has to be told that it
@@ -2632,11 +3007,6 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
     return false;
   }
 
-  useWorkspace.setState({
-    // A queued layout batch is still outstanding; saying "saved" would
-    // describe this request rather than the workspace.
-    saveState: pendingPositions.size > 0 ? "unsaved" : "saved",
-  });
   for (const warning of warnings) useWorkspace.getState().announceFailure(warning);
   return true;
 }
@@ -2662,7 +3032,21 @@ let stepInFlight: Promise<void> | null = null;
  * that will never run.
  */
 export async function historySettled(): Promise<void> {
-  while (stepInFlight !== null) await stepInFlight;
+  while (stepInFlight !== null) await Promise.race([stepInFlight, closed.promise]);
+}
+
+/** Who hears of each step as it is shown. */
+const stepListeners = new Set<(direction: "undo" | "redo", entry: HistoryEntry) => void>();
+
+/**
+ * Calls `hear` with every undo and redo that is made, when it is made: one that
+ * had to wait for another is not there to be named before. Returns what stops it.
+ */
+export function onHistoryStep(
+  hear: (direction: "undo" | "redo", entry: HistoryEntry) => void,
+): () => void {
+  stepListeners.add(hear);
+  return () => stepListeners.delete(hear);
 }
 
 /** Takes the next queued step, or drops them all when it cannot be taken. */
@@ -2731,6 +3115,7 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
     saveState: live ? "saving" : "unsaved",
   }));
   for (const op of ops) if (op.op === "changeEffect") effectHistory?.show(op);
+  for (const hear of [...stepListeners]) hear(direction, entry);
 
   if (!live) return null;
   const plan = resolved.plan(shown).filter((op) => {
@@ -2751,6 +3136,7 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
     // undo past an edit the DJ believes is still undone-able.
     if (ok) nextStep();
     else queuedSteps.length = 0;
+    settleSaveState();
   });
   return null;
 }
@@ -2936,7 +3322,7 @@ function sendOrderEdit(
       // An order on screen that the database does not have is worse than a
       // visible failure.
       takeBackEdit(edit);
-      useWorkspace.getState().announceFailure(error instanceof Error ? error.message : failure);
+      useWorkspace.getState().announceFailure(failureText(error, failure));
     }
   };
   trackSetWrite(inTurn(set.items, write));
@@ -2961,13 +3347,16 @@ const setWritesInFlight = new Set<Promise<void>>();
 
 export function trackSetWrite(write: Promise<void>): void {
   setWritesInFlight.add(write);
-  void write.finally(() => setWritesInFlight.delete(write));
+  void write.finally(() => {
+    // Not in it any more when the workspace has been closed.
+    if (setWritesInFlight.delete(write)) settleSaveState();
+  });
 }
 
 /** Resolves once no set write, undo or redo is open or queued. */
 export async function setWritesSettled(): Promise<void> {
   while (setWritesInFlight.size > 0 || stepInFlight !== null) {
-    await Promise.allSettled([...setWritesInFlight]);
+    await Promise.race([Promise.allSettled([...setWritesInFlight]), closed.promise]);
     await historySettled();
   }
 }
@@ -3304,23 +3693,13 @@ function applyTrackEnergy(trackId: string, energy: number | null): void {
   }));
 }
 
-/** "saved" again, unless another kind of write is still waiting its turn. */
-function settleSaveState(): void {
-  if (energyWrites.size > 0 || trimSaves.size > 0 || lastOrderWrite !== null) return;
-  useWorkspace.setState((state) =>
-    state.saveState === "saving"
-      ? { saveState: pendingPositions.size > 0 ? "unsaved" : "saved" }
-      : {},
-  );
-}
-
 async function flushTrackEnergy(trackId: string): Promise<void> {
   const write = energyWrites.get(trackId);
   if (write === undefined) return;
 
   const sending = write.wanted;
   try {
-    write.confirmed = (await updateTrackEnergyRequest(trackId, sending)).energy;
+    write.confirmed = (await answered(() => updateTrackEnergy(trackId, sending), null)).energy;
   } catch (error) {
     // Everything asked for since is dropped with it: those ratings were made
     // on top of one the server never took.
@@ -3404,8 +3783,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (get().source === "live") return;
     // Anything still being read was asked for before this workspace opened.
     graphReadAt = libraryReadAt = tick();
-    pendingPositions.clear();
-    queuedSteps.length = 0;
     // A switch still loading would otherwise land over the workspace this
     // hydrate just replaced.
     switchTicket += 1;
@@ -3447,18 +3824,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     graphReadAt = startedAt;
 
     const nodes = takeRows(state.nodes, graph.nodes);
-    const transitions = takeRows(state.transitions, graph.transitions, (row, here) => ({
-      ...here,
-      // What the server stores, field by field: `adaptTransition` fills the
-      // rest with blanks, and those must not replace what was set here.
-      sourceTrackId: row.sourceTrackId,
-      targetTrackId: row.targetTrackId,
-      technique: row.technique,
-      confidence: row.confidence,
-      bars: row.bars,
-      notes: row.notes,
-      ...(row.tags !== undefined ? { tags: row.tags } : {}),
-    }));
+    const transitions = takeRows(state.transitions, graph.transitions, asStored);
     const isSame =
       nodes === state.nodes &&
       transitions === state.transitions &&
@@ -3503,11 +3869,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
 
   closeWorkspace: () => {
-    pendingPositions.clear();
-    queuedSteps.length = 0;
+    const isUnsaved = hasOpenWork();
     // A switch still loading belongs to the workspace this puts away.
     switchTicket += 1;
     set({ ...DEMO_WORKSPACE, saveState: "saved" });
+    if (isUnsaved) {
+      get().announceFailure(
+        "Your last changes may not be saved: the workspace was closed before the server had answered for them.",
+      );
+    }
   },
 
   selectTrack: (trackId) =>
@@ -3661,7 +4031,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       before,
       edit,
       () => sendMove(setId, moved.id, idsOf(next)),
-      "Could not reorder the set.",
+      `Could not move ${titleOf(before, moved.trackId)} in the set.`,
     );
   },
 
@@ -3699,7 +4069,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       before,
       edit,
       () => sendAdd(setId, item, idsOf(next)),
-      "Could not add that track to the set.",
+      `Could not add ${titleOf(before, trackId)} to the set.`,
     );
   },
 
@@ -3733,7 +4103,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       before,
       edit,
       () => sendRemoval(setId, removed),
-      "Could not remove that track.",
+      `Could not remove ${titleOf(before, removed.trackId)} from the set.`,
     );
   },
 
@@ -3811,7 +4181,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }));
     const edit = recordPlace();
 
-    void (async () => {
+    seeThrough(async () => {
       try {
         const created = adaptNode(await addNodeRequest(graphId, { trackId, x, y }));
 
@@ -3821,7 +4191,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           void removeNodeRequest(graphId, created.id).catch(() => {
             get().announceFailure("A removed track may still be on the server. Reload to check.");
           });
-          set({ saveState: "saved" });
           return;
         }
 
@@ -3833,7 +4202,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           nodes: state.nodes.map((node) =>
             node.id === tempId ? { ...created, x: node.x, y: node.y } : node,
           ),
-          saveState: "saved",
         }));
 
         const placed = get().nodes.find((node) => node.id === created.id);
@@ -3843,12 +4211,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         }
       } catch (error) {
         takeBackEdit(edit);
-        set({ saveState: "saved" });
         get().announceFailure(
-          error instanceof Error ? error.message : "Could not place that track.",
+          failureText(error, `Could not place ${titleOf(before, trackId)} on the canvas.`),
         );
       }
-    })();
+    });
   },
 
   addTracksToGraph: (requested) => {
@@ -3902,18 +4269,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const outcome: PlaceTracksOutcome = { placed: trackIds, skipped, refused: null };
     if (!live || graphId === null) return outcome;
 
-    void (async () => {
+    seeThrough(async () => {
       try {
         const created = (await addNodesRequest(graphId, placements)).map(adaptNode);
         adoptPlacedNodes(graphId, created, idsOf(additions));
-        set({ saveState: pendingPositions.size > 0 ? "unsaved" : "saved" });
       } catch (error) {
         takeBackEdit(edit);
         set((state) => ({
           multiSelectedTrackIds: state.multiSelectedTrackIds.filter(
             (id) => !trackIds.includes(id),
           ),
-          saveState: "saved",
         }));
         get().announceFailure(
           error instanceof Error && error.message
@@ -3921,7 +4286,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
             : "Could not place those tracks.",
         );
       }
-    })();
+    });
 
     return outcome;
   },
@@ -4009,7 +4374,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     /** Once the mix is there, so that a refused one has put nothing on the canvas. */
     const placeSongs = async (): Promise<void> => {
       if (graphId === null || additions.length === 0) return;
-      set({ saveState: "saving" });
       try {
         const created = (await addNodesRequest(graphId, placements)).map(adaptNode);
         adoptPlacedNodes(graphId, created, idsOf(additions));
@@ -4020,11 +4384,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           `The ${label} into ${into} is saved, but could not put ${titlesOf(before, trackIds)} on the canvas.${reasonOf(error)}`,
         );
       }
-      // The mix may have been refined, or one of the songs dragged, meanwhile.
-      set({ saveState: isGraphBusy() ? "saving" : "saved" });
     };
 
-    void (async () => {
+    seeThrough(async () => {
       try {
         const created = adaptTransition(
           await createTransitionRequest({
@@ -4043,7 +4405,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
               "A removed transition may still be on the server. Reload to check.",
             );
           });
-          set({ saveState: "saved" });
           await placeSongs();
           return;
         }
@@ -4061,18 +4422,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           // the real row rather than emptying out when the swap lands.
           selectedTransitionId:
             state.selectedTransitionId === tempId ? created.id : state.selectedTransitionId,
-          saveState: "saved",
         }));
         rekeyTransitionPatch(tempId, created.id);
         await placeSongs();
       } catch (error) {
         takeBackEdit(edit);
-        set({ saveState: "saved" });
         get().announceFailure(
-          error instanceof Error ? error.message : "Could not create that transition.",
+          failureText(error, `Could not draw the ${techniqueSpec(technique).label} into ${into}.`),
         );
       }
-    })();
+    });
 
     return outcome;
   },
@@ -4138,7 +4497,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
       // Re-placed rather than un-deleted: the row is gone, so this is a fresh
       // node at the same coordinates, and its id changes.
-      void (async () => {
+      seeThrough(async () => {
         try {
           const recreated = adaptNode(
             await addNodeRequest(state.graphId!, {
@@ -4151,18 +4510,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           if (recreated.id !== nodeId) remade.set(nodeId, recreated.id);
           set((current) => ({
             nodes: current.nodes.map((node) => (node.id === nodeId ? recreated : node)),
-            saveState: "saved",
           }));
         } catch (error) {
           set((current) => ({
             nodes: current.nodes.filter((node) => node.id !== nodeId),
-            saveState: "saved",
           }));
           get().announceFailure(
-            error instanceof Error ? error.message : "Could not restore that track.",
+            failureText(error, `Could not put ${name} back on the canvas.`),
           );
         }
-      })();
+      });
     };
 
     set((state) => ({
@@ -4213,16 +4570,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // and returning left the row on the server with nothing pointing at it.
     if (isTempId(nodeId)) {
       cancelledTempIds.add(nodeId);
-      set({ saveState: "saved" });
       return;
     }
 
-    void (async () => {
+    seeThrough(async () => {
       try {
         await removeNodeRequest(graphId, nodeId);
-        set({ saveState: "saved" });
       } catch (error) {
-        set({ saveState: "saved" });
         // Already undone: the node is back on screen and `restore` has posted
         // a fresh row for it. Adding it again here is the duplicate this flag
         // exists to prevent, and the failure is no longer a failure — the DJ
@@ -4242,10 +4596,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         // a newer edit.
         if (get().undoOffer?.run === restore) get().dismissUndo();
         get().announceFailure(
-          error instanceof Error ? error.message : "Could not remove that track.",
+          failureText(error, `Could not take ${name} off the canvas.`),
         );
       }
-    })();
+    });
   },
 
   removeTransition: (transitionId) => {
@@ -4295,24 +4649,19 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // pending node, same fix — the create resolves it.
     if (transitionId.startsWith(TEMP_TRANSITION_PREFIX)) {
       cancelledTempIds.add(transitionId);
-      set({ saveState: "saved" });
       return;
     }
 
-    void (async () => {
+    seeThrough(async () => {
       try {
         await deleteTransitionRequest(transitionId);
-        set({ saveState: "saved" });
       } catch (error) {
         // Put it back. A delete that failed on the server but succeeded on
         // screen is the one outcome worse than a visible error.
         takeBackEdit(edit);
-        set({ saveState: "saved" });
-        get().announceFailure(
-          error instanceof Error ? error.message : "Could not delete that transition.",
-        );
+        get().announceFailure(failureText(error, `Could not remove ${mixName(before, removed)}.`));
       }
-    })();
+    });
   },
 
   updateTransition: (transitionId, patch) => {
@@ -4364,6 +4713,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     if (!live) return;
     queueTransitionPatch(transitionId, patch, before);
+    // Some of what can be changed is not stored, and then nothing was queued.
+    settleSaveState();
   },
 
   undo: () => stepHistory("undo"),
@@ -4620,9 +4971,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 }));
 
 // Another workspace has opened, or this one has closed. No row of the last one
-// is in it, whatever it was called.
+// is in it, whatever it was called, and nothing it was waiting for.
 useWorkspace.subscribe((state, previous) => {
   if (state.source === previous.source) return;
+  forgetOpenWork();
   rowIds.clear();
   remade.clear();
 });

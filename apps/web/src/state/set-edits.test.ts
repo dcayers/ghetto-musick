@@ -64,6 +64,8 @@ let releases: (() => void)[] = [];
 let fate: ((request: Request) => void) | null = null;
 /** Every request that arrived, in order. */
 let arrived: string[] = [];
+/** Edits that have arrived and not been answered. */
+let unanswered = 0;
 
 const REFUSED = new ApiError("The server said no.", 500);
 const missing = (what: string) => new ApiError(`${what} not found`, 404);
@@ -87,6 +89,16 @@ const refuse = (request: Request, refusal: Error = REFUSED) => void hold(request
 
 async function serve<T>(request: Request, about: string, work: () => T): Promise<T> {
   arrived.push(`${request} ${about}`.trim());
+  if (request === "listSetEffects") return reply(request, work);
+  unanswered += 1;
+  try {
+    return await reply(request, work);
+  } finally {
+    unanswered -= 1;
+  }
+}
+
+async function reply<T>(request: Request, work: () => T): Promise<T> {
   fate?.(request);
   const index = held.findIndex((next) => next.request === request);
   const [next] = index === -1 ? [] : held.splice(index, 1);
@@ -307,6 +319,7 @@ beforeEach(() => {
   releases = [];
   fate = null;
   arrived = [];
+  unanswered = 0;
   serveEverything();
 });
 
@@ -1026,7 +1039,12 @@ describe("any run of edits", () => {
       if (isRefused || chance(0.5)) open.push(hold(request, isRefused ? REFUSED : null));
     };
 
+    // "Saved" is what Publish goes by, so it must never be said too soon.
     const did: string[] = [];
+    const checkSaved = (isTrue: boolean) => {
+      if (state().saveState === "saved" && !isTrue) did.push("SAID TO BE SAVED TOO SOON");
+    };
+    const stopWatching = useWorkspace.subscribe(() => checkSaved(unanswered === 0));
     for (let turn = 0; turn < 14; turn += 1) {
       const { items } = state().set;
       const clip = effectsState().effects[below(effectsState().effects.length)];
@@ -1052,6 +1070,7 @@ describe("any run of edits", () => {
       else if (kind === 7) state().undo();
       else if (kind === 8) state().redo();
       did.push(`${kind}: ${onScreen()}`);
+      checkSaved(unanswered === 0 && onScreen() === onServer());
 
       if (chance(0.4)) await flush();
       if (open.length > 0 && chance(0.5)) {
@@ -1063,6 +1082,9 @@ describe("any run of edits", () => {
     fate = null;
     for (const answer of open.splice(0)) await answer();
     await settled();
+    stopWatching();
+    expect(did, `seed ${seed}`).not.toContain("SAID TO BE SAVED TOO SOON");
+    expect(state().saveState).toBe("saved");
     return did;
   }
 

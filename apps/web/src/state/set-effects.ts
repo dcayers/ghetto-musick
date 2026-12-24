@@ -44,14 +44,17 @@ import {
 import { EFFECT_LABEL } from "../lib/set-effects.js";
 import { setSetEffects } from "./playback.js";
 import {
+  answered,
   connectEffectHistory,
   forgetHistoryEntry,
   idNow,
+  inTime,
   isTempId,
   itemOnServer,
   openOrderWrite,
   recordEffectEdit,
   rowIdOf,
+  settleSaveState,
   trackSetWrite,
   useWorkspace,
   type EditKind,
@@ -236,8 +239,7 @@ async function saveClip(effectId: string): Promise<SaveOutcome> {
     saving.set(effectId, started);
     started.running = sync(setId, effectId, started).finally(() => {
       if (saving.get(effectId) === started) saving.delete(effectId);
-      if (saving.size > 0) return;
-      useWorkspace.setState((state) => (state.saveState === "saving" ? { saveState: "saved" } : {}));
+      settleSaveState();
     });
     save = started;
   }
@@ -290,7 +292,7 @@ async function sync(setId: string, effectId: string, self: Save): Promise<unknow
     const sent = [...(unsettled.get(effectId) ?? [])];
     try {
       if (wanted === null) {
-        await deleteSetEffect(setId, row!.id);
+        await answered(() => deleteSetEffect(setId, row!.id), "set");
         if (isOpen()) rows.delete(effectId);
         if (isOpen()) settle(effectId, sent);
         continue;
@@ -298,8 +300,8 @@ async function sync(setId: string, effectId: string, self: Save): Promise<unknow
       self.makingOn = row === undefined ? wanted.setItemId : null;
       const answer =
         row === undefined
-          ? await createSetEffect(setId, wanted)
-          : await updateSetEffect(setId, row.id, difference(row, wanted)!);
+          ? await answered(() => createSetEffect(setId, wanted), "set")
+          : await answered(() => updateSetEffect(setId, row.id, difference(row, wanted)!), "set");
       self.makingOn = null;
       if (!isOpen()) return null;
       rows.set(effectId, answer);
@@ -382,8 +384,8 @@ function persist(effectId: string, entryId: number | null, attempt: string): voi
 
 /* ------------------------------------------------------------- loading -- */
 
-/** Starts over for a set, or for none. */
-function open(setId: string | null): void {
+/** Lets go of every clip, and of all that is known of how they are saved. */
+function forget(): void {
   rows.clear();
   away = [];
   seen.clear();
@@ -391,6 +393,11 @@ function open(setId: string | null): void {
   asked.clear();
   unsettled.clear();
   settled.clear();
+}
+
+/** Starts over for a set, or for none. */
+function open(setId: string | null): void {
+  forget();
   useSetEffects.setState({
     setId,
     status: setId === null ? "ready" : "loading",
@@ -413,17 +420,9 @@ function load(setId: string, isQuiet = false): void {
 async function read(setId: string, isQuiet: boolean): Promise<void> {
   const isOpen = () => useSetEffects.getState().setId === setId;
   try {
-    const items = await listSetEffects(setId);
+    const items = await inTime(() => listSetEffects(setId));
     if (!isOpen()) return;
-    const byAge = [...items].sort(
-      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-    );
-    for (const effect of byAge) {
-      rows.set(effect.id, effect);
-      orderOf(effect.id);
-    }
-    useSetEffects.setState({ status: "ready" });
-    publish(byAge);
+    take(items);
   } catch (error) {
     if (!isOpen()) return;
     useSetEffects.setState({ status: "failed" });
@@ -431,6 +430,32 @@ async function read(setId: string, isQuiet: boolean): Promise<void> {
     const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
     useWorkspace.getState().announceFailure(`Could not load this set's effects.${reason}`);
   }
+}
+
+/** Shows the set's effects as they have been read. */
+function take(items: readonly SetEffect[]): void {
+  const byAge = [...items].sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
+  for (const effect of byAge) {
+    rows.set(effect.id, effect);
+    orderOf(effect.id);
+  }
+  useSetEffects.setState({ status: "ready" });
+  publish(byAge);
+}
+
+/** Whether the server has just the effects that are here, each as it is here. */
+function isAsShown(items: readonly SetEffect[]): boolean {
+  const { effects } = useSetEffects.getState();
+  const byRow = new Map(effects.map((effect) => [rows.get(effect.id)?.id, effect]));
+  return (
+    items.length === effects.length &&
+    items.every((item) => {
+      const here = byRow.get(item.id);
+      return here !== undefined && difference(item, here) === null;
+    })
+  );
 }
 
 /* --------------------------------------------------------------- store -- */
@@ -560,6 +585,22 @@ export function withTrial(
 /* ------------------------------------------------------------- history -- */
 
 connectEffectHistory({
+  isSaving: () => saving.size > 0,
+
+  readAgain: async () => {
+    const { setId, status } = useSetEffects.getState();
+    // They were never read in the first place, and that is what will do it.
+    if (setId === null || status !== "ready") return { isNew: false, take: () => {} };
+    const items = await inTime(() => listSetEffects(setId));
+    return {
+      isNew: !isAsShown(items),
+      take: () => {
+        forget();
+        take(items);
+      },
+    };
+  },
+
   show: ({ effectId, to }: EffectOp) => put(effectId, to === null ? null : onItemNow(to)),
 
   send: async ({ effectId }) => {
@@ -646,7 +687,9 @@ useWorkspace.subscribe((state, previous) => {
     publish(everyEffect());
     // The server refused to remove their song. An edit made just before the
     // removal may still have to be sent.
-    for (const effect of returning) if (!isAway(effect.id)) void saveClip(effect.id);
+    for (const { id } of returning) {
+      if (!isAway(id)) trackSetWrite(saveClip(id).then(() => {}));
+    }
   }
 
   const picked =
