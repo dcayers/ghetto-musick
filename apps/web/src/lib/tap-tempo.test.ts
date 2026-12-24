@@ -6,7 +6,9 @@ import {
   addTap,
   doubleTempo,
   halfTempo,
+  isUsable,
   readTaps,
+  tapText,
   wholeTempoNear,
   type Tap,
 } from "./tap-tempo.js";
@@ -46,6 +48,38 @@ describe("addTap", () => {
 
   it("is not a pause at the slowest tempo there is", () => {
     expect(beatMsAt(40)).toBeLessThan(PAUSE_MS);
+  });
+});
+
+describe("what taps come to", () => {
+  const said = (moments: readonly number[]) => {
+    const reading = readTaps(tapsAt(moments));
+    return [isUsable(reading), tapText(moments.length, reading)];
+  };
+
+  it("asks for more until there is a tempo", () => {
+    expect(said([])).toEqual([false, "on every beat"]);
+    expect(said(along(128, 1))).toEqual([false, "3 more taps"]);
+    expect(said(along(128, 3))).toEqual([false, "1 more tap"]);
+    expect(said(along(128, 4))).toEqual([true, "128 BPM from 4 taps"]);
+  });
+
+  it("offers no tempo for a key that repeats by itself", () => {
+    const tooFast = [false, "too fast for a tempo, tap once on every beat"];
+    expect(said([0, 11, 22, 33, 44, 55])).toEqual(tooFast);
+    expect(said(along(251, 8))).toEqual(tooFast);
+    expect(said(along(250, 8))).toEqual([true, "250 BPM from 8 taps"]);
+  });
+
+  it("nor for taps further apart than any beat", () => {
+    expect(said(along(39, 5))).toEqual([false, "too slow for a tempo, tap on every beat"]);
+    expect(said(along(40, 5))).toEqual([true, "40 BPM from 5 taps"]);
+  });
+
+  it("finds the tempo all the same when real taps follow a bounce", () => {
+    const reading = readTaps(tapsAt([0, 9, 18, 500, 1000, 1500, 2000, 2500, 3000]));
+    expect(isUsable(reading)).toBe(true);
+    expect(Math.abs(reading!.bpm - 120)).toBeLessThan(0.5);
   });
 });
 

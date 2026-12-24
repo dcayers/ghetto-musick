@@ -35,6 +35,16 @@ const TRACK = /^\/v1\/tracks\/[^/]+$/;
 
 test.describe.configure({ mode: "serial" });
 
+async function signUp(page: Page, account: typeof ACCOUNT): Promise<void> {
+  await page.goto("/");
+  await page.getByRole("button", { name: /create one/i }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill(account.name);
+  await page.getByRole("textbox", { name: "Email" }).fill(account.email);
+  await page.getByRole("textbox", { name: "Password" }).fill(account.password);
+  await page.getByRole("button", { name: /create account/i }).click();
+  await expect(page.getByRole("button", { name: /create a graph/i })).toBeVisible();
+}
+
 test.describe("a tempo set by hand", () => {
   let context: BrowserContext;
   let page: Page;
@@ -51,7 +61,7 @@ test.describe("a tempo set by hand", () => {
   const dialog = () => page.getByRole("dialog", { name: "Set tempo and key" });
   const tempo = () => dialog().getByRole("textbox", { name: "Tempo in BPM" });
   const firstBeat = () => dialog().getByRole("textbox", { name: "First beat of a bar" });
-  const button = (name: string | RegExp) => dialog().getByRole("button", { name });
+  const button = (name: string | RegExp) => dialog().getByRole("button", { name, exact: true });
   const tapped = () => page.getByTestId("tap-reading");
 
   const openFor = async (title: string) => {
@@ -172,13 +182,7 @@ test.describe("a tempo set by hand", () => {
     // Before the page has loaded, so that everything on it tells one time.
     await page.clock.install();
 
-    await page.goto("/");
-    await page.getByRole("button", { name: /create one/i }).click();
-    await page.getByRole("textbox", { name: "Name" }).fill(ACCOUNT.name);
-    await page.getByRole("textbox", { name: "Email" }).fill(ACCOUNT.email);
-    await page.getByRole("textbox", { name: "Password" }).fill(ACCOUNT.password);
-    await page.getByRole("button", { name: /create account/i }).click();
-    await expect(page.getByRole("button", { name: /create a graph/i })).toBeVisible();
+    await signUp(page, ACCOUNT);
 
     restoreLibrary = swapInAudioLibrary(root, [
       { title: TIMED, artist: "Tone", bpm: "174.00", key: "8A", seconds: 60, streaming: true },
@@ -263,6 +267,19 @@ test.describe("a tempo set by hand", () => {
     await page.keyboard.press("t");
     await expect(tapped()).toHaveText("3 more taps");
     await expect(tempo()).toHaveValue("120");
+  });
+
+  test("taps that no song can have are not offered", async () => {
+    await page.clock.runFor(2_100);
+    await tempo().fill("");
+    await tapAt([11, 11, 11, 11, 11]);
+    await expect(tapped()).toHaveText("too fast for a tempo, tap once on every beat");
+    await expect(tempo()).toHaveValue("");
+    await page.clock.runFor(2_100);
+    await tapAt([1_900, 1_900, 1_900]);
+    await expect(tapped()).toHaveText("too slow for a tempo, tap on every beat");
+    await expect(tempo()).toHaveValue("");
+    await expect(button(/^Use your taps/)).toHaveCount(0);
   });
 
   test("the button taps too, and the tempo can be halved, doubled and rounded", async () => {
@@ -470,19 +487,36 @@ test.describe("a tempo set by hand", () => {
     await page.keyboard.press("Space");
     await expect(tapped()).toHaveText("2 more taps");
 
+    // A key that is held down is one tap, however long it is held.
+    await page.waitForTimeout(2_100);
+    for (const key of ["t", "Space"]) {
+      for (let count = 0; count < 5; count += 1) await page.keyboard.down(key);
+      await page.keyboard.up(key);
+    }
+    await expect(tapped()).toHaveText("2 more taps");
+
     // From a field to a button that goes on working, it stays on the button.
     await tempo().fill("60");
     await button("Double").click();
     await expect(tempo()).toHaveValue("120");
     await expect(button("Double")).toBeFocused();
 
-    // By the keyboard too, and at the end of what a tempo can be.
-    await tempo().fill("80");
-    await button("Halve").focus();
-    await page.keyboard.press("Enter");
-    await expect(tempo()).toHaveValue("40");
-    await expect(button("Halve")).toBeDisabled();
-    await expect(tap).toBeFocused();
+    // By the keyboard too, and at the end of what a tempo can be. With the
+    // page's clock stopped, because in a tab that is not on screen a timer can
+    // take a second, and whatever is pressed meanwhile goes to the page behind.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    for (const [name, from, to] of [
+      ["Double", "125", "250"],
+      ["Halve", "80", "40"],
+    ] as const) {
+      await tempo().fill(from);
+      await button(name).focus();
+      await page.keyboard.press("Enter");
+      await expect(tempo()).toHaveValue(to);
+      await expect(button(name)).toBeDisabled();
+      await expect(tap).toBeFocused();
+    }
+    await page.clock.resume();
 
     // Not even a Space that reaches the page behind plays the set.
     await page.evaluate(() => {
@@ -579,5 +613,225 @@ test.describe("a tempo set by hand", () => {
 
   test("the page reported no errors", () => {
     expect(consoleErrors).toEqual([]);
+  });
+});
+
+/** In the order the library lists them: the ones with a tempo first. */
+const DONE = "Awake";
+const TO_DO = ["Blue", "Cobalt", "Denim", "Ebony"] as const;
+
+test.describe("the songs with no tempo, one after another", () => {
+  let context: BrowserContext;
+  let page: Page;
+  let trackIds: ReadonlyMap<string, string>;
+  let restoreLibrary: () => void = () => undefined;
+  /** What the dialog has asked the server to change, and of which song. */
+  const sent: [string, unknown][] = [];
+
+  const library = () => page.getByRole("grid", { name: "Tracks" });
+  const row = (title: string) => library().getByRole("row", { name: new RegExp(`^${title} by `) });
+  const oneByOne = () => page.getByRole("button", { name: "Set tempos one by one…" });
+  const dialog = () => page.getByRole("dialog", { name: "Set tempo and key" });
+  const tempo = () => dialog().getByRole("textbox", { name: "Tempo in BPM" });
+  const button = (name: string) => dialog().getByRole("button", { name, exact: true });
+  const transportStatus = () =>
+    page.evaluate(
+      async (path) => (await import(path)).usePlayback.getState().status as string,
+      PLAYBACK,
+    );
+  /** The song in front, where that is among them, and Tap ready for it. */
+  const expectOn = async (title: string, place: string | null) => {
+    await expect(dialog()).toContainText(`${title} by Tone`);
+    if (place === null) await expect(dialog()).not.toContainText("without a tempo");
+    else await expect(dialog()).toContainText(`${place} without a tempo`);
+    await expect(button("Tap the beat")).toBeFocused();
+    await expect(page.getByTestId("tap-reading")).toHaveText("on every beat");
+  };
+  const openFor = async (title: string) => {
+    await row(title).getByRole("button", { name: `More for ${title}` }).click();
+    await page.getByRole("menuitem", { name: "Set tempo and key…" }).click();
+  };
+  const tempos = async () => {
+    const { items } = (await (await page.request.get("/v1/tracks?limit=100")).json()) as {
+      items: { title: string; bpm: number | null }[];
+    };
+    return Object.fromEntries(items.map(({ title, bpm }) => [title, bpm]));
+  };
+  async function post<T>(path: string, data: unknown): Promise<T> {
+    const response = await page.request.post(path, { data });
+    expect(response.ok(), `${path}: ${response.status()}`).toBe(true);
+    return (await response.json()) as T;
+  }
+
+  test.beforeAll(async ({ browser }) => {
+    const root = process.env.FLOWGRAPH_E2E_SERATO_ROOT;
+    if (root === undefined) throw new Error("global setup exports the fixture library's location");
+    context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+    page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== "PATCH" || !TRACK.test(pathname)) return;
+      const title = [...trackIds].find(([, id]) => pathname.endsWith(id))?.[0] ?? pathname;
+      sent.push([title, request.postDataJSON()]);
+    });
+    await signUp(page, { ...ACCOUNT, email: `e2e-tempo-one-by-one-${Date.now()}@example.test` });
+
+    restoreLibrary = swapInAudioLibrary(root, [
+      { title: DONE, artist: "Tone", bpm: "128.00", key: "8A", seconds: 60, streaming: true },
+      { title: TO_DO[0], artist: "Tone", bpm: "", key: "", seconds: 60, lowHz: 110, highHz: 5000 },
+      ...TO_DO.slice(1).map((title) => ({
+        title,
+        artist: "Tone",
+        bpm: "",
+        key: "",
+        seconds: 60,
+        streaming: true,
+      })),
+    ]);
+    await post("/v1/graphs", { name: "Friday's graph" });
+    await post("/v1/imports/serato", {});
+    const { items } = (await (await page.request.get("/v1/tracks?limit=100")).json()) as {
+      items: { id: string; title: string }[];
+    };
+    trackIds = new Map(items.map(({ id, title }) => [title, id]));
+    const { id } = await post<{ id: string }>("/v1/sets", { name: "Friday" });
+    await post(`/v1/sets/${id}/items`, { trackId: trackIds.get(TO_DO[0]) });
+    await page.reload();
+    await expect(row(DONE)).toBeVisible();
+  });
+
+  test.beforeEach(() => {
+    sent.length = 0;
+  });
+
+  test.afterAll(async () => {
+    restoreLibrary();
+    await context.close();
+  });
+
+  test("saves one, skips one, saves another and is left with Escape", async () => {
+    await oneByOne().click();
+    await expectOn("Blue", "1 of 4");
+    await expect(dialog()).toContainText("What you save is kept when you leave.");
+    await expect(button("Save and next")).toBeDisabled();
+    const isSameDialog = await dialog().evaluateHandle((element) => element);
+
+    // What was started for a song does not go on into the next one's taps.
+    await button("Play the song").click();
+    await expect(button("Pause the song")).toBeVisible();
+    await tempo().fill("120");
+    await button("Save and next").click();
+    await expectOn("Cobalt", "2 of 4");
+    await expect(dialog().getByRole("status").first()).toHaveText(
+      "Saved Blue: 120 BPM. The music is paused. Now Cobalt by Tone, 2 of 4 without a tempo.",
+    );
+    expect(await transportStatus()).toBe("paused");
+    await expect(tempo()).toHaveValue("");
+    // The dialog stayed where it was, and did not close and open again.
+    expect(await dialog().evaluate((now, before) => now === before, isSameDialog)).toBe(true);
+
+    // The library is read again in the middle, as after an import.
+    await page.evaluate(
+      async (path) => (await import(path)).refreshLibrary(),
+      "/src/state/library-refresh.ts",
+    );
+    await expectOn("Cobalt", "2 of 4");
+
+    await tempo().fill("99");
+    await button("Skip").click();
+    await expectOn("Denim", "3 of 4");
+    await expect(dialog()).toContainText("Skipped Cobalt.");
+    expect(sent).toEqual([["Blue", { bpm: 120 }]]);
+
+    // One that is not saved stays in front, with why.
+    await page.route(
+      (url) => TRACK.test(url.pathname),
+      (route) => route.fulfill({ status: 500, json: { statusCode: 500, message: "boom" } }),
+    );
+    await tempo().fill("90");
+    await button("Save and next").click();
+    await expect(dialog().getByRole("alert")).toHaveText(
+      "The server could not save this. Try again.",
+    );
+    await expect(dialog()).toContainText("Denim by Tone");
+    await expect(dialog()).toContainText("3 of 4 without a tempo");
+    await expect(tempo()).toHaveValue("90");
+    await expect(button("Save and next")).toBeFocused();
+    await page.unrouteAll({ behavior: "wait" });
+
+    // Enter in a field goes on too, now that this is about all of them.
+    await tempo().press("Enter");
+    await expectOn("Ebony", "4 of 4");
+    await expect(dialog()).toContainText("Saved Denim: 90 BPM.");
+    await expect(button("Save and next")).toHaveCount(0);
+    await expect(button("Skip")).toHaveCount(0);
+
+    await tempo().fill("100");
+    await page.keyboard.press("Escape");
+    await expect(dialog()).toBeHidden();
+    await expect(oneByOne()).toBeFocused();
+    expect(sent).toEqual([
+      ["Blue", { bpm: 120 }],
+      ["Denim", { bpm: 90 }],
+      ["Denim", { bpm: 90 }],
+    ]);
+    expect(await tempos()).toEqual({ Awake: 128, Blue: 120, Cobalt: null, Denim: 90, Ebony: null });
+    await expect(page.getByRole("button", { name: /^Only songs with no tempo/ })).toHaveText(/2$/);
+  });
+
+  test("a song opened by itself can go on from there, and the first ones come round", async () => {
+    await openFor("Ebony");
+    await expectOn("Ebony", "2 of 2");
+    // There and empty, so that a screen reader says what comes into it.
+    await expect(dialog().getByRole("status").first()).toHaveText("");
+    await button("Skip").click();
+    await expectOn("Cobalt", "1 of 2");
+    await expect(button("Skip")).toHaveCount(0);
+    await button("Cancel").click();
+    await expect(dialog()).toBeHidden();
+
+    // From one that has a tempo there is nothing to skip.
+    await openFor(DONE);
+    await expectOn(DONE, null);
+    await expect(button("Skip")).toHaveCount(0);
+    await tempo().fill("127");
+    await button("Save and next").click();
+    await expectOn("Cobalt", "1 of 2");
+    await button("Cancel").click();
+    expect(sent).toEqual([[DONE, { bpm: 127 }]]);
+  });
+
+  test("a set that was playing already plays on, and the dialog says so", async () => {
+    await page.evaluate(
+      async (path) => (await import(path)).usePlayback.getState().playFrom(0),
+      PLAYBACK,
+    );
+    await expect.poll(transportStatus).toBe("playing");
+    await oneByOne().click();
+    await expectOn("Cobalt", "1 of 2");
+    await button("Skip").click();
+    await expectOn("Ebony", "2 of 2");
+    await expect(dialog()).toContainText("Skipped Cobalt. The set is still playing.");
+    expect(await transportStatus()).toBe("playing");
+    await button("Cancel").click();
+    await page.evaluate(
+      async (path) => (await import(path)).usePlayback.getState().stop(),
+      PLAYBACK,
+    );
+    expect(sent).toEqual([]);
+  });
+
+  test("the last one takes the way in with it, and the keyboard is on the list", async () => {
+    await oneByOne().click();
+    await tempo().fill("100");
+    await button("Save and next").click();
+    await expectOn("Ebony", "2 of 2");
+    await tempo().fill("101");
+    await button("Save").click();
+    await expect(dialog()).toBeHidden();
+    await expect(oneByOne()).toHaveCount(0);
+    await expect(library().locator("[role=row]:focus")).toHaveCount(1);
+    expect(await tempos()).toEqual({ Awake: 127, Blue: 120, Cobalt: 100, Denim: 90, Ebony: 101 });
   });
 });

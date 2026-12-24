@@ -68,7 +68,6 @@ import type { WorkspaceTrack } from "../../lib/workspace-data.js";
 import { DEMO_IMPORT_HINT, useSeratoImport } from "../../state/use-serato-import.js";
 import { useLibrarySort } from "../../state/use-library-sort.js";
 import {
-  DEFAULT_SORT,
   SORT_FIELDS,
   availableSortFields,
   camelotOrder,
@@ -80,6 +79,7 @@ import { ByHand } from "../tempo/by-hand.js";
 import { DEMO_TEMPO_HINT, useSetTempo } from "../tempo/set-tempo.js";
 import { settleLibraryRequest, useLibraryRequest } from "./library-commands.js";
 import { useNoTempoFilter } from "./no-tempo-filter.js";
+import { honouredSort, matches } from "./shown-songs.js";
 import { SpotifyImportButton } from "./spotify-import.js";
 import { MENU_ITEM, MENU_POPOVER } from "../timeline/effect-menu.js";
 
@@ -136,42 +136,6 @@ const FILTER_KEYS = Object.keys(EMPTY_FILTERS) as Array<keyof LibraryFilters>;
 
 function hasActiveFilters(filters: LibraryFilters): boolean {
   return FILTER_KEYS.some((key) => filters[key] !== EMPTY_FILTERS[key]);
-}
-
-function matches(
-  track: WorkspaceTrack,
-  filters: LibraryFilters,
-  placed: ReadonlySet<string>,
-  inSet: ReadonlySet<string>,
-): boolean {
-  const query = filters.query.trim().toLowerCase();
-  if (
-    query &&
-    !track.title.toLowerCase().includes(query) &&
-    !track.artist.toLowerCase().includes(query)
-  ) {
-    return false;
-  }
-
-  if (filters.collection === "canvas" && !placed.has(track.id)) return false;
-  if (filters.collection === "unplaced" && placed.has(track.id)) return false;
-  if (filters.collection === "set" && !inSet.has(track.id)) return false;
-
-  if (filters.genre !== null && track.genre !== filters.genre) return false;
-  if (filters.key !== null && track.keySignature !== filters.key) return false;
-  if (filters.source !== null && track.source !== filters.source) return false;
-  if (
-    filters.minEnergy !== null &&
-    (track.energy === null || track.energy < filters.minEnergy)
-  )
-    return false;
-
-  // A track with no analysed tempo cannot satisfy a tempo window; excluding it
-  // is the honest answer, and the source dot already explains why.
-  if (filters.minBpm !== null && (track.bpm === null || track.bpm < filters.minBpm)) return false;
-  if (filters.maxBpm !== null && (track.bpm === null || track.bpm > filters.maxBpm)) return false;
-
-  return true;
 }
 
 /* ------------------------------------------------------------ windowing -- */
@@ -539,6 +503,7 @@ export function LibraryPanel() {
   const noTempoOnly = useNoTempoFilter((state) => state.isOn);
   const turnNoTempoOnly = useNoTempoFilter((state) => state.turn);
   const openSetTempo = useSetTempo((state) => state.open);
+  const goThroughTempos = useSetTempo((state) => state.goThrough);
   const seratoImport = useSeratoImport();
 
   // Memoised on the store's own arrays rather than read through
@@ -574,10 +539,7 @@ export function LibraryPanel() {
   }, [tracks]);
 
   const sortFields = useMemo(() => availableSortFields(tracks), [tracks]);
-  // A stored order this library cannot honour — "Added" on the demo, which has
-  // no import dates — falls back without overwriting the preference, so it
-  // returns the next time a live library loads.
-  const sort = sortFields.includes(storedSort.field) ? storedSort : DEFAULT_SORT;
+  const sort = useMemo(() => honouredSort(storedSort, tracks), [storedSort, tracks]);
   const sortOptions = useMemo(
     () => sortFields.map((field) => ({ id: field, label: SORT_FIELDS[field].label })),
     [sortFields],
@@ -829,17 +791,28 @@ export function LibraryPanel() {
    * Closing the dialog gives the focus back to what opened it. Here that has
    * often gone: the button with the tempo it asked for, and the whole row
    * while only songs with no tempo are listed. So the focus goes to the row in
-   * that place, which is the next one to do. Not for a dialog that was opened
-   * from somewhere else, whose focus is no business of the library's.
+   * that place, which is the next one to do. The dialog may have gone on to
+   * other songs, and then it is the place of the last. Not for a dialog that
+   * was opened from somewhere else, whose focus is no business of the
+   * library's.
    */
-  const isSettingTempo = useSetTempo((state) => state.trackId !== null);
+  const settingTempoOf = useSetTempo((state) => state.trackId);
   const settingAt = useRef<number | null>(null);
+  const shownWithoutTempo = () => withoutTempo.map((track) => track.id);
   function setTempoOf(track: WorkspaceTrack) {
     settingAt.current = collection.indexOf(track.id);
-    openSetTempo(track.id);
+    openSetTempo(track.id, shownWithoutTempo());
+  }
+  function setTempoOfAll() {
+    settingAt.current = 0;
+    goThroughTempos(shownWithoutTempo());
   }
   useEffect(() => {
-    if (isSettingTempo) return;
+    if (settingTempoOf !== null) {
+      if (settingAt.current === null) return;
+      settingAt.current = Math.max(collection.indexOf(settingTempoOf), 0);
+      return;
+    }
     const index = settingAt.current;
     settingAt.current = null;
     if (index === null) return;
@@ -851,8 +824,8 @@ export function LibraryPanel() {
       state.selectionManager.setFocusedKey(next.key);
     }, 50);
     return () => window.clearTimeout(timer);
-    // Only as it closes, whatever the list does meanwhile.
-  }, [isSettingTempo]);
+    // Only as it moves on or closes, whatever the list does meanwhile.
+  }, [settingTempoOf]);
 
   /**
    * A new order starts from the top.
@@ -1027,12 +1000,12 @@ export function LibraryPanel() {
           library that Serato has been through this row would never say
           anything. */}
       {(isTempoMissing || noTempoOnly) && (
-        <div className="border-border-quiet shrink-0 border-b px-2 py-1.5">
+        <div className="border-border-quiet flex shrink-0 flex-wrap gap-1.5 border-b px-2 py-1.5">
           <ToggleButton
             isSelected={noTempoOnly}
             onChange={turnNoTempoOnly}
             className={cx(
-              "rounded-control flex h-6 w-full items-center gap-1.5 border px-2 text-label transition-colors",
+              "rounded-control flex h-6 min-w-0 grow items-center gap-1.5 border px-2 text-label transition-colors",
               noTempoOnly
                 ? "border-border-strong bg-surface-hover text-ink"
                 : "border-border text-ink-muted hover:border-border-strong hover:text-ink",
@@ -1043,6 +1016,16 @@ export function LibraryPanel() {
             <span className="min-w-0 truncate">Only songs with no tempo</span>
             <span className="ml-auto tabular-nums">{withoutTempo.length}</span>
           </ToggleButton>
+          {/* Not in the demo, whose songs cannot be changed. */}
+          {isLive && (
+            <Button
+              isDisabled={withoutTempo.length === 0}
+              onPress={setTempoOfAll}
+              className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control h-6 grow border px-2 text-label transition-colors disabled:opacity-40"
+            >
+              Set tempos one by one…
+            </Button>
+          )}
         </div>
       )}
 
