@@ -505,7 +505,7 @@ function Editor({
     // pointer now is something else.
     const { scrollLeft } = scroller;
     const isThere = Math.abs(toContentX(seconds) - offset - scrollLeft) <= 1;
-    lastHeld.current = isThere ? { seconds, offset, scrollLeft } : null;
+    lastHeld.current = isThere ? { seconds, offset, scrollLeft, pxPerSecond } : null;
   });
 
   /**

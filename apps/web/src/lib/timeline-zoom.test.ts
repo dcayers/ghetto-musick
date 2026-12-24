@@ -177,7 +177,7 @@ describe("zooming about a point", () => {
       const seconds = momentAt({ offset, scrollLeft }, { pxPerSecond, laneStart }, last);
       pxPerSecond *= factor;
       scrollLeft = Math.round(laneStart + seconds * pxPerSecond - offset);
-      last = remembers ? { seconds, offset, scrollLeft } : null;
+      last = remembers ? { seconds, offset, scrollLeft, pxPerSecond } : null;
     }
     return { before, after: under(), pxPerSecond };
   }
@@ -209,11 +209,20 @@ describe("zooming about a point", () => {
 
   it("is about somewhere else once the pointer or the set has moved", () => {
     const at = { pxPerSecond: 2, laneStart: 68 };
-    const last = { seconds: 40, offset: 300, scrollLeft: 100 };
+    const last = { seconds: 40, offset: 300, scrollLeft: 100, pxPerSecond: 2 };
     expect(momentAt({ offset: 300, scrollLeft: 100 }, at, last)).toBe(40);
     expect(momentAt({ offset: 304, scrollLeft: 100 }, at, last)).toBe(168);
     expect(momentAt({ offset: 300, scrollLeft: 120 }, at, last)).toBe(176);
     expect(momentAt({ offset: 300, scrollLeft: 100 }, at, null)).toBe(166);
+  });
+
+  it("is about what is there now, where the set is drawn at another scale since", () => {
+    const laneStart = 68;
+    const fitted = { offset: 568, scrollLeft: 0 };
+    const last = { ...fitted, seconds: 1800, pxPerSecond: 500 / 1800 };
+    expect(momentAt(fitted, { pxPerSecond: 500 / 1800, laneStart }, last)).toBe(1800);
+    // The set has grown, and is still fitted.
+    expect(momentAt(fitted, { pxPerSecond: 500 / 2200, laneStart }, last)).toBeCloseTo(2200);
   });
 });
 

@@ -149,6 +149,8 @@ export interface HeldMoment {
   readonly offset: number;
   /** Where that left the set scrolled to. */
   readonly scrollLeft: number;
+  /** The scale it was put there at. */
+  readonly pxPerSecond: number;
 }
 
 /**
@@ -159,7 +161,8 @@ export interface HeldMoment {
  * seconds of music. Reading the moment off the screen again at each of the
  * dozens of small zooms in one pinch would walk it away from the fingers. So a
  * zoom about the place the last one was about, with nothing scrolled since, is
- * about the same moment.
+ * about the same moment. At the same scale, that is: a set that is fitted is
+ * drawn at another one when a song is added or a panel is opened.
  *
  * `laneStart` is where 0:00 is, from the start of what scrolls.
  */
@@ -170,6 +173,7 @@ export function momentAt(
 ): number {
   const isSamePlace =
     last !== null &&
+    last.pxPerSecond === pxPerSecond &&
     Math.abs(last.offset - offset) < 1 &&
     Math.abs(last.scrollLeft - scrollLeft) < 1;
   return isSamePlace ? last.seconds : (scrollLeft + offset - laneStart) / pxPerSecond;
