@@ -44,6 +44,7 @@ import {
   SetVersionNotFoundError,
   type SetVersionService,
 } from "./set-version.service.js";
+import { WRITE_CONFLICT_MESSAGE, WRITE_CONFLICT_RESPONSE, isWriteConflict } from "./write-conflict.js";
 import {
   UnauthenticatedError,
   NoWorkspaceError,
@@ -98,7 +99,8 @@ export class SetVersionController {
   @ApiConflictResponse({
     description:
       "The set is identical to its latest published version, or it is no " +
-      "longer at `expectedRevision`.",
+      "longer at `expectedRevision`. Or: " +
+      WRITE_CONFLICT_RESPONSE.description,
     schema: errorResponseSchema,
   })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
@@ -173,6 +175,7 @@ export class SetVersionController {
       ) {
         throw new ConflictException(error.message);
       }
+      if (isWriteConflict(error)) throw new ConflictException(WRITE_CONFLICT_MESSAGE);
       throw error;
     }
   }

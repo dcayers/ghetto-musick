@@ -12,6 +12,7 @@ import type {
   Transition,
 } from "@flowgraph/db";
 import { newId, type SetVersionEffectDto } from "@flowgraph/contracts";
+import { lockSet } from "./set-lock.js";
 
 /**
  * Published-snapshot persistence — plan §10.4, §26.
@@ -119,10 +120,9 @@ export class SetVersionRepository {
    *
    * One transaction, holding the set's row lock from the first read to the
    * insert. That lock is what makes the snapshot consistent: every item and
-   * effect edit bumps `sets.version` and so needs the same row, which means no
-   * edit can land between reading them and recording the revision they belong
-   * to. It also serialises two publishes of one set, so version numbers
-   * cannot collide.
+   * effect edit takes it before anything else, which means no edit can land
+   * between reading them and recording the revision they belong to. It also
+   * serialises two publishes of one set, so version numbers cannot collide.
    *
    * `build` returns null to decline — the content matches the latest version
    * and publishing it again would only add a duplicate.
@@ -140,14 +140,7 @@ export class SetVersionRepository {
     ) => SnapshotContent | null,
   ): Promise<PublishResult> {
     return this.prisma.$transaction(async (tx) => {
-      // Scoped by workspace in the lock itself, so a set id from another
-      // workspace locks nothing and reads as absent.
-      const locked = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT "id" FROM "sets"
-        WHERE "id" = ${setId}::uuid AND "workspaceId" = ${workspaceId}::uuid
-        FOR UPDATE
-      `;
-      if (locked.length === 0) return { kind: "set-not-found" } as const;
+      if (!(await lockSet(tx, workspaceId, setId))) return { kind: "set-not-found" } as const;
 
       const set = await tx.set.findFirstOrThrow({ where: { id: setId, workspaceId } });
       if (expectedRevision !== undefined && set.version !== expectedRevision) {
