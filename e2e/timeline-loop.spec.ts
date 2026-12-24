@@ -722,13 +722,12 @@ test.describe("snapping and looping on the Timeline", () => {
 
   test("in a narrow window the answer gives the focus back to the mix, and shows it", async () => {
     await open([LOW.title, HIGH.title]);
-    for (const [width, height] of [
-      [390, 844],
-      [900, 900],
-    ] as const) {
-      await page.setViewportSize({ width, height });
-      const tab = page.getByRole("tab", { name: "Timeline" });
-      if (await tab.isVisible()) await tab.click();
+    const tab = page.getByRole("tab", { name: "Timeline" });
+    for (const width of [390, 900]) {
+      // Another width is another layout, with a timeline of its own to wait for.
+      await page.setViewportSize({ width, height: 900 });
+      if (width === 390) await tab.click();
+      else await expect(tab).toHaveCount(0);
       await mixBlock().scrollIntoViewIfNeeded();
       await mixBlock().focus();
       await press("Enter");
