@@ -37,9 +37,16 @@ export const publishSetSchema = z.object({
   expectedRevision: z.number().int().min(1).optional(),
 });
 
+/**
+ * The highest number a version can have: the column is a 32-bit integer. The
+ * database refuses to compare it with anything larger, so without this bound an
+ * impossible version is a server error and not a bad request, as version 0 is.
+ */
+export const MAX_SET_VERSION_NUMBER = 2_147_483_647;
+
 export const setVersionNumberParamSchema = z.object({
   setId: uuidSchema,
-  number: z.coerce.number().int().min(1),
+  number: z.coerce.number().int().min(1).max(MAX_SET_VERSION_NUMBER),
 });
 
 // --- Validation (§10.5) ------------------------------------------------------

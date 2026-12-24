@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { uuidSchema } from "./ids.js";
 import { MAX_EFFECT_SECONDS, MIN_EFFECT_DURATION_SECONDS } from "./set-effect.js";
+import { storedTextSchema } from "./text.js";
 import { trackSchema } from "./track.js";
 
 /**
@@ -46,14 +47,14 @@ const camelotKeySchema = z
   .regex(/^(1[0-2]|[1-9])[AB]$/, "Expected a Camelot key such as 8A or 12B");
 
 export const createSetSchema = z.object({
-  name: z.string().trim().min(1).max(200),
+  name: storedTextSchema.min(1).max(200),
   targetBpm: z.number().positive().max(400).nullish(),
   targetKey: camelotKeySchema.nullish(),
 });
 
 export const updateSetSchema = z
   .object({
-    name: z.string().trim().min(1).max(200).optional(),
+    name: storedTextSchema.min(1).max(200).optional(),
     targetBpm: z.number().positive().max(400).nullish(),
     targetKey: camelotKeySchema.nullish(),
   })
@@ -172,7 +173,7 @@ export const addSetItemSchema = z
   .object({
     trackId: uuidSchema,
     position: z.number().int().min(0).optional(),
-    notes: z.string().trim().max(2000).optional(),
+    notes: storedTextSchema.max(2000).optional(),
     inSeconds: inSecondsSchema.nullish(),
     outSeconds: outSecondsSchema.nullish(),
   })
@@ -188,7 +189,7 @@ export const addSetItemSchema = z
  */
 export const updateSetItemSchema = z
   .object({
-    notes: z.string().trim().max(2000).nullish(),
+    notes: storedTextSchema.max(2000).nullish(),
     inSeconds: inSecondsSchema.nullish(),
     outSeconds: outSecondsSchema.nullish(),
   })
