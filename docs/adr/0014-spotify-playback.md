@@ -232,7 +232,7 @@ Inside the loop the set sends what it always sends there. Setting, moving, turni
 | 0.2 to 7.5 s, uneven | 5 s on average, 14.6 s at most |
 | 0.3 s, and from some moment on much longer | Up to two answers at the first pass, then up to one, for four passes at most. Then as in the first two rows. |
 
-Uneven answers are not made up for. The question goes out by the quickest of the last five, so a slower one is waited for. Asking earlier would have the answer in hand sooner and would make it older, and what the listener did since would be undone (next paragraph). Late is preferred to that. While it waits Spotify plays on past the loop's end, so nothing falls silent.
+Uneven answers are not made up for. The question goes out by the quickest of the last five, so a slower one is waited for. Asking earlier would have the answer in hand sooner and would make it older, and what the listener did since would be undone (next paragraph). Late is preferred to that. While it waits Spotify plays on past the loop's end, so nothing falls silent, unless the song is over there too.
 
 **What is left is 0.3 to 1.4 seconds of each pass, and more when Spotify is slow.** Spotify looks at its player, the answer comes back, the play is sent, and it gets there. What the listener does in Spotify between the first and the last of these is undone, once, by that play. If they pause again it stays paused. The tests hold it to these numbers (`playback-spotify-loop.test.ts`):
 
