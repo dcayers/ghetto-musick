@@ -4,11 +4,7 @@ import { BarStrokes, Waveform, waveformTint } from "../primitives.js";
 import { usePartInView } from "./in-view.js";
 import { useFineShape, useWaveform } from "../../lib/waveform-hook.js";
 import { PEAK_BUCKETS, resampleStretch } from "../../lib/waveform-peaks.js";
-import {
-  peaksAreInvented,
-  waveformPeaks,
-  type WorkspaceTrack,
-} from "../../lib/workspace-data.js";
+import { peaksAreInvented, type WorkspaceTrack } from "../../lib/workspace-data.js";
 
 /**
  * A song no wider than this is drawn whole. It is a window or two, and the
@@ -17,9 +13,9 @@ import {
 const WHOLE_UP_TO_PX = 3000;
 /** From one bar to the next in a wider one: each stands for two pixels of music. */
 const PITCH_PX = 2;
-/** Bars of the made-up shape of a wide song, which are as wide as they come out. */
-const PLACEHOLDER_BARS = 512;
 const VIEW_HEIGHT = 20;
+/** The band that stands in for the shape of a wide song: as high as a quiet stretch of one. */
+const BAND_HEIGHT = 6;
 
 /**
  * Bars for a clip's width, in steps rather than continuously. The peaks are
@@ -27,7 +23,7 @@ const VIEW_HEIGHT = 20;
  * different shape at every step of a zoom.
  */
 function waveformBars(width: number): number {
-  return width < 120 ? 24 : width < 320 ? 48 : width < 900 ? 96 : width < 1800 ? 192 : PLACEHOLDER_BARS;
+  return width < 120 ? 24 : width < 320 ? 48 : width < 900 ? 96 : width < 1800 ? 192 : 512;
 }
 
 /**
@@ -107,9 +103,13 @@ function WideWaveform({
 /**
  * Some of a song's shape, from one pixel of its whole width to another.
  *
- * As `Waveform` draws it: the same box and the same height, the placeholder
- * until the file has been read, and the shape it has stretched until the finer
- * one is there.
+ * As `Waveform` draws it: the same box and the same height, and the shape it
+ * has stretched until the finer one is there.
+ *
+ * Not the placeholder, though, until the file has been read or where there is
+ * none. Its bars would be as wide as a beat here, beside lines for the beats,
+ * and look like something in the music. A plain band is what is known: that
+ * there is a song.
  */
 const Stretch = memo(function Stretch({
   trackId,
@@ -139,9 +139,8 @@ const Stretch = memo(function Stretch({
 
   // Whole bars, counted from the start of the song, so that they do not change
   // as it is scrolled.
-  const barPx = peaks === null ? width / PLACEHOLDER_BARS : PITCH_PX;
-  const first = Math.floor(from / barPx);
-  const last = Math.ceil(to / barPx);
+  const first = Math.floor(from / PITCH_PX);
+  const last = Math.ceil(to / PITCH_PX);
   const levels = useMemo(
     () => (peaks === null ? null : resampleStretch(peaks, { from: first, to: last }, bars, spanSeconds)),
     [peaks, first, last, bars, spanSeconds],
@@ -152,47 +151,22 @@ const Stretch = memo(function Stretch({
       viewBox={`0 0 ${(last - first) * 2} ${VIEW_HEIGHT}`}
       preserveAspectRatio="none"
       className="absolute h-full max-h-9"
-      style={{ left: first * barPx, width: (last - first) * barPx }}
+      style={{ left: first * PITCH_PX, width: (last - first) * PITCH_PX }}
       aria-hidden="true"
       data-peaks={levels === null ? "placeholder" : "real"}
       data-fine={levels !== null && fine !== null ? "" : undefined}
     >
       {levels === null ? (
-        <PlaceholderBars trackId={trackId} first={first} last={last} fill={fill} isDim={isDim} />
+        <rect
+          y={(VIEW_HEIGHT - BAND_HEIGHT) / 2}
+          width="100%"
+          height={BAND_HEIGHT}
+          fill={fill}
+          opacity={0.4}
+        />
       ) : (
         <BarStrokes levels={levels} height={VIEW_HEIGHT} color={fill} />
       )}
     </svg>
   );
 });
-
-/** The bars of a made-up shape that are in the stretch, just as `Waveform` draws them. */
-function PlaceholderBars({
-  trackId,
-  first,
-  last,
-  fill,
-  isDim,
-}: {
-  trackId: string;
-  first: number;
-  last: number;
-  fill: string;
-  isDim: boolean;
-}) {
-  const peaks = useMemo(() => waveformPeaks(trackId, PLACEHOLDER_BARS), [trackId]);
-  return peaks
-    .slice(first, last)
-    .map((peak, index) => (
-      <rect
-        key={first + index}
-        x={index * 2}
-        y={10 - peak * 9}
-        width={1.2}
-        height={Math.max(1, peak * 18)}
-        rx={0.6}
-        fill={fill}
-        opacity={isDim ? 0.62 : 0.62 + peak * 0.34}
-      />
-    ));
-}
