@@ -97,6 +97,34 @@ export function withOps(entry: HistoryEntry, ops: readonly EffectOp[]): HistoryE
   return { ...entry, revert: [...besides(entry.revert), ...left.map(inverseEffect)], reapply };
 }
 
+/**
+ * An edit's ops without what it did to effects on a song that the server never
+ * made. One that took an effect off that song again is of the effect going from
+ * where it had been before to where it is now.
+ *
+ * To be given a run of edits one by one, oldest first. `strays` gathers what
+ * each effect was before it was put on the song, and still holds it at the end
+ * for those that never left it. `before` is asked for that where the edit that
+ * put it there is not one of the run.
+ */
+export function leaveSongOut(
+  ops: readonly EffectOp[],
+  isOnIt: (effect: SetEffect | null) => boolean,
+  strays: Map<string, SetEffect | null>,
+  before: (op: EffectOp) => SetEffect | null = ({ from }) => from,
+): readonly EffectOp[] {
+  return ops.flatMap((op) => {
+    if (!isOnIt(op.from) && !isOnIt(op.to)) return [op];
+    if (!strays.has(op.effectId)) strays.set(op.effectId, before(op));
+    if (isOnIt(op.to)) return [];
+
+    const from = strays.get(op.effectId) ?? null;
+    strays.delete(op.effectId);
+    // Put on the song and taken off it again, and never anywhere else.
+    return from === null && op.to === null ? [] : [{ ...op, from }];
+  });
+}
+
 /** The effect edits an entry holds. */
 export const effectOps = ({ reapply }: Pick<HistoryEntry, "reapply">): readonly EffectOp[] =>
   reapply.filter((op) => op.op === "changeEffect");
