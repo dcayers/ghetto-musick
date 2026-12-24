@@ -312,10 +312,10 @@ export interface EffectOp {
  *
  * Exactly the edits to the *plan* that the API can express in both
  * directions: placing, moving and removing a track on the canvas; drawing,
- * refining and removing a transition; adding, removing, reordering and
- * trimming set items; and every edit to an effect clip. Each has an inverse request, so an
- * undo is a write the server accepts or refuses like any other — never a
- * local illusion.
+ * refining and removing a transition; adding, removing, reordering, trimming
+ * and splitting set items; and every edit to an effect clip. Each has an inverse
+ * request, so an undo is a write the server accepts or refuses like any other —
+ * never a local illusion.
  *
  * Left out on purpose: a Serato import (it creates library rows from a file
  * the DJ owns; "un-importing" would delete records the plan may reference),
@@ -334,6 +334,7 @@ export type EditKind =
   | "remove-from-set"
   | "reorder-set"
   | "trim-item"
+  | "split-item"
   | "add-effect"
   | "move-effect"
   | "stretch-effect"
@@ -526,6 +527,15 @@ interface WorkspaceState {
    * False when that would change nothing, or when it could not and has said why.
    */
   trimSetItem: (itemId: string, points: TrimPoints) => boolean;
+  /**
+   * Cuts a set item in two at a moment of its song. The first half goes out
+   * there and the second, which is a set item of its own, comes in there. The
+   * effects stay with the music they are over.
+   *
+   * Returns the id the second half has in the set, or null when it could not
+   * and has said why. Whether there is a good place to cut is for `lib/timeline-split.ts`.
+   */
+  splitSetItem: (itemId: string, atSeconds: number) => string | null;
   addTrackToGraph: (trackId: string, x: number, y: number) => void;
   /**
    * Places several tracks as ONE undoable step and one request.
@@ -1169,7 +1179,10 @@ function readAgain(): void {
   );
 }
 
-/** Reads the open set. Resolves to what shows it, where it is not as it is here. */
+/**
+ * Reads the open set. Resolves to what shows it, where it is not as it is here
+ * and is still the open one: another can have been opened since it was asked for.
+ */
 async function readSetAgain(): Promise<() => void> {
   const { setId } = useWorkspace.getState();
   if (setId === null) return () => {};
@@ -1178,7 +1191,8 @@ async function readSetAgain(): Promise<() => void> {
     effectHistory?.readAgain() ?? null,
   ]);
   return () => {
-    const { set, past, future } = useWorkspace.getState();
+    const { setId: openId, set, past, future } = useWorkspace.getState();
+    if (openId !== setId) return;
     const isSame =
       read.set.items.length === set.items.length &&
       read.set.items.every((item, index) => sameItem(item, set.items[index]!));
@@ -1274,8 +1288,11 @@ function forgetOpenWork(): void {
 
   lastOrderWrite = null;
   serverOrder = [];
+  isOrderKept = false;
   setWritesInFlight.clear();
   trimSaves.clear();
+  trimsHeard.clear();
+  givenUp.clear();
   settledTrimEntries.clear();
   energyWrites.clear();
 
@@ -2614,7 +2631,8 @@ function concerns({ change, reapply }: HistoryEntry, ids: ReadonlySet<string>): 
  *   change did, so that undoing it does not bring the refused one back.
  * - One to a row the server never made goes with the row. An effect that was
  *   put on such a song goes back to where it was before that, or stays where
- *   it has been moved to since.
+ *   it has been moved to since. So does the other half of a song that has been
+ *   split since.
  */
 function takeBack(change: EditChange, since: number): void {
   const unmade = new Set(
@@ -2622,6 +2640,11 @@ function takeBack(change: EditChange, since: number): void {
       .filter((row) => row.from === null)
       .map((row) => idNow(row.id)),
   );
+  const halves = useWorkspace.getState().past.flatMap((entry) => {
+    if (entry.kind !== "split-item" || entry.id <= since || !concerns(entry, unmade)) return [];
+    return entry.change.items.filter(({ from }) => from === null);
+  });
+  for (const { id } of halves) unmade.add(idNow(id));
   const isMoot = (entry: HistoryEntry) =>
     unmade.size > 0 && entry.id > since && concerns(entry, unmade);
   const strays = new Map<string, SetEffect | null>();
@@ -2646,7 +2669,7 @@ function takeBack(change: EditChange, since: number): void {
       ...applyChange(
         state,
         {
-          ...left,
+          items: [...left.items, ...halves],
           nodes: withRoom(left.nodes, nodes, (a, b) => a.trackId === b.trackId),
           transitions: withRoom(left.transitions, transitions, (a, b) =>
             sameEdge(edgeOf(a), edgeOf(b)),
@@ -2658,10 +2681,15 @@ function takeBack(change: EditChange, since: number): void {
       future: state.future.filter((entry) => !isMoot(entry)),
     };
   });
-  // Before anything that waited for the song hears that it was refused.
-  effectHistory?.show(
-    [...strays].map(([effectId, to]) => ({ op: "changeEffect", effectId, from: null, to })),
+  const back = [...strays].map(
+    ([effectId, to]): EffectOp => ({ op: "changeEffect", effectId, from: null, to }),
   );
+  // Before anything that waited for the song hears that it was refused.
+  effectHistory?.show(back);
+  // The second half of a split can have been made before the rest was refused,
+  // and an effect be on it there. Or one was taken out with the song while it
+  // was still to be made on the one it came from.
+  effectHistory?.save(back);
   for (const { id, from } of change.items) if (from === null) finishMaking(id);
   for (const id of unmade) {
     finishMaking(id);
@@ -2728,7 +2756,14 @@ function leaveOut(
   });
   return left.length === 0
     ? []
-    : [{ ...entry, revert: left.map(inverseEffect), reapply: left }];
+    : [
+        {
+          ...entry,
+          change: { nodes: [], transitions: [], items: [] },
+          revert: left.map(inverseEffect),
+          reapply: left,
+        },
+      ];
 }
 
 /** Gives a newer change what a refused one started from, wherever both say the same thing. */
@@ -2768,8 +2803,20 @@ function handOver<Row>(
  */
 const undoneEntries = new Set<number>();
 
+/**
+ * Second halves of splits the server refused part-way, by the row they had. One
+ * is taken off the server again, so nothing puts it back on screen: not even a
+ * refusal to take it out, asked for while there was still a split.
+ */
+const givenUp = new Set<string>();
+
 /** Takes back an edit the server refused, and the step that offered to undo it. */
-function takeBackEdit({ entryId, change }: Edit): void {
+function takeBackEdit(edit: Edit): void {
+  const { entryId } = edit;
+  const change: EditChange = {
+    ...edit.change,
+    items: edit.change.items.filter(({ id }) => !givenUp.has(rowIdOf(id))),
+  };
   if (entryId !== null && undoneEntries.has(entryId)) {
     // It is off the screen already. What is left is whoever waits for its row.
     for (const { id, from } of change.items) if (from === null) finishMaking(id);
@@ -2838,6 +2885,8 @@ export interface EffectHistory {
   readonly readAgain: () => Promise<{ readonly isNew: boolean; readonly take: () => void }>;
   /** Shows what some ops lead to, at once. */
   readonly show: (ops: readonly EffectOp[]) => void;
+  /** Tells the server where `show` has put clips back, as far as it is not so there. */
+  readonly save: (ops: readonly EffectOp[]) => void;
   /**
    * Sends what `show` did. Rejects as soon as the server refuses one of them,
    * by which time that clip is back to what the server has, and any edit to it
@@ -2862,6 +2911,15 @@ export interface EffectHistory {
    * Resolves to a warning when some would not go back.
    */
   readonly restore: (itemId: string) => Promise<string | null>;
+  /**
+   * What cutting a song in two does to the effects on it, with `secondId` for
+   * the half that comes in at the cut.
+   */
+  readonly split: (
+    itemId: string,
+    secondId: string,
+    atSeconds: number,
+  ) => readonly EffectOp[];
 }
 
 let effectHistory: EffectHistory | null = null;
@@ -3438,6 +3496,8 @@ interface Step {
   readonly change: EditChange;
   /** The last edit made before it. */
   readonly since: number;
+  /** An edit that is sent as a redo is, but was never made before. */
+  readonly isNew: boolean;
 }
 
 /** Oldest first, whatever order they were put there in. */
@@ -3461,7 +3521,8 @@ const byAge = (entries: readonly HistoryEntry[]): readonly HistoryEntry[] =>
  * accepted, and refused at the second, the mix has. That one keeps the mix,
  * gives up on the songs and says so.
  */
-async function runStep({ direction, entry, plan, change, since }: Step): Promise<boolean> {
+async function runStep(step: Step): Promise<boolean> {
+  const { direction, entry, plan, change, since } = step;
   const { graphId, setId } = useWorkspace.getState();
   const warnings: string[] = [];
   try {
@@ -3499,52 +3560,195 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
       return false;
     }
 
-    const now = useWorkspace.getState();
     // The workspace it was a step in has been closed.
-    if (now.graphId !== graphId || now.setId !== setId) return false;
-
-    if (direction === "undo") undoneEntries.delete(entry.id);
-    else undoneEntries.add(entry.id);
-    takeBack(change, since);
-    if (entryInFlight !== null) {
-      const ops = effectOps(entryInFlight);
-      effectHistory?.takeBack(direction === "undo" ? ops.map(inverseEffect) : ops, since);
-    }
-    const { past, future } = useWorkspace.getState();
-    const others = (entries: readonly HistoryEntry[]) =>
-      entries.filter((held) => held.id !== entry.id);
-    const isCovered = past.some((held) => held.id > (direction === "undo" ? entry.id : since));
-    // Another mix has the technique, and trying again does not change that. Left
-    // on top, it would be in the way of every edit before it.
-    const isHopeless = error instanceof TransitionConflictError;
-    // None, when the edit it is of has turned out to be one the server refused.
-    const back = entryInFlight === null || isHopeless ? [] : [entryInFlight];
-    useWorkspace.setState({
-      past: direction === "undo" ? byAge([...others(past), ...back]) : others(past),
-      // A new edit is what empties the redo stack, and there has been one.
-      future:
-        direction === "undo" || isCovered ? others(future) : [...others(future), ...back],
-    });
-    // Names the step and says the entry is still there: the recovery from a
-    // refused undo is to press Undo again, and the DJ has to be told that it
-    // is still available rather than left guessing whether it was spent.
-    const reason = reasonOf(error);
-    const button = direction === "undo" ? "Undo" : "Redo";
-    const next = isHopeless
-      ? `${button} will skip it.`
-      : !isCovered
-      ? `Nothing changed; ${button} will try it again.`
-      : direction === "undo"
-        ? "What you have done since is kept, and Undo takes that back first."
-        : "What you have done since is kept.";
-    useWorkspace
-      .getState()
-      .announceFailure(`Could not ${direction} ${entry.label}.${reason} ${next}`);
+    if (!isStillOpen({ graphId, setId })) return false;
+    refuseStep(step, error);
     return false;
   }
 
   for (const warning of warnings) useWorkspace.getState().announceFailure(warning);
   return true;
+}
+
+const isStillOpen = (then: Pick<WorkspaceState, "graphId" | "setId">): boolean => {
+  const { graphId, setId } = useWorkspace.getState();
+  return graphId === then.graphId && setId === then.setId;
+};
+
+/** Takes a step the server refused off the screen, puts its entry back and says so. */
+function refuseStep({ direction, entry, change, since, isNew }: Step, error: unknown): void {
+  if (direction === "undo") undoneEntries.delete(entry.id);
+  else undoneEntries.add(entry.id);
+  takeBack(change, since);
+  if (entryInFlight !== null) {
+    const ops = effectOps(entryInFlight);
+    effectHistory?.takeBack(direction === "undo" ? ops.map(inverseEffect) : ops, since);
+  }
+  const { past, future } = useWorkspace.getState();
+  const others = (entries: readonly HistoryEntry[]) =>
+    entries.filter((held) => held.id !== entry.id);
+  const isCovered = past.some((held) => held.id > (direction === "undo" ? entry.id : since));
+  // Another mix has the technique, and trying again does not change that. Left
+  // on top, it would be in the way of every edit before it.
+  const isHopeless = error instanceof TransitionConflictError;
+  // None, when the edit it is of has turned out to be one the server refused.
+  const back = entryInFlight === null || isHopeless || isNew ? [] : [entryInFlight];
+  useWorkspace.setState({
+    past: direction === "undo" ? byAge([...others(past), ...back]) : others(past),
+    // A new edit is what empties the redo stack, and there has been one.
+    future: direction === "undo" || isCovered ? others(future) : [...others(future), ...back],
+  });
+  const isGone = isNew && error instanceof ApiError && error.status === 404;
+  const reason = isGone
+    ? " It is no longer in the set — it may have been removed in another window."
+    : reasonOf(error);
+  const { announceFailure } = useWorkspace.getState();
+  if (isNew) {
+    const attempt = `${entry.label.charAt(0).toLowerCase()}${entry.label.slice(1)}`;
+    announceFailure(`Could not ${attempt}, so it is one clip again.${reason}`);
+    return;
+  }
+  // Names the step and says the entry is still there: the recovery from a
+  // refused undo is to press Undo again, and the DJ has to be told that it
+  // is still available rather than left guessing whether it was spent.
+  const button = direction === "undo" ? "Undo" : "Redo";
+  const next = isHopeless
+    ? `${button} will skip it.`
+    : !isCovered
+      ? `Nothing changed; ${button} will try it again.`
+      : direction === "undo"
+        ? "What you have done since is kept, and Undo takes that back first."
+        : "What you have done since is kept.";
+  announceFailure(`Could not ${direction} ${entry.label}.${reason} ${next}`);
+}
+
+/**
+ * Sends a split, or an undo or a redo of one, and takes all of it back if the
+ * server refuses any of it.
+ *
+ * There is no one request for it. The second half is a set item to add or to
+ * remove, the first is to be trimmed, and the effects over the rest of the song
+ * go from the one to the other. Where some of that has been done by the time
+ * the rest is refused, the server is put right again as well.
+ *
+ * The effects are moved while both halves are there, since removing one deletes
+ * what is on it. And not in the turn at the running order: they may be waiting
+ * for a song that is to be added in the next one, and each would wait for the
+ * other. That leaves a time when the second half is on the server and not on
+ * screen, with nothing in turn. `isOrderKept` is for that.
+ */
+async function runSplit(step: Step, before: readonly WorkspaceSetItem[]): Promise<boolean> {
+  const { entry, plan } = step;
+  const { graphId, setId } = useWorkspace.getState();
+  const isOpen = () => isStillOpen({ graphId, setId });
+  const find = <Kind extends ResolvedOp["kind"]>(kind: Kind) =>
+    plan.find((op): op is Extract<ResolvedOp, { kind: Kind }> => op.kind === kind);
+  const [trim, add, removal, effects] = [
+    find("trimSetItem")!,
+    find("addSetItem"),
+    find("removeSetItem"),
+    find("changeEffects"),
+  ];
+  const send = (op: ResolvedOp | undefined): Promise<unknown> =>
+    op === undefined ? Promise.resolve(null) : runOp(op, entry.id);
+  /** Resolves to why it was refused, or null. */
+  const tried = (part: Promise<unknown>): Promise<unknown> =>
+    part.then(
+      () => null,
+      (error: unknown) => error ?? new Error("The server refused the change."),
+    );
+  // The song was itself refused, which has been said, and its halves with it.
+  const isMoot = () => isTempId(rowIdOf(trim.itemId));
+
+  if (lastOrderWrite === null) serverOrder = idsOf(before);
+  isOrderKept = true;
+  trimsHeard.delete(trim.itemId);
+  try {
+    const wanted = trimOf(itemById(trim.itemId)!);
+    const [refusal, trimmed] = await Promise.all([
+      tried(
+        add === undefined
+          ? send(effects)
+          : inTurn(before, async () => (isMoot() ? null : send(add))),
+      ),
+      saveTrim(setId!, trim.itemId, trim.from),
+    ]);
+    if (!isOpen()) return false;
+    if (isMoot()) return true;
+
+    // A trim made since may be what was refused, after this one was taken.
+    const isTrimmed =
+      trimmed.refusal === null || trimmed.confirmed.outSeconds === wanted.outSeconds;
+    let error = refusal ?? (isTrimmed ? null : trimmed.refusal);
+    if (error === null) {
+      if (add !== undefined) effectHistory?.show(asRecorded());
+      error = await tried(add === undefined ? inTurn(before, () => send(removal)) : send(effects));
+      if (!isOpen()) return false;
+    }
+    if (error === null) return true;
+
+    if (add !== undefined) givenUp.add(rowIdOf(add.item.id));
+    // A trim that was refused has been taken back already, to what the server
+    // has. An older trim can have been refused along with it.
+    const items = step.change.items.filter((row) => isTrimmed || row.from === null || row.to === null);
+    refuseStep({ ...step, change: { ...step.change, items } }, error);
+    await Promise.all([
+      putTrimRight(setId!, trim.itemId),
+      add === undefined ? null : takeOutAgain(setId!, before, add.item),
+    ]);
+    return false;
+  } finally {
+    if (isOpen()) {
+      isOrderKept = false;
+      if (lastOrderWrite === null) showServerOrder();
+    }
+  }
+}
+
+/**
+ * Where the step in flight and the edits since have put the effects it is about.
+ *
+ * One of those edits can have been refused before the step's own part was sent,
+ * and that puts an effect where its row is, which is from before the step.
+ */
+function asRecorded(): readonly EffectOp[] {
+  if (entryInFlight === null) return [];
+  const ids = new Set(effectOps(entryInFlight).map((op) => op.effectId));
+  const newest = new Map<string, EffectOp>();
+  for (const op of useWorkspace.getState().past.flatMap(effectOps)) {
+    if (ids.has(op.effectId)) newest.set(op.effectId, op);
+  }
+  return [...newest.values()];
+}
+
+/** Trims a song on the server to what it is here again, if it has been trimmed there since. */
+async function putTrimRight(setId: string, itemId: string): Promise<void> {
+  const id = rowIdOf(itemId);
+  const there = trimsHeard.get(id);
+  if (there === undefined) return;
+  const { isLatest, refusal } = await saveTrim(setId, id, there);
+  if (!isLatest || refusal === null) return;
+  const state = useWorkspace.getState();
+  const item = itemById(idNow(id));
+  if (item === undefined) return;
+  state.announceFailure(
+    `Could not put the end of ${titleOf(state, item.trackId)} back where it was. Check where it goes out.${reasonOf(refusal)}`,
+  );
+}
+
+/** Takes the second half of a split that was refused off the server, if it got there. */
+async function takeOutAgain(
+  setId: string,
+  before: readonly WorkspaceSetItem[],
+  item: WorkspaceSetItem,
+): Promise<void> {
+  if (isTempId(rowIdOf(item.id))) return;
+  try {
+    await inTurn(before, () => sendRemoval(setId, item));
+  } catch (error) {
+    // Still there, and not on screen. What the server has is read again.
+    if (!(error instanceof ApiError && error.status === 404)) inDoubt.add("set");
+  }
 }
 
 /** A press of undo or redo that has to wait, and the edit it was pressed for. */
@@ -3718,8 +3922,17 @@ function stepHistory(direction: "undo" | "redo"): string | null {
   return takeStep(direction, entry);
 }
 
-/** Shows a step and sends it. Returns the refusal, or null. */
-function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | null {
+/**
+ * Shows a step and sends it. Returns the refusal, or null.
+ *
+ * `isNew` is for an edit that is made this way in the first place, because it
+ * has more than one part, and any of them can be refused: see `runSplit`.
+ */
+function takeStep(
+  direction: "undo" | "redo",
+  entry: HistoryEntry,
+  isNew = false,
+): string | null {
   const state = useWorkspace.getState();
   const live = state.source === "live";
   const ops = direction === "undo" ? entry.revert : entry.reapply;
@@ -3741,8 +3954,11 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
   const awaited = live ? nameNewRows(state, entry.change, side) : new Set<string>();
   const shown = applyChange(state, entry.change, side);
   // A refused trim, or change to a mix, is taken back where it is saved, to
-  // what the server has. That need not be what this step started from.
-  const isSavedApart = ops.some((op) => op.op === "trimSetItem" || op.op === "patchTransition");
+  // what the server has. That need not be what this step started from. A split
+  // is more than its trim.
+  const isSplit = entry.kind === "split-item";
+  const isSavedApart =
+    !isSplit && ops.some((op) => op.op === "trimSetItem" || op.op === "patchTransition");
   const change = changeBetween(state, isSavedApart ? state : shown, ops);
   const others = (entries: readonly HistoryEntry[]) =>
     entries.filter((held) => held.id !== entry.id);
@@ -3752,29 +3968,35 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
   const undone = isOnTop ? [...state.future, entry] : state.future;
   useWorkspace.setState((current) => ({
     ...shown,
-    past: direction === "undo" ? others(current.past) : byAge([...current.past, entry]),
-    future: direction === "undo" ? undone : others(current.future),
+    past:
+      direction === "undo"
+        ? others(current.past)
+        : byAge([...current.past, entry]).slice(-HISTORY_LIMIT),
+    future: direction === "undo" ? undone : isNew ? [] : others(current.future),
     // An offer standing over the edit we just stepped over would, if taken,
     // apply the same recovery a second time.
     undoOffer: null,
     saveState: live ? "saving" : "unsaved",
   }));
   effectHistory?.show(effectOps({ reapply: ops }));
-  for (const hear of [...stepListeners]) hear(direction, entry);
+  if (!isNew) for (const hear of [...stepListeners]) hear(direction, entry);
 
   if (!live) return null;
   const plan = resolved.plan(shown).filter((op) => {
     const isMaking = op.kind === "placeNode" || op.kind === "createTransition";
     return !(isMaking && op.tempId !== null && awaited.has(op.tempId));
   });
-  const step: Step = { direction, entry, plan, change, since: historySeq };
+  const step: Step = { direction, entry, plan, change, since: historySeq, isNew };
   entryInFlight = entry;
-  const running = ops.some((op) => ORDER_OPS.has(op.op))
-    ? inTurn(state.set.items, () => runStep(step))
-    : runStep(step);
+  const running = isSplit
+    ? runSplit(step, state.set.items)
+    : ops.some((op) => ORDER_OPS.has(op.op))
+      ? inTurn(state.set.items, () => runStep(step))
+      : runStep(step);
   stepInFlight = running.then(async (ok) => {
     entryInFlight = null;
-    if (ok) await restoreEffects(step.plan);
+    // Those on the second half of a split are a part of it, and sent with it.
+    if (ok && !isSplit) await restoreEffects(step.plan);
     stepInFlight = null;
     // The queued steps were pressed on the assumption this one would land.
     // It did not, and the failure has been said; running them anyway would
@@ -3805,6 +4027,12 @@ export const openOrderWrite = (): Promise<void> | null => lastOrderWrite;
 
 /** The running order as the server has it, by id, while a write is open. */
 let serverOrder: readonly string[] = [];
+/**
+ * True while a split is under way. The server can then have a song that is not
+ * on screen with no write open, so what is on screen is not to be taken for
+ * what the server has.
+ */
+let isOrderKept = false;
 
 /**
  * Runs a write to the running order once those before it are done. `before` is
@@ -3815,7 +4043,7 @@ function inTurn<T>(
   write: () => Promise<T>,
 ): Promise<T> {
   // With nothing open, what is on screen is what the server has.
-  if (lastOrderWrite === null) serverOrder = idsOf(before);
+  if (lastOrderWrite === null && !isOrderKept) serverOrder = idsOf(before);
   const turn = lastOrderWrite === null ? write() : lastOrderWrite.then(write);
   const isDone = () => {
     if (lastOrderWrite !== done) return;
@@ -3873,6 +4101,7 @@ async function sendAdd(
     }),
   );
   serverOrder = serverOrder.toSpliced(position, 0, created.id);
+  trimsHeard.set(created.id, trimOf(created));
   const save = trimSaves.get(item.id);
   if (save !== undefined) save.confirmed = trimOf(created);
   showRow(item.id, created);
@@ -4086,6 +4315,14 @@ function historyForSet(
 }
 
 /**
+ * Stops waiting to read the set again that was open until now. It is not on
+ * screen, and is read when it is next opened.
+ */
+function forgetDoubtOfSet(): void {
+  if (inDoubt.delete("set")) settleSaveState();
+}
+
+/**
  * Puts a loaded set on screen. Synchronous, so nothing can interleave.
  *
  * `lead` is said first, for an open that is the second half of something
@@ -4112,6 +4349,7 @@ function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): vo
     boothOpen: false,
   });
   rememberActiveSet(adapted.set.id);
+  forgetDoubtOfSet();
 
   const lost = past.dropped + future.dropped;
   useWorkspace
@@ -4140,6 +4378,7 @@ function closeSet(): void {
     boothOpen: false,
   });
   rememberActiveSet(null);
+  forgetDoubtOfSet();
 }
 
 /* ----------------------------------------------------------------- trims -- */
@@ -4183,6 +4422,13 @@ interface TrimSave {
  * clip are saved the same way, for the same reason.
  */
 const trimSaves = new Map<string, TrimSave>();
+
+/**
+ * The points the server has been told of last, by set item, whether it has
+ * agreed to them or was not heard of again. A split goes by it: see
+ * `putTrimRight`.
+ */
+const trimsHeard = new Map<string, TrimPoints>();
 
 /**
  * The last undo entry each item's trims settled in. A key pressed again soon
@@ -4236,7 +4482,11 @@ async function saveTrim(
   itemId: string,
   from: TrimPoints,
   entryId: number | null = null,
-): Promise<{ readonly isLatest: boolean; readonly refusal: unknown }> {
+): Promise<{
+  readonly isLatest: boolean;
+  readonly refusal: unknown;
+  readonly confirmed: TrimPoints;
+}> {
   let save = trimSaves.get(itemId);
   if (save === undefined) {
     save = {
@@ -4251,11 +4501,22 @@ async function saveTrim(
     save.running = sendTrims(setId, itemId, save);
   }
   if (entryId !== null && settledTrimEntries.get(itemId) !== entryId) save.entries.add(entryId);
-  save.wanted = trimOf(itemById(itemId) ?? from);
+  save.wanted = pointsNow(itemId) ?? from;
   save.turn += 1;
   const { turn } = save;
   const refusal = await save.running;
-  return { isLatest: save.turn === turn, refusal };
+  return { isLatest: save.turn === turn, refusal, confirmed: save.confirmed };
+}
+
+/** A song's points on screen, or in the copy that taking it out of the set has made. */
+function pointsNow(itemId: string): TrimPoints | null {
+  const here = itemById(itemId);
+  if (here !== undefined) return trimOf(here);
+  const removal = useWorkspace
+    .getState()
+    .past.flatMap((entry) => entry.change.items)
+    .findLast((row) => row.to === null && idNow(row.id) === idNow(itemId));
+  return removal?.from ? trimOf(removal.from) : null;
 }
 
 async function sendTrims(setId: string, shownId: string, save: TrimSave): Promise<unknown> {
@@ -4276,6 +4537,7 @@ async function sendTrims(setId: string, shownId: string, save: TrimSave): Promis
       try {
         const answer = trimOf(adaptSetItem(await trimSetItemRequest(setId, itemId, wanted)));
         save.confirmed = answer;
+        trimsHeard.set(itemId, answer);
         for (const entry of sent) {
           save.entries.delete(entry);
           settledTrimEntries.set(itemId, entry);
@@ -4286,6 +4548,7 @@ async function sendTrims(setId: string, shownId: string, save: TrimSave): Promis
         save.wanted = answer;
         applyTrim(itemId, answer);
       } catch (error) {
+        if (error instanceof NoAnswerError) trimsHeard.set(itemId, wanted);
         // Its song has been taken out of the set, and the row went with it.
         const isGone = error instanceof ApiError && error.status === 404;
         if (isGone && itemById(itemId) === undefined) return null;
@@ -4787,6 +5050,79 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       }),
     );
     return true;
+  },
+
+  splitSetItem: (givenId, atSeconds) => {
+    const itemId = idNow(givenId);
+    const before = get();
+    const index = before.set.items.findIndex((held) => held.id === itemId);
+    const item = before.set.items[index];
+    if (item === undefined) return null;
+    const { inSeconds, outSeconds } = trimOf(item);
+    if (atSeconds <= (inSeconds ?? 0) || atSeconds >= (outSeconds ?? Infinity)) return null;
+
+    if (before.source === "live") {
+      if (before.setId === null) return null;
+      // It is sent as a step is, and there is one of those at a time.
+      if (stepInFlight !== null) {
+        get().announceFailure("The last step is still being saved — try again in a moment.");
+        return null;
+      }
+      // Those that are not known yet would be left on the wrong half.
+      if ((effectHistory?.known() ?? null) !== null) {
+        get().announceFailure(
+          "This set's effects are still loading — try again in a moment.",
+        );
+        return null;
+      }
+    }
+
+    const secondId = localId("split-", item.trackId);
+    const second: WorkspaceSetItem = {
+      id: secondId,
+      trackId: item.trackId,
+      notes: null,
+      inSeconds: atSeconds,
+      outSeconds,
+    };
+    const order = idsOf(before.set.items);
+    const effects = effectHistory?.split(itemId, secondId, atSeconds) ?? [];
+    historySeq += 1;
+    const refusal = takeStep(
+      "redo",
+      {
+        id: historySeq,
+        at: nowMs(),
+        kind: "split-item",
+        label: `Split ${titleOf(before, item.trackId)}`,
+        change: {
+          nodes: [],
+          transitions: [],
+          items: [
+            { id: itemId, from: { outSeconds }, to: { outSeconds: atSeconds }, order: null },
+            {
+              id: secondId,
+              from: null,
+              to: second,
+              order: { from: order, to: order.toSpliced(index + 1, 0, secondId) },
+            },
+          ],
+        },
+        revert: [
+          { op: "trimSetItem", itemId },
+          { op: "removeSetItem", itemId: secondId },
+          ...effects.map(inverseEffect),
+        ],
+        reapply: [
+          { op: "addSetItem", itemId: secondId },
+          { op: "trimSetItem", itemId },
+          ...effects,
+        ],
+      },
+      true,
+    );
+    // The row has an id of its own by now, as one that a step puts back does.
+    return refusal === null ? idNow(secondId) : null;
   },
 
   addTrackToGraph: (trackId, x, y) => {

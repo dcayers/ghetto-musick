@@ -28,7 +28,7 @@ import { tempoCompatibility, type TempoOptions } from "./tempo.js";
  * Every stored validation records this, so a rule change cannot silently
  * re-grade a set that was published — and played — under the old rules.
  */
-export const SET_VALIDATION_ALGORITHM_VERSION = 1;
+export const SET_VALIDATION_ALGORITHM_VERSION = 2;
 
 export type SetValidationCode =
   | "missing-file"
@@ -67,8 +67,14 @@ export interface ValidatableSetEntry {
   readonly keySignature: string | null;
   /** True when the track has a local file record and nothing is there now. */
   readonly fileMissing: boolean;
-  /** Whether a transition is planned into the next entry. Ignored on the last. */
+  /**
+   * Whether a transition is planned into the next entry. Ignored on the last,
+   * and before the same song again: a song is never mixed into itself.
+   */
   readonly hasTransitionToNext: boolean;
+  /** Where in the song it comes in and goes out. Null or left out is the song's own end. */
+  readonly inSeconds?: number | null;
+  readonly outSeconds?: number | null;
 }
 
 export interface SetValidationOptions extends TempoOptions {
@@ -83,6 +89,15 @@ export interface SetValidationOptions extends TempoOptions {
 
 const DEFAULT_DUPLICATE_WINDOW = 10;
 const DEFAULT_TOLERANCE = 0.06;
+
+/**
+ * Whether an entry is the song before it going on, from where that went out or
+ * from further in: one song in two parts, and not a song that is played twice.
+ */
+function goesOn(before: ValidatableSetEntry | undefined, entry: ValidatableSetEntry): boolean {
+  const from = before?.outSeconds ?? null;
+  return from !== null && before!.trackId === entry.trackId && (entry.inSeconds ?? 0) >= from;
+}
 
 export function validateSet(
   entries: readonly ValidatableSetEntry[],
@@ -107,7 +122,11 @@ export function validateSet(
     }
 
     const earlier = lastSeen.get(entry.trackId);
-    if (earlier !== undefined && position - earlier <= window) {
+    if (
+      earlier !== undefined &&
+      position - earlier <= window &&
+      !goesOn(entries[position - 1], entry)
+    ) {
       issues.push({
         code: "duplicate-track",
         severity: "warning",
@@ -120,7 +139,9 @@ export function validateSet(
     const next = entries[position + 1];
     if (!next) return;
 
-    if (!entry.hasTransitionToNext) {
+    // A song is not mixed into itself, so between two of the same there is none
+    // to plan.
+    if (!entry.hasTransitionToNext && entry.trackId !== next.trackId) {
       issues.push({
         code: "missing-transition",
         severity: "warning",

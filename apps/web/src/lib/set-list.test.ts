@@ -71,6 +71,28 @@ describe("setListRows", () => {
     expect(rows.map((row) => row.itemId)).toEqual(["item-0", "item-1", "item-2"]);
   });
 
+  it("reads the two halves of a split song as one song that plays on", () => {
+    const { items, ...rest } = set("a", "a", "b");
+    const halves = [
+      { ...items[0]!, inSeconds: null, outSeconds: 70 },
+      { ...items[1]!, inSeconds: 70, outSeconds: null },
+      items[2]!,
+    ];
+    const rows = setListRows(
+      { ...rest, items: halves },
+      [track("a"), track("b")],
+      [tx("a", "b", { bars: null })],
+    );
+    expect(rows.map((row) => [row.startSeconds, row.playedNote, row.transitionOut.kind])).toEqual([
+      [0, "plays 1:10 of 5:00", "same"],
+      [70, "plays 3:50 of 5:00", "planned"],
+      [300, null, "end"],
+    ]);
+    expect(rows[0]!.transitionOut).toMatchObject({ text: "Plays on" });
+    // Neither a repeat nor a mix that is missing.
+    expect(rows.map(codes)).toEqual([[], [], []]);
+  });
+
   it("skips an item whose track the store does not hold, and keeps the set index", () => {
     const rows = setListRows(set("a", "ghost", "b"), [track("a"), track("b")], []);
     expect(rows.map((row) => [row.position, row.setIndex, row.track.id])).toEqual([

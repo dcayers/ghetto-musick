@@ -125,6 +125,38 @@ describe("validateSet", () => {
     ]);
   });
 
+  it("does not take the two parts of one song for a repeat, or ask for a mix between them", () => {
+    const [first, second] = [
+      entry({ trackId: "a", outSeconds: 70, hasTransitionToNext: false }),
+      entry({ trackId: "a", inSeconds: 70 }),
+    ];
+    expect(codes([first, second])).toEqual([]);
+    // With a stretch taken out of the middle.
+    expect(codes([first, { ...second, inSeconds: 95 }])).toEqual([]);
+  });
+
+  it("still counts a song that starts over as a repeat, with no mix to ask for", () => {
+    const again = [
+      entry({ trackId: "a", outSeconds: 70, hasTransitionToNext: false }),
+      entry({ trackId: "a", inSeconds: 40 }),
+    ];
+    expect(codes(again)).toEqual(["1:duplicate-track"]);
+    // The whole of it, twice running.
+    expect(
+      codes([entry({ trackId: "a", hasTransitionToNext: false }), entry({ trackId: "a" })]),
+    ).toEqual(["1:duplicate-track"]);
+  });
+
+  it("counts a split song that comes back later as a repeat of its nearer part", () => {
+    const result = validateSet([
+      entry({ trackId: "a", outSeconds: 70, hasTransitionToNext: false }),
+      entry({ trackId: "a", inSeconds: 70 }),
+      entry({ trackId: "b" }),
+      entry({ trackId: "a", inSeconds: 90 }),
+    ]);
+    expect(result.issues.map((issue) => issue.message)).toEqual(["A also plays at position 2"]);
+  });
+
   it("lets a reprise outside the duplicate window through", () => {
     const entries = [entry({ trackId: "a" }), entry({ trackId: "b" }), entry({ trackId: "a" })];
 

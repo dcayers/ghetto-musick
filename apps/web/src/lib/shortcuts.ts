@@ -84,6 +84,9 @@ export const HEAR_MIX_KEY = "a";
 export const PREVIOUS_CUE_KEY = ",";
 export const NEXT_CUE_KEY = ".";
 
+/** The letter that splits the song under the timeline's cursor. */
+export const SPLIT_KEY = "s";
+
 /** True on the platforms whose command key is ⌘ rather than Ctrl. */
 export function isApplePlatform(platform: string): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
@@ -255,7 +258,8 @@ export function shortcutGroups(
       // timeline/use-cursor.ts for the cursor, timeline/transition-block.tsx
       // for a mix's arrows, timeline-editor.tsx for the zoom keys and the
       // drags of tracks, mixes and techniques, timeline/use-trim.ts for a
-      // track's in and out points, and timeline/use-effect-editing.ts,
+      // track's in and out points, timeline/use-split.ts for cutting one in
+      // two, and timeline/use-effect-editing.ts,
       // use-effect-box.ts and use-effect-keys.ts for everything done to
       // effects.
       id: "timeline",
@@ -312,6 +316,10 @@ export function shortcutGroups(
         {
           inputs: [chord(names.shift, "←"), chord(names.shift, "→")],
           action: "Move where the focused track goes out by a beat",
+        },
+        {
+          inputs: [chord(SPLIT_KEY.toUpperCase())],
+          action: "Split the track in two at the cursor",
         },
         {
           inputs: [gesture("Drag an effect onto a song")],

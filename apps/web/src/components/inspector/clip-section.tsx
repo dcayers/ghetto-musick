@@ -1,10 +1,11 @@
 import { useState, type FocusEvent } from "react";
 import { Button, Input, TextField } from "react-aria-components";
-import { RotateCcw, X } from "lucide-react";
+import { RotateCcw, SquareSplitHorizontal, X } from "lucide-react";
 
 import { Field, Section } from "../ui.js";
 import { focusClip } from "../timeline/focus-clip.js";
 import { useTrackBeats } from "../timeline/use-song-marks.js";
+import { useSplit } from "../timeline/use-split.js";
 import { usePlayedSlot } from "../use-played-slot.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
 import type { TimelineSlot } from "../../lib/timeline-layout.js";
@@ -63,6 +64,7 @@ function ClipSectionBody({
   };
   const whole = track.durationSeconds;
   const grid = useTrackBeats(track);
+  const split = useSplit((trackId) => (trackId === track.id ? grid : null));
 
   /** Keeps a typed time. The reason when it cannot be, for beside the field. */
   function keep(edge: TrimEdge, seconds: number): string | null {
@@ -137,26 +139,35 @@ function ClipSectionBody({
           </span>
         </Field>
       </dl>
-      {/* On the timeline this is a key and an item of the clip's menu, because
+      {/* On the timeline these are keys and items of the clip's menu, because
           most clips are too narrow for a button that is not in the way. */}
-      <Button
-        onPress={() => {
-          const { items } = useWorkspace.getState().set;
-          const at = items.findIndex(({ id }) => id === item.id);
-          const beside = items[at + 1] ?? items[at - 1];
-          removeSetItem(item.id);
-          // Refused, which has been said, it is still there and so is this.
-          if (useWorkspace.getState().set.items.some(({ id }) => id === item.id)) return;
-          announce(`${track.title} removed from position ${position} of the set.`);
-          // This goes with the clip, and the focus goes where Delete on the
-          // clip takes it: to the one next to it, or the empty set.
-          focusClip(beside?.id ?? null);
-        }}
-        className="border-border text-ink-muted hover:border-danger hover:text-danger rounded-control mt-2 flex items-center gap-1 border px-2 py-1 text-label transition-colors"
-      >
-        <X size={11} aria-hidden="true" />
-        Remove from the set
-      </Button>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <Button
+          onPress={() => split(item.id)}
+          className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex items-center gap-1 border px-2 py-1 text-label transition-colors"
+        >
+          <SquareSplitHorizontal size={11} aria-hidden="true" />
+          Split at the cursor
+        </Button>
+        <Button
+          onPress={() => {
+            const { items } = useWorkspace.getState().set;
+            const at = items.findIndex(({ id }) => id === item.id);
+            const beside = items[at + 1] ?? items[at - 1];
+            removeSetItem(item.id);
+            // Refused, which has been said, it is still there and so is this.
+            if (useWorkspace.getState().set.items.some(({ id }) => id === item.id)) return;
+            announce(`${track.title} removed from position ${position} of the set.`);
+            // This goes with the clip, and the focus goes where Delete on the
+            // clip takes it: to the one next to it, or the empty set.
+            focusClip(beside?.id ?? null);
+          }}
+          className="border-border text-ink-muted hover:border-danger hover:text-danger rounded-control flex items-center gap-1 border px-2 py-1 text-label transition-colors"
+        >
+          <X size={11} aria-hidden="true" />
+          Remove from the set
+        </Button>
+      </div>
     </Section>
   );
 }

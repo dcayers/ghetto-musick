@@ -937,3 +937,73 @@ describe("SpotifyRemote: a file that is due", () => {
     expect(h.commands()).toEqual(["play t0 0", "play t1 0", "pause", "pause"]);
   });
 });
+
+describe("SpotifyRemote: a song that was split", () => {
+  const halves = (cut: number, over: Partial<PlaybackEntry> = {}): PlaybackPlan =>
+    planOf(
+      entry(0, 0, cut, { trackId: "t0", audioSeconds: 100 }),
+      entry(1, cut, 100, { trackId: "t0", inSeconds: cut, audioSeconds: 100 }),
+      entry(2, 100, 200, { trackId: "t1", ...over }),
+    );
+  const follow = (h: ReturnType<typeof harness>, plan: PlaybackPlan, from: number, until: number) => {
+    for (let at = from; at <= until; at += 0.25) h.at(plan, at);
+  };
+
+  it("is started once, and nothing is sent at the cut", async () => {
+    const h = harness();
+    await h.started(halves(30));
+    follow(h, halves(30), 0, 99);
+    expect(h.commands()).toEqual(["play t0 0"]);
+    h.at(halves(30), 100);
+    expect(h.commands()).toEqual(["play t0 0", "play t1 0"]);
+  });
+
+  it("is sent nothing when it is split while it plays, or a song before it is", async () => {
+    const h = harness();
+    await h.started(TWO);
+    follow(h, TWO, 0, 40);
+    follow(h, halves(30), 40.25, 50);
+    follow(h, halves(70), 50.25, 90);
+    expect(h.commands()).toEqual(["play t0 0"]);
+
+    const later = harness();
+    later.at(TWO, 120);
+    await later.answer("play");
+    follow(later, halves(30), 120.25, 130);
+    expect(later.commands()).toEqual(["play t1 20000"]);
+  });
+
+  it("is told to play again where the second part is somewhere else in the song", async () => {
+    const h = harness();
+    const plan = planOf(
+      entry(0, 0, 30, { trackId: "t0", audioSeconds: 100 }),
+      entry(1, 30, 80, { trackId: "t0", inSeconds: 50, audioSeconds: 100 }),
+    );
+    await h.started(plan);
+    follow(h, plan, 0, 31);
+    expect(h.commands()).toEqual(["play t0 0", "play t0 50000"]);
+  });
+
+  it("is stopped before a file at the end of the second half, and not at the cut", async () => {
+    const h = harness();
+    const plan = halves(97, { medium: "file" });
+    await h.started(plan);
+    follow(h, plan, 0, 98.5);
+    expect(h.commands()).toEqual(["play t0 0"]);
+    h.at(plan, 99.5);
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+  });
+
+  it("goes on to the next song where Spotify's copy runs out before the cut", async () => {
+    const h = harness();
+    const plan = halves(60);
+    h.state.seen = playing({ progressSeconds: 2 }, { durationSeconds: 50 });
+    await h.started(plan);
+    h.at(plan, 2);
+    await h.answer("look");
+    h.at(plan, 50);
+    h.runDeferred();
+    expect(h.ended).toEqual([100]);
+    expect(h.commands()).toEqual(["play t0 0"]);
+  });
+});

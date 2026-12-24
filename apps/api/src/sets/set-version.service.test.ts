@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SET_VALIDATION_ALGORITHM_VERSION } from "@flowgraph/domain";
 import type { Set as SetRecord, SetItemEffect } from "@flowgraph/db";
 
 import {
@@ -123,7 +124,10 @@ describe("SetVersionService", () => {
       warningCount: 0,
       publishedAt: NOW.toISOString(),
     });
-    expect(detail.validation).toEqual({ algorithmVersion: 1, issues: [] });
+    expect(detail.validation).toEqual({
+      algorithmVersion: SET_VALIDATION_ALGORITHM_VERSION,
+      issues: [],
+    });
   });
 
   it("refuses to publish an unchanged set a second time", async () => {

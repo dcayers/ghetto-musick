@@ -101,6 +101,16 @@ describe("deck assignment", () => {
     expect([0, 1, 2, 3].map(deckFor)).toEqual(["a", "b", "a", "b"]);
   });
 
+  it("keeps the two halves of a song on one deck, and every song after them where it was", () => {
+    const decks = (trackIds: readonly string[]) =>
+      timelineClips(
+        trackIds.map((trackId, at) => ({ itemId: `item-${at}`, trackId })),
+        layoutTimeline(trackIds.map(() => ({ durationSeconds: 100, mixBarsToNext: null }))),
+      ).map(({ deck }) => deck);
+    expect(decks(["x", "y", "z", "w"])).toEqual(["a", "b", "a", "b"]);
+    expect(decks(["x", "y", "y", "y", "z", "w"])).toEqual(["a", "b", "b", "b", "a", "b"]);
+  });
+
   it("never puts two overlapping clips on one deck, even at the longest mixes", () => {
     const layout = set(128, 128, 128, 128);
     const clips = timelineClips(items(5), layout);

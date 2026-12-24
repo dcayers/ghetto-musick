@@ -9,7 +9,7 @@
  */
 
 import type { SetEffect } from "../lib/set-effects-api.js";
-import type { EffectOp, HistoryEntry } from "./workspace.js";
+import type { EditOp, EffectOp, HistoryEntry } from "./workspace.js";
 
 /** What can be changed about a clip on its own: where it is, and what it does. */
 const PARTS = ["place", "params"] as const;
@@ -85,14 +85,19 @@ export function without({ from, to }: EffectOp): {
   };
 }
 
-/** An entry about effects with other ops in place of its own, or null with none left. */
+/**
+ * An entry with other effect ops in place of its own, or null with nothing
+ * left. Splitting a song is more than what it does to the effects on it.
+ */
 export function withOps(entry: HistoryEntry, ops: readonly EffectOp[]): HistoryEntry | null {
   const left = ops.filter((op) => !isNoChange(op));
-  if (left.length === 0) return null;
-  return { ...entry, revert: left.map(inverseEffect), reapply: left };
+  const besides = (held: readonly EditOp[]) => held.filter((op) => op.op !== "changeEffect");
+  const reapply = [...besides(entry.reapply), ...left];
+  if (reapply.length === 0) return null;
+  return { ...entry, revert: [...besides(entry.revert), ...left.map(inverseEffect)], reapply };
 }
 
-/** The effect edits an entry holds. Every one of them, where it holds any. */
+/** The effect edits an entry holds. */
 export const effectOps = ({ reapply }: Pick<HistoryEntry, "reapply">): readonly EffectOp[] =>
   reapply.filter((op) => op.op === "changeEffect");
 
@@ -108,6 +113,8 @@ export function coalesceEffects(previous: HistoryEntry, entry: HistoryEntry): Hi
   if (previous.kind !== entry.kind) return null;
   const [first, last] = [effectOps(previous), effectOps(entry)];
   if (first.length === 0 || first.length !== last.length) return null;
+  // Two splits of a song can be about the same clips. They are two steps.
+  if (first.length !== previous.reapply.length) return null;
 
   const joined: EffectOp[] = [];
   for (const op of first) {

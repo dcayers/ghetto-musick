@@ -156,7 +156,10 @@ export interface PlaybackEntry {
   readonly fadeOutSeconds: number;
   /** A beat of this track, which is what an echo is timed in. */
   readonly beatSeconds: number;
-  /** The effects laid over it. Always empty unless it plays from a file. */
+  /**
+   * The effects laid over it, and those of its other half that ring into it.
+   * Always empty unless it plays from a file.
+   */
   readonly effects: readonly PlaybackEffect[];
   /** Null where the mix out of it is a plain crossfade, or there is none. */
   readonly mixOut: StyledMix | null;
@@ -306,10 +309,39 @@ export function buildPlan(
     };
   });
 
-  return {
+  return ringingThrough({
     entries,
     totalSeconds: entries.reduce((end, entry) => Math.max(end, entry.endSeconds), 0),
-  };
+  });
+}
+
+/**
+ * The plan with every echo and reverb of a song that was split heard over all
+ * of it. The halves are played as one go of the song, so what rings on when its
+ * clip is over rings on past the cut, as it did before there was one, and one
+ * that begins at the cut is set up before it.
+ *
+ * Only as far as its own half plays: what lies past the cut on the first half
+ * is audio that half no longer has.
+ */
+function ringingThrough(plan: PlaybackPlan): PlaybackPlan {
+  const heardOn = (entry: PlaybackEntry) =>
+    entry.effects.flatMap((effect): PlaybackEffect[] => {
+      if (effect.kind !== "echo" && effect.kind !== "reverb") return [];
+      const startSeconds = Math.max(effect.startSeconds, entry.inSeconds);
+      const endSeconds = Math.min(
+        effect.startSeconds + effect.durationSeconds,
+        songSecondsAt(entry, entry.endSeconds),
+      );
+      return endSeconds > startSeconds
+        ? [{ ...effect, startSeconds, durationSeconds: endSeconds - startSeconds }]
+        : [];
+    });
+  const entries = plan.entries.map((entry) => {
+    const beside = runOf(plan, entry).filter((other) => other !== entry).flatMap(heardOn);
+    return beside.length === 0 ? entry : { ...entry, effects: [...entry.effects, ...beside] };
+  });
+  return { ...plan, entries };
 }
 
 export function isAudible(entry: PlaybackEntry): boolean {
@@ -492,6 +524,60 @@ export function soundingAt(plan: PlaybackPlan, positionSeconds: number): Soundin
     }));
 }
 
+/* ------------------------------------------------------- carrying on -- */
+
+/** Two times closer than this are the same one: points are kept to the millisecond. */
+const SAME_SECONDS = 0.0015;
+
+/**
+ * Whether a track comes in exactly where the one before it in the set went
+ * out, in the same song: the two halves of one that was split. What plays it
+ * then has nothing to do at that point, and must not be told to start it.
+ *
+ * Only where nothing happens between them. A mix there is one that has to be
+ * played, and a song that jumps to another place in itself has to be sent there.
+ */
+function carriesOn(before: PlaybackEntry | undefined, entry: PlaybackEntry): boolean {
+  return (
+    before !== undefined &&
+    before.medium !== null &&
+    before.medium === entry.medium &&
+    before.trackId === entry.trackId &&
+    before.soundUntilSeconds === before.endSeconds &&
+    entry.soundFromSeconds === entry.startSeconds &&
+    Math.abs(entry.startSeconds - before.endSeconds) < SAME_SECONDS &&
+    Math.abs(songSecondsAt(before, before.endSeconds) - entry.inSeconds) < SAME_SECONDS
+  );
+}
+
+/** The entries that are one go of a song, first to last. Nearly always just the one. */
+export function runOf(plan: PlaybackPlan, entry: PlaybackEntry): readonly PlaybackEntry[] {
+  const { entries } = plan;
+  const at = entries.indexOf(entry);
+  if (at === -1) return [entry];
+  let [first, last] = [at, at];
+  while (carriesOn(entries[first - 1], entries[first]!)) first -= 1;
+  while (last + 1 < entries.length && carriesOn(entries[last], entries[last + 1]!)) last += 1;
+  return entries.slice(first, last + 1);
+}
+
+/**
+ * What one go of a song is known by, to whatever plays it: the track, and
+ * which time it is that the set plays it.
+ *
+ * Not its place in the set. That changes when a song before it is split, and
+ * what is playing would be stopped and started again for it.
+ */
+export function goOf(plan: PlaybackPlan, entry: PlaybackEntry): string {
+  const [first] = runOf(plan, entry);
+  let time = 0;
+  for (const [at, other] of plan.entries.entries()) {
+    if (other === first) break;
+    if (other.trackId === entry.trackId && !carriesOn(plan.entries[at - 1], other)) time += 1;
+  }
+  return `${time}:${entry.trackId}`;
+}
+
 /** The first audible track that starts being heard at or after a moment. */
 export function nextAudible(plan: PlaybackPlan, positionSeconds: number): PlaybackEntry | null {
   return (
@@ -501,7 +587,10 @@ export function nextAudible(plan: PlaybackPlan, positionSeconds: number): Playba
   );
 }
 
-/** As `nextAudible`, over the tracks one medium plays. */
+/**
+ * As `nextAudible`, over the tracks one medium has to be told to play: not
+ * one that carries on from the one before it.
+ */
 export function nextThrough(
   plan: PlaybackPlan,
   positionSeconds: number,
@@ -509,7 +598,10 @@ export function nextThrough(
 ): PlaybackEntry | null {
   return (
     plan.entries.find(
-      (entry) => entry.medium === medium && entry.soundFromSeconds >= positionSeconds,
+      (entry, at) =>
+        entry.medium === medium &&
+        entry.soundFromSeconds >= positionSeconds &&
+        !carriesOn(plan.entries[at - 1], entry),
     ) ?? null
   );
 }

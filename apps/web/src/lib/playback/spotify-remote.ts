@@ -36,7 +36,9 @@
 
 import {
   MOVE_ON_SECONDS,
+  goOf,
   isAudible,
+  runOf,
   songSecondsAt,
   soundingAt,
   type PlaybackPlan,
@@ -661,16 +663,19 @@ function wantedAt(plan: PlaybackPlan, positionSeconds: number): Want | null {
   if (!sounding) return null;
 
   const { entry, offsetSeconds } = sounding;
-  const next = plan.entries.find((other) => other.index > entry.index && isAudible(other));
+  // A song that was split is one song to Spotify. It is told to play it once,
+  // and what comes after it is what comes after the last part of it.
+  const last = runOf(plan, entry).at(-1)!;
+  const next = plan.entries.find((other) => other.index > last.index && isAudible(other));
   return {
-    key: `${entry.index}:${entry.trackId}`,
+    key: goOf(plan, entry),
     trackId: entry.trackId,
     title: entry.title,
     artist: entry.artist,
     offset: offsetSeconds,
-    stopOffset: songSecondsAt(entry, entry.soundUntilSeconds),
+    stopOffset: songSecondsAt(last, last.soundUntilSeconds),
     wholeSeconds: entry.audioSeconds,
-    untilSeconds: entry.soundUntilSeconds,
+    untilSeconds: last.soundUntilSeconds,
     continues: next !== undefined && next.medium === "spotify",
   };
 }

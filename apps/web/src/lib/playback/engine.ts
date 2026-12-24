@@ -24,9 +24,11 @@
 import type { EffectSettings } from "./effects.js";
 import {
   MOVE_ON_SECONDS,
+  goOf,
   heardSeconds,
   isAudible,
   nextThrough,
+  runOf,
   soundAt,
   soundingAt,
   type PlaybackEntry,
@@ -87,7 +89,7 @@ export const STALL_SECONDS = 8;
 
 interface Slot {
   readonly deck: Deck;
-  /** What the deck holds: an entry's place and track, or null when free. */
+  /** What the deck holds: one go of a song (`goOf`), or null when free. */
   key: string | null;
   trackId: string | null;
   /** Clock time, in seconds, of the last drift correction. */
@@ -100,10 +102,6 @@ interface Slot {
   lengthSeconds: number | null;
   /** Clock time it was last said that the file ran out before the plan's end for it. */
   ranOutAt: number;
-}
-
-function keyOf(entry: PlaybackEntry): string {
-  return `${entry.index}:${entry.trackId}`;
 }
 
 export interface EngineOptions {
@@ -197,11 +195,13 @@ export class PlaybackEngine {
   ): void {
     if (nowSeconds - slot.ranOutAt < MOVE_ON_SECONDS) return;
     if (soundingAt(plan, positionSeconds).some((other) => other.entry !== entry)) return;
-    const next = plan.entries.find((other) => other.index > entry.index);
+    // The rest of it, where it was split, has run out as well.
+    const last = runOf(plan, entry).at(-1)!;
+    const next = plan.entries.find((other) => other.index > last.index);
     const until =
       next !== undefined && isAudible(next)
-        ? Math.min(entry.soundUntilSeconds, next.soundFromSeconds)
-        : entry.soundUntilSeconds;
+        ? Math.min(last.soundUntilSeconds, next.soundFromSeconds)
+        : last.soundUntilSeconds;
     // A deck may be this far ahead of the clock, which is about to get there.
     if (until - positionSeconds <= DRIFT_TOLERANCE_SECONDS) return;
     slot.ranOutAt = nowSeconds;
@@ -237,14 +237,15 @@ export class PlaybackEngine {
 
     const wanted = new Map<string, { entry: PlaybackEntry; sound: TrackSound; cue: boolean }>();
     for (const { entry } of sounding) {
-      wanted.set(keyOf(entry), { entry, sound: soundAt(entry, positionSeconds), cue: false });
+      wanted.set(goOf(plan, entry), { entry, sound: soundAt(entry, positionSeconds), cue: false });
     }
     if (playing && wanted.size < slots.length) {
       const upcoming = nextUp(plan, positionSeconds);
-      if (upcoming && !wanted.has(keyOf(upcoming.entry))) {
+      const key = upcoming && goOf(plan, upcoming.entry);
+      if (key !== null && !wanted.has(key)) {
         // Cued where it will come in, which after a cut is not its first second.
-        const sound = { ...soundAt(upcoming.entry, upcoming.fromSeconds), level: 0 };
-        wanted.set(keyOf(upcoming.entry), { entry: upcoming.entry, sound, cue: true });
+        const { entry, fromSeconds } = upcoming!;
+        wanted.set(key, { entry, sound: { ...soundAt(entry, fromSeconds), level: 0 }, cue: true });
       }
     }
 

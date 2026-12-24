@@ -128,15 +128,15 @@ export function transitionLane(stack: LaneStack): Lane {
 }
 
 /**
- * The deck a track plays on, by its place in the running order.
+ * The deck a track plays on, by how many times the set has changed decks.
  *
  * They alternate, as they do in a booth, so the two sides of a mix are never
- * on one lane. Two clips on the same lane cannot meet either: a mix is at most
- * half of the shorter track, so a track has always finished before the
+ * on one lane. Two clips on the same lane cannot overlap either: a mix is at
+ * most half of the shorter track, so a track has always finished before the
  * next-but-one comes in.
  */
-export function deckFor(position: number): DeckId {
-  return position % 2 === 0 ? "a" : "b";
+export function deckFor(turn: number): DeckId {
+  return turn % 2 === 0 ? "a" : "b";
 }
 
 /* --------------------------------------------------------------- scale -- */
@@ -198,20 +198,28 @@ export function onSetClock(
   return clip.startSeconds + songSeconds - clip.inSeconds;
 }
 
-/** One clip per layout slot. `items` are the set items the layout was built from. */
+/**
+ * One clip per layout slot. `items` are the set items the layout was built from.
+ *
+ * The same song straight after itself stays on its deck. There is no mix
+ * between the two, so no second deck is needed for it, and splitting a song
+ * leaves it, and every song after it, where it was.
+ */
 export function timelineClips(
   items: readonly { readonly itemId: string; readonly trackId: string }[],
   layout: TimelineLayout,
 ): TimelineClip[] {
+  let turn = 0;
   return layout.slots.flatMap((slot, position) => {
     const item = items[position];
     if (!item) return [];
+    if (position > 0 && items[position - 1]!.trackId !== item.trackId) turn += 1;
     return [
       {
         itemId: item.itemId,
         trackId: item.trackId,
         position,
-        deck: deckFor(position),
+        deck: deckFor(turn),
         startSeconds: slot.startSeconds,
         durationSeconds: slot.durationSeconds,
         inSeconds: slot.inSeconds,

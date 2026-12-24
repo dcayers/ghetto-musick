@@ -14,7 +14,7 @@ import { ChevronRight } from "lucide-react";
 import { EffectItems, MENU_ITEM, MENU_POPOVER } from "./effect-menu.js";
 import type { EffectKind } from "../../lib/set-effects-api.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
-import { currentPlatform, modifierNames } from "../../lib/shortcuts.js";
+import { SPLIT_KEY, currentPlatform, modifierNames } from "../../lib/shortcuts.js";
 
 /** Putting one end of a clip on a cue, or why that cannot be done. */
 type CueEnd = { readonly run: () => void } | { readonly reason: string };
@@ -44,6 +44,8 @@ export interface ClipActions extends TrimActions {
   readonly addEffect: (kind: EffectKind) => void;
   /** Null while no effects have been copied. */
   readonly pasteEffects: (() => void) | null;
+  /** Says why, where the cursor is no place to split it. */
+  readonly split: () => void;
   /** To the place before in the set. Null for the first. */
   readonly moveEarlier: (() => void) | null;
   readonly moveLater: (() => void) | null;
@@ -153,6 +155,12 @@ export function ClipItems({ label, actions }: { label: string; actions: ClipActi
     { id: "earlier", text: "Move earlier in the set", keys: `${alt} ←`, run: () => moveEarlier?.() },
     { id: "later", text: "Move later in the set", keys: `${alt} →`, run: () => moveLater?.() },
   ];
+  const split: Item = {
+    id: "split",
+    text: "Split at the cursor",
+    keys: SPLIT_KEY.toUpperCase(),
+    run: actions.split,
+  };
   const draw = ({ id, text, keys, run }: Item) => (
     <MenuItem key={id} id={id} textValue={text} onAction={run} className={MENU_ITEM}>
       <span className="flex-1">{text}</span>
@@ -186,6 +194,7 @@ export function ClipItems({ label, actions }: { label: string; actions: ClipActi
               }),
             ]),
         <Separator key="trim-rule" className="bg-border-quiet my-1 h-px" />,
+        draw(split),
         ...trims.map(draw),
         ...(cues === null
           ? []

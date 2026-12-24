@@ -45,6 +45,7 @@ import { useEffectKeys } from "./use-effect-keys.js";
 import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
 import { useSongMarks } from "./use-song-marks.js";
+import { useSplit, useSplitKey } from "./use-split.js";
 import { fixedEdge, trimRipple, useTrim, type TrimClip, type TrimDraft } from "./use-trim.js";
 import { placeEffects } from "../../lib/set-effects-layout.js";
 import { EFFECT_LABEL, spanReadout, toMs } from "../../lib/set-effects.js";
@@ -594,6 +595,10 @@ export function TimelineEditor({
     else requestAnimationFrame(takeFocus);
   });
 
+  /** False between two of the same song: one is never mixed into itself. */
+  const canMix = ({ position }: MixSpan): boolean =>
+    slots[position]?.track.id !== slots[position + 1]?.track.id;
+
   function pressMix(link: WorkspaceTransition): void {
     if (link.id !== selectedTransitionId) own.current = link.id;
     selectTransition(link.id);
@@ -808,7 +813,7 @@ export function TimelineEditor({
     const seconds = scale.toSeconds(event.clientX - lanes.getBoundingClientRect().left);
     const { types } = event.dataTransfer;
     if (types.includes(TECHNIQUE_MIME)) {
-      const position = mixNear(spans, seconds, DROP_REACH_PX / pxPerSecond);
+      const position = mixNear(spans.filter(canMix), seconds, DROP_REACH_PX / pxPerSecond);
       return position === null ? null : { kind: "mix", at: position };
     }
     if (order === null) return null;
@@ -982,16 +987,14 @@ export function TimelineEditor({
       target !== null,
   });
 
-  useEffectKeys({
-    actions: fx.keyActions,
-    scrollerRef,
-    isEnabled: order !== null,
-    isBusy: () =>
-      isEdgeHeld ||
-      fx.held !== null ||
-      effectBox.isHeld ||
-      useTimelineEditor.getState().scrubSeconds !== null,
-  });
+  const isBusy = () =>
+    isEdgeHeld ||
+    fx.held !== null ||
+    effectBox.isHeld ||
+    useTimelineEditor.getState().scrubSeconds !== null;
+  useEffectKeys({ actions: fx.keyActions, scrollerRef, isEnabled: order !== null, isBusy });
+  const split = useSplit((trackId) => marks.get(trackId)?.grid ?? null);
+  useSplitKey({ onSplit: () => split(null), scrollerRef, isEnabled: order !== null, isBusy });
 
   /* --------------------------------------------------------------- menus -- */
 
@@ -1015,6 +1018,7 @@ export function TimelineEditor({
       ...trimming.actionsFor(clip),
       addEffect: (kind) => fx.addAtCursor(kind, song),
       pasteEffects: fx.pasteOn === null ? null : () => fx.pasteOn!(song),
+      split: () => split(slot.itemId),
       moveEarlier: slot.index === 0 ? null : move(-1),
       moveLater: slot.index >= total - 1 ? null : move(1),
       remove: (isFocusKept) => removeClip(slot, isFocusKept),
@@ -1414,7 +1418,7 @@ export function TimelineEditor({
                               />
                             );
                           })}
-                        {next && span && block && control &&
+                        {next && span && block && control && canMix(span) &&
                           (link === null ? (
                             <EmptyMixSlot
                               from={slot}

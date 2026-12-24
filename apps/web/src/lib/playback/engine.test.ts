@@ -900,3 +900,90 @@ describe("PlaybackEngine: cueing past songs that are skipped", () => {
     expect(holding("t0")!.calls.slice(-2)).toEqual(["load /audio/t0", "seek 60"]);
   });
 });
+
+describe("a song that was split", () => {
+  /** Track 0 cut at its thirtieth second, and then track 1. */
+  const halves = (cut: number, end = 100): PlaybackPlan =>
+    planOf(
+      entry(0, 0, cut, { trackId: "t0" }),
+      entry(1, cut, end, { trackId: "t0", inSeconds: cut }),
+      entry(2, end, end + 100, { trackId: "t1" }),
+    );
+  const WHOLE = planOf(entry(0, 0, 100, { trackId: "t0" }), entry(1, 100, 200, { trackId: "t1" }));
+
+  /** The clock and every deck that is playing, a twentieth of a second at a time. */
+  function run(
+    h: ReturnType<typeof harness>,
+    plan: PlaybackPlan,
+    from: number,
+    until: number,
+  ): void {
+    for (let tick = Math.round(from * 20); tick <= Math.round(until * 20); tick += 1) {
+      h.engine.sync(plan, tick / 20, true, tick / 20);
+      for (const deck of h.decks) if (!deck.paused) deck.position += 1 / 20;
+    }
+  }
+
+  it("plays through the cut without the deck being told anything", () => {
+    const h = harness();
+    run(h, halves(30), 25, 29);
+    const deck = h.holding("t0")!;
+    const told = deck.calls.length;
+    run(h, halves(30), 29, 35);
+    expect(deck.calls.slice(told)).toEqual([]);
+    expect(deck.paused).toBe(false);
+    expect(h.holding("t0")).toBe(deck);
+  });
+
+  it("goes on playing while it is being split, before the cursor or after it", () => {
+    for (const cut of [30, 60]) {
+      const h = harness();
+      run(h, WHOLE, 40, 45);
+      const deck = h.holding("t0")!;
+      const told = deck.calls.length;
+      run(h, halves(cut), 45, 70);
+      expect(deck.calls.slice(told)).toEqual([]);
+    }
+  });
+
+  it("goes on playing while a song before it is split", () => {
+    const h = harness();
+    run(h, WHOLE, 110, 112);
+    const deck = h.holding("t1")!;
+    const told = deck.calls.length;
+    run(h, halves(30), 112, 115);
+    expect(deck.calls.slice(told)).toEqual([]);
+  });
+
+  it("cues the song after a short second half as early as after a whole song", () => {
+    const h = harness();
+    const plan = halves(97);
+    h.engine.sync(plan, 100 - CUE_AHEAD_SECONDS + 1, true, 0);
+    expect(h.holding("t1")?.paused).toBe(true);
+    expect(h.holding("t0")?.paused).toBe(false);
+  });
+
+  it("moves on to the next song, not to the second half, where the file runs out early", () => {
+    const h = harness();
+    const plan = halves(60);
+    h.engine.sync(plan, 50, true, 0);
+    Object.assign(h.holding("t0")!, { position: 50, ended: true, paused: true });
+    h.engine.sync(plan, 50.1, true, 0.1);
+    expect(h.ended).toEqual([100]);
+  });
+
+  it("goes to the other deck where the second part is somewhere else in the song", () => {
+    const h = harness();
+    const plan = planOf(
+      entry(0, 0, 30, { trackId: "t0" }),
+      entry(1, 30, 80, { trackId: "t0", inSeconds: 50 }),
+    );
+    run(h, plan, 28, 29.9);
+    const [first] = h.decks.filter((deck) => !deck.paused);
+    expect(h.decks.filter((deck) => deck.url === "/audio/t0")).toHaveLength(2);
+    run(h, plan, 30, 31);
+    const [second] = h.decks.filter((deck) => !deck.paused);
+    expect(second).not.toBe(first);
+    expect(second!.position).toBeCloseTo(51, 0);
+  });
+});

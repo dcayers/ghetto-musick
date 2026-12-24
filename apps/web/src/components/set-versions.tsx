@@ -23,6 +23,7 @@ import { clockTenths, effectCountText, effectText } from "../lib/set-effect-text
 import type { PlayedSong } from "../lib/set-effects-layout.js";
 import { playedEffect, playedSong } from "../lib/song-effects.js";
 import { layoutTimeline, type TimelineSlot } from "../lib/timeline-layout.js";
+import { sameSong, type SameSong } from "../lib/same-song.js";
 import { isTrimmed, playsText } from "../lib/timeline-trim.js";
 import { barsText, formatDuration, isUnsetBars, techniqueSpec } from "../lib/workspace-data.js";
 import { everythingSaved, useWorkspace } from "../state/workspace.js";
@@ -466,7 +467,16 @@ export function VersionDetail({
                 />
               </div>
 
-              {!isLast && <TransitionLine transition={transition ?? null} />}
+              {!isLast && (
+                <TransitionLine
+                  transition={transition ?? null}
+                  same={sameSong(
+                    { trackId: item.trackId, ...slot },
+                    { trackId: items[index + 1]!.trackId, ...clock.slots[index + 1]! },
+                    item.title,
+                  )}
+                />
+              )}
             </li>
           );
         })}
@@ -538,8 +548,21 @@ function TrackEffects({
   );
 }
 
-/** The link between two published items: the technique, or the gap. */
-function TransitionLine({ transition }: { transition: SetVersionTransition | null }) {
+/** The link between two published items: the technique, the gap, or one song going on. */
+function TransitionLine({
+  transition,
+  same,
+}: {
+  transition: SetVersionTransition | null;
+  same: SameSong | null;
+}) {
+  if (same !== null) {
+    return (
+      <p title={same.sentence} className="text-ink-muted py-1 pl-9 text-meta">
+        {same.text}
+      </p>
+    );
+  }
   if (transition === null) {
     return (
       <p className="text-warn flex items-center gap-2 py-1 pl-9 text-meta">
