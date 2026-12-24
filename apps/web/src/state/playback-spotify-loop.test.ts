@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FakeSpotify, TimedAudioElement } from "../lib/playback/fake-listening.js";
+import { loopRefusal } from "../lib/playback/loop.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
 import {
   TRACKS,
@@ -110,6 +111,19 @@ const DOWN = {
 } as const;
 const UP = { loses: {}, failsMs: null } as const;
 
+/** Songs that start one soon after the other, in a loop that is as short as it may be. */
+function clustered(count: number, everySeconds: number) {
+  const songs = Array.from({ length: count }, (_, at) =>
+    onSpotify(fresh(`c${at}-`), { durationSeconds: at === count - 1 ? 200 : everySeconds }),
+  );
+  open(songs);
+  let until = 10 * count;
+  while (until < 180 && loopRefusal(state().plan, { startSeconds: 0, endSeconds: until }) !== null) {
+    until += 1;
+  }
+  return { songs, from: 0, until };
+}
+
 /** The most starts there were in any one minute. */
 function mostInAMinute(): number {
   const { playsAt } = world.spotify;
@@ -120,7 +134,7 @@ function mostInAMinute(): number {
 }
 
 async function end(): Promise<void> {
-  Object.assign(world.spotify, { refuses: {}, ...UP, landsMs: 200, answersMs: 300 });
+  Object.assign(world.spotify, { refuses: {}, ...UP, landsMs: 200, beginsMs: 0, answersMs: 300 });
   state().stop();
   state().stop();
   state().clearLoop();
@@ -378,6 +392,75 @@ describe("a loop from a Spotify song into a file while Spotify cannot be asked",
   });
 });
 
+describe("a loop that is paused because Spotify could not be asked", () => {
+  /** A file, and a song on Spotify at each side of it. */
+  async function held(): Promise<string> {
+    const [s, t] = [fresh("s"), fresh("t")];
+    for (const id of [s, t]) world.spotify.lengths.set(`sp-${id}`, 300);
+    open([onSpotify(s), file("f"), onSpotify(t)]);
+    loop(90, 210);
+    state().play();
+    state().seek(201);
+    await pass(5);
+    Object.assign(world.spotify, DOWN);
+    await pass(8);
+    expect(state().status).toBe("paused");
+    expect(world.spotify.heard).toBe(`sp-${t}`);
+    return t;
+  }
+
+  it.each([
+    ["Next", () => state().step(1)],
+    ["a click on it", () => state().seek(150)],
+  ])("does not start a file at the next Play, after %s", async (_name, go) => {
+    await held();
+    // Nothing has been said of a file, or of pausing Spotify first.
+    expect(announceFailure).toHaveBeenCalledTimes(1);
+    expect(announceFailure.mock.lastCall![0]).toMatch(/^The loop is paused.* Press Play to go on\.$/);
+    go();
+    expect(state().positionSeconds).toBeGreaterThanOrEqual(100);
+    expect(state().positionSeconds).toBeLessThan(200);
+    state().play();
+    expect(await heardTogether(5)).toBe(0);
+    expect(TimedAudioElement.heard()).toEqual([]);
+    expect(state().status).toBe("paused");
+    expect(announceFailure.mock.lastCall![0]).toMatch(/Pause it there, then press Play\.$/);
+
+    world.spotify.listenerPauses();
+    state().play();
+    await pass(1);
+    expect(TimedAudioElement.heard()).toHaveLength(1);
+  });
+
+  it("does not say that it may be playing the set when it has not been told to", async () => {
+    open([file("f"), onSpotify(fresh("s"))]);
+    loop(90, 115);
+    state().play();
+    await pass(8);
+    Object.assign(world.spotify, DOWN);
+    await pass(5);
+    expect(world.spotify.commands).toEqual([]);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      "The loop is paused, because Spotify could not be asked what it is playing. " +
+        "Press Play to go on.",
+    );
+  });
+
+  it("does not say so either when it is the one that paused it", async () => {
+    const s = fresh("s");
+    open([onSpotify(s), file("f")]);
+    loop(85, 115);
+    state().play();
+    await pass(25);
+    expect(world.spotify.commands).toEqual([`play ${s} 85`, "pause"]);
+    world.spotify.answersMs = 60_000;
+    await pass(15);
+    expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
+      "The loop is paused, because Spotify has not said what it is playing. Press Play to go on.",
+    );
+  });
+});
+
 describe("a loop when Spotify is slower than it was", () => {
   it.each([1000, 1500, 2000, 3000, 5000, 7000])(
     "goes on by an answer that takes %i ms, when it says that the music is ours",
@@ -396,6 +479,61 @@ describe("a loop when Spotify is slower than it was", () => {
       expect(announceFailure).not.toHaveBeenCalled();
     },
   );
+
+  /** By how much each pass was longer than the loop, once the last five answers were all like this. */
+  function lateBy(length: number): number[] {
+    const { playsAt } = world.spotify;
+    return playsAt.slice(1).map((at, pass) => at - playsAt[pass]! - length).slice(5);
+  }
+
+  it.each([300, 1500, 3500, 4500, 5500, 6500, 7500])(
+    "is on time at every pass when every answer takes %i ms",
+    async (answersMs) => {
+      for (const length of [10, 12, 16, 20]) {
+        // The play and the question of a pass, one after the other, can take longer than it.
+        const over = Math.max(0, (2 * answersMs) / 1000 - length);
+        opened += 1;
+        world.spotify = new FakeSpotify();
+        world.spotify.answersMs = answersMs;
+        open([onSpotify(fresh("s"))]);
+        loop(40, 40 + length);
+        state().play();
+        // The first passes can each be longer by an answer or two.
+        await pass(length * 9 + (10 * answersMs) / 1000);
+        expect(lateBy(length).length).toBeGreaterThan(3);
+        expect(Math.max(...lateBy(length))).toBeLessThan(over + 0.2);
+        expect(state().status).toBe("playing");
+        await end();
+      }
+    },
+  );
+
+  it("is as late as an answer when they take now longer and now shorter", async () => {
+    const { spotify } = world;
+    const { look } = spotify;
+    let seed = 5;
+    /** Anything from 0.2 to 1.2 s, and the same every time. */
+    const next = () => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff;
+      return 200 + Math.floor((seed / 0x80000000) * 1000);
+    };
+    Object.assign(spotify, {
+      look: () => {
+        spotify.answersMs = next();
+        const answer = look();
+        spotify.answersMs = 300;
+        return answer;
+      },
+    });
+    open([onSpotify(fresh("s"))]);
+    loop(40, 50);
+    state().play();
+    await pass(600);
+    const late = lateBy(10);
+    expect(late.length).toBeGreaterThan(50);
+    expect(late.reduce((sum, seconds) => sum + seconds, 0) / late.length).toBeLessThan(0.6);
+    expect(Math.max(...late)).toBeLessThan(1.3);
+  });
 
   it("still does not play over them for an answer that is late out of nowhere", async () => {
     const s = fresh("s");
@@ -503,6 +641,38 @@ describe("a mix that is heard again and again", () => {
     expect(state().status).toBe("stopped");
   });
 
+  it("says why it ends when an edit has made it too short to go round", async () => {
+    const [s, t] = [fresh("s"), fresh("t")];
+    const at = (bpm: number) =>
+      open([onSpotify(s, { bpm }), onSpotify(t, { bpm })], [mix(s, t, 4)]);
+    at(128);
+    state().setLooping(true);
+    state().hearMix(`${s}-${t}`);
+    await pass(30);
+    expect(plays().length).toBeGreaterThan(2);
+    // The tempo is set by hand while it plays, and with it how long the bars are.
+    at(174);
+    await pass(25);
+    expect(state().audition).toBeNull();
+    expect(announce).toHaveBeenLastCalledWith(
+      `End of the mix into Title ${t}. It plays once now: with 2 Spotify songs in it, it has to ` +
+        "be at least 20 seconds long to repeat.",
+    );
+
+    // Said as it starts, it is not said again.
+    state().hearMix(`${s}-${t}`);
+    expect(announce).toHaveBeenLastCalledWith(expect.stringMatching(/It plays once: with 2/));
+    await pass(25);
+    expect(announce).toHaveBeenLastCalledWith(`End of the mix into Title ${t}.`);
+
+    // Long enough again while it plays, it goes round.
+    state().hearMix(`${s}-${t}`);
+    await pass(5);
+    at(128);
+    await pass(40);
+    expect(state().audition).not.toBeNull();
+  });
+
   it("counts what is heard of it", async () => {
     const s = fresh("s");
     open([onSpotify(s, at174), { ...missing("gone"), ...at174 }], [mix(s, "gone", 1)]);
@@ -579,6 +749,58 @@ describe("a mix that is heard again and again", () => {
     expect(announceFailure).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/^The mix does not repeat\. A song in it is over sooner/),
     );
+  });
+});
+
+describe("an edit while a mix is heard on its own", () => {
+  const songs = ["a", "b", "c", "d"].map((id) => file(id));
+  const mixes = [mix("c", "d", 8)];
+  /** Five seconds into a loop in B, with the mix after it being heard instead. */
+  async function hearing(): Promise<void> {
+    open(songs, mixes);
+    loop(120, 136);
+    state().play();
+    await pass(5);
+    state().hearMix("c-d");
+    await pass(3);
+    expect(state().audition).not.toBeNull();
+  }
+
+  it("takes the place that the set goes back to along with the loop", async () => {
+    await hearing();
+    open(songs.slice(1), mixes);
+    expect(state().loop).toMatchObject({ startSeconds: 20, endSeconds: 36 });
+    await pass(1);
+    state().stop();
+    expect(announce).toHaveBeenLastCalledWith("Stopped. Back at 0:25.");
+    state().play();
+    await pass(30);
+    expect(state().positionSeconds).toBeGreaterThanOrEqual(20);
+    expect(state().positionSeconds).toBeLessThan(36);
+    state().stop();
+    expect(state().positionSeconds).toBeCloseTo(20);
+  });
+
+  it("is back in the loop when its song has been taken out and is back", async () => {
+    await hearing();
+    open([songs[0]!, ...songs.slice(2)], mixes);
+    expect(state().loop).toBeNull();
+    open(songs, mixes);
+    expect(state().loop).toMatchObject({ startSeconds: 120, endSeconds: 136 });
+    state().stop();
+    expect(announce).toHaveBeenLastCalledWith("Stopped. Back at 2:05.");
+  });
+
+  it("leaves a place outside the loop where it is", async () => {
+    open(songs, mixes);
+    loop(20, 36);
+    state().playFrom(150);
+    await pass(5);
+    state().hearMix("c-d");
+    await pass(3);
+    open([songs[0]!, songs[1]!, songs[2]!, songs[3]!, file("e")], mixes);
+    state().stop();
+    expect(announce).toHaveBeenLastCalledWith("Stopped. Back at 2:35.");
   });
 });
 
@@ -777,12 +999,14 @@ describe("a DJ who uses Spotify at any moment of a pass", () => {
     { answersMs: 600, seesMs: 300, landsMs: 400 },
     { answersMs: 1000, seesMs: 500, landsMs: 500 },
     { answersMs: 1000, seesMs: 100, landsMs: 500 },
+    { answersMs: 3000, seesMs: 1500, landsMs: 500 },
+    { answersMs: 5000, seesMs: 2500, landsMs: 500 },
   ])("undoes a pause only while an answer or a play is on its way: %o", async (is) => {
-    const FINE = 0.1;
     const gap = (is.answersMs - is.seesMs + is.landsMs) / 1000;
+    const FINE = gap > 1.5 ? 0.25 : 0.1;
     let undone = 0;
     // From well before the jump to well after it.
-    for (let at = 9; at < 11.6; at += FINE) {
+    for (let at = 9.7 - gap; at < 11.6; at += FINE) {
       opened += 1;
       world.spotify = new FakeSpotify();
       Object.assign(world.spotify, is);
@@ -791,11 +1015,11 @@ describe("a DJ who uses Spotify at any moment of a pass", () => {
       state().play();
       // Until the answers of the last case are forgotten.
       await pass(25);
-      while (plays().length < 4) await pass(0.05);
+      while (plays().length < (gap > 1.5 ? 7 : 4)) await pass(0.05);
       await pass(at);
       if (world.spotify.heard === null) continue;
       world.spotify.listenerPauses();
-      await pass(4);
+      await pass(3 + gap);
       if (world.spotify.heard !== null) undone += FINE;
       await end();
     }
@@ -813,6 +1037,7 @@ describe("how often Spotify is told to play", () => {
     make: () => { songs: WorkspaceTrack[]; from: number; until: number },
     arrange?: (spotify: FakeSpotify) => void,
   ];
+  const SHORTEST = "as short as it may be";
   const scenes: Scene[] = [
     ["the shortest loop there is", () => ({ songs: [onSpotify(fresh("s"))], from: 40, until: 50 })],
     [
@@ -879,6 +1104,28 @@ describe("how often Spotify is told to play", () => {
         until: 40,
       }),
     ],
+    ...[
+      ...[3, 4, 5, 6].map((count) => [count, 1] as const),
+      ...[4, 5, 7, 8].map((count) => [count, 10] as const),
+    ].map(([count, everySeconds]): Scene => [
+      `one over ${count} songs that start ${everySeconds} s apart, as short as it may be`,
+      () => clustered(count, everySeconds),
+    ]),
+    [
+      // Ten seconds apart, until the third turns out to be over sooner.
+      "one over four songs, with a shorter copy in the middle of it",
+      () => ({
+        songs: [
+          onSpotify(fresh("s"), { durationSeconds: 10 }),
+          onSpotify(fresh("t"), { durationSeconds: 10 }),
+          onSpotify(fresh("u"), { durationSeconds: 10 }),
+          onSpotify(fresh("v")),
+        ],
+        from: 0,
+        until: 47,
+      }),
+      (spotify) => spotify.lengths.set(`sp-${fresh("t")}`, 4),
+    ],
     [
       "one that Spotify never says it is moving in",
       () => ({ songs: [onSpotify(fresh("s"))], from: 40, until: 56 }),
@@ -891,14 +1138,33 @@ describe("how often Spotify is told to play", () => {
     ],
   ];
 
-  it.each(scenes)("is six times a minute at most: %s", async (_name, make, arrange) => {
-    const { songs, from, until } = make();
-    open(songs);
-    arrange?.(world.spotify);
-    loop(from, until);
+  describe.each([
+    ["when its music begins at once", 0],
+    ["when its music begins 3.5 s late", 3500],
+    ["when its music begins 5 s late", 5000],
+  ])("%s", (_when, beginsMs) => {
+    it.each(scenes)("is six times a minute at most: %s", async (name, make, arrange) => {
+      const { songs, from, until } = make();
+      open(songs);
+      world.spotify.beginsMs = beginsMs;
+      arrange?.(world.spotify);
+      loop(from, until);
+      state().play();
+      await pass(60 * MINUTES);
+      expect(plays().length).toBeGreaterThan(0);
+      expect(mostInAMinute()).toBeLessThanOrEqual(6);
+      if (name.endsWith(SHORTEST)) expect(state().status).toBe("playing");
+    });
+  });
+
+  it("puts a song back in its place while there is room for it", async () => {
+    const s = fresh("s");
+    open([onSpotify(s)]);
+    world.spotify.beginsMs = 3500;
+    loop(0, 60);
     state().play();
-    await pass(60 * MINUTES);
-    expect(mostInAMinute()).toBeLessThanOrEqual(6);
+    await pass(59);
+    expect(plays().length).toBeGreaterThan(1);
   });
 
   it.each(
