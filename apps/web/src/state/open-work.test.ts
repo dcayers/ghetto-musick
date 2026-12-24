@@ -125,7 +125,7 @@ function serve<Args extends unknown[], Answer>(
         name,
         of: args[0],
         answer: () => finish(() => void doIt().then(resolve, reject)),
-        refuse: (error = new ApiError("The server said no.", 500)) => finish(() => reject(error)),
+        refuse: (error = new ApiError("The server said no.", 422)) => finish(() => reject(error)),
         doSilently: () => void doIt().catch(() => {}),
       };
       open.push(call);

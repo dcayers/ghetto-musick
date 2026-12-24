@@ -739,6 +739,27 @@ describe("selection", () => {
     });
   });
 
+  it("is only of effects that are there: a box can be let go after they have gone", async () => {
+    await openLive([rowOf({ id: "r1" }), rowOf({ id: "r2" }), rowOf({ id: "r3" })]);
+    const [first, second, third] = useSetEffects.getState().effects.map(({ id }) => id);
+    const { removeAll, selectEffects } = useSetEffects.getState();
+    removeAll([first!, second!]);
+    selectEffects([first!, second!, third!], second);
+    expect(useSetEffects.getState()).toMatchObject({
+      selectedEffectIds: [third],
+      selectedEffectId: third,
+    });
+
+    // With none of them left, what is selected otherwise is not let go of.
+    workspace().selectTrack("a");
+    selectEffects([first!, second!]);
+    expect(useSetEffects.getState()).toMatchObject({
+      selectedEffectIds: [],
+      selectedEffectId: null,
+    });
+    expect(workspace().selectedTrackId).toBe("a");
+  });
+
   it("does not outlive the clip", async () => {
     await openLive([rowOf()]);
     const { id } = only();

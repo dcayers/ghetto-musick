@@ -80,6 +80,8 @@ const sent = () => api.trimSetItem.mock.calls.map(([, itemId, to]) => [itemId, t
 
 function reset(source: "demo" | "live"): void {
   vi.resetAllMocks();
+  // Closes the set, and what the last test left to be read again with it.
+  useWorkspace.setState({ source: "demo", graphId: null, setId: null });
   useWorkspace.setState({
     source,
     graphId: source === "live" ? "g1" : null,
