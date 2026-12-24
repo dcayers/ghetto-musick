@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPlan,
-  entryAt,
+  comingSkips,
+  comingSkipsMessage,
   gainAt,
   hasAudio,
   nextAudible,
@@ -102,13 +103,15 @@ describe("buildPlan", () => {
     expect(plan.entries[1]!.startSeconds).toBe(100);
   });
 
-  it("does not fade a track against a neighbour that makes no sound", () => {
+  it("plays its own side of a mix with a track that makes no sound", () => {
     const tracks = [track("a"), track("b", { source: "streaming" }), track("c")];
     const plan = buildPlan(setOf("a", "b", "c"), tracks, [mix("a", "b", 5), mix("b", "c", 5)]);
     const [a, b, c] = plan.entries;
 
-    expect(a!.fadeOutSeconds).toBe(0);
-    expect(c!.fadeInSeconds).toBe(0);
+    // The mix is where the plan says it is, whoever can be heard in it.
+    expect(a!.fadeOutSeconds).toBe(10);
+    expect(c!.fadeInSeconds).toBe(10);
+    // A track that makes no sound has nothing to fade.
     expect([b!.fadeInSeconds, b!.fadeOutSeconds]).toEqual([0, 0]);
     // The clock still counts the streaming track: the views show it there.
     expect(c!.startSeconds).toBe(180);
@@ -220,6 +223,29 @@ describe("soundingAt", () => {
     const plan = threeLocal();
     expect(soundingAt(plan, plan.totalSeconds)).toEqual([]);
   });
+
+  it("fades out alone across a mix into a track with no audio", () => {
+    const tracks = [track("a"), track("b", { source: "streaming" })];
+    const plan = buildPlan(setOf("a", "b"), tracks, [mix("a", "b", 5)]);
+
+    // Before the mix: full level.
+    expect(soundingAt(plan, 89).map((s) => [s.entry.trackId, s.gain])).toEqual([["a", 1]]);
+    // Halfway through it: the outgoing track only, on its way down.
+    const [halfway, ...others] = soundingAt(plan, 95);
+    expect(others).toEqual([]);
+    expect(halfway!.entry.trackId).toBe("a");
+    expect(halfway!.gain).toBeCloseTo(Math.SQRT1_2, 10);
+    expect(soundingAt(plan, 99.9)[0]!.gain).toBeLessThan(0.02);
+  });
+
+  it("fades in alone across a mix out of a track with no audio", () => {
+    const tracks = [track("a", { source: "streaming" }), track("b")];
+    const plan = buildPlan(setOf("a", "b"), tracks, [mix("a", "b", 5)]);
+
+    expect(soundingAt(plan, 90)[0]!.gain).toBe(0);
+    expect(soundingAt(plan, 95)[0]!.gain).toBeCloseTo(Math.SQRT1_2, 10);
+    expect(soundingAt(plan, 100)[0]!.gain).toBe(1);
+  });
 });
 
 describe("settle", () => {
@@ -274,22 +300,66 @@ describe("settle", () => {
   });
 });
 
-describe("nextAudible and entryAt", () => {
+describe("nextAudible", () => {
   it("finds the next track with audio at or after a moment", () => {
     const plan = threeLocal();
     expect(nextAudible(plan, 0)?.trackId).toBe("a");
     expect(nextAudible(plan, 1)?.trackId).toBe("b");
     expect(nextAudible(plan, 181)).toBeNull();
   });
+});
 
-  it("names the latest track to have come in", () => {
+describe("comingSkips", () => {
+  const STREAMING = "streaming only, so there is no file to play";
+
+  it("is empty when the next track can be played", () => {
+    const coming = comingSkips(threeLocal(), 10);
+    expect(coming).toEqual({ skipped: [], endsSet: false });
+    expect(comingSkipsMessage(coming)).toBeNull();
+  });
+
+  it("names the silent track after the one playing, from its first second", () => {
+    const tracks = [track("a"), track("b", { source: "streaming" }), track("c")];
+    const plan = buildPlan(setOf("a", "b", "c"), tracks, [mix("a", "b", 5)]);
+    const coming = comingSkips(plan, 0);
+
+    expect(coming.skipped.map((entry) => entry.trackId)).toEqual(["b"]);
+    expect(coming.endsSet).toBe(false);
+    expect(comingSkipsMessage(coming)).toBe(`Will skip Title b: ${STREAMING}.`);
+  });
+
+  it("still says so while the mix into the silent track is on", () => {
+    const tracks = [track("a"), track("b", { source: "streaming" })];
+    const plan = buildPlan(setOf("a", "b"), tracks, [mix("a", "b", 5)]);
+
+    // 95 is inside the planned mix: only the outgoing track can be heard.
+    expect(comingSkips(plan, 95).skipped.map((entry) => entry.trackId)).toEqual(["b"]);
+  });
+
+  it("says when skipping them ends the set", () => {
+    const tracks = [track("a"), track("b", { source: "streaming" }), track("c", { source: "missing" })];
+    const plan = buildPlan(setOf("a", "b", "c"), tracks, []);
+    const coming = comingSkips(plan, 50);
+
+    expect(coming.skipped.map((entry) => entry.trackId)).toEqual(["b", "c"]);
+    expect(coming.endsSet).toBe(true);
+    expect(comingSkipsMessage(coming)).toBe("Will skip 2 tracks with no audio to play.");
+  });
+
+  it("looks past the incoming track during a mix of two audible ones", () => {
+    const tracks = [track("a"), track("b"), track("c", { source: "streaming" })];
+    const plan = buildPlan(setOf("a", "b", "c"), tracks, [mix("a", "b", 5)]);
+
+    // In the a→b mix, what follows is what follows b.
+    expect(comingSkips(plan, 95).skipped.map((entry) => entry.trackId)).toEqual(["c"]);
+    // Before it, b is next and can be played.
+    expect(comingSkips(plan, 50).skipped).toEqual([]);
+  });
+
+  it("is empty on the last track, and while nothing is sounding", () => {
     const plan = threeLocal();
-    expect(entryAt(plan, 0)?.trackId).toBe("a");
-    expect(entryAt(plan, 89)?.trackId).toBe("a");
-    // In the mix the incoming track is the one named.
-    expect(entryAt(plan, 95)?.trackId).toBe("b");
-    expect(entryAt(plan, 279)?.trackId).toBe("c");
-    expect(entryAt(buildPlan(setOf(), [], []), 0)).toBeNull();
+    expect(comingSkips(plan, 250)).toEqual({ skipped: [], endsSet: false });
+    expect(comingSkips(plan, plan.totalSeconds)).toEqual({ skipped: [], endsSet: false });
   });
 });
 

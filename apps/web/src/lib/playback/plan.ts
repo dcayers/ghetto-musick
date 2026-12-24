@@ -20,9 +20,13 @@
  * Only a track with a local file can be played. Most of a real Serato library
  * is streaming entries, and minutes of silence in their place would tell the
  * DJ nothing, so the player **skips** them: when nothing is sounding it jumps
- * to the next track that has audio, and says which ones it passed. A track
- * next to a silent one is not faded against it — it plays to its end, or from
- * its start, at full level.
+ * to the next track that has audio, and says which ones it passed.
+ *
+ * A planned mix is still played on the side that can be heard. The track
+ * before a silent one fades out across the mix, and the track after one fades
+ * in across it: the fade is where the plan says the mix is, and a track that
+ * ran to its last second at full level and then stopped dead read as the
+ * transition being ignored.
  */
 
 import { resolvedSetTracks, setClock } from "../set-clock.js";
@@ -94,9 +98,10 @@ export function buildPlan(
     const slot = slots[index]!;
     const audible = reasons[index] === null;
     const previous = slots[index - 1];
-    // A fade needs something to fade against: both sides of the mix audible.
-    const fadeIn = audible && previous && reasons[index - 1] === null ? previous.overlapSeconds : 0;
-    const fadeOut = audible && reasons[index + 1] === null ? slot.overlapSeconds : 0;
+    // The fades are the plan's, whether or not the other side of the mix can
+    // be heard. A silent track has none: there is nothing to fade.
+    const fadeIn = audible && previous ? previous.overlapSeconds : 0;
+    const fadeOut = audible ? slot.overlapSeconds : 0;
     return {
       index,
       trackId: track.id,
@@ -223,19 +228,6 @@ export function settle(plan: PlaybackPlan, positionSeconds: number): Settled {
   return { positionSeconds: next ? next.startSeconds : null, skipped };
 }
 
-/**
- * The track the transport names at a moment: the latest one to have come in.
- * During a mix that is the incoming track, with the outgoing one still
- * sounding under it. Null before the first track.
- */
-export function entryAt(plan: PlaybackPlan, positionSeconds: number): PlaybackEntry | null {
-  let current: PlaybackEntry | null = null;
-  for (const entry of plan.entries) {
-    if (entry.startSeconds <= positionSeconds) current = entry;
-  }
-  return current;
-}
-
 /** How far into a track "previous" still means "this track's start". */
 export const RESTART_WINDOW_SECONDS = 3;
 
@@ -262,6 +254,42 @@ export function stepTarget(
     return current.startSeconds;
   }
   return started[started.length - 2]!.startSeconds;
+}
+
+export interface ComingSkips {
+  /** The silent tracks that follow what is sounding now, in running order. */
+  readonly skipped: readonly PlaybackEntry[];
+  /** True when nothing audible follows them, so skipping them ends the set. */
+  readonly endsSet: boolean;
+}
+
+/**
+ * What the player will pass over once the track sounding now has finished.
+ *
+ * Known from the first second, and said then: a DJ who learns that the next
+ * track has no audio only when the music stops takes the stop for a fault.
+ * Empty while nothing is sounding, and when the next track can be played.
+ */
+export function comingSkips(plan: PlaybackPlan, positionSeconds: number): ComingSkips {
+  const sounding = soundingAt(plan, positionSeconds);
+  const last = sounding[sounding.length - 1];
+  if (!last) return { skipped: [], endsSet: false };
+  const next = plan.entries.find((entry) => entry.index > last.entry.index && isAudible(entry));
+  const skipped = plan.entries.filter(
+    (entry) => entry.index > last.entry.index && entry.index < (next ? next.index : plan.entries.length),
+  );
+  return { skipped, endsSet: skipped.length > 0 && next === undefined };
+}
+
+/** One sentence for the tracks about to be passed over, or null when there are none. */
+export function comingSkipsMessage(coming: ComingSkips): string | null {
+  const { skipped } = coming;
+  if (skipped.length === 0) return null;
+  if (skipped.length === 1) {
+    const [only] = skipped;
+    return `Will skip ${only!.title}: ${only!.silentBecause}.`;
+  }
+  return `Will skip ${skipped.length} tracks with no audio to play.`;
 }
 
 /** One sentence for the tracks a jump passed over, or null when there were none. */

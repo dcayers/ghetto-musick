@@ -2,8 +2,13 @@ import { useState } from "react";
 import { Slider, SliderThumb, SliderTrack } from "react-aria-components";
 import { Pause, Play, SkipBack, SkipForward, Square } from "lucide-react";
 import { IconButton } from "./ui.js";
-import { Truncate } from "./primitives.js";
-import { entryAt, soundingAt, stepTarget } from "../lib/playback/plan.js";
+import { cx, Truncate } from "./primitives.js";
+import {
+  comingSkips,
+  comingSkipsMessage,
+  soundingAt,
+  stepTarget,
+} from "../lib/playback/plan.js";
 import { formatDuration } from "../lib/workspace-data.js";
 import { usePlayback } from "../state/playback.js";
 
@@ -44,11 +49,20 @@ function ActiveTransport() {
   const shown = scrub ?? position;
 
   const playing = status === "playing";
-  const current = entryAt(plan, position);
+  /*
+   * Named from what can be heard, not from the clock. The clock's "current"
+   * track is the latest one to have come in, and during a planned mix into a
+   * track with no audio that is a track nobody can hear: the strip said the
+   * next song was on while the last one was still the only thing playing.
+   */
   const sounding = soundingAt(plan, position);
+  const current = sounding[sounding.length - 1]?.entry ?? null;
   // Two tracks sounding is a mix: name both, outgoing first.
   const outgoing = sounding.length > 1 ? sounding[0]!.entry : null;
   const hasNext = stepTarget(plan, position, 1) !== null;
+  // Said for as long as it is true, from the first second: by the time the
+  // skip happens it is too late to explain why the music stopped.
+  const skipNote = comingSkipsMessage(comingSkips(plan, position));
 
   return (
     <section
@@ -112,21 +126,37 @@ function ActiveTransport() {
       {/* What is on. Not a live region: the store already announces starts,
           skips and the end, and a title read out at every handover would
           talk over whatever the DJ is doing. */}
-      <p className="text-ink hidden min-w-0 flex-1 items-baseline gap-1.5 text-body md:flex">
-        {current === null ? null : outgoing !== null && outgoing.index !== current.index ? (
-          <>
-            <Truncate className="text-ink-muted">{outgoing.title}</Truncate>
-            <span className="text-ink-subtle shrink-0" aria-hidden="true">
-              →
-            </span>
-            <span className="sr-only">mixing into</span>
-            <Truncate>{current.title}</Truncate>
-          </>
-        ) : (
-          <>
-            <Truncate>{current.title}</Truncate>
-            <Truncate className="text-ink-muted">{current.artist}</Truncate>
-          </>
+      <p className="text-ink hidden min-w-0 flex-1 items-baseline gap-3 text-body md:flex">
+        {current !== null && (
+          // Capped beside a note so a long title cannot push the note off the
+          // strip: of the two, the note is the one the DJ has not seen before.
+          <span
+            className={cx(
+              "flex min-w-0 items-baseline gap-1.5",
+              skipNote !== null && "max-w-[55%]",
+            )}
+          >
+            {outgoing !== null ? (
+              <>
+                <Truncate className="text-ink-muted">{outgoing.title}</Truncate>
+                <span className="text-ink-subtle shrink-0" aria-hidden="true">
+                  →
+                </span>
+                <span className="sr-only">mixing into</span>
+                <Truncate>{current.title}</Truncate>
+              </>
+            ) : (
+              <>
+                <Truncate>{current.title}</Truncate>
+                <Truncate className="text-ink-muted">{current.artist}</Truncate>
+              </>
+            )}
+          </span>
+        )}
+        {/* A neutral notice, as streaming-only is everywhere else: nothing is
+            wrong with the track, it simply has no file here to play. */}
+        {skipNote !== null && (
+          <Truncate className="text-ink-muted min-w-0 flex-1">{skipNote}</Truncate>
         )}
       </p>
 
