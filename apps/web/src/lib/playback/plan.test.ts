@@ -382,6 +382,27 @@ describe("samePlace", () => {
     expect(samePlace(before, planWith(60), 350)).toBe(310);
   });
 
+  it("stays in the song that is heard where a mix is a cut", () => {
+    const cutAt = (seconds: number) =>
+      buildPlan(
+        setOf("a", "b"),
+        [track("a", { duration: seconds }), track("b", { source: "streaming" })].map((each) =>
+          each.id === "b" ? { ...each, streamingProvider: "spotify" as const } : each,
+        ),
+        [mix("a", "b", 16)],
+        new Map(),
+        "ready",
+      );
+    const [short, long] = [cutAt(100), cutAt(110)];
+    const [a, b] = short.entries;
+    // Up to the cut the first is heard, though the second has come in.
+    const heard = a!.soundUntilSeconds - 1;
+    expect(heard).toBeGreaterThan(b!.startSeconds);
+    expect(samePlace(short, long, heard)).toBe(heard);
+    // And from there on the second, which now comes in ten seconds later.
+    expect(samePlace(short, long, a!.soundUntilSeconds + 1)).toBe(a!.soundUntilSeconds + 11);
+  });
+
   it("leaves a place alone when its song has gone", () => {
     // Only the first song is left.
     const after = buildPlan(setOf("a"), [track("a")], []);

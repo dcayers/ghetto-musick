@@ -408,6 +408,9 @@ test.describe("effects on the Timeline", () => {
   });
 
   test("on a song Spotify plays it is planned only, and says why", async () => {
+    await page.route(/\/v1\/integrations\/spotify\/player\/devices$/, (route) =>
+      route.fulfill({ json: { devices: [], defaultRef: null } }),
+    );
     await page.route(/\/v1\/integrations\/spotify$/, (route) =>
       route.fulfill({
         status: 200,

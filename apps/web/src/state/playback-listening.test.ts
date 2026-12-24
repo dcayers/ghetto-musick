@@ -790,11 +790,15 @@ describe("a loop with Spotify in it", () => {
 
   it("is one a pass for two songs on Spotify in a row as well, each when it is due", async () => {
     open([onSpotify("s"), onSpotify("t")]);
-    state().setLoop({ startSeconds: 92, endSeconds: 108 });
+    // Each of them has to have ten seconds of it, or it is told more than six times a minute.
+    expect(state().setLoop({ startSeconds: 92, endSeconds: 108 })).toBe(
+      "A loop with 2 Spotify songs in it has to be at least 20 seconds long, because Spotify is told to play each of them at every pass. Make it longer.",
+    );
+    expect(state().setLoop({ startSeconds: 90, endSeconds: 110 })).toBeNull();
     state().play();
-    await pass(16 * 3 + 1);
-    const round = ["play s 92", "play t 0"];
-    expect(commands()).toEqual([...round, ...round, ...round, "play s 92"]);
+    await pass(20 * 3 + 1);
+    const round = ["play s 90", "play t 0"];
+    expect(commands()).toEqual([...round, ...round, ...round, "play s 90"]);
   });
 
   it("stops Spotify before a file, once a pass, as it does in the set", async () => {

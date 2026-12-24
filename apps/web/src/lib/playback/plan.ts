@@ -636,9 +636,14 @@ export function heardSeconds(plan: PlaybackPlan, from: number, until: number): n
  * It stays in its song, the same way into it. A place the song turned out not
  * to have keeps its distance from the song's end instead: it was put there for
  * the mix, which is counted from the end.
+ *
+ * Its song is the one that is heard there. Where a mix is played as a cut, the
+ * next one has come in on the set's clock before anything of it is heard.
  */
 export function samePlace(before: PlaybackPlan, after: PlaybackPlan, seconds: number): number {
-  const was = before.entries.findLast((entry) => entry.startSeconds <= seconds);
+  const was =
+    soundingAt(before, seconds).at(-1)?.entry ??
+    before.entries.findLast((entry) => entry.startSeconds <= seconds);
   const is = after.entries.find((entry) => entry.setItemId === was?.setItemId);
   if (was === undefined || is === undefined) return seconds;
   // Past the end of the set, where a cursor is kept for an edit to be undone.
