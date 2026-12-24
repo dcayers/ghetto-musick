@@ -211,7 +211,13 @@ export const transitionSchema = z.object({
 
 export const transitionIdParamSchema = z.object({ transitionId: uuidSchema });
 
-/** Everything the canvas needs in one request — nodes, edges, and tracks. */
+/**
+ * One graph and the workspace's mixes, in one request.
+ *
+ * `nodes` are what is on this canvas, with their tracks. `transitions` are
+ * every live transition in the workspace, placed here or not, so a mix may
+ * name a track that has no node.
+ */
 export const graphDetailSchema = z.object({
   graph: graphSchema,
   nodes: z.array(graphNodeSchema),

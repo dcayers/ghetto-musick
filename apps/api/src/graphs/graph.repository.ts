@@ -211,6 +211,12 @@ export class GraphRepository {
     });
   }
 
+  /**
+   * Every live transition in the workspace, whichever graph is open.
+   *
+   * Oldest first, and the web app relies on that: of several mixes between two
+   * neighbours of a set it plays the first.
+   */
   async listTransitions(workspaceId: string): Promise<Transition[]> {
     return this.prisma.transition.findMany({
       where: { workspaceId, deletedAt: null },
@@ -218,6 +224,20 @@ export class GraphRepository {
     });
   }
 
+  /**
+   * Creates a transition, or answers with the one that is already there.
+   *
+   * The pair and technique are unique, so there are three cases:
+   *
+   * - Nothing is stored: a new row.
+   * - A **live** row is stored: it comes back untouched. The caller asked for
+   *   a mix that exists, and writing the defaults of a new one over it would
+   *   throw away the length, notes and tags the DJ put in.
+   * - A **soft-deleted** row holds the slot: it is revived as if it were new,
+   *   under its own id. Nothing of the deleted mix comes back with it, its
+   *   length and score included. A client undoing a removal knows what the mix
+   *   held and writes that itself.
+   */
   async createTransition(
     workspaceId: string,
     input: CreateTransitionInput,
@@ -232,28 +252,39 @@ export class GraphRepository {
     // the service before reaching here.
     if (tracks.length !== new Set([input.fromTrackId, input.toTrackId]).size) return null;
 
-    return this.prisma.transition.upsert({
-      where: {
-        workspaceId_fromTrackId_toTrackId_technique: {
+    const fresh = {
+      notes: input.notes ?? null,
+      tags: input.tags,
+      score: score?.value ?? null,
+      scoreAlgorithm: score?.algorithmVersion ?? null,
+    };
+
+    return this.prisma.$transaction(async (tx) => {
+      const stored = await tx.transition.upsert({
+        where: {
+          workspaceId_fromTrackId_toTrackId_technique: {
+            workspaceId,
+            fromTrackId: input.fromTrackId,
+            toTrackId: input.toTrackId,
+            technique: input.technique,
+          },
+        },
+        create: {
+          id: newId(),
           workspaceId,
           fromTrackId: input.fromTrackId,
           toTrackId: input.toTrackId,
           technique: input.technique,
+          ...fresh,
         },
-      },
-      create: {
-        id: newId(),
-        workspaceId,
-        fromTrackId: input.fromTrackId,
-        toTrackId: input.toTrackId,
-        technique: input.technique,
-        notes: input.notes ?? null,
-        tags: input.tags,
-        score: score?.value ?? null,
-        scoreAlgorithm: score?.algorithmVersion ?? null,
-      },
-      // Re-drawing an existing edge revives it rather than erroring.
-      update: { deletedAt: null, tags: input.tags, notes: input.notes ?? null },
+        update: {},
+      });
+      if (stored.deletedAt === null) return stored;
+
+      return tx.transition.update({
+        where: { id: stored.id },
+        data: { ...fresh, bars: null, deletedAt: null },
+      });
     });
   }
 

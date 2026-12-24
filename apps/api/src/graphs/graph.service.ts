@@ -78,7 +78,14 @@ export class GraphService {
     return toGraphDto(await this.repository.createGraph(workspaceId, input));
   }
 
-  /** Everything the canvas needs in one round trip — plan §9.8. */
+  /**
+   * A graph, and every mix in its workspace, in one round trip — plan §9.8.
+   *
+   * The nodes are the canvas's own. The transitions are the workspace's: this
+   * is the only read that carries them, and a set may hold two songs with a
+   * mix between them that were never placed. The caller draws the ones whose
+   * songs are both on its canvas.
+   */
   async getGraphDetail(workspaceId: string, graphId: string): Promise<GraphDetail> {
     const graph = await this.repository.findGraph(workspaceId, graphId);
     if (!graph) throw new GraphNotFoundError(graphId);
@@ -88,17 +95,10 @@ export class GraphService {
       this.repository.listTransitions(workspaceId),
     ]);
 
-    const nodeTrackIds = new Set(nodes.map((node) => node.trackId));
-
     return {
       graph: toGraphDto(graph),
       nodes: nodes.map(toNodeDto),
-      // Only transitions whose endpoints are both on this canvas. A workspace
-      // transition between two tracks that are not placed here has nothing to
-      // draw between.
-      transitions: transitions
-        .filter((t) => nodeTrackIds.has(t.fromTrackId) && nodeTrackIds.has(t.toTrackId))
-        .map(toTransitionDto),
+      transitions: transitions.map(toTransitionDto),
     };
   }
 
