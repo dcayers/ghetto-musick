@@ -1,11 +1,14 @@
-import { StrictMode, useEffect, useState } from "react";
+import { Profiler, StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@xyflow/react/dist/style.css";
 import "../styles/theme.css";
 
 import { GraphCanvas } from "../components/graph/graph-canvas.js";
+import { useSetEffects } from "../state/set-effects.js";
 import { useWorkspace } from "../state/workspace.js";
-import { generateGraph } from "./generate.js";
+import { generateEffects, generateGraph } from "./generate.js";
+import { playSet } from "./play.js";
 import { installProbe, type PerfProbe } from "./probe.js";
 
 /**
@@ -56,11 +59,16 @@ function Harness() {
       selectedTransitionId: null,
       multiSelectedTrackIds: [],
     });
+    useSetEffects.setState({ effects: generateEffects(graph.set) });
 
     setBuildMs(Math.round(performance.now() - startedAt));
   }, [nodeCount, edgeCount]);
 
-  useEffect(() => installProbe(), []);
+  useEffect(() => {
+    const uninstall = installProbe();
+    window.__perf!.play = (passage) => playSet(passage, () => commits);
+    return uninstall;
+  }, []);
 
   return (
     <div className="bg-canvas h-screen w-screen">
@@ -71,14 +79,24 @@ function Harness() {
         {nodeCount} nodes · {edgeCount} edges
         {buildMs === null ? " · generating…" : ` · generated in ${buildMs}ms`}
       </div>
-      <GraphCanvas />
+      <Profiler id="canvas" onRender={() => (commits += 1)}>
+        <GraphCanvas />
+      </Profiler>
     </div>
   );
 }
 
+/** How many times React has committed something inside the canvas. */
+let commits = 0;
+
+/** The canvas's empty state imports a library, and that is a mutation. */
+const queryClient = new QueryClient();
+
 const container = document.getElementById("root")!;
 createRoot(container).render(
   <StrictMode>
-    <Harness />
+    <QueryClientProvider client={queryClient}>
+      <Harness />
+    </QueryClientProvider>
   </StrictMode>,
 );
