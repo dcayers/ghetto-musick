@@ -17,6 +17,7 @@ import { SetChecks } from "./timeline/set-checks.js";
 import { TimelineEditor, type MixDraft } from "./timeline/timeline-editor.js";
 import { useMediums } from "./timeline/use-mediums.js";
 import { usePairFocus } from "./timeline/use-pair-focus.js";
+import { KEY_REST_MS, useSay } from "./timeline/use-say.js";
 import type { TransitionTechnique } from "../lib/graph-api.js";
 import { clockText, setClock } from "../lib/set-clock.js";
 import { cutReason, mixLengthText, stepBars, type MixSpan } from "../lib/timeline-mix.js";
@@ -30,9 +31,6 @@ import {
 } from "../lib/workspace-data.js";
 import { useTimelineEditor } from "../state/timeline-editor.js";
 import { useWorkspace } from "../state/workspace.js";
-
-/** How long the arrow keys must be still before the length they reached is said. */
-const KEY_REST_MS = 300;
 
 /**
  * The Timeline view — the set as it plays, against the clock, and the place to
@@ -70,6 +68,7 @@ export function TimelineView() {
   const editing = useSetLaneEditing(setSlots);
   const reorderHintId = useId();
   const lengthHintId = useId();
+  const effectHintId = useId();
   const pairId = useId();
   const [draft, setDraft] = useState<MixDraft | null>(null);
 
@@ -190,15 +189,7 @@ export function TimelineView() {
 
   /* ------------------------------------------------------------ edits -- */
 
-  // A held arrow key changes the length many times a second. The block shows
-  // every one; only where it comes to rest is worth saying.
-  const resting = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(resting.current), []);
-  function say(message: string, afterMs = 0): void {
-    window.clearTimeout(resting.current);
-    if (afterMs === 0) announce(message);
-    else resting.current = window.setTimeout(() => announce(message), afterMs);
-  }
+  const say = useSay();
 
   function resize(span: MixSpan, bars: number, sayAfterMs = 0): void {
     const link = saved[span.position];
@@ -363,6 +354,10 @@ export function TimelineView() {
               Left or Right arrow makes the mix one bar shorter or longer. With Shift, it goes to
               the next of 4, 8, 16 and 32 bars.
             </span>
+            <span id={effectHintId} className="sr-only">
+              Left or Right arrow moves this effect along its song. With Shift, it gets shorter or
+              longer. Delete removes it. The menu after it copies it, and moves it to another song.
+            </span>
             <TimelineEditor
               slots={slots}
               links={planned.links}
@@ -378,6 +373,7 @@ export function TimelineView() {
               describedBy={{
                 clip: reorderHintId,
                 mix: isPair ? `${lengthHintId} ${pairId}` : lengthHintId,
+                effect: effectHintId,
               }}
             />
           </>

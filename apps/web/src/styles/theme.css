@@ -213,6 +213,23 @@
      triple encoding. */
   --color-tx-default: #94a3b8;
 
+  /*
+   * Effect clips on the timeline, one hue a kind. Each clip also carries its
+   * kind's icon and its name, so the hue is the third way it is told apart and
+   * never the only one.
+   *
+   * Paler than the technique hues on purpose. A clip is a filled block beside
+   * a mix that is an outlined one, and a wash is what a fill can be without
+   * out-shouting the songs above it. Pale is also what lets black text sit on
+   * the solid hue, which is how a clip is lit while it is sounding.
+   *   on surface: eq 16.5 · filter 13.0 · reverb 10.7 · level 10.4 · echo 10.2
+   */
+  --color-fx-filter: #5eead4;
+  --color-fx-echo: #fda4af;
+  --color-fx-reverb: #93c5fd;
+  --color-fx-eq: #fef08a;
+  --color-fx-level: #ddb892;
+
   /* Status */
   --color-ok: #34d399;
   --color-warn: #fbbf24;

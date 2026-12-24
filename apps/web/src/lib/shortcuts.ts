@@ -242,8 +242,9 @@ export function shortcutGroups(
       ],
     },
     {
-      // timeline/transition-block.tsx for the arrows, timeline-editor.tsx for
-      // the zoom keys and every drag.
+      // timeline/transition-block.tsx for a mix's arrows, timeline-editor.tsx
+      // for the zoom keys and the drags of tracks, mixes and techniques, and
+      // timeline/use-effect-editing.ts for everything done to an effect.
       id: "timeline",
       title: "Timeline",
       shortcuts: [
@@ -266,6 +267,34 @@ export function shortcutGroups(
         {
           inputs: [gesture("Drag a track along the timeline")],
           action: "Move it to another place in the set",
+        },
+        {
+          inputs: [gesture("Drag an effect onto a song")],
+          action: `Add it there, on the beat; hold ${names.alt} to place it freely`,
+        },
+        {
+          inputs: [gesture("Drag an effect, or either of its edges")],
+          action: "Move it, onto another song too, or change its length",
+        },
+        {
+          inputs: [chord(names.alt), gesture("drag an effect")],
+          action: "Copy it",
+        },
+        {
+          inputs: [chord(names.mod, "D")],
+          action: "Copy the selected effect to right after itself",
+        },
+        {
+          inputs: [chord("←"), chord("→")],
+          action: "Move the focused effect by a beat",
+        },
+        {
+          inputs: [chord(names.shift, "←"), chord(names.shift, "→")],
+          action: "Make the focused effect a beat shorter or longer",
+        },
+        {
+          inputs: [chord("Delete"), chord("Backspace")],
+          action: "Remove the selected effect (with undo)",
         },
         {
           inputs: [chord("+"), chord("−"), chord(names.mod), gesture("scroll")],

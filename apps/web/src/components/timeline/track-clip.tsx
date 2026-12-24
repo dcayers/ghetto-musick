@@ -1,10 +1,12 @@
 import { memo, type HTMLAttributes } from "react";
 import { Button } from "react-aria-components";
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 
 import { Bpm, CamelotKey, EnergyDots, Waveform, cx } from "../primitives.js";
+import { AddEffectMenu } from "./effect-menu.js";
 import { cardLabel, reorderDelta, type Slot } from "../set-lane.js";
 import { clockText } from "../../lib/set-clock.js";
+import type { EffectKind } from "../../lib/set-effects-api.js";
 import type { Box, Lane, TimelineClip } from "../../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../../lib/timeline-layout.js";
 import { formatDuration, peaksAreInvented } from "../../lib/workspace-data.js";
@@ -40,7 +42,13 @@ export interface ClipEditing {
   readonly isDragging: boolean;
   readonly onMove: (delta: -1 | 1) => void;
   readonly onRemove: () => void;
+  readonly onAddEffect: (kind: EffectKind) => void;
 }
+
+/** The two round buttons in a clip's corner: a 24px target around an 18px mark. */
+const CORNER_BUTTON = "group/corner grid size-6 place-items-center rounded-full outline-none";
+const CORNER_MARK =
+  "border-border bg-surface text-ink-subtle grid size-[18px] place-items-center rounded-full border transition-colors";
 
 /**
  * One track on its deck, drawn for its whole length.
@@ -78,6 +86,8 @@ export function TrackClip({
   const { track, index } = slot;
   const isTiny = box.width < TINY_CLIP;
   const isNarrow = box.width < NARROW_CLIP;
+  /** The number and one button are all the top row has room for. */
+  const isAddBeside = box.width < STACKED_CLIP;
   const extra = [`${lane.label}`, `comes in at ${clockText(clip.startSeconds, layout)}`];
   if (clip.assumed) {
     extra.push(`length unknown, drawn at an assumed ${formatDuration(clip.durationSeconds)}`);
@@ -94,7 +104,7 @@ export function TrackClip({
           : `${track.title} — drag to move, or press Alt+Left / Alt+Right`
       }
       {...(editing === null ? {} : { "aria-keyshortcuts": "Alt+ArrowLeft Alt+ArrowRight" })}
-      className={cx("rounded-card absolute", editing?.isDragging && "opacity-40")}
+      className={cx("group/clip rounded-card absolute", editing?.isDragging && "opacity-40")}
       style={{ left: box.x, width: box.width, top: lane.top, height: lane.height }}
     >
       <Button
@@ -132,8 +142,8 @@ export function TrackClip({
           className={cx(
             "sticky flex w-fit max-w-full min-w-0 items-start",
             isNarrow ? "flex-col gap-0.5" : "gap-1.5",
-            // Clear of the remove button beside it.
-            editing !== null && !isNarrow && "pr-5",
+            // Clear of the two buttons beside it.
+            editing !== null && !isNarrow && "pr-11",
           )}
           style={{ left: stickyLeft }}
           data-clip-title=""
@@ -209,12 +219,50 @@ export function TrackClip({
           <Button
             onPress={editing.onRemove}
             aria-label={`Remove ${track.title} from the set`}
-            className="group/remove grid size-6 place-items-center rounded-full outline-none"
+            className={CORNER_BUTTON}
           >
-            <span className="border-border bg-surface text-ink-subtle group-hover/remove:border-danger group-hover/remove:text-danger grid size-[18px] place-items-center rounded-full border transition-colors">
+            <span
+              className={cx(
+                CORNER_MARK,
+                "group-hover/corner:border-danger group-hover/corner:text-danger",
+              )}
+            >
               <X size={11} aria-hidden="true" />
             </span>
           </Button>
+        </span>
+      )}
+
+      {editing !== null && (
+        <span
+          className={cx(
+            "absolute top-0.5",
+            isAddBeside
+              ? // Beside a clip too narrow to hold it, where its deck is always
+                // empty: the songs either side play on the other one. Out of
+                // sight until the clip is the one being worked on, or a long
+                // set would have a row of them belonging to nothing.
+                cx(
+                  "transition-opacity group-focus-within/clip:opacity-100 group-hover/clip:opacity-100",
+                  isSelected ? "opacity-100" : "opacity-0",
+                  index === total - 1 ? "right-full" : "left-full",
+                )
+              : "right-6",
+          )}
+          title={`Add an effect to ${track.title}`}
+        >
+          <AddEffectMenu label={`Add an effect to ${track.title}`} onChoose={editing.onAddEffect}>
+            <Button aria-label={`Add an effect to ${track.title}`} className={CORNER_BUTTON}>
+              <span
+                className={cx(
+                  CORNER_MARK,
+                  "group-hover/corner:border-border-strong group-hover/corner:text-ink",
+                )}
+              >
+                <Plus size={11} aria-hidden="true" />
+              </span>
+            </Button>
+          </AddEffectMenu>
         </span>
       )}
     </div>

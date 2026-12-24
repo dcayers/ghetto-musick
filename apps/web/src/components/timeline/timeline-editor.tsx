@@ -15,6 +15,8 @@ import { CHART_PAD, MetricCurve, curveLabel } from "../metric-curve.js";
 import { TimelinePlayhead } from "../playback-marks.js";
 import { cx } from "../primitives.js";
 import { TRACK_MIME, type Slot } from "../set-lane.js";
+import { EffectClip } from "./effect-clip.js";
+import { EFFECT_MIME, EffectPalette } from "./effect-palette.js";
 import { TechniquePalette, ZoomControls } from "./technique-palette.js";
 import { RULER_HEIGHT, TimeRuler } from "./time-ruler.js";
 import { TrackClip } from "./track-clip.js";
@@ -24,12 +26,16 @@ import {
   mixLabelWidths,
   type MixEdge,
 } from "./transition-block.js";
+import { useEffectEditing, useShownEffects } from "./use-effect-editing.js";
+import { placeEffects, type EffectSong } from "../../lib/set-effects-layout.js";
+import { spanReadout, stepText } from "../../lib/set-effects.js";
 import { axisLabels, domainFor, metricLabel, metricValue } from "../../lib/set-metrics.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
 import {
-  EDITOR_LANES,
   clipBox,
   deckLane,
+  editorLanes,
+  effectsLane,
   spanBox,
   stackLanes,
   timeScale,
@@ -59,6 +65,8 @@ import {
   techniqueSpec,
   type WorkspaceTransition,
 } from "../../lib/workspace-data.js";
+import { usePlayback } from "../../state/playback.js";
+import { useSetEffects } from "../../state/set-effects.js";
 import { useTimelineEditor } from "../../state/timeline-editor.js";
 import { useWorkspace } from "../../state/workspace.js";
 
@@ -73,8 +81,6 @@ const GUTTER_WIDTH = 52;
 const DROP_REACH_PX = 40;
 /** A press that has moved less than this is a press, not a drag. */
 const DRAG_THRESHOLD_PX = 3;
-
-const LANES = stackLanes(EDITOR_LANES);
 
 /** A mix's length while one of its edges is held. Nothing is saved until it is let go. */
 export interface MixDraft {
@@ -133,6 +139,8 @@ export interface OrderEditing {
  *
  * The lanes come from `EDITOR_LANES` and every horizontal position from one
  * `TimeScale`, so another layer needs only its lane, the scale and the clips.
+ * The effects are such a layer: `use-effect-editing.ts` has everything done to
+ * them, which goes through their own store and not through the props here.
  */
 export function TimelineEditor({
   slots,
@@ -164,8 +172,8 @@ export function TimelineEditor({
   onStep: (span: MixSpan, direction: -1 | 1, stride: "bar" | "stop") => void;
   /** True when it drew a transition where there was none. */
   onChooseTechnique: (position: number, technique: string) => boolean;
-  /** Ids of the text that explains the reorder keys and the length keys. */
-  describedBy: { readonly clip: string; readonly mix: string };
+  /** Ids of the text that explains each kind of clip's keys. */
+  describedBy: { readonly clip: string; readonly mix: string; readonly effect: string };
 }) {
   const overlayMetric = useWorkspace((state) => state.overlayMetric);
   const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
@@ -199,7 +207,15 @@ export function TimelineEditor({
       ),
     [slots, layout],
   );
-  const mixLane = transitionLane(LANES);
+
+  // The lanes are as tall as what is stacked in them, so they come after it.
+  const effects = useShownEffects(order !== null);
+  const { placed, rows } = useMemo(
+    () => placeEffects(effects, clips, scale),
+    [effects, clips, scale],
+  );
+  const stack = useMemo(() => stackLanes(editorLanes(rows)), [rows]);
+  const mixLane = transitionLane(stack);
   const blocks = spans.map((span) => spanBox(span.startSeconds, span.endSeconds, scale));
   const controls = mixControls(
     blocks,
@@ -485,6 +501,12 @@ export function TimelineEditor({
   }
 
   function onDragOver(event: DragEvent<HTMLElement>) {
+    if (event.dataTransfer.types.includes(EFFECT_MIME)) {
+      if (order === null || !fx.hoverChip(event.clientX, event.clientY, event.altKey)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      return;
+    }
     const next = targetAt(event);
     // This fires many times a second while the pointer is still.
     setTarget((current) =>
@@ -497,6 +519,11 @@ export function TimelineEditor({
   }
 
   function onDrop(event: DragEvent<HTMLElement>) {
+    if (event.dataTransfer.types.includes(EFFECT_MIME)) {
+      event.preventDefault();
+      fx.dropChip();
+      return;
+    }
     const over = targetAt(event);
     setTarget(null);
     if (over === null) return;
@@ -530,6 +557,36 @@ export function TimelineEditor({
       : { x: scale.toX(gapSeconds(layout, target.at)), place: index + 1 };
   })();
 
+  /* ------------------------------------------------------------- effects -- */
+
+  const effectSongs = useMemo<readonly EffectSong[]>(
+    () =>
+      clips.map((clip) => {
+        const { track } = slots[clip.position]!;
+        return { ...clip, title: track.title, bpm: track.bpm };
+      }),
+    [clips, slots],
+  );
+  const fx = useEffectEditing({
+    songs: effectSongs,
+    scale,
+    stack,
+    lanesRef,
+    scrollerRef,
+    gutter: GUTTER_WIDTH,
+    isEnabled: order !== null,
+  });
+  const selectedEffectId = useSetEffects((state) => state.selectedEffectId);
+  /** Written on the first empty lane, while there is nothing on either. */
+  const laneHint = useSetEffects(({ status, effects: laid }) =>
+    status === "failed"
+      ? "This set's effects could not be loaded. Add one to try again."
+      : status === "ready" && laid.length === 0
+        ? "Drag an effect here, or onto a song"
+        : null,
+  );
+  const sounding = usePlayback((state) => state.soundingNow.effectIds);
+
   /* ---------------------------------------------------------------- draw -- */
 
   const domain = domainFor(
@@ -553,11 +610,20 @@ export function TimelineEditor({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-border-quiet flex shrink-0 items-start gap-2 border-b px-3 py-1.5">
-        <TechniquePalette
-          onPress={pressTechnique}
-          // Wherever the chip was let go, including somewhere that is not a mix.
-          onDragEnd={() => setTarget(null)}
-        />
+        <div className="flex min-w-0 flex-1 flex-col gap-x-4 md:flex-row md:flex-wrap">
+          <TechniquePalette
+            onPress={pressTechnique}
+            // Wherever the chip was let go, including somewhere that is not a mix.
+            onDragEnd={() => setTarget(null)}
+          />
+          {order !== null && (
+            <EffectPalette
+              onPress={fx.pressChip}
+              onDragStart={fx.startChip}
+              onDragEnd={fx.endChip}
+            />
+          )}
+        </div>
         <ZoomControls
           isFitted={pxPerSecond <= fit}
           canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
@@ -573,11 +639,17 @@ export function TimelineEditor({
         // Anything scrolled into view comes to rest clear of the gutter.
         style={{ scrollPaddingLeft: GUTTER_WIDTH + LANE_PAD, scrollPaddingRight: LANE_PAD }}
         onDragOver={onDragOver}
+        // An effect is shown where it would land from the first moment over
+        // each thing on the way, not from the browser's next word about it.
+        onDragEnter={(event) => {
+          if (event.dataTransfer.types.includes(EFFECT_MIME)) onDragOver(event);
+        }}
         onDragLeave={(event) => {
           // Ignore the crossings between children — only a departure from the
           // scroller itself ends the drag.
           if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
           setTarget(null);
+          fx.leaveChip();
         }}
         onDrop={onDrop}
       >
@@ -609,8 +681,8 @@ export function TimelineEditor({
                 {axis.bottom}
               </span>
             </div>
-            <div className="relative" style={{ marginTop: LANES_MARGIN, height: LANES.height }}>
-              {LANES.lanes.map((lane) => (
+            <div className="relative" style={{ marginTop: LANES_MARGIN, height: stack.height }}>
+              {stack.lanes.map((lane) => (
                 <span
                   key={lane.id}
                   className="text-ink-muted absolute right-0 flex items-center text-meta font-medium whitespace-nowrap"
@@ -649,20 +721,38 @@ export function TimelineEditor({
 
             <div
               ref={lanesRef}
-              className="relative"
-              style={{ marginTop: LANES_MARGIN, height: LANES.height, width }}
+              {...fx.lanesHandlers}
+              className={cx(
+                "relative",
+                fx.held !== null &&
+                  (fx.held.part === "body" ? "cursor-grabbing" : "cursor-ew-resize"),
+              )}
+              style={{ marginTop: LANES_MARGIN, height: stack.height, width }}
             >
-              {LANES.lanes.map((lane) => (
+              {stack.lanes.map((lane) => (
                 <div
                   key={lane.id}
                   aria-hidden="true"
                   data-lane={lane.id}
                   className={cx(
                     "absolute inset-x-0 rounded-md",
-                    lane.kind === "deck" && "bg-canvas",
+                    lane.kind !== "transitions" && "bg-canvas",
+                    // Dashed says provisional, and Ink where a drop would go.
+                    lane.kind === "effects" &&
+                      fx.isPlacing &&
+                      "outline-border-strong outline-1 -outline-offset-1 outline-dashed",
                   )}
                   style={{ top: lane.top, height: lane.height }}
-                />
+                >
+                  {lane.id === "effects-a" && order !== null && laneHint !== null && !fx.isPlacing && (
+                    <span
+                      className="text-ink-subtle sticky flex h-full w-fit items-center text-meta whitespace-nowrap"
+                      style={{ left: GUTTER_WIDTH + 8 - shift, paddingInline: 8 }}
+                    >
+                      {laneHint}
+                    </span>
+                  )}
+                </div>
               ))}
 
               {/* An ordered list because the order is the content: a screen
@@ -683,13 +773,13 @@ export function TimelineEditor({
                   const link = links[position] ?? null;
                   const isDropTarget = target?.kind === "mix" && target.at === position;
                   return (
-                    <li key={slot.itemId}>
+                    <li key={slot.itemId} data-item={slot.itemId}>
                       <TrackClip
                         slot={slot}
                         clip={clip}
                         layout={layout}
                         box={clipBox(clip, scale)}
-                        lane={deckLane(LANES, clip.deck)}
+                        lane={deckLane(stack, clip.deck)}
                         total={total}
                         hintId={order === null ? undefined : describedBy.clip}
                         isSelected={slot.track.id === selectedTrackId}
@@ -703,6 +793,8 @@ export function TimelineEditor({
                                 onMove: (delta) =>
                                   order.move(slot.index, slot.index + delta, slot.track.title),
                                 onRemove: () => order.remove(slot),
+                                onAddEffect: (kind) =>
+                                  fx.addAtPlayhead(kind, effectSongs[position]!),
                                 dragProps: {
                                   draggable: true,
                                   onDragStart: (event) => {
@@ -725,6 +817,36 @@ export function TimelineEditor({
                         }
                         onSelect={() => selectTrack(slot.track.id)}
                       />
+                      {placed
+                        .filter((entry) => entry.clip.itemId === slot.itemId)
+                        .map((entry) => {
+                          const { effect } = entry;
+                          const { bpm, title } = slot.track;
+                          const isHeld = fx.held?.id === effect.id;
+                          const isTrial = fx.isTrial(effect);
+                          return (
+                            <EffectClip
+                              key={effect.id}
+                              placed={entry}
+                              lane={effectsLane(stack, clip.deck)}
+                              songTitle={title}
+                              bpm={bpm}
+                              isSelected={effect.id === selectedEffectId && !isTrial}
+                              isSounding={sounding.includes(effect.id)}
+                              planned={fx.planned.get(slot.itemId) ?? null}
+                              isGhost={isTrial}
+                              held={isHeld ? fx.held!.part : isTrial ? "body" : null}
+                              readout={isHeld || isTrial ? spanReadout(effect, bpm) : null}
+                              step={stepText(bpm)}
+                              stickyLeft={GUTTER_WIDTH + 8 - shift}
+                              describedBy={describedBy.effect}
+                              onGrab={fx.grab}
+                              actions={fx.actionsFor(effect)}
+                              onSelect={() => fx.select(effect.id)}
+                              onKeyDown={(event) => fx.onClipKeyDown(event, effect)}
+                            />
+                          );
+                        })}
                       {next && span && block && control &&
                         (link === null ? (
                           <EmptyMixSlot

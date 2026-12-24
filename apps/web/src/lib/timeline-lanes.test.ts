@@ -3,10 +3,16 @@ import { describe, expect, it } from "vitest";
 import { layoutTimeline } from "./timeline-layout.js";
 import {
   EDITOR_LANES,
+  EFFECT_ROW_GAP,
+  EFFECT_ROW_HEIGHT,
   LANE_GAP,
   clipBox,
+  deckAt,
   deckFor,
   deckLane,
+  editorLanes,
+  effectsHeight,
+  effectsLane,
   spanBox,
   stackLanes,
   timeScale,
@@ -32,12 +38,11 @@ describe("lane stack", () => {
   });
 
   it("makes room for a lane added under a deck without anything else moving out of order", () => {
-    const [deckA, mixes, deckB] = EDITOR_LANES;
+    const [deckA, ...rest] = EDITOR_LANES;
     const stack = stackLanes([
       deckA!,
       { id: "under-a", kind: "deck", deck: null, label: "Under A", height: 40 },
-      mixes!,
-      deckB!,
+      ...rest,
     ]);
     expect(transitionLane(stack).top).toBe(
       transitionLane(stackLanes(EDITOR_LANES)).top + 40 + LANE_GAP,
@@ -48,6 +53,46 @@ describe("lane stack", () => {
   it("has no trailing gap, and no height at all with no lanes", () => {
     expect(stackLanes([EDITOR_LANES[0]!]).height).toBe(EDITOR_LANES[0]!.height);
     expect(stackLanes([]).height).toBe(0);
+  });
+});
+
+describe("effects lanes", () => {
+  it("puts each deck's effects directly under that deck", () => {
+    const { lanes } = stackLanes(EDITOR_LANES);
+    for (const deck of ["a", "b"] as const) {
+      const at = lanes.findIndex((lane) => lane.kind === "deck" && lane.deck === deck);
+      expect(lanes[at + 1]).toMatchObject({ kind: "effects", deck });
+    }
+  });
+
+  it("grows a lane by a row at a time, and only the one that needs it", () => {
+    const one = stackLanes(editorLanes({ a: 1, b: 1 }));
+    const three = stackLanes(editorLanes({ a: 3, b: 1 }));
+    expect(effectsLane(three, "a").height).toBe(effectsHeight(3));
+    expect(effectsLane(three, "b").height).toBe(effectsLane(one, "b").height);
+    expect(three.height - one.height).toBe(2 * (EFFECT_ROW_HEIGHT + EFFECT_ROW_GAP));
+  });
+
+  it("keeps an empty lane as tall as one with a single row, so the first drop moves nothing", () => {
+    expect(effectsHeight(0)).toBe(effectsHeight(1));
+  });
+
+  it("reads the deck from a height, on the deck's own lane and on its effects", () => {
+    const stack = stackLanes(editorLanes({ a: 2, b: 1 }));
+    const middle = (lane: { top: number; height: number }) => lane.top + lane.height / 2;
+    expect(deckAt(stack, middle(deckLane(stack, "a")))).toBe("a");
+    expect(deckAt(stack, middle(effectsLane(stack, "a")))).toBe("a");
+    expect(deckAt(stack, middle(deckLane(stack, "b")))).toBe("b");
+    expect(deckAt(stack, middle(effectsLane(stack, "b")))).toBe("b");
+  });
+
+  it("gives the lane between the decks to the nearer one", () => {
+    const stack = stackLanes(EDITOR_LANES);
+    const mixes = transitionLane(stack);
+    expect(deckAt(stack, mixes.top + 2)).toBe("a");
+    expect(deckAt(stack, mixes.top + mixes.height - 2)).toBe("b");
+    expect(deckAt(stack, -50)).toBe("a");
+    expect(deckAt(stack, stack.height + 50)).toBe("b");
   });
 });
 
