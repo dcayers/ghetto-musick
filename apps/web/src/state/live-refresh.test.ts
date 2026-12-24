@@ -356,7 +356,7 @@ describe("reading the library again", () => {
 
   it("goes back to the server's rating when one is refused", async () => {
     const before = energyOf(RATED.id);
-    library.updateTrackEnergy.mockRejectedValueOnce(new ApiError("No", 500));
+    library.updateTrackEnergy.mockRejectedValueOnce(new ApiError("No", 422));
     state().setTrackEnergy(RATED.id, 5);
     await vi.runAllTimersAsync();
     expect(energyOf(RATED.id)).toBe(before);
