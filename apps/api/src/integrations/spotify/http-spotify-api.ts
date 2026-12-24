@@ -10,6 +10,7 @@ import {
   SpotifyUnauthorizedError,
   SpotifyUpstreamError,
   type PageRequest,
+  type SpotifyAnswer,
   type SpotifyApi,
   type SpotifyDevice,
   type SpotifyEntry,
@@ -41,9 +42,10 @@ import {
  * not parse becomes `unavailable` instead of an exception.
  *
  * The player endpoints (ADR-0014) were written from the same reading of the
- * reference, and from Spotify's long-standing error bodies for them, without
- * a Premium account to try them against. What that leaves assumed is named
- * where it is relied on: see `playerFailure`.
+ * reference, which does not describe how they refuse. What that leaves
+ * assumed is named where it is relied on: see `playerFailure`. Every error
+ * from one carries what Spotify answered, so that a refusal nobody expected
+ * can be read from the log.
  */
 
 const TOKEN_URL = "https://accounts.spotify.com/api/token";
@@ -208,8 +210,12 @@ export class HttpSpotifyApi implements SpotifyApi {
       player: true,
     });
 
+    // Not read as an empty list: the DJ would be told that nothing is open on
+    // the strength of an answer that said no such thing.
     const parsed = devicesSchema.safeParse(payload);
-    if (!parsed.success) return [];
+    if (!parsed.success) {
+      throw new SpotifyUpstreamError("Spotify returned an unreadable device list");
+    }
     return parsed.data.devices.flatMap((device) => toDevice(device) ?? []);
   }
 
@@ -349,26 +355,27 @@ export class HttpSpotifyApi implements SpotifyApi {
 
       if (response.status === 429) {
         const retryAfter = retryAfterSeconds(response);
+        const payload = await readJson(response);
+        const answer = request.player ? playerAnswer(429, payload) : null;
         // A used-up quota is not a rate limit: Spotify says to stop, not to
         // wait and try again.
-        if (isQuotaExceeded(await readJson(response))) {
-          throw new SpotifyRateLimitedError(retryAfter, true);
+        if (isQuotaExceeded(payload)) {
+          throw new SpotifyRateLimitedError(retryAfter, true, answer);
         }
 
         const wait = retryAfter ?? 1;
         if (attempt >= maxRetries || wait > maxWait) {
-          throw new SpotifyRateLimitedError(retryAfter, false);
+          throw new SpotifyRateLimitedError(retryAfter, false, answer);
         }
         await this.sleep(wait * 1000);
         continue;
       }
 
-      if (response.status === 401) throw new SpotifyUnauthorizedError();
-
-      if (request.player && (response.status === 403 || response.status === 404)) {
+      if (request.player && !response.ok) {
         throw playerFailure(response.status, await readJson(response));
       }
 
+      if (response.status === 401) throw new SpotifyUnauthorizedError();
       if (response.status === 403) throw new SpotifyForbiddenError();
       if (response.status === 404) throw new SpotifyNotFoundError();
       if (!response.ok) throw new SpotifyUpstreamError(`Spotify answered ${response.status}`);
@@ -661,38 +668,69 @@ const playerErrorSchema = z.object({
   }),
 });
 
+/** Spotify's reason codes are upper case with underscores: "QUOTA_EXCEEDED". */
+const REASON_CODE = /^[A-Z][A-Z_]{0,63}$/;
+
+/** The two fields of an error body that say anything. Empty when it has none. */
+function readPlayerError(payload: unknown): { reason: string; message: string } {
+  const parsed = playerErrorSchema.safeParse(payload);
+  if (!parsed.success) return { reason: "", message: "" };
+  return { reason: parsed.data.error.reason ?? "", message: parsed.data.error.message ?? "" };
+}
+
+/** What Spotify answered, reduced to what may be logged. */
+function playerAnswer(status: number, payload: unknown): SpotifyAnswer {
+  const { reason, message } = readPlayerError(payload);
+  return {
+    status,
+    reason: REASON_CODE.test(reason) ? reason : null,
+    wording: /no active device/i.test(message)
+      ? "no active device"
+      : /device not found/i.test(message)
+        ? "device not found"
+        : /device/i.test(message)
+          ? "names a device"
+          : null,
+  };
+}
+
 /**
- * What a 403 or 404 from a player endpoint means.
+ * What a refusal from a player endpoint means.
  *
- * Assumed from the error bodies these endpoints have long returned, since
- * the reference does not list them and there was no Premium account to
- * provoke them with:
+ * Checked against the reference on 2026-12-24 (ADR-0014, amendment on
+ * devices). It lists 401, 403 and 429 for these endpoints and says nothing
+ * about a 404, and the only `reason` it documents anywhere is
+ * `QUOTA_EXCEEDED`. So this still rests on the bodies these endpoints have
+ * long returned:
  *
  *  - 404 `reason: "NO_ACTIVE_DEVICE"` ("Player command failed: No active
  *    device found"), and a plain 404 "Device not found" for a device id that
  *    has gone. Both mean there is nowhere to play.
  *  - 403 `reason: "PREMIUM_REQUIRED"` ("Player command failed: Premium
- *    required").
+ *    required"). That Premium is needed is documented; how it is said is not.
  *  - Any other 403 — "Restriction violated" is what a pause gets when
  *    nothing is playing — and any other 404 keep the errors every other
  *    endpoint throws, and the service decides what they mean for a command.
  *
  * Spotify's text is matched against, never passed on.
  */
-function playerFailure(status: 403 | 404, payload: unknown): Error {
-  const parsed = playerErrorSchema.safeParse(payload);
-  const reason = parsed.success ? (parsed.data.error.reason ?? "") : "";
-  const message = parsed.success ? (parsed.data.error.message ?? "") : "";
+function playerFailure(status: number, payload: unknown): Error {
+  const answer = playerAnswer(status, payload);
 
-  if (status === 404) {
-    return reason === "NO_ACTIVE_DEVICE" || /device/i.test(message)
-      ? new SpotifyNoDeviceError()
-      : new SpotifyNotFoundError();
+  switch (status) {
+    case 401:
+      return new SpotifyUnauthorizedError(answer);
+    case 403:
+      return answer.reason === "PREMIUM_REQUIRED" || /premium/i.test(readPlayerError(payload).message)
+        ? new SpotifyPremiumRequiredError(answer)
+        : new SpotifyForbiddenError(answer);
+    case 404:
+      return answer.reason === "NO_ACTIVE_DEVICE" || answer.wording !== null
+        ? new SpotifyNoDeviceError(answer)
+        : new SpotifyNotFoundError(answer);
+    default:
+      return new SpotifyUpstreamError(`Spotify answered ${status}`, answer);
   }
-
-  return reason === "PREMIUM_REQUIRED" || /premium/i.test(message)
-    ? new SpotifyPremiumRequiredError()
-    : new SpotifyForbiddenError();
 }
 
 /** Trimmed and length-capped, or null when there is nothing left. */

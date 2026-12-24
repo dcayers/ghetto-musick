@@ -747,10 +747,11 @@ describe("devices", () => {
     ]);
   });
 
-  it("lists none when the answer is not a device list", async () => {
-    const { spotify } = api([{ body: { unexpected: true } }]);
+  it("tells an empty device list from an answer that is not one", async () => {
+    const { spotify } = api([{ body: { devices: [] } }, { body: { unexpected: true } }]);
 
     expect(await spotify.listDevices("access")).toEqual([]);
+    await expect(spotify.listDevices("access")).rejects.toBeInstanceOf(SpotifyUpstreamError);
   });
 });
 
@@ -882,6 +883,40 @@ describe("player commands", () => {
     await expect(start(spotify)).rejects.toBeInstanceOf(expected);
   });
 
+  it.each([
+    [
+      playerError(404, "Player command failed: No active device found", "NO_ACTIVE_DEVICE"),
+      { status: 404, reason: "NO_ACTIVE_DEVICE", wording: "no active device" },
+    ],
+    [
+      playerError(404, "Device not found"),
+      { status: 404, reason: null, wording: "device not found" },
+    ],
+    [
+      playerError(404, "The device is asleep", "DEVICE_ASLEEP"),
+      { status: 404, reason: "DEVICE_ASLEEP", wording: "names a device" },
+    ],
+    [
+      playerError(403, "Player command failed: Restriction violated", "UNKNOWN"),
+      { status: 403, reason: "UNKNOWN", wording: null },
+    ],
+    [playerError(401, "The access token expired"), { status: 401, reason: null, wording: null }],
+    [{ status: 502 }, { status: 502, reason: null, wording: null }],
+    [
+      { status: 429, body: { error: { status: 429, reason: "QUOTA_EXCEEDED" } } },
+      { status: 429, reason: "QUOTA_EXCEEDED", wording: null },
+    ],
+    // Only something shaped like a code is kept.
+    [
+      playerError(403, "Refused", "Bearer access leaked-text"),
+      { status: 403, reason: null, wording: null },
+    ],
+  ])("keeps what Spotify answered, for the log: %j", async (reply, answer) => {
+    const { spotify } = api([reply]);
+
+    await expect(start(spotify)).rejects.toMatchObject({ answer });
+  });
+
   it("reads a player 404 the same way on a state read", async () => {
     const { spotify } = api([
       playerError(404, "Player command failed: No active device found", "NO_ACTIVE_DEVICE"),
@@ -905,8 +940,8 @@ describe("player commands", () => {
 
       const failure = await start(spotify).catch((error: unknown) => error);
 
-      expect(String(failure)).not.toContain("leaked-text");
-      expect(String(failure)).not.toContain("access");
+      expect(`${String(failure)} ${JSON.stringify(failure)}`).not.toContain("leaked-text");
+      expect(`${String(failure)} ${JSON.stringify(failure)}`).not.toContain("access");
     }
   });
 

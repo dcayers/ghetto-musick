@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { errorResponseSchema } from "./errors.js";
 import { uuidSchema } from "./ids.js";
 import { importRunSchema } from "./import.js";
 
@@ -155,13 +156,82 @@ export function grantsSpotifyPlayback(scopes: readonly string[]): boolean {
  *
  * The name is the listener's own ("Dee's MacBook Pro") and is shown so they
  * know where the sound will come from. Spotify's device id stays on the
- * server: nothing in the browser needs it.
+ * server; a device the DJ can choose is named by `spotifyDeviceRefSchema`.
  */
 export const spotifyPlayerDeviceSchema = z.object({
   name: z.string(),
   /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
   type: z.string().nullable(),
   isActive: z.boolean(),
+});
+
+/**
+ * FlowGraph's own name for one of the account's devices.
+ *
+ * Made from Spotify's device id and not reversible to it (ADR-0014): the
+ * browser can say which device it means without holding the identifier
+ * Spotify knows it by. Good for as long as Spotify keeps the id, which it
+ * promises only "to some extent".
+ */
+export const spotifyDeviceRefSchema = z
+  .string()
+  .regex(/^[0-9A-Za-z_-]{22}$/, "Expected a device reference from the device list");
+
+/** A device in the list the DJ chooses from. */
+export const spotifyOpenDeviceSchema = z.object({
+  /** What to send with Play to choose it. Null when it cannot be chosen. */
+  ref: z.string().nullable(),
+  name: z.string(),
+  /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
+  type: z.string().nullable(),
+  isActive: z.boolean(),
+  /** False when Spotify takes no commands for it from other apps. */
+  isControllable: z.boolean(),
+});
+
+/**
+ * Every device Spotify lists for the account, as of this request.
+ *
+ * An empty list does not prove that no Spotify is open. It is also what an
+ * app signed in to another account looks like from here, and Spotify says it
+ * leaves some device models out.
+ */
+export const spotifyDeviceListSchema = z.object({
+  devices: z.array(spotifyOpenDeviceSchema),
+  /** Where Play goes when no device is chosen. Null when there is nowhere. */
+  defaultRef: z.string().nullable(),
+});
+
+/**
+ * Why a Play had no device to go to.
+ *
+ *  - `no-device`: Spotify lists no device for the account.
+ *  - `device-unusable`: the chosen device, or every device when none
+ *    was chosen, takes no commands from other apps.
+ *  - `device-gone`: others may be open, but the device this Play was
+ *    going to is not there any more.
+ *  - `no-active-device`: Spotify said it had no active device and the
+ *    device list does not explain it.
+ */
+export const spotifyDeviceProblemCodes = [
+  "no-device",
+  "device-unusable",
+  "device-gone",
+  "no-active-device",
+] as const;
+export type SpotifyDeviceProblemCode = (typeof spotifyDeviceProblemCodes)[number];
+
+/**
+ * A 409 from a player route.
+ *
+ * `code` is there only when the trouble is the device. The other conflicts
+ * (no connection, no permission, no Premium, a track Spotify does not have)
+ * are told apart by `message`, as on every other route.
+ */
+export const spotifyPlayerConflictSchema = errorResponseSchema.omit({ details: true }).extend({
+  code: z.enum(spotifyDeviceProblemCodes).optional(),
+  /** What Spotify listed when the Play failed. Absent when it was not asked, or did not say. */
+  details: z.object({ devices: z.array(spotifyOpenDeviceSchema) }).optional(),
 });
 
 /**
@@ -208,6 +278,11 @@ export const startSpotifyPlaybackSchema = z.object({
   trackId: uuidSchema,
   /** Where in the track to start. A track is at most a few hours long. */
   positionMs: z.number().int().min(0).max(24 * 60 * 60 * 1000).default(0),
+  /**
+   * The device to play on, by its `ref` in the device list. Left out, Spotify
+   * plays where it is active, or failing that where `defaultRef` points.
+   */
+  deviceRef: spotifyDeviceRefSchema.optional(),
 });
 
 /** What was started, and where it is sounding. */
@@ -227,6 +302,8 @@ export type SpotifyPlaylistPageDto = z.infer<typeof spotifyPlaylistPageSchema>;
 export type StartSpotifyPlaylistImportInput = z.infer<typeof startSpotifyPlaylistImportSchema>;
 export type SpotifyImportResultDto = z.infer<typeof spotifyImportResultSchema>;
 export type SpotifyPlayerDeviceDto = z.infer<typeof spotifyPlayerDeviceSchema>;
+export type SpotifyOpenDeviceDto = z.infer<typeof spotifyOpenDeviceSchema>;
+export type SpotifyDeviceListDto = z.infer<typeof spotifyDeviceListSchema>;
 export type SpotifyPlayerItemDto = z.infer<typeof spotifyPlayerItemSchema>;
 export type SpotifyPlayerStateDto = z.infer<typeof spotifyPlayerStateSchema>;
 export type StartSpotifyPlaybackInput = z.infer<typeof startSpotifyPlaybackSchema>;

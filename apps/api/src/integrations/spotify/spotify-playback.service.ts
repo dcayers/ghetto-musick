@@ -2,6 +2,9 @@ import {
   SPOTIFY_PROVIDER,
   grantsSpotifyPlayback,
   spotifyIdSchema,
+  type SpotifyDeviceListDto,
+  type SpotifyDeviceProblemCode,
+  type SpotifyOpenDeviceDto,
   type SpotifyPlaybackStartedDto,
   type SpotifyPlayerDeviceDto,
   type SpotifyPlayerStateDto,
@@ -13,17 +16,27 @@ import {
   SpotifyForbiddenError,
   SpotifyNoDeviceError,
   SpotifyNotFoundError,
+  SpotifyUnauthorizedError,
   type SpotifyApi,
   type SpotifyDevice,
 } from "./spotify-api.js";
+import {
+  deviceRef,
+  isControllable,
+  pickDevice,
+  toOpenDevice,
+  type TargetDevice,
+} from "./spotify-devices.js";
+import { PlayerCommandLog, type WriteLine } from "./spotify-player-log.js";
 
 /**
  * Spotify playback — ADR-0014.
  *
  * FlowGraph plays a Spotify track by asking the listener's own Spotify to.
- * Three commands and no more: what is playing, play this track from here,
- * pause. Spotify's app does the playing, on whichever device the account has
- * it open; no audio and no token passes through the browser.
+ * Two commands and no more: play this track from here, optionally on this
+ * device, and pause. And two reads: what is playing, and which devices are
+ * open. Spotify's app does the playing; no audio and no token passes through
+ * the browser.
  *
  * A track is named by FlowGraph's id and looked up inside the caller's
  * workspace, so the only things that can be played are tracks in that
@@ -82,6 +95,25 @@ export class SpotifyTrackUnavailableError extends Error {
 }
 
 /**
+ * A Play had no device to go to, and this is which way.
+ *
+ * Spotify's own answer is the same few words for all of them. What tells them
+ * apart is its device list, read after the refusal.
+ */
+export class SpotifyDeviceProblemError extends Error {
+  constructor(
+    readonly code: SpotifyDeviceProblemCode,
+    /** What Spotify listed. Null when it would not say. */
+    readonly devices: readonly SpotifyOpenDeviceDto[] | null,
+    /** True when the DJ named the device, and has to name another. */
+    readonly wasChosen: boolean,
+  ) {
+    super(`Spotify has no device to play on (${code})`);
+    this.name = "SpotifyDeviceProblemError";
+  }
+}
+
+/**
  * What a started command reports when Spotify would not say which device it
  * went to. The command worked; the name is a courtesy, and failing over it
  * would turn a track that is playing into an error.
@@ -93,6 +125,8 @@ export class SpotifyPlaybackService {
     private readonly connection: SpotifyConnectionService,
     private readonly api: SpotifyApi,
     private readonly tracks: StreamingIdentityLookup,
+    private readonly writeLog: WriteLine = (line) =>
+      console.warn(`[${new Date().toISOString()}] ${line}`),
   ) {}
 
   async state(workspaceId: string): Promise<SpotifyPlayerStateDto> {
@@ -122,6 +156,21 @@ export class SpotifyPlaybackService {
     };
   }
 
+  /** Where the account has Spotify open, and which of them Play would use. */
+  async devices(workspaceId: string): Promise<SpotifyDeviceListDto> {
+    await this.requirePermission(workspaceId);
+
+    const devices = await this.connection.withAccessToken(workspaceId, (token) =>
+      this.api.listDevices(token),
+    );
+    const target = pickDevice(devices);
+
+    return {
+      devices: devices.map((device) => toOpenDevice(workspaceId, device)),
+      defaultRef: target === null ? null : deviceRef(workspaceId, target.id),
+    };
+  }
+
   async play(
     workspaceId: string,
     input: StartSpotifyPlaybackInput,
@@ -144,9 +193,20 @@ export class SpotifyPlaybackService {
 
     await this.requirePermission(workspaceId);
 
-    const device = await this.connection.withAccessToken(workspaceId, (token) =>
-      this.start(token, spotifyId, input.positionMs),
-    );
+    const log = new PlayerCommandLog("play", this.writeLog);
+    let device: SpotifyDevice | null;
+    try {
+      device = await this.connection.withAccessToken(workspaceId, (token) => {
+        const start: Start = { workspaceId, token, spotifyId, positionMs: input.positionMs, log };
+        return input.deviceRef === undefined
+          ? this.startAnywhere(start)
+          : this.startOnChosen(start, input.deviceRef);
+      });
+    } catch (error) {
+      log.failed(caseOf(error));
+      throw error;
+    }
+    log.done("playing");
 
     return {
       spotifyId,
@@ -166,8 +226,12 @@ export class SpotifyPlaybackService {
   async pause(workspaceId: string): Promise<void> {
     await this.requirePermission(workspaceId);
 
+    const log = new PlayerCommandLog("pause", this.writeLog);
     try {
-      await this.connection.withAccessToken(workspaceId, (token) => this.api.pausePlayback(token));
+      await this.connection.withAccessToken(workspaceId, (token) =>
+        log.send(null, () => this.api.pausePlayback(token)),
+      );
+      log.done("paused");
     } catch (error) {
       if (
         // Nothing open to pause.
@@ -177,54 +241,139 @@ export class SpotifyPlaybackService {
         // free account is a different 403 and a different error.
         error instanceof SpotifyForbiddenError
       ) {
+        log.done("nothing to pause");
         return;
       }
+      log.failed(caseOf(error));
       throw error;
     }
   }
 
   /**
-   * Starts the track and says where.
+   * Starts the track where Spotify is active, or failing that where
+   * `pickDevice` says, and reports where.
    *
    * Tried first with no device named, which plays on the account's active
    * device. Spotify calls a device active only for a while after it last
-   * played, so an app that has sat open and idle is not: when there is no
-   * active device the open ones are listed and the command is aimed at one.
+   * played, so an app that has sat open and idle is not. Nor will an active
+   * device play if it is one that takes no commands. In both cases the open
+   * devices are listed and the command is aimed at one.
    */
-  private async start(
-    token: string,
-    spotifyId: string,
-    positionMs: number,
-  ): Promise<SpotifyDevice | null> {
+  private async startAnywhere(start: Start): Promise<SpotifyDevice | null> {
     try {
-      await this.command(token, spotifyId, positionMs, null);
-    } catch (error) {
-      if (!(error instanceof SpotifyNoDeviceError)) throw error;
+      await this.command(start, null);
+    } catch (refusal) {
+      if (!(refusal instanceof SpotifyNoDeviceError || refusal instanceof SpotifyForbiddenError)) {
+        throw refusal;
+      }
 
-      const device = pickDevice(await this.api.listDevices(token));
-      if (device === null) throw new SpotifyNoDeviceError();
+      const devices = await this.listAfterRefusal(start);
+      if (
+        refusal instanceof SpotifyForbiddenError &&
+        !devices?.some((device) => device.isActive && device.isRestricted)
+      ) {
+        // Not about the device, as far as anyone can tell.
+        throw refusal;
+      }
 
-      await this.command(token, spotifyId, positionMs, device.id);
-      // Playing on it is what makes it the active one.
-      return { ...device, isActive: true };
+      if (devices === null) throw this.problem(start, "no-active-device", null);
+      if (devices.length === 0) throw this.problem(start, "no-device", devices);
+      const device = pickDevice(devices);
+      if (device === null) throw this.problem(start, "device-unusable", devices);
+
+      return this.startOn(start, device, false);
     }
 
-    return this.activeDevice(token);
+    return this.activeDevice(start.token);
   }
 
-  private async command(
-    token: string,
-    spotifyId: string,
-    positionMs: number,
-    deviceId: string | null,
-  ): Promise<void> {
+  /**
+   * Starts the track on the device the DJ chose, or not at all: playing out
+   * of another speaker than the one asked for is worse than saying why not.
+   */
+  private async startOnChosen(start: Start, ref: string): Promise<SpotifyDevice> {
+    const devices = await start.log.list(() => this.api.listDevices(start.token));
+
+    const chosen = devices.find(
+      (device) => device.id !== null && deviceRef(start.workspaceId, device.id) === ref,
+    );
+    if (chosen === undefined) throw this.problem(start, "device-gone", devices, true);
+    if (!isControllable(chosen)) throw this.problem(start, "device-unusable", devices, true);
+
+    return this.startOn(start, chosen, true);
+  }
+
+  /**
+   * Aims the command at a device from the list.
+   *
+   * Nothing is sent first to make it the active one. The reference describes
+   * a separate request that moves playback, but does not say a command needs
+   * it, and does say the order of two player requests is not guaranteed.
+   */
+  private async startOn(
+    start: Start,
+    device: TargetDevice,
+    wasChosen: boolean,
+  ): Promise<SpotifyDevice> {
     try {
-      await this.api.startPlayback(token, { spotifyTrackId: spotifyId, positionMs, deviceId });
+      await this.command(start, device);
+    } catch (refusal) {
+      if (!(refusal instanceof SpotifyNoDeviceError)) throw refusal;
+
+      // It was listed a moment ago. Whether it still is decides what the DJ
+      // is told; how Spotify words the refusal is not documented.
+      const devices = await this.listAfterRefusal(start);
+      const isGone =
+        refusal.answer?.wording === "device not found" ||
+        (devices !== null && !devices.some((listed) => listed.id === device.id));
+      throw this.problem(start, isGone ? "device-gone" : "no-active-device", devices, wasChosen);
+    }
+
+    // Playing on it is what makes it the active one.
+    return { ...device, isActive: true };
+  }
+
+  private async command(start: Start, device: TargetDevice | null): Promise<void> {
+    try {
+      await start.log.send(device, () =>
+        this.api.startPlayback(start.token, {
+          spotifyTrackId: start.spotifyId,
+          positionMs: start.positionMs,
+          deviceId: device?.id ?? null,
+        }),
+      );
     } catch (error) {
       // The port's not-found speaks of playlists. Here it is the track.
       if (error instanceof SpotifyNotFoundError) throw new SpotifyTrackUnavailableError();
       throw error;
     }
+  }
+
+  /**
+   * The device list, to explain a refusal with. Null when it cannot be read:
+   * the refusal is then all there is to go on, and is still the news.
+   */
+  private async listAfterRefusal(start: Start): Promise<readonly SpotifyDevice[] | null> {
+    try {
+      return await start.log.list(() => this.api.listDevices(start.token));
+    } catch (error) {
+      // A dead token is refreshed and the whole command run again.
+      if (error instanceof SpotifyUnauthorizedError) throw error;
+      return null;
+    }
+  }
+
+  private problem(
+    { workspaceId }: Start,
+    code: SpotifyDeviceProblemCode,
+    devices: readonly SpotifyDevice[] | null,
+    wasChosen = false,
+  ): SpotifyDeviceProblemError {
+    return new SpotifyDeviceProblemError(
+      code,
+      devices?.map((device) => toOpenDevice(workspaceId, device)) ?? null,
+      wasChosen,
+    );
   }
 
   /** The device a command with no device named went to, if Spotify will say. */
@@ -252,24 +401,19 @@ export class SpotifyPlaybackService {
   }
 }
 
-/**
- * Where to play when no device is active.
- *
- * The active one if a race made one active after all; otherwise a computer,
- * because the person pressing Play is at one; otherwise anything that will
- * take a command. A device with no id cannot be aimed at.
- */
-export function pickDevice(devices: readonly SpotifyDevice[]): (SpotifyDevice & { id: string }) | null {
-  const targetable = devices.filter(
-    (device): device is SpotifyDevice & { id: string } => device.id !== null,
-  );
+/** One Play, on its way to Spotify. */
+interface Start {
+  readonly workspaceId: string;
+  readonly token: string;
+  readonly spotifyId: string;
+  readonly positionMs: number;
+  readonly log: PlayerCommandLog;
+}
 
-  return (
-    targetable.find((device) => device.isActive) ??
-    targetable.find((device) => !device.isRestricted && device.type?.toLowerCase() === "computer") ??
-    targetable.find((device) => !device.isRestricted) ??
-    null
-  );
+/** What a failure is called in the log: a code, or the name of our own error. */
+function caseOf(error: unknown): string {
+  if (error instanceof SpotifyDeviceProblemError) return error.code;
+  return error instanceof Error ? error.name : "unknown";
 }
 
 function toDeviceDto(device: SpotifyDevice): SpotifyPlayerDeviceDto {
