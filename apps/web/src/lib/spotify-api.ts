@@ -27,6 +27,9 @@ export type SpotifyImportResult =
 export type SpotifyPlayerState =
   paths["/v1/integrations/spotify/player"]["get"]["responses"][200]["content"]["application/json"];
 
+/** The device it is playing on, by the same `ref` as in the device list. */
+export type SpotifyPlayerDevice = NonNullable<SpotifyPlayerState["device"]>;
+
 export type SpotifyPlaybackStarted =
   paths["/v1/integrations/spotify/player/play"]["put"]["responses"][200]["content"]["application/json"];
 
@@ -45,12 +48,27 @@ export type SpotifyDeviceProblem = NonNullable<SpotifyPlayConflict["code"]>;
 export const spotifyConnectionQueryKey = ["spotify", "connection"] as const;
 export const spotifyPlaylistsQueryKey = ["spotify", "playlists"] as const;
 
+/** Spotify is taking no more requests, and said for how long. */
+export class SpotifyLimitError extends ApiError {
+  constructor(
+    message: string,
+    status: number,
+    readonly retryAfterSeconds: number,
+  ) {
+    super(message, status);
+    this.name = "SpotifyLimitError";
+  }
+}
+
 function fail(status: number, fallback: string, error: unknown): never {
-  const message =
-    typeof error === "object" && error && "message" in error
-      ? String((error as { message: unknown }).message)
-      : fallback;
-  throw new ApiError(message, status);
+  const { message, details } = (typeof error === "object" && error !== null ? error : {}) as {
+    message?: unknown;
+    details?: { retryAfterSeconds?: unknown };
+  };
+  const sentence = message === undefined ? fallback : String(message);
+  const seconds = details?.retryAfterSeconds;
+  if (typeof seconds === "number") throw new SpotifyLimitError(sentence, status, seconds);
+  throw new ApiError(sentence, status);
 }
 
 export async function getSpotifyConnection(): Promise<SpotifyConnection> {
@@ -211,6 +229,26 @@ export function spotifyFailureMessage(error: unknown): string {
     return error.message;
   }
   return "FlowGraph's server could not be reached, so Spotify was not told.";
+}
+
+/** How long Spotify said to leave it alone. Null when it did not. */
+export function spotifyRetryAfterMs(error: unknown): number | null {
+  return error instanceof SpotifyLimitError ? error.retryAfterSeconds * 1000 : null;
+}
+
+/**
+ * Why asking Spotify the same thing again comes to nothing, for the DJ. Null
+ * when it may work in a moment: a limit on requests, a server that failed, or
+ * no answer at all.
+ */
+export function whySpotifyIsNoUse(error: unknown): string | null {
+  const isFinal =
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429;
+  return isFinal ? spotifyFailureMessage(error) : null;
 }
 
 /**

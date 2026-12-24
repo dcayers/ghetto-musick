@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../lib/api.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
-import type { SpotifyDeviceList, SpotifyOpenDevice } from "../lib/spotify-api.js";
+import {
+  SpotifyLimitError,
+  type SpotifyDeviceList,
+  type SpotifyOpenDevice,
+} from "../lib/spotify-api.js";
 import {
   chooseSpotifyDevice,
   forgetSpotifyDevices,
@@ -10,6 +14,8 @@ import {
   onSpotifyDevices,
   playsOn,
   readSpotifyDevices,
+  refToPlayOn,
+  refreshSpotifyDevicesOnFocus,
   useSpotifyDevices,
   whereSpotifyPlays,
 } from "./spotify-devices.js";
@@ -47,7 +53,13 @@ const listOf = (defaultRef: string | null, ...devices: SpotifyOpenDevice[]): Spo
 const state = () => useSpotifyDevices.getState();
 const said = () => useWorkspace.getState().messages.map(({ message }) => message);
 
+const pass = (seconds: number) => vi.advanceTimersByTimeAsync(seconds * 1000);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
   forgetSpotifyDevices();
   useWorkspace.setState({ messages: [] });
   world.asked = 0;
@@ -75,8 +87,27 @@ describe("where Spotify will play", () => {
     learnSpotifyDevices(listOf("mac", MAC, TV));
     chooseSpotifyDevice("tv");
     chooseSpotifyDevice("phone");
-    expect(state().chosenRef).toBeNull();
+    expect(state().chosen).toBeNull();
     expect(said()).toEqual([]);
+  });
+
+  it("is named in the Play, whether it was chosen or only shown", () => {
+    expect(refToPlayOn(state())).toBeNull();
+    learnSpotifyDevices(listOf("mac", PHONE, MAC));
+    expect(refToPlayOn(state())).toBe("mac");
+    chooseSpotifyDevice("phone");
+    expect(refToPlayOn(state())).toBe("phone");
+    // For the server to say that it is not there, and not to play elsewhere.
+    learnSpotifyDevices(listOf("mac", MAC));
+    expect(refToPlayOn(state())).toBe("phone");
+  });
+
+  it("can be the default by choice, and then stays when another becomes the active one", () => {
+    learnSpotifyDevices(listOf("mac", PHONE, MAC));
+    chooseSpotifyDevice("mac");
+    expect(said()).toEqual(["Spotify will play on The mac."]);
+    learnSpotifyDevices(listOf("phone", { ...PHONE, isActive: true }, MAC));
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The mac");
   });
 });
 
@@ -93,20 +124,42 @@ describe("a chosen device", () => {
     expect(said()).toEqual([]);
   });
 
-  it("is given up when it is gone, and the DJ is told where Spotify plays instead", () => {
+  it("stays chosen when it is gone, and nothing plays elsewhere because of it", () => {
     learnSpotifyDevices(listOf("mac", MAC));
-    expect(state().chosenRef).toBeNull();
+    expect(playsOn(state())).toBeNull();
+    expect(whereSpotifyPlays(state())).toBe("Spotify is not open on The phone");
     expect(said()).toEqual([
-      "Spotify is no longer open on The phone. It will play on The mac.",
+      "Spotify is no longer open on The phone. Open it there again, or choose another device.",
     ]);
-    // Coming back does not bring the choice back.
+    // Once is enough.
+    learnSpotifyDevices(listOf("mac", MAC));
+    expect(said()).toHaveLength(1);
+
     learnSpotifyDevices(listOf("mac", MAC, PHONE));
-    expect(playsOn(state())?.ref).toBe("mac");
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone");
+  });
+
+  it("is said to be out of reach, and not closed, when it takes no commands any more", () => {
+    learnSpotifyDevices(listOf("mac", MAC, { ...PHONE, isControllable: false }));
+    expect(state().chosen?.ref).toBe("phone");
+    expect(whereSpotifyPlays(state())).toBe("Spotify: The phone cannot be used");
+    expect(said()).toEqual([
+      "Spotify does not let other apps control The phone any more. Choose another device.",
+    ]);
+  });
+
+  it("is not talked about while a message about a Play that failed is up", () => {
+    useSpotifyDevices.setState({
+      trouble: { message: "Gone.", phase: "waiting", update: null, note: null, offer: null },
+    });
+    learnSpotifyDevices(listOf("mac", MAC));
+    useSpotifyDevices.setState({ trouble: null });
+    expect(said()).toEqual([]);
   });
 
   it("is not carried over to another account", () => {
     forgetSpotifyDevices();
-    expect(state()).toMatchObject({ list: null, chosenRef: null });
+    expect(state()).toMatchObject({ list: null, chosen: null });
   });
 });
 
@@ -138,6 +191,43 @@ describe("reading the devices", () => {
     expect(state().failure).toBe(
       "FlowGraph's server could not be reached, so Spotify was not asked.",
     );
+  });
+
+  it("is not done again for a window that has only just been away", async () => {
+    world.answer = () => Promise.resolve(listOf("mac", MAC));
+    await readSpotifyDevices();
+    for (let focus = 0; focus < 10; focus += 1) {
+      await pass(1);
+      refreshSpotifyDevicesOnFocus();
+    }
+    // At 5 and at 10 seconds.
+    expect(world.asked).toBe(3);
+  });
+
+  it("is not done for a window while Spotify is to be left alone", async () => {
+    world.answer = () =>
+      Promise.reject(new SpotifyLimitError("Spotify is limiting requests right now", 503, 60));
+    await expect(readSpotifyDevices()).rejects.toThrow();
+    for (let focus = 0; focus < 59; focus += 1) {
+      await pass(1);
+      refreshSpotifyDevicesOnFocus();
+    }
+    expect(world.asked).toBe(1);
+    await pass(1);
+    refreshSpotifyDevicesOnFocus();
+    expect(world.asked).toBe(2);
+    await pass(0);
+
+    // It did not say for how long this time. The gap is longer after each.
+    forgetSpotifyDevices();
+    world.asked = 0;
+    world.answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    for (let focus = 0; focus < 31; focus += 1) {
+      refreshSpotifyDevicesOnFocus();
+      await pass(1);
+    }
+    // At 0, 10 and 30 seconds.
+    expect(world.asked).toBe(3);
   });
 
   it("does not take in an answer about the account that was connected before", async () => {
