@@ -1,4 +1,4 @@
-import { useMemo, useState, type JSX, type ReactNode } from "react";
+import { useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Button, Group } from "react-aria-components";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Maximize2, Repeat, Star } from "lucide-react";
@@ -23,6 +23,7 @@ import {
   hotCuesFor,
   stemsFor,
   waveformNote,
+  byHandClause,
   type HotCue,
   type WorkspaceTrack,
   type Provenance,
@@ -43,6 +44,8 @@ import {
 } from "../../lib/track-analysis.js";
 import { useWaveformState } from "../../lib/waveform-hook.js";
 import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
+import { ByHand } from "../tempo/by-hand.js";
+import { openSetTempoFrom, useSetTempo } from "../tempo/set-tempo.js";
 import { ClipSection } from "./clip-section.js";
 
 /**
@@ -65,6 +68,10 @@ import { ClipSection } from "./clip-section.js";
  * library metadata. Serato has no such field, so there is nothing to write
  * back to and nothing a re-import could overwrite. It is the DJ's own rating,
  * stored by FlowGraph, and its control is a real one.
+ *
+ * Tempo, key and first beat are set in a dialog of their own, which this opens.
+ * FlowGraph keeps them beside what an import says, and an import cannot take
+ * them away (ADR-0019).
  */
 
 /* ---------------------------------------------------------------- labels -- */
@@ -77,6 +84,9 @@ import { ClipSection } from "./clip-section.js";
  */
 export const NOT_STORED_REASON =
   "Not stored yet — FlowGraph cannot write track metadata to your library.";
+
+const SMALL_BUTTON =
+  "border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control border px-1.5 py-0.5 text-label transition-colors";
 
 /** Every stem control is disabled, so nothing can reach this. */
 const NO_OP = () => {};
@@ -118,7 +128,7 @@ const STEMS_UNAVAILABLE_REASON =
   "Stem separation needs a local file and an analysis pass; FlowGraph has not run one.";
 
 const PROVENANCE_LABEL: Readonly<Record<Provenance, string>> = {
-  manual: "Manual",
+  manual: "Set by hand",
   serato: "Serato",
   analysis: "Analysis",
   spotify: "Spotify",
@@ -260,8 +270,14 @@ function SuggestionItem({
         <div className="min-w-0 flex-1">
           <Truncate className="text-ink text-label">{candidate.title}</Truncate>
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
-            <Bpm value={candidate.bpm} />
-            <CamelotKey value={candidate.keySignature} />
+            <ByHand track={candidate} field="bpm">
+              <Bpm value={candidate.bpm} />
+            </ByHand>
+            <span className="sr-only">{byHandClause(candidate, "bpm")}</span>
+            <ByHand track={candidate} field="keySignature">
+              <CamelotKey value={candidate.keySignature} />
+            </ByHand>
+            <span className="sr-only">{byHandClause(candidate, "keySignature")}</span>
             {score.harmonicRelation !== null && (
               <Pill>{RELATION_LABEL[score.harmonicRelation]}</Pill>
             )}
@@ -462,6 +478,7 @@ function LibraryCues({
 function InspectorBody({ track }: { track: WorkspaceTrack }) {
   const tracks = useWorkspace((state) => state.tracks);
   const setTrackEnergy = useWorkspace((state) => state.setTrackEnergy);
+  const setTempoRef = useRef<HTMLButtonElement | null>(null);
   const waveform = useWaveformState(track.id);
   /** The place in the set this track was picked at, when it was picked in the set. */
   const item = useWorkspace(selectedSetItem);
@@ -569,11 +586,32 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
           <Truncate className="text-ink text-title font-medium">{track.title}</Truncate>
           <Truncate className="text-ink-muted text-body">{track.artist}</Truncate>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="flex items-baseline gap-1">
-              <Bpm value={track.bpm} />
-              {track.bpm !== null && <span className="text-bpm text-meta">BPM</span>}
+            {track.bpm === null && !track.isDemo ? (
+              <Button
+                onPress={() => openSetTempoFrom(track.id, () => setTempoRef.current)}
+                aria-label={`Set the tempo of ${track.title}`}
+                className={SMALL_BUTTON}
+              >
+                Set tempo
+              </Button>
+            ) : (
+              <span className="flex items-baseline gap-1">
+                <ByHand track={track} field="bpm">
+                  <Bpm value={track.bpm} />
+                </ByHand>
+                {track.bpm !== null && (
+                  <span className="text-bpm text-meta">
+                    BPM<span className="sr-only">{byHandClause(track, "bpm")}</span>
+                  </span>
+                )}
+              </span>
+            )}
+            <span>
+              <ByHand track={track} field="keySignature">
+                <CamelotKey value={track.keySignature} />
+              </ByHand>
+              <span className="sr-only">{byHandClause(track, "keySignature")}</span>
             </span>
-            <CamelotKey value={track.keySignature} />
             <span className="text-ink-subtle flex items-center gap-1 text-meta">
               <SourceDot source={track.source} />
               {track.source === null ? "No file record" : SOURCE_SHORT[track.source]}
@@ -621,6 +659,13 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
           <Field label="BPM" aside={<ProvenanceMark source={track.provenance.bpm} />}>
             <Bpm value={track.bpm} decimals={1} />
           </Field>
+          {track.firstBeatSeconds != null && (
+            <Field label="First beat" aside={<ProvenanceMark source="manual" />}>
+              <span className="font-mono tabular-nums">
+                {formatCueTime(track.firstBeatSeconds * 1000)}
+              </span>
+            </Field>
+          )}
           <Field label="Genre" aside={<ProvenanceMark source={track.provenance.genre} />}>
             {track.genre}
           </Field>
@@ -664,6 +709,15 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
             )}
           </Field>
         </dl>
+        {!track.isDemo && (
+          <Button
+            ref={setTempoRef}
+            onPress={() => useSetTempo.getState().open(track.id)}
+            className={cx(SMALL_BUTTON, "mt-2 w-full py-1.5")}
+          >
+            Set tempo and key…
+          </Button>
+        )}
       </Section>
 
       <Section id="track-cues" title="Hot Cues">

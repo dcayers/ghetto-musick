@@ -43,6 +43,7 @@ import {
   NOTHING_SOUNDING,
   buildPlan,
   needsProcessing,
+  soundingAt,
   soundingNow,
   type PlaybackPlan,
   type SoundingNow,
@@ -56,6 +57,7 @@ import {
 } from "../lib/playback/spotify-remote.js";
 import { Ticker } from "../lib/playback/ticker.js";
 import { ApiError } from "../lib/api.js";
+import { SongClocks } from "../lib/song-clocks.js";
 import {
   getSpotifyPlayer,
   pauseSpotify,
@@ -183,8 +185,11 @@ const output = new AudioOutput({
   onLost: () => files.replaceDecks(),
 });
 
+/** What is asked how far into a song it is (`songNow`). */
+const songClocks = new SongClocks(() => performance.now());
+
 const decks: PlaybackEngine = new PlaybackEngine({
-  createDeck: output.createDeck,
+  createDeck: songClocks.watching(output.createDeck),
   urlFor: trackAudioUrl,
   onFailure: (trackId, failure) => {
     if (failure === "blocked") {
@@ -243,16 +248,22 @@ const INTERRUPTED: Readonly<Record<Exclude<SpotifyInterruption, "closed">, strin
 const spotify = new SpotifyRemote({
   commands: {
     play: async (trackId, positionMs) => {
-      const started = await forSpotify(playOnSpotify(trackId, positionMs));
+      const started = await songClocks.playing(
+        trackId,
+        forSpotify(playOnSpotify(trackId, positionMs)),
+      );
       return {
         spotifyId: started.spotifyId,
         url: started.url,
         deviceName: started.device.name,
       };
     },
-    pause: () => forSpotify(pauseSpotify()),
+    pause: () => {
+      songClocks.stopping();
+      return forSpotify(pauseSpotify());
+    },
     observe: async () => {
-      const seen = await forSpotify(getSpotifyPlayer());
+      const seen = await songClocks.looking(() => forSpotify(getSpotifyPlayer()));
       return {
         deviceName: seen.device?.name ?? null,
         isPlaying: seen.isPlaying,
@@ -491,6 +502,25 @@ export function toggleLoop(): void {
   if (loop.isOn) announce("Loop off.");
   else if (loop.refusal !== null) announceFailure(loop.refusal);
   else announce(`Loop on, ${loopTimes(loop)}.`);
+}
+
+/**
+ * How far into a song this very moment is, by whatever is playing it and not by
+ * the transport's clock. Null while it is not being heard, and for a song on
+ * Spotify also while the last answer about it is too old to go by.
+ */
+export function songNow(trackId: string): number | null {
+  const { status, plan } = usePlayback.getState();
+  if (status !== "playing") return null;
+  const { heardAt } = files;
+  if (heardAt !== null) {
+    // A loop is played from memory, and the decks are not what is heard.
+    const heard = soundingAt(plan, heardAt).find(
+      ({ entry }) => entry.trackId === trackId && entry.medium === "file",
+    );
+    if (heard !== undefined) return heard.offsetSeconds;
+  }
+  return songClocks.inFile(trackAudioUrl(trackId)) ?? songClocks.onSpotifyNow(trackId);
 }
 
 /** Hears a mix on its own, or stops it when it is the one being heard. */

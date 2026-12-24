@@ -62,11 +62,14 @@ Not a row in the analysis tables, for three reasons. Those record what was found
 
 A tempo here is one the DJ typed or tapped along to. FlowGraph does not work it out from Spotify's audio, which it still never receives (ADR-0014), and nothing new is asked of Spotify. ADR-0013 and ADR-0014 stand as they are.
 
-## What the web app is expected to do
+## What the web app does
 
-- Say in words when a tempo or key was set by hand.
-- Count a song with no read grid from its first beat, and from 0:00 where none is set.
-- Keep a grid made this way visibly different from one read from a file. A tapped tempo is approximate, and over a whole song a small error in it adds up.
+- It says in words when a tempo or key was set by hand: in the Library, on a clip of the Timeline and in the inspector. The other views show the values without saying so yet.
+- It counts a song with no read grid from its first beat, and from 0:00 where none is set. A song counted from 0:00 has beats and no bars: nothing is snapped to a bar line that may be a beat off.
+- A first beat set by hand gives the song its bars as well, because the DJ said that a bar starts there. Snapping, loops and the bar a readout names work as they do over a read grid. Any bar may have been the one they set, so bar 1 is the first that starts in the song's audio.
+- It draws the bar lines of such a song dashed, and those of a read grid solid. A tapped tempo is approximate, and over a whole song a small error in it adds up.
+- When the DJ taps along to a song FlowGraph plays, the first tap is taken as the first beat of a bar. Where the song was is read from the audio element for a file. For a song on Spotify it is worked out from the last answer about the player state that playback asked for anyway (ADR-0014), and not offered when that answer was slow or is old. Tapping sends Spotify nothing.
+- An edit is saved by a request of its own that the dialog waits for, and not through the workspace's save queue. There is no undo for it: the dialog that set a value is where it is changed or cleared.
 
 ## Consequences
 
