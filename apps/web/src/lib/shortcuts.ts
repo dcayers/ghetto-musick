@@ -243,7 +243,8 @@ export function shortcutGroups(
     },
     {
       // timeline/transition-block.tsx for a mix's arrows, timeline-editor.tsx
-      // for the zoom keys and the drags of tracks, mixes and techniques, and
+      // for the zoom keys and the drags of tracks, mixes and techniques,
+      // timeline/use-trim.ts for a track's in and out points, and
       // timeline/use-effect-editing.ts for everything done to an effect.
       id: "timeline",
       title: "Timeline",
@@ -267,6 +268,18 @@ export function shortcutGroups(
         {
           inputs: [gesture("Drag a track along the timeline")],
           action: "Move it to another place in the set",
+        },
+        {
+          inputs: [gesture("Drag either edge of a track")],
+          action: `Trim where it comes in or goes out, on the beat; hold ${names.alt} to trim freely`,
+        },
+        {
+          inputs: [chord("←"), chord("→")],
+          action: "Move where the focused track comes in by a beat",
+        },
+        {
+          inputs: [chord(names.shift, "←"), chord(names.shift, "→")],
+          action: "Move where the focused track goes out by a beat",
         },
         {
           inputs: [gesture("Drag an effect onto a song")],

@@ -1,15 +1,11 @@
-import {
-  useLayoutEffect,
-  useRef,
-  type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { Button } from "react-aria-components";
 import { ChevronDown, VolumeX } from "lucide-react";
 
 import { cx } from "../primitives.js";
 import { EFFECT_COLOR, EffectMark, EffectShape } from "./effect-mark.js";
 import { EffectMenu, type EffectActions } from "./effect-menu.js";
+import { Readout } from "./readout.js";
 import type { SetEffect } from "../../lib/set-effects-api.js";
 import type { EffectGrab, PlacedEffect } from "../../lib/set-effects-layout.js";
 import { effectDetail } from "../../lib/set-effect-text.js";
@@ -85,12 +81,15 @@ export function EffectClip({
   onSelect: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
 }) {
-  const { effect, span, box, row, isCut } = placed;
+  const { effect, span, box, row, isCut, played } = placed;
+  /** Not heard: its song is not played from a file, or not played this far. */
+  const isSilent = planned !== null || played.unplayed !== null;
   const color = EFFECT_COLOR[effect.kind];
   const word = EFFECT_LABEL[effect.kind];
   const detail = effectDetail(effect);
   const notes = [
     ...(isCut ? [`Runs past the end of ${songTitle}, so it is drawn to the end`] : []),
+    ...placed.notes,
     ...(planned === null ? [] : [planned]),
   ];
   const name = [`${word}: ${detail}, on ${songTitle} at ${spanText(effect, bpm)}`, ...notes].join(
@@ -106,9 +105,9 @@ export function EffectClip({
   const besideStart = isWide ? 0 : -HANDLE_WIDTH;
   const besideEnd = isWide ? box.width - HANDLE_WIDTH : box.width;
   const labelRoom =
-    box.width - (isWide ? HANDLE_WIDTH * 2 : 0) - (isMenuInside ? MENU_WIDTH : 0) - (planned === null ? 0 : 14);
+    box.width - (isWide ? HANDLE_WIDTH * 2 : 0) - (isMenuInside ? MENU_WIDTH : 0) - (isSilent ? 14 : 0);
   const isLit = isSounding && !isGhost;
-  const ink = isLit ? "text-black" : planned === null ? "text-ink" : "text-ink-muted";
+  const ink = isLit ? "text-black" : isSilent ? "text-ink-muted" : "text-ink";
 
   const wash = (percent: number) => `color-mix(in srgb, ${color} ${percent}%, transparent)`;
   const surface = isSelected ? "var(--color-surface-selected)" : "var(--color-surface)";
@@ -119,6 +118,7 @@ export function EffectClip({
       data-kind={effect.kind}
       data-sounding={isLit || undefined}
       data-planned={planned !== null || undefined}
+      data-unplayed={played.unplayed ?? undefined}
       className={cx(
         "absolute",
         held !== null ? "z-30" : isSelected ? "z-20" : "z-10",
@@ -141,7 +141,7 @@ export function EffectClip({
           isSelected && "ring-accent ring-2",
         )}
         style={{
-          borderColor: isSelected ? "var(--color-accent)" : isLit ? color : wash(planned === null ? 60 : 30),
+          borderColor: isSelected ? "var(--color-accent)" : isLit ? color : wash(isSilent ? 30 : 60),
           background: surface,
         }}
       >
@@ -152,16 +152,20 @@ export function EffectClip({
           style={{
             left: span.x - box.x - 1,
             width: span.width,
-            background: isLit ? color : wash(planned === null ? 24 : 9),
-            borderLeft: `${span.width < 3 ? span.width : 3}px solid ${planned === null || isLit ? color : wash(45)}`,
+            background: isLit ? color : wash(isSilent ? 9 : 24),
+            borderLeft: `${span.width < 3 ? span.width : 3}px solid ${!isSilent || isLit ? color : wash(45)}`,
           }}
         >
-          {!isLit && planned === null && span.width >= HANDLES_INSIDE && (
+          {!isLit && !isSilent && span.width >= HANDLES_INSIDE && (
             <EffectShape effect={effect} color={color} />
           )}
         </span>
-        {isCut && (
-          // The end is not here: it is somewhere past the song's.
+        {/* The end is not here: it is somewhere past the song's, or past where
+            the song comes in or goes out. */}
+        {played.isCutIn && (
+          <span className="border-ink absolute inset-y-0 left-0 border-l-2 border-dashed" />
+        )}
+        {(isCut || played.isCutOut) && (
           <span className="border-ink absolute inset-y-0 right-0 border-r-2 border-dashed" />
         )}
       </div>
@@ -201,10 +205,10 @@ export function EffectClip({
           <span className="relative flex">
             <EffectMark
               kind={effect.kind}
-              {...(isLit ? { color: "black" } : planned === null ? {} : { color: "currentColor" })}
+              {...(isLit ? { color: "black" } : isSilent ? { color: "currentColor" } : {})}
             />
             {/* Struck through where the muted speaker does not fit beside it. */}
-            {planned !== null && !isWide && (
+            {isSilent && !isWide && (
               <span className="bg-ink absolute top-1/2 -left-0.5 h-px w-4 -rotate-45" />
             )}
           </span>
@@ -212,7 +216,7 @@ export function EffectClip({
           {labelRoom >= DETAIL_ROOM && (
             <span className={cx("truncate", !isLit && "text-ink-muted")}>{detail}</span>
           )}
-          {planned !== null && isWide && <VolumeX size={11} className="shrink-0" />}
+          {isSilent && isWide && <VolumeX size={11} className="shrink-0" />}
         </span>
       </span>
 
@@ -263,38 +267,8 @@ export function EffectClip({
         </span>
       )}
 
-      {readout !== null && <Readout text={readout} clearLeft={stickyLeft} />}
+      {readout !== null && <Readout text={readout} clearLeft={stickyLeft} testId="effect-readout" />}
     </div>
-  );
-}
-
-/**
- * Where the clip is, over it while it is in hand.
- *
- * Centred on the clip, and moved over as far as it takes to stay in the
- * window. Most effects are laid near the start or the end of a song, and the
- * first song's start is against the edge.
- */
-function Readout({ text, clearLeft }: { text: string; clearLeft: number }) {
-  const ref = useRef<HTMLSpanElement | null>(null);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    const view = element?.closest('[data-testid="timeline-scroller"]')?.getBoundingClientRect();
-    if (!element || view === undefined) return;
-    element.style.translate = "-50% 0";
-    const box = element.getBoundingClientRect();
-    const over = Math.max(0, view.left + clearLeft - box.left) - Math.max(0, box.right - view.right + 8);
-    element.style.translate = `calc(-50% + ${Math.round(over)}px) 0`;
-  });
-  return (
-    <span
-      ref={ref}
-      aria-hidden="true"
-      data-testid="effect-readout"
-      className="border-border bg-surface-overlay text-ink rounded-control pointer-events-none absolute bottom-full left-1/2 z-30 mb-1 border px-2 py-1 font-mono text-label whitespace-nowrap tabular-nums shadow-lg"
-    >
-      {text}
-    </span>
   );
 }
 

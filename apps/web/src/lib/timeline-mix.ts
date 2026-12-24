@@ -182,11 +182,16 @@ const CONTROL_GAP = 4;
  * nor grabbed, so the label and the handles are allowed past the block's
  * edges, into the lane beside it, which holds nothing else. How far is decided
  * by the distance to the neighbouring mixes, so two of them never land on top
- * of each other.
+ * of each other, and to the ends of the lane, past which there is nowhere to
+ * scroll: a first song trimmed to a few bars puts its mix right beside one.
  */
 export function mixControls(
   blocks: readonly Box[],
   labels: readonly { readonly full: number; readonly stacked: number }[],
+  lane: { readonly from: number; readonly to: number } = {
+    from: Number.NEGATIVE_INFINITY,
+    to: Number.POSITIVE_INFINITY,
+  },
 ): MixControl[] {
   const centre = (box: Box) => box.x + box.width / 2;
   return blocks.map((block, index) => {
@@ -195,8 +200,12 @@ export function mixControls(
     const next = blocks[index + 1];
     const room =
       Math.min(
+        // The next one is centred on its own block and is as wide as this, so
+        // half the distance is each one's. An end of the lane takes no share.
         previous ? at - centre(previous) : Number.POSITIVE_INFINITY,
         next ? centre(next) - at : Number.POSITIVE_INFINITY,
+        (at - lane.from) * 2,
+        (lane.to - at) * 2,
       ) - CONTROL_GAP;
     // Blocks never overlap, so whatever fits inside its own is always clear.
     const available = Math.max(room, block.width);
@@ -233,4 +242,14 @@ export function mixControls(
           : null,
     };
   });
+}
+
+/** All of a mix's controls together: the label, the block and both handles. */
+export function mixExtent({ body, handles }: MixControl): Box {
+  if (handles === null) return body;
+  const left = Math.min(body.x, handles.startX);
+  return {
+    x: left,
+    width: Math.max(body.x + body.width, handles.endX + MIX_HANDLE_WIDTH) - left,
+  };
 }

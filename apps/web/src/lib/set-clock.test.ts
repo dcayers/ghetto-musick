@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { assumedLengthNote, clockText, setClock } from "./set-clock.js";
+import { assumedLengthNote, clockText, pairSet, setClock } from "./set-clock.js";
 import { SECONDS_PER_BAR, secondsPerBar } from "./timeline-layout.js";
 import {
   TRACKS,
@@ -98,5 +98,47 @@ describe("clockText", () => {
     const clock = setClock(set("a", "b"), [track("a"), track("b")], []);
     expect(clockText(clock.totalSeconds, clock)).toBe("10:00");
     expect(assumedLengthNote(clock)).toBeUndefined();
+  });
+});
+
+describe("a set with trims", () => {
+  const trimmed = (points: Record<number, { inSeconds?: number; outSeconds?: number }>) => {
+    const whole = set("a", "a", "b");
+    return {
+      ...whole,
+      items: whole.items.map((item, index) => ({ ...item, ...points[index] })),
+    };
+  };
+  const tracks = [track("a"), track("b")];
+
+  it("trims the item and not the track, so another copy plays whole", () => {
+    const clock = setClock(trimmed({ 0: { inSeconds: 60, outSeconds: 200 } }), tracks, []);
+    expect(clock.slots.map((slot) => slot.durationSeconds)).toEqual([140, 300, 300]);
+    expect(clock.slots.map((slot) => slot.startSeconds)).toEqual([0, 140, 440]);
+    expect(clockText(clock.totalSeconds, clock)).toBe("12:20");
+  });
+
+  it("keeps a trim beside a song that is not in the library", () => {
+    const missing = trimmed({ 2: { inSeconds: 100 } });
+    const clock = setClock(
+      { ...missing, items: [{ id: "gone", trackId: "gone", notes: null }, ...missing.items] },
+      tracks,
+      [],
+    );
+    expect(clock.slots.map((slot) => slot.inSeconds)).toEqual([0, 0, 100]);
+  });
+
+  it("makes a set of two songs trimmed as the set plays them side by side", () => {
+    const whole = trimmed({ 1: { inSeconds: 60 }, 2: { outSeconds: 90 } });
+    const side = pairSet(whole, { sourceTrackId: "a", targetTrackId: "b" });
+    expect(side.items).toEqual([
+      { id: "pair-from", trackId: "a", notes: null, inSeconds: 60 },
+      { id: "pair-to", trackId: "b", notes: null, outSeconds: 90 },
+    ]);
+    // The other way round is not something the set plays.
+    expect(pairSet(whole, { sourceTrackId: "b", targetTrackId: "a" }).items).toEqual([
+      { id: "pair-from", trackId: "b", notes: null },
+      { id: "pair-to", trackId: "a", notes: null },
+    ]);
   });
 });

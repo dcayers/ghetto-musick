@@ -9,11 +9,12 @@
  *
  * Positions are the set clock's (`set-clock.ts`), so "1:42" on the transport
  * is the same 1:42 the Timeline view's ruler shows. Each track sounds from the
- * moment it comes in until its own end; a planned mix is the stretch where two
+ * moment it comes in until it goes out; a planned mix is the stretch where two
  * are sounding, and it is played as an equal-power crossfade across exactly
- * that overlap. A track plays from its first second at its own tempo — there
- * are no cue points or beat-matching yet, so this is a way to hear the order
- * and roughly how two tracks sit together, not a rendering of the mix.
+ * that overlap. A track plays from its in point to its out point (ADR-0018),
+ * or from end to end without them, at its own tempo — there is no beat-matching
+ * yet, so this is a way to hear the order and roughly how two tracks sit
+ * together, not a rendering of the mix.
  *
  * ## Effects and techniques
  *
@@ -48,7 +49,7 @@
  * transition being ignored.
  */
 
-import { resolvedSetTracks, setClock } from "../set-clock.js";
+import { resolvedSetItems, setClock } from "../set-clock.js";
 import {
   transitionBetween,
   type WorkspaceSet,
@@ -120,8 +121,14 @@ export interface PlaybackEntry {
   readonly artist: string;
   /** When the track comes in, in seconds from the start of the set. */
   readonly startSeconds: number;
-  /** When the track itself ends — past the next one's start during a mix. */
+  /** When it goes out — past the next one's start during a mix. */
   readonly endSeconds: number;
+  /**
+   * Where in its own audio it comes in. A file is played from here and the
+   * Spotify app is told to start here, and everything counted in the song's
+   * own time, its effects included, is counted from this much further on.
+   */
+  readonly inSeconds: number;
   /**
    * When the track starts and stops being heard. The same as its start and
    * end, except where the mix hands over at its middle: at a cut both tracks
@@ -216,13 +223,9 @@ export function buildPlan(
   spotify: SpotifyAccess = "unconfigured",
   effects: readonly PlaybackEffect[] = [],
 ): PlaybackPlan {
-  const resolved = resolvedSetTracks(set, tracks);
-  // The item each of those came from. A track played twice is two items, and
-  // an effect belongs to one of them.
-  const held = new Set(resolved.map((track) => track.id));
-  const items = set.items.filter((item) => held.has(item.trackId));
+  const resolved = resolvedSetItems(set, tracks);
   const { slots } = setClock(set, tracks, transitions);
-  const kinds = resolved.map((track) => playability(track, unplayable, spotify));
+  const kinds = resolved.map(({ track }) => playability(track, unplayable, spotify));
 
   /** True when the mix between two neighbours has to be a cut. */
   const cutBetween = (a: PlaybackMedium | null, b: PlaybackMedium | null): boolean =>
@@ -235,20 +238,22 @@ export function buildPlan(
    * never ours to shape (ADR-0014). Beside a silent track there is nothing to
    * hand over to, so the plan's fade is played as it was.
    */
-  const mixes = resolved.map((track, index): StyledMix | null => {
+  const mixes = resolved.map(({ track }, index): StyledMix | null => {
     const next = resolved[index + 1];
     const { handoverSeconds, overlapSeconds } = slots[index]!;
     if (!next || overlapSeconds <= 0) return null;
     if (kinds[index]!.medium !== "file" || kinds[index + 1]!.medium !== "file") return null;
-    const transition = transitionBetween(transitions, track.id, next.id);
+    const transition = transitionBetween(transitions, track.id, next.track.id);
     const style = transitionStyle(transition?.technique);
     return transition && style
       ? { transitionId: transition.id, style, startSeconds: handoverSeconds, seconds: overlapSeconds }
       : null;
   });
 
-  const entries = resolved.map((track, index): PlaybackEntry => {
-    const setItemId = items[index]!.id;
+  const entries = resolved.map(({ item, track }, index): PlaybackEntry => {
+    // The occurrence, not the track: a track played twice is two items, and an
+    // effect belongs to one of them.
+    const setItemId = item.id;
     const slot = slots[index]!;
     const { medium, silentBecause } = kinds[index]!;
     const start = slot.startSeconds;
@@ -274,6 +279,7 @@ export function buildPlan(
       artist: track.artist,
       startSeconds: start,
       endSeconds: end,
+      inSeconds: slot.inSeconds,
       soundFromSeconds: cutIn ? start + overlapIn / 2 : start,
       soundUntilSeconds: cutOut ? end - overlapOut / 2 : end,
       medium,
@@ -408,6 +414,16 @@ function shapeAt(entry: PlaybackEntry, positionSeconds: number): OutgoingShape |
   });
 }
 
+/**
+ * Where in its own audio a track is, at a moment on the set's clock.
+ *
+ * The one place the two are turned into each other, so a file, the Spotify app
+ * and the effects laid over a song all agree about where in it they are.
+ */
+export function songSecondsAt(entry: PlaybackEntry, positionSeconds: number): number {
+  return entry.inSeconds + positionSeconds - entry.startSeconds;
+}
+
 /** Where every control of the deck playing a track stands at a moment. */
 export interface TrackSound {
   /** Seconds into the track's own audio. */
@@ -429,7 +445,7 @@ export interface TrackSound {
  */
 export function soundAt(entry: PlaybackEntry, positionSeconds: number): TrackSound {
   const shape = shapeAt(entry, positionSeconds);
-  const offsetSeconds = positionSeconds - entry.startSeconds - (shape?.lagSeconds ?? 0);
+  const offsetSeconds = songSecondsAt(entry, positionSeconds) - (shape?.lagSeconds ?? 0);
   const laidOver = effectSettingsAt(entry.effects, offsetSeconds, entry.beatSeconds);
   return {
     offsetSeconds,
@@ -441,7 +457,7 @@ export function soundAt(entry: PlaybackEntry, positionSeconds: number): TrackSou
 
 export interface Sounding {
   readonly entry: PlaybackEntry;
-  /** Seconds into the set since the track came in. */
+  /** Seconds into the track's own audio. */
   readonly offsetSeconds: number;
   readonly gain: number;
 }
@@ -457,7 +473,7 @@ export function soundingAt(plan: PlaybackPlan, positionSeconds: number): Soundin
     )
     .map((entry) => ({
       entry,
-      offsetSeconds: positionSeconds - entry.startSeconds,
+      offsetSeconds: songSecondsAt(entry, positionSeconds),
       gain: gainAt(entry, positionSeconds),
     }));
 }

@@ -105,7 +105,13 @@ export async function getSet(setId: string): Promise<SetDetail> {
  */
 export async function addSetItem(
   setId: string,
-  input: { trackId: string; position?: number; notes?: string },
+  input: {
+    trackId: string;
+    position?: number;
+    notes?: string;
+    inSeconds?: number;
+    outSeconds?: number;
+  },
 ): Promise<SetItemDto> {
   const { data, error, response } = await api.POST("/v1/sets/{setId}/items", {
     params: { path: { setId } },
@@ -116,9 +122,38 @@ export async function addSetItem(
       // Omitted rather than sent as null when there was none: the field is
       // optional on the way in, and an explicit null is a different statement.
       ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      // And the points it was trimmed to, for the same undo.
+      ...(input.inSeconds !== undefined ? { inSeconds: input.inSeconds } : {}),
+      ...(input.outSeconds !== undefined ? { outSeconds: input.outSeconds } : {}),
     },
   });
   if (error || !data) fail(response.status, "Failed to add the track", error);
+  return data;
+}
+
+/** Where a set brings a song in and takes it out. Null is that end of its audio. */
+export interface TrimPoints {
+  readonly inSeconds: number | null;
+  readonly outSeconds: number | null;
+}
+
+/**
+ * Trims one item of the set — ADR-0018.
+ *
+ * Both points every time, moved or not. The server checks a point sent alone
+ * against the other one as it has it stored, so two edits that overtook each
+ * other could be refused for crossing when neither did.
+ */
+export async function trimSetItem(
+  setId: string,
+  itemId: string,
+  points: TrimPoints,
+): Promise<SetItemDto> {
+  const { data, error, response } = await api.PATCH("/v1/sets/{setId}/items/{itemId}", {
+    params: { path: { setId, itemId } },
+    body: { inSeconds: points.inSeconds, outSeconds: points.outSeconds },
+  });
+  if (error || !data) fail(response.status, "Failed to trim the track", error);
   return data;
 }
 

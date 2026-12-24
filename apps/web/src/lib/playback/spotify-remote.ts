@@ -28,7 +28,7 @@
  *    up, so the transport is moved on when Spotify's copy runs out.
  */
 
-import { isAudible, soundingAt, type PlaybackPlan } from "./plan.js";
+import { isAudible, songSecondsAt, soundingAt, type PlaybackPlan } from "./plan.js";
 
 export interface SpotifyStarted {
   readonly spotifyId: string;
@@ -459,7 +459,7 @@ function wantedAt(plan: PlaybackPlan, positionSeconds: number): Want | null {
     key: `${entry.index}:${entry.trackId}`,
     trackId: entry.trackId,
     offset: offsetSeconds,
-    stopOffset: entry.soundUntilSeconds - entry.startSeconds,
+    stopOffset: songSecondsAt(entry, entry.soundUntilSeconds),
     untilSeconds: entry.soundUntilSeconds,
     continues: next !== undefined && next.medium === "spotify",
   };

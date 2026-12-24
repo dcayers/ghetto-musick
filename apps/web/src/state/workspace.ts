@@ -31,10 +31,13 @@ import {
   removeSetItem as removeSetItemRequest,
   renameSet as renameSetRequest,
   reorderSetItem as reorderSetItemRequest,
+  trimSetItem as trimSetItemRequest,
+  type TrimPoints,
 } from "../lib/set-api.js";
 import { ApiError, updateTrackEnergy as updateTrackEnergyRequest } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
+import { UNTRIMMED } from "../lib/timeline-trim.js";
 import {
   GraphConflictError,
   addNode as addNodeRequest,
@@ -302,9 +305,12 @@ export type EditOp =
       readonly trackId: string;
       readonly position: number;
       readonly notes: string | null;
+      /** The points it was trimmed to, so a removed song comes back trimmed. */
+      readonly trim: TrimPoints;
     }
   | { readonly op: "removeSetItem"; readonly slot: SetItemSlot }
   | { readonly op: "reorderSetItem"; readonly slot: SetItemSlot; readonly toIndex: number }
+  | { readonly op: "trimSetItem"; readonly slot: SetItemSlot; readonly trim: TrimPoints }
   | EffectOp;
 
 /**
@@ -328,8 +334,8 @@ export interface EffectOp {
  *
  * Exactly the edits to the *plan* that the API can express in both
  * directions: placing, moving and removing a track on the canvas; drawing,
- * refining and removing a transition; adding, removing and reordering set
- * items; and every edit to an effect clip. Each has an inverse request, so an
+ * refining and removing a transition; adding, removing, reordering and
+ * trimming set items; and every edit to an effect clip. Each has an inverse request, so an
  * undo is a write the server accepts or refuses like any other — never a
  * local illusion.
  *
@@ -349,6 +355,7 @@ export type EditKind =
   | "add-to-set"
   | "remove-from-set"
   | "reorder-set"
+  | "trim-item"
   | "add-effect"
   | "move-effect"
   | "stretch-effect"
@@ -417,6 +424,15 @@ interface WorkspaceState {
   /* Selection */
   selectedTrackId: string | null;
   selectedTransitionId: string | null;
+  /**
+   * Which of the set's items was picked, when the track was picked there.
+   *
+   * A set can hold one track twice, and a track id cannot say which. Always
+   * beside `selectedTrackId`, never in place of it: the library, the graph and
+   * the inspector go on reading the track. Read it through `selectedSetItem`,
+   * which knows when it no longer means anything.
+   */
+  selectedItemId: string | null;
   /** Multi-select on the canvas; the primary track stays in `selectedTrackId`. */
   multiSelectedTrackIds: readonly string[];
 
@@ -455,6 +471,8 @@ interface WorkspaceState {
   /** Folds a freshly-read library in, leaving the rest of the workspace alone. */
   replaceTracks: (tracks: readonly WorkspaceTrack[], load: { truncated: boolean }) => void;
   selectTrack: (trackId: string | null) => void;
+  /** Selects one place in the set, and its track with it. */
+  selectSetItem: (itemId: string) => void;
   selectTransition: (transitionId: string | null) => void;
   setMultiSelection: (trackIds: readonly string[]) => void;
   clearSelection: () => void;
@@ -469,6 +487,11 @@ interface WorkspaceState {
   reorderSet: (from: number, to: number) => void;
   addTrackToSet: (trackId: string, position?: number) => void;
   removeSetItem: (itemId: string) => void;
+  /**
+   * Moves where a set item comes in and goes out, in its song's own time.
+   * False when that would change nothing, or when it could not and has said why.
+   */
+  trimSetItem: (itemId: string, points: TrimPoints) => boolean;
   addTrackToGraph: (trackId: string, x: number, y: number) => void;
   /**
    * Places several tracks as ONE undoable step and one request.
@@ -1165,7 +1188,7 @@ function coalesceRefinement(
 ): HistoryEntry | null {
   if (entry.at - previous.at > HISTORY_COALESCE_MS) return null;
   if (previous.kind !== "refine-transition" || entry.kind !== "refine-transition") {
-    return coalesceEffect(previous, entry);
+    return coalesceTrim(previous, entry) ?? coalesceEffect(previous, entry);
   }
 
   const previousRevert = previous.revert[0];
@@ -1203,6 +1226,28 @@ function coalesceRefinement(
       },
     ],
   };
+}
+
+/**
+ * The same for a trim: a held key moves a point beat by beat, and one Cmd-Z
+ * puts it back. The in point and the out point are two edits, however soon one
+ * follows the other.
+ */
+function coalesceTrim(previous: HistoryEntry, entry: HistoryEntry): HistoryEntry | null {
+  const [firstBack, lastBack] = [previous.revert[0], entry.revert[0]];
+  const [first, last] = [previous.reapply[0], entry.reapply[0]];
+  if (firstBack?.op !== "trimSetItem" || lastBack?.op !== "trimSetItem") return null;
+  if (first?.op !== "trimSetItem" || last?.op !== "trimSetItem") return null;
+  if (first.slot.trackId !== last.slot.trackId || first.slot.occurrence !== last.slot.occurrence) {
+    return null;
+  }
+  if (movedPoints(firstBack.trim, first.trim) !== movedPoints(lastBack.trim, last.trim)) return null;
+  return { ...previous, after: entry.after, at: entry.at, reapply: [last] };
+}
+
+/** Which of the two points differ, as one word to compare. */
+function movedPoints(a: TrimPoints, b: TrimPoints): string {
+  return `${a.inSeconds === b.inSeconds ? "" : "in"}${a.outSeconds === b.outSeconds ? "" : "out"}`;
 }
 
 /**
@@ -1462,10 +1507,13 @@ type ResolvedOp =
       readonly trackId: string;
       readonly position: number;
       readonly notes: string | null;
+      readonly trim: TrimPoints;
       readonly staged: Staged | null;
     }
   | { readonly kind: "removeSetItem"; readonly itemId: string }
   | { readonly kind: "reorderSetItem"; readonly itemId: string; readonly toIndex: number }
+  /** `from` is what the item was trimmed to before the step moved anything. */
+  | { readonly kind: "trimSetItem"; readonly itemId: string; readonly from: TrimPoints }
   | { readonly kind: "changeEffect"; readonly op: EffectOp };
 
 function findNodeByTrack(
@@ -1575,9 +1623,18 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
           trackId: op.trackId,
           position: op.position,
           notes: op.notes,
+          trim: op.trim,
           staged: null,
         });
         break;
+
+      case "trimSetItem": {
+        const item = findSetItemBySlot(state, op.slot);
+        if (item === undefined) return { ok: false, reason: REFUSE_NO_SET_ITEM };
+        if (isTempId(item.id)) return { ok: false, reason: REFUSE_PENDING };
+        plan.push({ kind: "trimSetItem", itemId: item.id, from: trimOf(item) });
+        break;
+      }
 
       case "removeSetItem":
       case "reorderSetItem": {
@@ -1888,6 +1945,8 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
           trackId: op.trackId,
           position: op.position,
           ...(op.notes !== null ? { notes: op.notes } : {}),
+          ...(op.trim.inSeconds !== null ? { inSeconds: op.trim.inSeconds } : {}),
+          ...(op.trim.outSeconds !== null ? { outSeconds: op.trim.outSeconds } : {}),
         }),
       );
       const staged = op.staged;
@@ -1897,6 +1956,11 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
           ...state.set,
           items: state.set.items.map((item) => (item.id === staged.tempId ? created : item)),
         },
+        // The song that was selected when it was taken out is back under a new
+        // id, and is still the one the DJ picked.
+        ...(state.selectedItemId === staged.staleId || state.selectedItemId === staged.tempId
+          ? { selectedItemId: created.id }
+          : {}),
       }));
       settleStaged(staged, created.id);
       // The server deleted the song's effects along with it. Part of this
@@ -1911,6 +1975,14 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
     case "reorderSetItem":
       await reorderSetItemRequest(requireSetId(), op.itemId, op.toIndex);
       return null;
+
+    case "trimSetItem": {
+      // The step has already put the points on the item, so what is sent is
+      // what is on screen, in turn with any trim made just before it.
+      const { isLatest, refusal } = await saveTrim(requireSetId(), op.itemId, op.from);
+      if (isLatest && refusal !== null) throw refusal;
+      return null;
+    }
 
     case "changeEffect":
       await effectHistory?.send(op.op);
@@ -2168,6 +2240,7 @@ const SET_OPS: ReadonlySet<EditOp["op"]> = new Set([
   "addSetItem",
   "removeSetItem",
   "reorderSetItem",
+  "trimSetItem",
   "changeEffect",
 ]);
 
@@ -2183,7 +2256,12 @@ function sameRunningOrder(a: WorkspaceSet, b: WorkspaceSet): boolean {
   if (a.id !== b.id || a.items.length !== b.items.length) return false;
   return a.items.every((item, index) => {
     const other = b.items[index];
-    return other !== undefined && other.trackId === item.trackId && other.notes === item.notes;
+    return (
+      other !== undefined &&
+      other.trackId === item.trackId &&
+      other.notes === item.notes &&
+      sameTrim(other, item)
+    );
   });
 }
 
@@ -2279,6 +2357,134 @@ function closeSet(): void {
     boothOpen: false,
   });
   rememberActiveSet(null);
+}
+
+/* ----------------------------------------------------------------- trims -- */
+
+/** An item's points, with one that is absent as null. */
+function trimOf(item: Pick<WorkspaceSetItem, "inSeconds" | "outSeconds">): TrimPoints {
+  return { inSeconds: item.inSeconds ?? null, outSeconds: item.outSeconds ?? null };
+}
+
+function sameTrim(
+  a: Pick<WorkspaceSetItem, "inSeconds" | "outSeconds">,
+  b: Pick<WorkspaceSetItem, "inSeconds" | "outSeconds">,
+): boolean {
+  const [one, other] = [trimOf(a), trimOf(b)];
+  return one.inSeconds === other.inSeconds && one.outSeconds === other.outSeconds;
+}
+
+/** An item's trim on its way to the server. */
+interface TrimSave {
+  /** The points the server last confirmed, which a refusal goes back to. */
+  confirmed: TrimPoints;
+  /** Bumped by every edit, so an earlier one knows a later one took over. */
+  turn: number;
+  /** The undo entries for points the server has not agreed to yet. */
+  readonly entries: Set<number>;
+  /** Resolves to why the server refused, or null. */
+  running: Promise<unknown>;
+}
+
+/**
+ * Trims in flight, by set item.
+ *
+ * One request at a time for each item, carrying the points as they are by
+ * then: a held key asks for a dozen, and the server has to end on the last of
+ * them whatever order the network answers in. The energy rating and an effect
+ * clip are saved the same way, for the same reason.
+ */
+const trimSaves = new Map<string, TrimSave>();
+
+/**
+ * The last undo entry each item's trims settled in. A key pressed again soon
+ * after is folded into that entry, and refusing the second must not forget the
+ * first, which the server took.
+ */
+const settledTrimEntries = new Map<string, number>();
+
+function itemById(itemId: string): WorkspaceSetItem | undefined {
+  return useWorkspace.getState().set.items.find((item) => item.id === itemId);
+}
+
+function applyTrim(itemId: string, points: TrimPoints): void {
+  useWorkspace.setState((state) => ({
+    set: {
+      ...state.set,
+      items: state.set.items.map((item) =>
+        item.id === itemId && !sameTrim(item, points) ? { ...item, ...points } : item,
+      ),
+    },
+  }));
+}
+
+/**
+ * Brings the server to the points an item has here. `from` is what they were
+ * before the edit, which is what the server has when nothing is in flight.
+ */
+async function saveTrim(
+  setId: string,
+  itemId: string,
+  from: TrimPoints,
+  entryId: number | null = null,
+): Promise<{ readonly isLatest: boolean; readonly refusal: unknown }> {
+  let save = trimSaves.get(itemId);
+  if (save === undefined) {
+    save = { confirmed: from, turn: 0, entries: new Set(), running: Promise.resolve(null) };
+    trimSaves.set(itemId, save);
+    useWorkspace.setState({ saveState: "saving" });
+    save.running = sendTrims(setId, itemId, save);
+  }
+  if (entryId !== null && settledTrimEntries.get(itemId) !== entryId) save.entries.add(entryId);
+  save.turn += 1;
+  const { turn } = save;
+  const refusal = await save.running;
+  return { isLatest: save.turn === turn, refusal };
+}
+
+async function sendTrims(setId: string, itemId: string, save: TrimSave): Promise<unknown> {
+  // So that the edit that started this is in `save` before the first look.
+  await Promise.resolve();
+  try {
+    for (;;) {
+      const item = itemById(itemId);
+      // Gone from the set, and its row with it; or there is nothing left to say.
+      if (item === undefined || sameTrim(item, save.confirmed)) return null;
+      const wanted = trimOf(item);
+      const sent = [...save.entries];
+      try {
+        const answer = trimOf(adaptSetItem(await trimSetItemRequest(setId, itemId, wanted)));
+        save.confirmed = answer;
+        for (const entry of sent) {
+          save.entries.delete(entry);
+          settledTrimEntries.set(itemId, entry);
+        }
+        // The answer is what was stored, times rounded. Unless the points have
+        // moved again since, in which case those are the newer claim.
+        const now = itemById(itemId);
+        if (now !== undefined && sameTrim(now, wanted)) applyTrim(itemId, answer);
+      } catch (error) {
+        const now = itemById(itemId);
+        if (now === undefined) return null;
+        // Moved again since: that gets a try of its own.
+        if (!sameTrim(now, wanted)) continue;
+        applyTrim(itemId, save.confirmed);
+        // Every step the server never took, not only the last: an entry for a
+        // trim that was refused would offer to undo something that never was.
+        for (const entry of save.entries) forgetHistoryEntry(entry);
+        return error ?? new Error("The server refused the change.");
+      }
+    }
+  } finally {
+    // In the same breath as the last look, so an edit made after it starts a
+    // save of its own and is never left with nobody to send it.
+    trimSaves.delete(itemId);
+    if (trimSaves.size === 0) {
+      useWorkspace.setState((state) =>
+        state.saveState === "saving" ? { saveState: "saved" } : {},
+      );
+    }
+  }
 }
 
 /* ---------------------------------------------------------- track energy -- */
@@ -2410,6 +2616,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   // §4: the workspace opens on a track, never on an empty inspector.
   selectedTrackId: "trk-innerbloom",
   selectedTransitionId: null,
+  selectedItemId: null,
   multiSelectedTrackIds: [],
 
   view: initial.view,
@@ -2449,6 +2656,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       set: liveSet?.set ?? EMPTY_SET,
       selectedTrackId: graph.nodes[0]?.trackId ?? null,
       selectedTransitionId: null,
+      selectedItemId: null,
       multiSelectedTrackIds: [],
       saveState: "saved",
       // The demo snapshot the live graph replaces is a different workspace.
@@ -2473,13 +2681,26 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     set({
       selectedTrackId: trackId,
       selectedTransitionId: null,
+      selectedItemId: null,
       multiSelectedTrackIds: [],
     }),
+
+  selectSetItem: (itemId) => {
+    const item = get().set.items.find((candidate) => candidate.id === itemId);
+    if (item === undefined) return;
+    set({
+      selectedTrackId: item.trackId,
+      selectedTransitionId: null,
+      selectedItemId: itemId,
+      multiSelectedTrackIds: [],
+    });
+  },
 
   selectTransition: (transitionId) =>
     set({
       selectedTrackId: null,
       selectedTransitionId: transitionId,
+      selectedItemId: null,
       multiSelectedTrackIds: [],
     }),
 
@@ -2487,11 +2708,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     set({
       selectedTrackId: trackIds[0] ?? null,
       selectedTransitionId: null,
+      selectedItemId: null,
       multiSelectedTrackIds: [...trackIds],
     }),
 
   clearSelection: () =>
-    set({ selectedTrackId: null, selectedTransitionId: null, multiSelectedTrackIds: [] }),
+    set({
+      selectedTrackId: null,
+      selectedTransitionId: null,
+      selectedItemId: null,
+      multiSelectedTrackIds: [],
+    }),
 
   setView: (view) => {
     set({ view });
@@ -2628,7 +2855,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         label: `Add ${titleOf(before, trackId)} to the set`,
         before: slicesOf(before),
         revert: [{ op: "removeSetItem", slot: slotAt(get().set.items, at) }],
-        reapply: [{ op: "addSetItem", trackId, position: at, notes: null }],
+        reapply: [{ op: "addSetItem", trackId, position: at, notes: null, trim: UNTRIMMED }],
       });
     };
 
@@ -2669,6 +2896,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
             ...state.set,
             items: state.set.items.map((item) => (item.id === tempId ? created : item)),
           },
+          ...(state.selectedItemId === tempId ? { selectedItemId: created.id } : {}),
           saveState: "saved",
         }));
         rekeyHistory(tempId, created.id);
@@ -2696,8 +2924,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (removed === undefined) return;
 
     // Read before the splice: the slot the reapply resolves against is the
-    // one the item occupies now, and the note is the thing an undo must carry
-    // back — it is the only field on an item the API stores.
+    // one the item occupies now, and the note and the trim are what an undo
+    // must carry back — the fields on an item that the DJ gave it.
     const slot = slotAt(before.set.items, index);
 
     set((state) => ({
@@ -2713,7 +2941,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       label: `Remove ${titleOf(before, removed.trackId)} from the set`,
       before: slicesOf(before),
       revert: [
-        { op: "addSetItem", trackId: removed.trackId, position: index, notes: removed.notes },
+        {
+          op: "addSetItem",
+          trackId: removed.trackId,
+          position: index,
+          notes: removed.notes,
+          trim: trimOf(removed),
+        },
       ],
       reapply: [{ op: "removeSetItem", slot }],
     });
@@ -2738,6 +2972,53 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         );
       }
     })());
+  },
+
+  trimSetItem: (itemId, points) => {
+    const before = get();
+    const { items } = before.set;
+    const index = items.findIndex((item) => item.id === itemId);
+    const item = items[index];
+    if (item === undefined || sameTrim(item, points)) return false;
+
+    const title = titleOf(before, item.trackId);
+    const live = before.source === "live";
+    // There is no row to trim until the server has made it. Refused here
+    // rather than kept for later, as an effect on such a song is.
+    if (live && isTempId(itemId)) {
+      before.announceFailure(
+        `${title} is still being added to the set — try again in a moment.`,
+      );
+      return false;
+    }
+
+    const from = trimOf(item);
+    applyTrim(itemId, points);
+    if (!live) set({ saveState: "unsaved" });
+    const slot = slotAt(items, index);
+    const entryId = pushHistory({
+      kind: "trim-item",
+      label: `Trim ${title}`,
+      before: slicesOf(before),
+      revert: [{ op: "trimSetItem", slot, trim: from }],
+      reapply: [{ op: "trimSetItem", slot, trim: points }],
+    });
+
+    const setId = before.setId;
+    if (!live || setId === null) return true;
+    trackSetWrite(
+      saveTrim(setId, itemId, from, entryId).then(({ isLatest, refusal }) => {
+        if (!isLatest || refusal === null) return;
+        const isGone = refusal instanceof ApiError && refusal.status === 404;
+        const reason = isGone
+          ? " It is no longer in the set — it may have been removed in another window."
+          : refusal instanceof Error && refusal.message
+            ? ` ${refusal.message.replace(/\.$/, "")}.`
+            : "";
+        get().announceFailure(`Could not trim ${title}, so it plays as it did before.${reason}`);
+      }),
+    );
+    return true;
   },
 
   addTrackToGraph: (trackId, x, y) => {
@@ -3587,6 +3868,30 @@ export function useTrackById(id: string | null | undefined): WorkspaceTrack | nu
 
 export function useSelectedTrackId(): string | null {
   return useWorkspace((state) => state.selectedTrackId);
+}
+
+/**
+ * The set item that was picked, or null when a track was picked somewhere
+ * else. Also null once the item has left the set, or another track has been
+ * selected since by something that knows nothing of set items.
+ */
+export function selectedSetItem(
+  state: Pick<WorkspaceState, "selectedItemId" | "selectedTrackId" | "set">,
+): WorkspaceSetItem | null {
+  if (state.selectedItemId === null) return null;
+  const item = state.set.items.find((candidate) => candidate.id === state.selectedItemId);
+  return item !== undefined && item.trackId === state.selectedTrackId ? item : null;
+}
+
+/**
+ * Whether a card or a clip in the set is the selected one. One of two copies
+ * of a song when that copy was picked, and every copy when the song was
+ * picked where there are no copies to choose from: the library, the graph.
+ */
+export function useIsItemSelected(): (itemId: string, trackId: string) => boolean {
+  const itemId = useWorkspace((state) => selectedSetItem(state)?.id ?? null);
+  const trackId = useSelectedTrackId();
+  return (item, track) => (itemId === null ? track === trackId : item === itemId);
 }
 
 export function useSelectedTransitionId(): string | null {

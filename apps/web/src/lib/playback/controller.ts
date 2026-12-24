@@ -267,7 +267,7 @@ export class TransportController {
       return;
     }
     this.audition = after;
-    const place = this.position - before.outgoingStartSeconds + after.outgoingStartSeconds;
+    const place = this.position - before.outgoingZeroSeconds + after.outgoingZeroSeconds;
     if (this.settleAt(Math.max(place, after.startSeconds))) {
       this.syncEngine(true);
       this.publish();

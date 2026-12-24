@@ -45,8 +45,9 @@ import {
   type WorkspaceTransition,
 } from "../lib/workspace-data.js";
 import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
+import type { TimelineSlot } from "../lib/timeline-layout.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
-import { PANEL_LIMITS, useWorkspace } from "../state/workspace.js";
+import { PANEL_LIMITS, useIsItemSelected, useWorkspace } from "../state/workspace.js";
 import { CardProgress } from "./playback-marks.js";
 
 /**
@@ -124,9 +125,9 @@ export function SetTimeline() {
   const tracks = useWorkspace((state) => state.tracks);
   const transitions = useWorkspace((state) => state.transitions);
   const overlayMetric = useWorkspace((state) => state.overlayMetric);
-  const selectedTrackId = useWorkspace((state) => state.selectedTrackId);
+  const isItemSelected = useIsItemSelected();
   const selectedTransitionId = useWorkspace((state) => state.selectedTransitionId);
-  const selectTrack = useWorkspace((state) => state.selectTrack);
+  const selectSetItem = useWorkspace((state) => state.selectSetItem);
   const selectTransition = useWorkspace((state) => state.selectTransition);
   const togglePanel = useWorkspace((state) => state.togglePanel);
   const setPanelSize = useWorkspace((state) => state.setPanelSize);
@@ -294,14 +295,15 @@ export function SetTimeline() {
                         geo={geo}
                         total={set.items.length}
                         shortcutHintId={shortcutHintId}
-                        isSelected={slot.track.id === selectedTrackId}
+                        isSelected={isItemSelected(slot.itemId, slot.track.id)}
+                        slotTimes={clock.slots[position]!}
                         isDropTarget={editing.isDropTarget(slot)}
                         isDragging={editing.isDragging(slot)}
                         transition={
                           next ? transitionBetween(transitions, slot.track.id, next.track.id) : null
                         }
                         selectedTransitionId={selectedTransitionId}
-                        onSelectTrack={selectTrack}
+                        onSelect={selectSetItem}
                         onSelectTransition={selectTransition}
                         onAnnounce={announce}
                         onMove={editing.move}
@@ -327,7 +329,7 @@ export function SetTimeline() {
                   height={CHART_HEIGHT}
                   metric={overlayMetric}
                   domain={domain}
-                  selectedTrackId={selectedTrackId}
+                  isSelected={isItemSelected}
                   // One guide per track boundary, sitting under the transition
                   // block it belongs to.
                   guides={slots.slice(0, -1).map((_, position) => boundaryX(position, geo))}
@@ -356,11 +358,12 @@ function TrackSlotWithLink({
   total,
   shortcutHintId,
   isSelected,
+  slotTimes,
   isDropTarget,
   isDragging,
   transition,
   selectedTransitionId,
-  onSelectTrack,
+  onSelect,
   onSelectTransition,
   onAnnounce,
   onMove,
@@ -374,11 +377,13 @@ function TrackSlotWithLink({
   /** The lane's one shared reorder-shortcut description. */
   shortcutHintId: string;
   isSelected: boolean;
+  /** When it plays and how much of it, on the set's clock. */
+  slotTimes: TimelineSlot;
   isDropTarget: boolean;
   isDragging: boolean;
   transition: WorkspaceTransition | null;
   selectedTransitionId: string | null;
-  onSelectTrack: (trackId: string) => void;
+  onSelect: (itemId: string) => void;
   onSelectTransition: (transitionId: string) => void;
   onAnnounce: (message: string) => void;
   onMove: (from: number, to: number, title: string) => void;
@@ -387,6 +392,9 @@ function TrackSlotWithLink({
   dragProps: ReturnType<ReturnType<typeof useSetLaneEditing>["cardDragProps"]>;
 }) {
   const { track, index } = slot;
+  // How long it plays in this set, which a trim makes less than the song.
+  const plays = formatDuration(slotTimes.assumed ? null : slotTimes.durationSeconds);
+  const isShorter = !slotTimes.assumed && slotTimes.durationSeconds !== track.durationSeconds;
 
   return (
     <>
@@ -416,8 +424,8 @@ function TrackSlotWithLink({
       >
         <CardProgress index={index} />
         <Button
-          onPress={() => onSelectTrack(track.id)}
-          aria-label={cardLabel(track, index + 1, total)}
+          onPress={() => onSelect(slot.itemId)}
+          aria-label={cardLabel(track, index + 1, total, isShorter ? [`plays ${plays}`] : [])}
           aria-describedby={shortcutHintId}
           // `aria-current` rather than `aria-pressed`: the card is not a toggle,
           // it is the one item of the set currently in focus elsewhere.
@@ -480,7 +488,7 @@ function TrackSlotWithLink({
             <EnergyDots value={track.energy} size="4px" />
             {geo.showCardDuration && (
               <span className="text-ink-subtle ml-auto font-mono text-meta tabular-nums">
-                {formatDuration(track.durationSeconds)}
+                {plays}
               </span>
             )}
           </div>

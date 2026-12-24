@@ -1,4 +1,4 @@
-import { useEffect, useId, type ReactNode } from "react";
+import { useEffect, useId, useMemo, type ReactNode } from "react";
 import {
   Button,
   Slider,
@@ -7,11 +7,12 @@ import {
   ToggleButton,
   ToggleButtonGroup,
 } from "react-aria-components";
-import { Trash2, VolumeX } from "lucide-react";
+import { Scissors, Trash2, VolumeX } from "lucide-react";
 
 import { Artwork, Truncate, cx } from "../primitives.js";
 import { EFFECT_COLOR, EffectMark, EffectShape } from "../timeline/effect-mark.js";
 import { usePlannedOnly } from "../timeline/use-planned-only.js";
+import { usePlayedSlot } from "../use-played-slot.js";
 import { Field, Section } from "../ui.js";
 import type { EffectOf, SetEffect } from "../../lib/set-effects-api.js";
 import {
@@ -22,6 +23,7 @@ import {
 } from "../../lib/set-effects.js";
 import { EQ_KILL_DB } from "../../lib/playback/effects.js";
 import { effectDetail, spanWords } from "../../lib/set-effect-text.js";
+import { playedPart, trimNotes } from "../../lib/set-effects-layout.js";
 import type { WorkspaceTrack } from "../../lib/workspace-data.js";
 import { useSetEffects, withTrial } from "../../state/set-effects.js";
 import { useWorkspace } from "../../state/workspace.js";
@@ -62,6 +64,16 @@ function EffectInspectorBody({ effect, track }: { effect: SetEffect; track: Work
   const word = EFFECT_LABEL[effect.kind];
   const { bpm } = track;
   const { starts, lasts } = spanWords(effect, bpm);
+  const slot = usePlayedSlot(effect.setItemId);
+  const trimmed = useMemo(() => {
+    if (slot === null) return [];
+    const stretch = {
+      inSeconds: slot.inSeconds,
+      outSeconds: slot.inSeconds + slot.durationSeconds,
+      audioSeconds: slot.audioSeconds,
+    };
+    return trimNotes(track.title, playedPart(effect, stretch), stretch);
+  }, [effect, slot, track.title]);
   const isCut =
     track.durationSeconds !== null && drawnSpan(effect, track.durationSeconds).isCut;
 
@@ -98,6 +110,11 @@ function EffectInspectorBody({ effect, track }: { effect: SetEffect; track: Work
             {planned}.
           </Note>
         )}
+        {trimmed.map((note) => (
+          <Note key={note} icon={<Scissors size={13} aria-hidden="true" className="mt-px shrink-0" />}>
+            {note}.
+          </Note>
+        ))}
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">

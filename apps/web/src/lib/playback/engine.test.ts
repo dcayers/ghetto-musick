@@ -62,6 +62,7 @@ function entry(index: number, start: number, end: number, over: Partial<Playback
     artist: "",
     startSeconds: start,
     endSeconds: end,
+    inSeconds: 0,
     soundFromSeconds: start,
     soundUntilSeconds: end,
     medium: over.silentBecause == null ? "file" : null,

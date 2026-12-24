@@ -163,7 +163,7 @@ describe("auditionOf", () => {
       inSet: true,
       startSeconds: 172,
       endSeconds: 198,
-      outgoingStartSeconds: 90,
+      outgoingZeroSeconds: 90,
       blocker: null,
       note: null,
     });
@@ -199,7 +199,7 @@ describe("auditionOf", () => {
       inSet: false,
       startSeconds: 82,
       endSeconds: 108,
-      outgoingStartSeconds: 0,
+      outgoingZeroSeconds: 0,
       into: "Title c",
     });
     expect(audition.plan.entries.map((entry) => entry.trackId)).toEqual(["a", "c"]);
@@ -314,5 +314,44 @@ describe("auditionOf", () => {
     it("says nothing of a mix that plays as planned", () => {
       expect(noteOf({}, {}).note).toBeNull();
     });
+  });
+});
+
+describe("hearing a mix of trimmed songs", () => {
+  const TRACKS_AB = [track("a"), track("b")];
+  const trimmed = (...points: { inSeconds?: number; outSeconds?: number }[]): WorkspaceSet => {
+    const set = setOf("a", "b");
+    return { ...set, items: set.items.map((item, index) => ({ ...item, ...points[index] })) };
+  };
+
+  it("is the mix over the end of what plays", () => {
+    const blend = mix("a", "b", 5);
+    const audition = auditionOf(
+      blend,
+      source(trimmed({ inSeconds: 20, outSeconds: 80 }, { inSeconds: 30 }), TRACKS_AB, [blend]),
+    )!;
+    // 60 s play, the last 10 of them mixed, and 8 s heard either side.
+    expect(audition).toMatchObject({ startSeconds: 42, endSeconds: 68, outgoingZeroSeconds: -20 });
+    expect(soundingAt(audition.plan, 55).map((sound) => sound.offsetSeconds)).toEqual([75, 35]);
+  });
+
+  it("does not start before the outgoing song comes in, or go on after the next goes out", () => {
+    const blend = mix("a", "b", 5);
+    const short = trimmed({ inSeconds: 85 }, { outSeconds: 15 });
+    const audition = auditionOf(blend, source(short, TRACKS_AB, [blend]))!;
+    // 15 s each: the mix is clamped to half of that.
+    expect(audition).toMatchObject({ startSeconds: 0, endSeconds: 22.5 });
+  });
+
+  it("keeps the trims for another transition between the same two neighbours", () => {
+    const used = mix("a", "b", 5);
+    const other = mix("a", "b", 2, { id: "other", technique: "echo-out" });
+    const audition = auditionOf(
+      other,
+      source(trimmed({ outSeconds: 60 }, { inSeconds: 30 }), TRACKS_AB, [used, other]),
+    )!;
+    expect(audition.inSet).toBe(false);
+    expect(audition.plan.entries[0]!.endSeconds).toBe(60);
+    expect(audition.plan.entries[1]!.inSeconds).toBe(30);
   });
 });

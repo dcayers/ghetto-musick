@@ -9,6 +9,7 @@ import {
   cutReason,
   mixCentre,
   mixControls,
+  mixExtent,
   mixLengthText,
   mixSpans,
   snapBars,
@@ -156,10 +157,10 @@ describe("words", () => {
 
 describe("a mix's controls", () => {
   const label = { full: 120, stacked: 60 };
-  const extent = (control: MixControl) =>
-    control.handles
-      ? { left: control.handles.startX, right: control.handles.endX + MIX_HANDLE_WIDTH }
-      : { left: control.body.x, right: control.body.x + control.body.width };
+  const extent = (control: MixControl) => {
+    const { x, width } = mixExtent(control);
+    return { left: x, right: x + width };
+  };
 
   it("puts the handles on the block's own edges when it is wide enough", () => {
     const [control] = mixControls([{ x: 100, width: 300 }], [label]);
@@ -187,6 +188,22 @@ describe("a mix's controls", () => {
       return controls[1]!.size;
     });
     expect(sizes).toEqual(["full", "stacked", "compact", "compact", "compact"]);
+  });
+
+  it("steps down near either end of the lane, and never goes past it", () => {
+    const lane = { from: -16, to: 516 };
+    const sizes = [100, 50, 20].map((fromEnd) => {
+      const atEach = [fromEnd - 2, 500 - fromEnd - 2].map(
+        (x) => mixControls([{ x, width: 4 }], [label], lane)[0]!,
+      );
+      for (const control of atEach) {
+        expect(extent(control).left).toBeGreaterThanOrEqual(lane.from);
+        expect(extent(control).right).toBeLessThanOrEqual(lane.to);
+      }
+      expect(atEach[0]!.size).toBe(atEach[1]!.size);
+      return atEach[0]!.size;
+    });
+    expect(sizes).toEqual(["full", "stacked", "compact"]);
   });
 
   it("drops the handles before it drops the label", () => {

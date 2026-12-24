@@ -179,7 +179,7 @@ export const tenths = (value: number) => String(Math.round(value * 10) / 10);
  * `formatDuration` rounds to the second. A clip snapped to a beat rarely starts
  * on one, and a half-beat echo would read as lasting "0:00".
  */
-function clockTenths(seconds: number): string {
+export function clockTenths(seconds: number): string {
   // Whole tenths throughout, so 59.96 carries into the minute.
   const total = Math.round(seconds * 10);
   const hours = Math.floor(total / 36_000);
@@ -192,7 +192,7 @@ function clockTenths(seconds: number): string {
 }
 
 /** A length is never nothing, so one too short to show says that instead. */
-function lengthTenths(seconds: number): string {
+export function lengthTenths(seconds: number): string {
   return seconds < 0.05 ? "under 0:00.1" : clockTenths(seconds);
 }
 

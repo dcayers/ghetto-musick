@@ -375,6 +375,7 @@ export function TransitionBlock({
             <TechniqueMenu
               label={menuLabel}
               current={transition.technique}
+              transitionId={transition.id}
               onChoose={onChooseTechnique}
             >
               <Button

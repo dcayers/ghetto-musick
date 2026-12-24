@@ -7,6 +7,7 @@ import {
   laneWidth,
   layoutTimeline,
   longestOverlap,
+  playedStretch,
   rulerTicks,
   secondsPerBar,
 } from "./timeline-layout.js";
@@ -150,5 +151,82 @@ describe("rulerTicks", () => {
 
   it("is a single tick for an empty set", () => {
     expect(rulerTicks(0, 1)).toEqual([0]);
+  });
+});
+
+describe("in and out points", () => {
+  const trimmed = (
+    durationSeconds: number | null,
+    inSeconds: number | null,
+    outSeconds: number | null,
+    mixBarsToNext: number | null = null,
+  ) => ({ durationSeconds, inSeconds, outSeconds, mixBarsToNext, bpm: 120 });
+
+  it("counts a track for the stretch between its points", () => {
+    const layout = layoutTimeline([trimmed(300, 30, 250), trimmed(240, null, 200), entry(100)]);
+
+    expect(layout.slots.map((slot) => slot.startSeconds)).toEqual([0, 220, 420]);
+    expect(layout.slots.map((slot) => slot.durationSeconds)).toEqual([220, 200, 100]);
+    expect(layout.slots[0]).toMatchObject({ inSeconds: 30, audioSeconds: 300, assumed: false });
+    expect(layout.totalSeconds).toBe(520);
+    expect(layout.approximateFrom).toBeNull();
+  });
+
+  it("clamps a mix to half of what plays, not half of the song", () => {
+    // 32 bars at 120 BPM is 64s. The second track plays for 40 of its 300.
+    const layout = layoutTimeline([trimmed(300, null, null, 32), trimmed(300, 100, 140)]);
+
+    expect(layout.slots[0]!.overlapSeconds).toBe(20);
+    expect(layout.slots[1]!.startSeconds).toBe(280);
+    expect(layout.totalSeconds).toBe(320);
+  });
+
+  it("reads an out point past the end as the end", () => {
+    const [slot] = layoutTimeline([trimmed(300, 60, 9000)]).slots;
+    expect(slot).toMatchObject({ inSeconds: 60, durationSeconds: 240 });
+  });
+
+  it("plays a song whole when its in point leaves nothing of it", () => {
+    for (const from of [300, 5000]) {
+      const [slot] = layoutTimeline([trimmed(300, from, null)]).slots;
+      expect(slot).toMatchObject({ inSeconds: 0, durationSeconds: 300 });
+    }
+    // As far as the out point, which is still a point inside the song.
+    expect(playedStretch(trimmed(300, 200, 100), 360)).toMatchObject({
+      inSeconds: 0,
+      outSeconds: 100,
+    });
+  });
+
+  it("never gives a track a length of nothing or less, whatever its points", () => {
+    for (const length of [null, 0.5, 300]) {
+      for (const from of [null, 0, 299.999, 300, 86_400]) {
+        for (const to of [null, 0.001, 300, 86_400]) {
+          const [slot] = layoutTimeline([trimmed(length, from, to)]).slots;
+          expect(slot!.durationSeconds).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
+  it("knows how long a track of unknown length plays once it has an out point", () => {
+    const layout = layoutTimeline([trimmed(null, 30, 200), entry(300)]);
+
+    expect(layout.slots[0]).toMatchObject({ durationSeconds: 170, assumed: false });
+    expect(layout.approximateFrom).toBeNull();
+    expect(layout.assumedSeconds).toBeNull();
+  });
+
+  it("takes an in point off the assumed length, and still calls it an assumption", () => {
+    const layout = layoutTimeline([trimmed(null, 30, null), entry(300)]);
+
+    expect(layout.slots[0]).toMatchObject({ inSeconds: 30, durationSeconds: 270, assumed: true });
+    expect(layout.approximateFrom).toBe(0);
+    expect(layout.assumedSeconds).toBe(300);
+  });
+
+  it("assumes a length from whole songs, however little of them plays", () => {
+    const layout = layoutTimeline([trimmed(400, 0, 20), entry(null)]);
+    expect(layout.slots[1]!.durationSeconds).toBe(400);
   });
 });

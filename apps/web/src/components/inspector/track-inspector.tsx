@@ -42,7 +42,8 @@ import {
   inkOn,
 } from "../../lib/track-analysis.js";
 import { useWaveformState } from "../../lib/waveform-hook.js";
-import { useWorkspace } from "../../state/workspace.js";
+import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
+import { ClipSection } from "./clip-section.js";
 
 /**
  * Track inspector — §9.
@@ -461,6 +462,8 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
   const tracks = useWorkspace((state) => state.tracks);
   const setTrackEnergy = useWorkspace((state) => state.setTrackEnergy);
   const waveform = useWaveformState(track.id);
+  /** The place in the set this track was picked at, when it was picked in the set. */
+  const item = useWorkspace(selectedSetItem);
 
   const [position, setPosition] = useState(0);
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
@@ -606,6 +609,8 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
             enough to be taken for it. */}
         <p className="text-ink-subtle mt-1 text-meta">{waveformNote(track, waveform)}</p>
       </div>
+
+      {item !== null && item.trackId === track.id && <ClipSection item={item} track={track} />}
 
       <Section id="track-metadata" title="Metadata">
         <dl>

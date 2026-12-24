@@ -12,6 +12,7 @@ function entry(index: number, start: number, end: number, silentBecause: string 
     artist: "",
     startSeconds: start,
     endSeconds: end,
+    inSeconds: 0,
     soundFromSeconds: start,
     soundUntilSeconds: end,
     medium: silentBecause === null ? "file" : null,
@@ -524,7 +525,7 @@ describe("hearing one mix", () => {
       transitionId: "tx",
       from: "Track 0",
       into: "Track 1",
-      outgoingStartSeconds: 0,
+      outgoingZeroSeconds: 0,
       inSet: true,
       blocker: null,
       note: null,
@@ -845,7 +846,7 @@ describe("hearing one mix", () => {
       const later = planOf(entry(0, 0, 50), entry(1, 50, 150), entry(2, 140, 240));
       const { controller, state, pass } = harness(later);
       controller.hear(
-        auditionOf(later, { startSeconds: 132, endSeconds: 158, outgoingStartSeconds: 50 }),
+        auditionOf(later, { startSeconds: 132, endSeconds: 158, outgoingZeroSeconds: 50 }),
       );
       pass(6);
       expect(state().positionSeconds).toBe(138);

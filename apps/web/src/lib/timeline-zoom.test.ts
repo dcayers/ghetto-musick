@@ -11,6 +11,7 @@ import {
   comfortableScale,
   drawnScale,
   fitScale,
+  scrollToHold,
   wheelFactor,
   zoomBy,
 } from "./timeline-zoom.js";
@@ -110,5 +111,24 @@ describe("arriving at a mix", () => {
 
   it("goes no closer than the zoom does", () => {
     expect(comfortableScale(0.5, 2, 1000)).toBe(MAX_PX_PER_SECOND);
+  });
+});
+
+describe("holding what is selected in the window", () => {
+  // A window 1000 wide, with the first 50 under the lanes' names.
+  const hold = (scrollLeft: number, x: number, width: number) =>
+    scrollToHold(scrollLeft, { x, width }, 50, 1000);
+
+  it("does not move for something that is in it already", () => {
+    expect(hold(400, 600, 200)).toBe(400);
+  });
+
+  it("brings one out from under the names, and in from the right", () => {
+    expect(hold(400, 430, 200)).toBe(430 - 58);
+    expect(hold(400, 1300, 200)).toBe(1500 - 992);
+  });
+
+  it("leaves one that is wider than the window where it is", () => {
+    expect(hold(400, 300, 1200)).toBe(400);
   });
 });

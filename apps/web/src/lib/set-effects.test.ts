@@ -55,6 +55,13 @@ describe("where a new clip goes", () => {
     expect(startSeconds + durationSeconds).toBeLessThanOrEqual(100);
   });
 
+  it("starts on the first beat that plays when its song comes in late", () => {
+    // In at 30.2: the beat before that would be half unheard.
+    expect(placeSpan(4, song, false, 30.2)).toEqual(span(30.5, 16));
+    expect(placeSpan(4, song, true, 30.2)).toEqual(span(30.2, 16));
+    expect(placeSpan(60, song, false, 30.2)).toEqual(span(60, 16));
+  });
+
   it("starts at the beginning when it is dropped before it", () => {
     expect(placeSpan(-4, song)).toEqual(span(0, 16));
   });
@@ -176,9 +183,9 @@ describe("a copy straight after a clip", () => {
 describe("which song a drop is for", () => {
   // The second song comes in on the other deck while the first is playing.
   const songs = [
-    { itemId: "one", deck: "a" as const, startSeconds: 0, durationSeconds: 300 },
-    { itemId: "two", deck: "b" as const, startSeconds: 270, durationSeconds: 300 },
-    { itemId: "three", deck: "a" as const, startSeconds: 540, durationSeconds: 300 },
+    { itemId: "one", deck: "a" as const, startSeconds: 0, inSeconds: 0, playedSeconds: 300 },
+    { itemId: "two", deck: "b" as const, startSeconds: 270, inSeconds: 0, playedSeconds: 300 },
+    { itemId: "three", deck: "a" as const, startSeconds: 540, inSeconds: 0, playedSeconds: 300 },
   ];
 
   it("tells two songs that play at once apart by the deck", () => {
@@ -234,6 +241,11 @@ describe("what a clip says about its place", () => {
     expect(spanText(span(60.5, 0.5), 120)).toBe("1:00.5, 1 beat");
   });
 
+  it("says a length in the inspector's words, not in tenths of a bar", () => {
+    // 45.5 seconds is 22¾ bars, which was announced as 22.7.
+    expect(spanText(span(0, 45.5), 120)).toBe("0:00, 22¾ bars");
+  });
+
   it("counts bars and beats while it is dragged, and only seconds without a tempo", () => {
     expect(spanReadout(span(60.5, 16), 120)).toBe("1:00.5 · 30¼ bars in · 8 bars long");
     expect(spanReadout(span(0, 1), 120)).toBe("0:00 · 0 bars in · 2 beats long");
@@ -274,5 +286,17 @@ describe("what will be heard", () => {
     expect(plannedOnlyReason("Losing It", null, "its file is missing")).toBe(
       "Planned only: Play cannot sound this. Losing It: its file is missing",
     );
+  });
+});
+
+describe("which song a drop is for when songs are trimmed", () => {
+  it("goes by how long each plays, not by how long it is", () => {
+    const songs = [
+      { itemId: "one", deck: "a" as const, startSeconds: 0, inSeconds: 60, playedSeconds: 40 },
+      { itemId: "three", deck: "a" as const, startSeconds: 90, inSeconds: 0, playedSeconds: 300 },
+    ];
+    expect(songAt(songs, "a", 39)?.itemId).toBe("one");
+    expect(songAt(songs, "a", 60)).toBeNull();
+    expect(songAt(songs, "a", 95)?.itemId).toBe("three");
   });
 });

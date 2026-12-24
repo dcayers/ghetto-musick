@@ -266,6 +266,13 @@ export interface WorkspaceSetItem {
    * has to put the note back from a snapshot or silently destroy it.
    */
   readonly notes: string | null;
+  /**
+   * Where the set brings the song in and takes it out, in seconds from the
+   * start of its audio (ADR-0018). Null or absent is that end of the song.
+   * The clock works out what they come to: see `playedStretch`.
+   */
+  readonly inSeconds?: number | null;
+  readonly outSeconds?: number | null;
 }
 
 export interface WorkspaceSet {

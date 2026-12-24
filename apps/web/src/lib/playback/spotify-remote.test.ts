@@ -20,6 +20,7 @@ function entry(
     artist: "",
     startSeconds: start,
     endSeconds: end,
+    inSeconds: 0,
     soundFromSeconds: start,
     soundUntilSeconds: end,
     medium: "spotify",
@@ -551,5 +552,34 @@ describe("SpotifyRemote: when Spotify's copy ends before the plan's length", () 
     expect(h.ended).toEqual([100]);
     // No pause: the next start replaces it.
     expect(h.commands()).toEqual(["play t0 0"]);
+  });
+});
+
+describe("a trimmed song on Spotify", () => {
+  // In at 40 and out at 90 of the song, with a file after it.
+  const TRIMMED = planOf(
+    entry(0, 0, 50, { inSeconds: 40 }),
+    entry(1, 50, 150, { medium: "file" }),
+  );
+
+  it("is started at its in point", () => {
+    const { remote: _remote, at, calls } = harness();
+    at(TRIMMED, 0);
+    expect(calls).toEqual(["play t0 40000"]);
+  });
+
+  it("is started that much further in when Play begins part of the way through", () => {
+    const { at, calls } = harness();
+    at(TRIMMED, 12);
+    expect(calls).toEqual(["play t0 52000"]);
+  });
+
+  it("is paused at its out point, though the song goes on", async () => {
+    const { at, calls, started } = harness();
+    await started(TRIMMED);
+    at(TRIMMED, 30);
+    expect(calls).not.toContain("pause");
+    at(TRIMMED, 49.9);
+    expect(calls).toContain("pause");
   });
 });

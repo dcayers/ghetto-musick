@@ -10,7 +10,8 @@
  * `TimeScale` turns seconds into pixels and back at the current zoom, and
  * `TimelineClip` says which set item a clip is, which lane it is on, when it
  * starts and how long it runs. Something positioned in a track's own time sits
- * at `scale.toX(clip.startSeconds + offsetSeconds)`.
+ * at `scale.toX(onSetClock(clip, songSeconds))`: a trimmed track does not start
+ * from the beginning of its audio.
  */
 
 import type { TimelineLayout } from "./timeline-layout.js";
@@ -174,10 +175,27 @@ export interface TimelineClip {
   readonly position: number;
   readonly deck: DeckId;
   readonly startSeconds: number;
-  /** The whole track's length, which runs under the mix into the next one. */
+  /** How long it plays, which runs under the mix into the next one. */
   readonly durationSeconds: number;
+  /** Where in its own audio it comes in. */
+  readonly inSeconds: number;
+  /** The whole song's length, however much of it plays. */
+  readonly audioSeconds: number;
   /** True when the length is a stand-in for one that is not known. */
   readonly assumed: boolean;
+}
+
+/** Where in its own audio a clip goes out. */
+export function outOf(clip: Pick<TimelineClip, "inSeconds" | "durationSeconds">): number {
+  return clip.inSeconds + clip.durationSeconds;
+}
+
+/** When a moment of a clip's song is heard, on the set's clock. */
+export function onSetClock(
+  clip: Pick<TimelineClip, "startSeconds" | "inSeconds">,
+  songSeconds: number,
+): number {
+  return clip.startSeconds + songSeconds - clip.inSeconds;
 }
 
 /** One clip per layout slot. `items` are the set items the layout was built from. */
@@ -196,6 +214,8 @@ export function timelineClips(
         deck: deckFor(position),
         startSeconds: slot.startSeconds,
         durationSeconds: slot.durationSeconds,
+        inSeconds: slot.inSeconds,
+        audioSeconds: slot.audioSeconds,
         assumed: slot.assumed,
       },
     ];
