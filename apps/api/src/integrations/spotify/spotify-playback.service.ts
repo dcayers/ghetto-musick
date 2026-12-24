@@ -28,6 +28,7 @@ import {
   type TargetDevice,
 } from "./spotify-devices.js";
 import { PlayerCommandLog, type WriteLine } from "./spotify-player-log.js";
+import { SpotifyRateLimits } from "./spotify-rate-limits.js";
 
 /**
  * Spotify playback — ADR-0014.
@@ -105,8 +106,8 @@ export class SpotifyDeviceProblemError extends Error {
     readonly code: SpotifyDeviceProblemCode,
     /** What Spotify listed. Null when it would not say. */
     readonly devices: readonly SpotifyOpenDeviceDto[] | null,
-    /** True when the DJ named the device, and has to name another. */
-    readonly wasChosen: boolean,
+    /** True when the Play named its device, and has to name another. */
+    readonly wasNamed: boolean,
   ) {
     super(`Spotify has no device to play on (${code})`);
     this.name = "SpotifyDeviceProblemError";
@@ -118,7 +119,12 @@ export class SpotifyDeviceProblemError extends Error {
  * went to. The command worked; the name is a courtesy, and failing over it
  * would turn a track that is playing into an error.
  */
-const UNNAMED_DEVICE: SpotifyPlayerDeviceDto = { name: "Spotify", type: null, isActive: true };
+const UNNAMED_DEVICE: SpotifyPlayerDeviceDto = {
+  ref: null,
+  name: "Spotify",
+  type: null,
+  isActive: true,
+};
 
 export class SpotifyPlaybackService {
   constructor(
@@ -127,18 +133,17 @@ export class SpotifyPlaybackService {
     private readonly tracks: StreamingIdentityLookup,
     private readonly writeLog: WriteLine = (line) =>
       console.warn(`[${new Date().toISOString()}] ${line}`),
+    private readonly limits: SpotifyRateLimits = new SpotifyRateLimits(),
   ) {}
 
   async state(workspaceId: string): Promise<SpotifyPlayerStateDto> {
     await this.requirePermission(workspaceId);
 
-    const playback = await this.connection.withAccessToken(workspaceId, (token) =>
-      this.api.getPlayback(token),
-    );
+    const playback = await this.read(workspaceId, (token) => this.api.getPlayback(token));
     const { item } = playback;
 
     return {
-      device: playback.device === null ? null : toDeviceDto(playback.device),
+      device: playback.device === null ? null : toDeviceDto(workspaceId, playback.device),
       isPlaying: playback.isPlaying,
       progressMs: playback.progressMs,
       item:
@@ -160,9 +165,7 @@ export class SpotifyPlaybackService {
   async devices(workspaceId: string): Promise<SpotifyDeviceListDto> {
     await this.requirePermission(workspaceId);
 
-    const devices = await this.connection.withAccessToken(workspaceId, (token) =>
-      this.api.listDevices(token),
-    );
+    const devices = await this.read(workspaceId, (token) => this.api.listDevices(token));
     const target = pickDevice(devices);
 
     return {
@@ -200,18 +203,18 @@ export class SpotifyPlaybackService {
         const start: Start = { workspaceId, token, spotifyId, positionMs: input.positionMs, log };
         return input.deviceRef === undefined
           ? this.startAnywhere(start)
-          : this.startOnChosen(start, input.deviceRef);
+          : this.startOnNamed(start, input.deviceRef);
       });
     } catch (error) {
       log.failed(caseOf(error));
-      throw error;
+      throw this.limits.after(workspaceId, error);
     }
     log.done("playing");
 
     return {
       spotifyId,
       url: `https://open.spotify.com/track/${spotifyId}`,
-      device: device === null ? UNNAMED_DEVICE : toDeviceDto(device),
+      device: device === null ? UNNAMED_DEVICE : toDeviceDto(workspaceId, device),
     };
   }
 
@@ -245,7 +248,7 @@ export class SpotifyPlaybackService {
         return;
       }
       log.failed(caseOf(error));
-      throw error;
+      throw this.limits.after(workspaceId, error);
     }
   }
 
@@ -258,16 +261,32 @@ export class SpotifyPlaybackService {
    * played, so an app that has sat open and idle is not. Nor will an active
    * device play if it is one that takes no commands. In both cases the open
    * devices are listed and the command is aimed at one.
+   *
+   * A 404 in words we do not know may be about the device or about the track.
+   * With no active device there was nothing to play on, whatever it says, and
+   * the track is only blamed when there was.
    */
   private async startAnywhere(start: Start): Promise<SpotifyDevice | null> {
     try {
       await this.command(start, null);
     } catch (refusal) {
-      if (!(refusal instanceof SpotifyNoDeviceError || refusal instanceof SpotifyForbiddenError)) {
+      if (
+        !(
+          refusal instanceof SpotifyNoDeviceError ||
+          refusal instanceof SpotifyForbiddenError ||
+          refusal instanceof SpotifyNotFoundError
+        )
+      ) {
         throw refusal;
       }
 
       const devices = await this.listAfterRefusal(start);
+      if (
+        refusal instanceof SpotifyNotFoundError &&
+        (devices === null || devices.some((device) => device.isActive))
+      ) {
+        throw new SpotifyTrackUnavailableError();
+      }
       if (
         refusal instanceof SpotifyForbiddenError &&
         !devices?.some((device) => device.isActive && device.isRestricted)
@@ -284,23 +303,28 @@ export class SpotifyPlaybackService {
       return this.startOn(start, device, false);
     }
 
-    return this.activeDevice(start.token);
+    return this.activeDevice(start);
   }
 
   /**
-   * Starts the track on the device the DJ chose, or not at all: playing out
-   * of another speaker than the one asked for is worse than saying why not.
+   * Starts the track on the device the DJ chose or was shown, or not at all:
+   * playing out of another speaker than the one on screen is worse than saying
+   * why not.
    */
-  private async startOnChosen(start: Start, ref: string): Promise<SpotifyDevice> {
+  private async startOnNamed(start: Start, ref: string): Promise<SpotifyDevice> {
     const devices = await start.log.list(() => this.api.listDevices(start.token));
 
-    const chosen = devices.find(
+    const named = devices.find(
       (device) => device.id !== null && deviceRef(start.workspaceId, device.id) === ref,
     );
-    if (chosen === undefined) throw this.problem(start, "device-gone", devices, true);
-    if (!isControllable(chosen)) throw this.problem(start, "device-unusable", devices, true);
+    if (named === undefined) {
+      // With nothing listed at all, that is more than this one device gone.
+      const code = devices.length === 0 ? "no-device" : "device-gone";
+      throw this.problem(start, code, devices, true);
+    }
+    if (!isControllable(named)) throw this.problem(start, "device-unusable", devices, true);
 
-    return this.startOn(start, chosen, true);
+    return this.startOn(start, named, true);
   }
 
   /**
@@ -313,12 +337,14 @@ export class SpotifyPlaybackService {
   private async startOn(
     start: Start,
     device: TargetDevice,
-    wasChosen: boolean,
+    wasNamed: boolean,
   ): Promise<SpotifyDevice> {
     try {
       await this.command(start, device);
     } catch (refusal) {
-      if (!(refusal instanceof SpotifyNoDeviceError)) throw refusal;
+      if (!(refusal instanceof SpotifyNoDeviceError || refusal instanceof SpotifyNotFoundError)) {
+        throw refusal;
+      }
 
       // It was listed a moment ago. Whether it still is decides what the DJ
       // is told; how Spotify words the refusal is not documented.
@@ -326,7 +352,10 @@ export class SpotifyPlaybackService {
       const isGone =
         refusal.answer?.wording === "device not found" ||
         (devices !== null && !devices.some((listed) => listed.id === device.id));
-      throw this.problem(start, isGone ? "device-gone" : "no-active-device", devices, wasChosen);
+      if (refusal instanceof SpotifyNotFoundError && !isGone) {
+        throw new SpotifyTrackUnavailableError();
+      }
+      throw this.problem(start, isGone ? "device-gone" : "no-active-device", devices, wasNamed);
     }
 
     // Playing on it is what makes it the active one.
@@ -334,19 +363,13 @@ export class SpotifyPlaybackService {
   }
 
   private async command(start: Start, device: TargetDevice | null): Promise<void> {
-    try {
-      await start.log.send(device, () =>
-        this.api.startPlayback(start.token, {
-          spotifyTrackId: start.spotifyId,
-          positionMs: start.positionMs,
-          deviceId: device?.id ?? null,
-        }),
-      );
-    } catch (error) {
-      // The port's not-found speaks of playlists. Here it is the track.
-      if (error instanceof SpotifyNotFoundError) throw new SpotifyTrackUnavailableError();
-      throw error;
-    }
+    await start.log.send(device, () =>
+      this.api.startPlayback(start.token, {
+        spotifyTrackId: start.spotifyId,
+        positionMs: start.positionMs,
+        deviceId: device?.id ?? null,
+      }),
+    );
   }
 
   /**
@@ -359,6 +382,7 @@ export class SpotifyPlaybackService {
     } catch (error) {
       // A dead token is refreshed and the whole command run again.
       if (error instanceof SpotifyUnauthorizedError) throw error;
+      this.limits.after(start.workspaceId, error);
       return null;
     }
   }
@@ -367,24 +391,35 @@ export class SpotifyPlaybackService {
     { workspaceId }: Start,
     code: SpotifyDeviceProblemCode,
     devices: readonly SpotifyDevice[] | null,
-    wasChosen = false,
+    wasNamed = false,
   ): SpotifyDeviceProblemError {
     return new SpotifyDeviceProblemError(
       code,
       devices?.map((device) => toOpenDevice(workspaceId, device)) ?? null,
-      wasChosen,
+      wasNamed,
     );
   }
 
   /** The device a command with no device named went to, if Spotify will say. */
-  private async activeDevice(token: string): Promise<SpotifyDevice | null> {
+  private async activeDevice({ workspaceId, token }: Start): Promise<SpotifyDevice | null> {
     try {
       const devices = await this.api.listDevices(token);
       return devices.find((device) => device.isActive) ?? null;
-    } catch {
+    } catch (error) {
+      this.limits.after(workspaceId, error);
       // The track is playing. Not knowing where is not worth an error, and a
       // 401 here must not make the caller run the whole command again.
       return null;
+    }
+  }
+
+  /** A question to Spotify, unless it has said not to ask for a while. */
+  private async read<T>(workspaceId: string, ask: (token: string) => Promise<T>): Promise<T> {
+    this.limits.check(workspaceId);
+    try {
+      return await this.connection.withAccessToken(workspaceId, ask);
+    } catch (error) {
+      throw this.limits.after(workspaceId, error);
     }
   }
 
@@ -416,7 +451,8 @@ function caseOf(error: unknown): string {
   return error instanceof Error ? error.name : "unknown";
 }
 
-function toDeviceDto(device: SpotifyDevice): SpotifyPlayerDeviceDto {
-  // The id stops here.
-  return { name: device.name, type: device.type, isActive: device.isActive };
+function toDeviceDto(workspaceId: string, device: SpotifyDevice): SpotifyPlayerDeviceDto {
+  // The id stops here, as in the list.
+  const { ref, name, type, isActive } = toOpenDevice(workspaceId, device);
+  return { ref, name, type, isActive };
 }
