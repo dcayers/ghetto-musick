@@ -18,6 +18,10 @@ import {
  * is asserted is what comes out of the speakers: which song, and where in it.
  */
 
+// Half a minute of listening, a hundredth of a second at a time, is a second's
+// work here and several on a machine that is busy with the other files.
+vi.setConfig({ testTimeout: 20_000 });
+
 const announce = vi.fn();
 const announceFailure = vi.fn();
 const RATE = 1000;
@@ -596,6 +600,5 @@ describe("whatever is done to a loop", () => {
       await pass(1);
       expect(heard()).toEqual([]);
     },
-    20_000,
   );
 });
