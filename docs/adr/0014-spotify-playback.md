@@ -307,7 +307,7 @@ While a song of ours is on, Spotify is looked at every five seconds (§5), and a
 - **Play is the DJ's word.** It starts the song at once, over whatever is on. No press is ever asked about: not Play, not Next, not a place on the ruler.
 - **A song that the listener has put on again is theirs**, also when the set played it before the file. When it is the very song that is due, the message is "Night Drive is already on in Spotify, and the set did not start it. Press Play to go on with the set there."
 - **The song is not late for it.** The look goes out two seconds ahead, or half a second more than the slowest of the last five answers took when that is longer, and eight seconds at the most. The answer is there by then, or it is not waited for.
-- **Without a warning the song waits for the answer**, for the same two seconds at the most. A file that fails in the middle, or that is taken out while it plays, has the set at the next song at once. The transport knows that nobody pressed for that, and says so (`isBySet`). Still open: `state/playback.ts` does not pass that on to the engine yet, and until it does such a start counts as pressed for.
+- **Without a warning the song waits for the answer**, for the same two seconds at the most. A file that fails in the middle, or that is taken out while it plays, has the set at the next song at once. The transport knows that nobody pressed for that, and says so (`isBySet`).
 - It goes for a mix that is heard once on its own, too. A loop, and a mix that repeats, ask before every command already, and hold when Spotify cannot be asked. That has not changed.
 - Between two songs on Spotify nothing was added. The look every five seconds is what there is.
 

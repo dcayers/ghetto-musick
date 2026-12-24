@@ -654,7 +654,7 @@ const ticker = new Ticker();
 
 const controller: TransportController = new TransportController({
   engine: {
-    sync: (plan, positionSeconds, playing, nowSeconds, jumped) => {
+    sync: (plan, positionSeconds, playing, nowSeconds, jumped, isBySet) => {
       // First: a deck is made on the context, and the context can only be
       // made while the press of Play is still being handled. A set that only
       // Spotify plays makes no sound here, and has no use for one.
@@ -662,7 +662,7 @@ const controller: TransportController = new TransportController({
       else output.rest();
       // Spotify before the files: a file that is due while Spotify may still
       // be sounding is loaded and held, and the clock waits with it.
-      spotify.sync(plan, positionSeconds, playing, nowSeconds);
+      spotify.sync(plan, positionSeconds, playing, nowSeconds, isBySet);
       files.sync(plan, positionSeconds, playing && !spotify.blocking, nowSeconds, jumped);
     },
     get waiting() {

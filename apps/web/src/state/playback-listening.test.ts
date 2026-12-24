@@ -1124,6 +1124,18 @@ describe("a set that comes to a song on Spotify by itself", () => {
     expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
   });
 
+  it("does when the file is taken out of the set while it plays", async () => {
+    const setId = open([file("f"), onSpotify("s")]);
+    state().play();
+    await skip(20);
+    world.spotify.listenerPlays("own-1");
+    open([onSpotify("s")], { setId });
+    await skip(5);
+    expect(world.spotify.heard).toBe("own-1");
+    expect(world.spotify.commands).toEqual([]);
+    expect(announceFailure.mock.calls).toEqual([[TAKEN]]);
+  });
+
   it("leaves a song of the set alone that they have put on again themselves", async () => {
     open([onSpotify("s"), file("f"), onSpotify("t")], {
       trims: { s: { outSeconds: 40 } },
