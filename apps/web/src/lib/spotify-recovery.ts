@@ -189,8 +189,13 @@ export class SpotifyRecovery {
   /** While the transport is held and set going again for one press. */
   private isReplacing = false;
   /** The last start that failed on a device that may be there, and how long to leave that be. */
-  private refused: { readonly ref: string; readonly at: number; readonly forMs: number } | null =
-    null;
+  private refused: {
+    readonly ref: string;
+    readonly at: number;
+    readonly forMs: number;
+    /** The choice there was. A newer one is the DJ asking for it, and that waits for nothing. */
+    readonly chosenRef: string | null;
+  } | null = null;
   /** The question whether that start may be made, while it is on its way. */
   private asking: { turn: Turn | null } | null = null;
   /** Where the set was going when Play failed, without the DJ having chosen it. */
@@ -217,7 +222,9 @@ export class SpotifyRecovery {
         return device === null ? null : { ref: device.ref, isChosen: deps.chosen() !== null };
       },
       isTooSoon: (ref) =>
-        this.refused?.ref === ref && deps.now() - this.refused.at < this.refused.forMs,
+        this.refused?.ref === ref &&
+        this.refused.chosenRef === (deps.chosen()?.ref ?? null) &&
+        deps.now() - this.refused.at < this.refused.forMs,
       onFound: (device) => void this.startOn(device),
       onOffer: (offer) => this.offer(offer),
       onRanOut: () => this.rest(RAN_OUT),
@@ -268,18 +275,19 @@ export class SpotifyRecovery {
   /** What is not to be tried again at once, after this. A press begins to count anew. */
   private refusedBy(noDevice?: NoDevice): SpotifyRecovery["refused"] {
     const { found, refused } = this;
+    const chosenRef = this.deps.chosen()?.ref ?? null;
     if (found !== null) {
       const isAgain = refused?.ref === found.ref;
       const forMs = isAgain ? refused!.forMs * 2 : OWN_START_EVERY_MS;
-      return { ref: found.ref, at: this.foundAt, forMs };
+      return { ref: found.ref, at: this.foundAt, forMs, chosenRef };
     }
     // Spotify says that it has gone and lists it, so the next list has it as well.
     const { problem, triedRef, devices } = noDevice ?? {};
     const isListed = devices?.some((device) => device.ref === triedRef) === true;
     if (problem === "device-gone" && triedRef != null && isListed) {
-      return { ref: triedRef, at: this.deps.now(), forMs: OWN_START_EVERY_MS };
+      return { ref: triedRef, at: this.deps.now(), forMs: OWN_START_EVERY_MS, chosenRef };
     }
-    return refused && { ...refused, forMs: OWN_START_EVERY_MS };
+    return refused && { ...refused, forMs: OWN_START_EVERY_MS, chosenRef };
   }
 
   /**

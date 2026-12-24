@@ -184,6 +184,7 @@ export function learnSpotifyDevices(
     if (isListed || heardFor <= 0) playedOn = { ...playedOn, isOpen: isListed };
     else learnAgain(list, heardFor);
   }
+  if (list !== before.list) listAskedAt = askedAt;
   useSpotifyDevices.setState({ list, failure: null, playedOn });
   if (isPressedBlind) goWithShownDevice(false);
 
@@ -207,11 +208,28 @@ const HEARD_MS = 10_000;
 /** When Spotify's player last named the device that our music is on, on the clock of `elapsedMs`. */
 let heardAt = -Infinity;
 
-/** A list that has to wait for what the player said counts once that is old, if there is no newer one. */
+/** When the list there is was asked for, on the same clock. */
+let listAskedAt = -Infinity;
+
+/**
+ * A list that has to wait for what the player said counts once that is old, if
+ * nothing newer was said. The player that names the device again has the last
+ * word on it, and not a list from before that.
+ */
 function learnAgain(list: SpotifyDeviceList, afterMs: number): void {
+  const wasHeardAt = heardAt;
   setTimeout(() => {
-    if (useSpotifyDevices.getState().list === list) learnSpotifyDevices(list);
+    if (heardAt === wasHeardAt && useSpotifyDevices.getState().list === list) {
+      learnSpotifyDevices(list);
+    }
   }, afterMs);
+}
+
+/** The device that was the active one by the list there is, unless that is from before `since`. */
+export function activeSince(since: number): string | null {
+  const { list } = useSpotifyDevices.getState();
+  if (listAskedAt <= since) return null;
+  return usableDevices(list).find((device) => device.isActive)?.ref ?? null;
 }
 
 /** When the DJ made the choice there is, on the same clock. */

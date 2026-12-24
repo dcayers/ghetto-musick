@@ -1245,6 +1245,67 @@ describe("where the transport says Spotify plays", () => {
     expect(world.aimed).toEqual(["mac", "phone"]);
   });
 
+  it("follows it to a device that was the active one long ago", async () => {
+    // The only list there is, and it is from before the set.
+    moveTo(PHONE);
+    await readSpotifyDevices();
+    chooseSpotifyDevice("mac");
+    open(onSpotify("s"), onSpotify("t"));
+    world.soundsOn = MAC;
+    state().play();
+    await pass(20);
+    state().playFrom(100);
+    await pass(1);
+    world.soundsOn = PHONE;
+    await pass(3);
+    state().playFrom(120);
+    await pass(1);
+    expect(world.aimed).toEqual(["mac", "mac", "phone"]);
+  });
+
+  it("knows a player that is behind after two starts in a second, too", async () => {
+    // No list says that the MacBook is the active one.
+    world.devices = [MAC, PHONE];
+    world.soundsOn = MAC;
+    await readSpotifyDevices();
+    chooseSpotifyDevice("mac");
+    open(onSpotify("s"), onSpotify("t"));
+    state().play();
+    await pass(20);
+    chooseSpotifyDevice("phone");
+    state().playFrom(30);
+    await pass(1);
+    state().playFrom(40);
+    await pass(0.5);
+    world.soundsOn = MAC;
+    await pass(2.5);
+    state().playFrom(50);
+    await pass(1);
+    expect(world.aimed).toEqual(["mac", "phone", "phone", "phone"]);
+    expect(messages()).not.toContain("Playing on Ada's MacBook.");
+  });
+
+  it("does not take it for one when the server has gone elsewhere with the song", async () => {
+    world.devices = [{ ...PHONE, isActive: true }, OFFICE];
+    world.soundsOn = PHONE;
+    await readSpotifyDevices();
+    open(onSpotify("s"), onSpotify("t"));
+    state().playFrom(10);
+    await pass(8);
+    // Put back in its place in the moment that the phone is closed.
+    world.devices = [OFFICE];
+    world.lostMs = 4_000;
+    await pass(6);
+    expect(world.aimed).toEqual(["phone", "phone"]);
+    expect(messages()).toContain("Playing on Office iMac.");
+    // So the set may leave that one as well.
+    world.devices = [MAC];
+    await pass(80);
+    expect(world.aimed).toEqual(["phone", "phone", "office"]);
+    expect(state().status).toBe("playing");
+    expect(messages()).toContain("Playing on Ada's MacBook.");
+  });
+
   it("asks before it leaves the device that the DJ moved the song to", async () => {
     await playingOnTheMac(70);
     await pass(3);

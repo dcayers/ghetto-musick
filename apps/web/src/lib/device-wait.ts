@@ -264,7 +264,7 @@ export class DeviceWait {
     this.wait = wait;
     this.next(wait);
     // What is open came with the refusal, so the DJ is asked in the same breath.
-    const next = devices === null || !wait.isNoneTried ? null : this.nextIn(wait, devices);
+    const next = devices === null || !wait.isNoneTried ? null : this.nextNow(wait, devices);
     if (next?.isToStart === false) this.offer(wait, next.device);
   }
 
@@ -297,16 +297,28 @@ export class DeviceWait {
       return;
     }
     wait.before = stillNoNews(wait.before ?? list.devices, list.devices);
-    const next = this.nextIn(wait, list.devices);
+    const next = this.nextNow(wait, list.devices);
     if (next?.isToStart === true) {
-      // It is news for as long as it is there, so a later list starts on it.
-      if (this.deps.isTooSoon(next.device.ref)) return;
       this.stop();
       this.ended = { wait, list };
       this.deps.onFound(next.device);
     } else {
       this.offer(wait, next?.device ?? null);
     }
+  }
+
+  /**
+   * As `nextIn`. While it is too soon for the device to start on, the DJ is
+   * asked about the next best, unless it is the one they chose. It stays news
+   * for as long as it is there, so a later list starts on it.
+   */
+  private nextNow(wait: Wait, now: Devices): NextDevice | null {
+    const next = this.nextIn(wait, now);
+    if (next?.isToStart !== true || !this.deps.isTooSoon(next.device.ref)) return next;
+    if (this.deps.wanted()?.isChosen === true) return null;
+    const others = now.filter((device) => device.ref !== next.device.ref);
+    const other = this.nextIn(wait, others);
+    return other && { ...other, isToStart: false };
   }
 
   private nextIn(wait: Wait, now: Devices): NextDevice | null {

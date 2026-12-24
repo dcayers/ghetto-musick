@@ -633,7 +633,7 @@ A list that had missed a device once, while a file played, closed it for the bro
 The device that the player names used to count over the choice whenever it was another than before. A look is made every five seconds, so what it sees first can have happened before the choice.
 
 - The time of a choice is kept. A move counts over it only when the choice is older than the look before the one that sees the move. Otherwise the choice was made in between, and it stays: the song goes on where it is, and the next one goes to the chosen device.
-- When the player names the device that was the active one before, within five seconds after FlowGraph has sent a song to another, it is late. That is not followed and not announced. The looks are two and seven seconds after a start, so a real move back in that time is seen by the second. Any other device it names is a move, and the next press goes there. "Before" is the device that the last start named, the one it was heard on, and the one that is active in the list on screen.
+- When the player names the device that was the active one before, within five seconds after FlowGraph has sent a song to another, it is late. That is not followed and not announced. The looks are two and seven seconds after a start, so a real move back in that time is seen by the second. Any other device it names is a move, and the next press goes there. "Before" is the active one in the list, when that list is newer than the last word on the last song, and otherwise the device of the last start. A start that is sent within those five seconds of another has that one's as well.
 - Moving the song in Spotify is the DJ's word on where the set plays, also when they have chosen nothing in FlowGraph. When that device has gone, the set is held and the DJ is asked. It does not go back to the computer they moved it away from.
 
 What this cannot tell apart: a move made between the last look and a choice, and one made between the choice and the next look. The choice wins both.
@@ -656,8 +656,8 @@ Spotify may name a device and give no id for it. A Play cannot name it, so the o
 
 ### Smaller corrections
 
-- After a start that the app made by itself has failed, the next one on the same device comes no sooner than ten seconds later, and each one after that waits twice as long. A device that came and went in the list was tried every five seconds, and the DJ heard of each. A press begins to count anew.
-- A list that leaves out the device that the player named less than ten seconds ago counts once those are over, unless either has said something newer. After a pause the transport kept naming a closed device before.
+- After a start that the app made by itself has failed, the next one on the same device comes no sooner than ten seconds later, and each one after that waits twice as long. A device that came and went in the list was tried every five seconds, and the DJ heard of each. A press begins to count anew, and a device that the DJ chooses meanwhile is tried at once. While it is too soon for one that they did not choose, the DJ is asked about the next best.
+- A list that leaves out the device that the player named less than ten seconds ago counts once those are over, unless either has said something newer: the player that names the device again has the last word, and that list never closes it. After a pause the transport kept naming a closed device before.
 - When the player says that it is active nowhere, the message says that and no more: "Spotify is no longer active on any device." The device list is read at once, and the transport shows what is open.
 - What the server remembers of a workspace's devices belongs to one connection. When Spotify is disconnected or connected again, it is forgotten: it may be another account.
 

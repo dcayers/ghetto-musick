@@ -76,6 +76,7 @@ import { NO_LOOP, loopTimes } from "../lib/timeline-loop.js";
 import type { WorkspaceTransition } from "../lib/workspace-data.js";
 import { learnLength } from "./learned-lengths.js";
 import {
+  activeSince,
   chooseOfferedDevice,
   forgetPlayedOn,
   goWithDevice,
@@ -279,7 +280,7 @@ const spotify = new SpotifyRemote({
       const go = dueOnSpotify()?.go ?? null;
       const isOn = startedBy === "set" ? whereItIs(go) : null;
       const deviceRef = isOn?.ref ?? refFor(startedBy);
-      const { chosen, playedOn, list } = useSpotifyDevices.getState();
+      const { chosen, playedOn } = useSpotifyDevices.getState();
       const isForDjToSay = chosen !== null || playedOn?.isMovedTo === true;
       const mayGoElsewhere = startedBy === "set" && deviceRef !== null && !isForDjToSay;
       const asked = {
@@ -292,10 +293,9 @@ const spotify = new SpotifyRemote({
       if (startedBy === "wait") songSent();
       else takeTurn();
       hasGoneBack = false;
-      const active = usableDevices(list).find((device) => device.isActive);
       const start: SentStart = {
         go,
-        before: [lastStart?.ref, lastStart?.aimed?.ref, active?.ref],
+        before: activeUntilNow(),
         isOver: false,
         spotifyId: null,
         ref: isOn?.ref ?? null,
@@ -316,6 +316,8 @@ const spotify = new SpotifyRemote({
           throw error;
         });
       start.spotifyId = started.spotifyId;
+      // The server has gone elsewhere with it, and not the DJ.
+      if (started.device.ref != null && started.device.ref !== start.ref) start.ref = null;
       soundsOn(start, started.device, elapsedMs());
       if (start.ref !== null) start.aimed = { ref: start.ref, at: elapsedMs() };
       return {
@@ -466,7 +468,7 @@ interface SentStart {
   /** Which song it is, and which time it is that the set plays it (`goOf`). */
   readonly go: string | null;
   /** Where Spotify was active until then, as far as is known. It can be a moment late to say otherwise. */
-  readonly before: readonly (string | null | undefined)[];
+  readonly before: readonly string[];
   /** Spotify was told to pause since. */
   isOver: boolean;
   /** Spotify's id for it. Null until there is an answer. */
@@ -486,6 +488,20 @@ interface SentStart {
 const LATE_MS = 5_000;
 
 let lastStart: SentStart | null = null;
+
+/**
+ * Where Spotify may have been active until now: by the list, when that is newer
+ * than what the last start is known by, and else where that start was. One that
+ * is sent before the player has caught up with the last has that one's as well.
+ */
+function activeUntilNow(): readonly string[] {
+  const listed = activeSince(lastStart?.seenAt ?? -Infinity);
+  if (listed !== null) return [listed];
+  if (lastStart === null) return [];
+  const { ref, aimed, before } = lastStart;
+  const isCaughtUp = aimed === null || elapsedMs() - aimed.at >= LATE_MS;
+  return [ref, aimed?.ref, ...(isCaughtUp ? [] : before)].filter((each) => each != null);
+}
 
 /** The clock has gone back since then: a loop has come round, or a mix has begun again. */
 let hasGoneBack = false;

@@ -569,6 +569,47 @@ describe("a device that comes and goes, and does not start", () => {
     expect(tries).toEqual([5, 15, 35, 75]);
   });
 
+  it("is tried at once when the DJ chooses it", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    await h.pass(5);
+    h.fail(CLOSED, { devices: [], problem: "device-gone", triedRef: "mac" });
+    await h.pass(2);
+    expect(h.starts).toEqual(["mac"]);
+    h.state.chosen = MAC;
+    h.recovery.sawDevices(h.state.open);
+    await h.pass(1);
+    expect(h.starts).toEqual(["mac", "mac"]);
+
+    // Which is one try, and the choice is not a new one every time.
+    h.fail(CLOSED, { devices: [], problem: "device-gone", triedRef: "mac" });
+    await h.pass(9);
+    expect(h.starts).toEqual(["mac", "mac"]);
+  });
+
+  it("does not keep the DJ from another that is open, unless they chose it", async () => {
+    const known = { ref: "mac", name: MAC.name };
+    const gone: NoDevice = { devices: [MAC, PHONE], problem: "device-gone", triedRef: "mac" };
+    const h = harness();
+    h.fail(CLOSED, gone, known);
+    expect(h.trouble()?.offer).toMatchObject({ ref: "phone" });
+    h.state.open = listOf(MAC, PHONE);
+    await h.pass(5);
+    expect(h.trouble()?.offer).toMatchObject({ ref: "phone" });
+    expect(h.starts).toEqual([]);
+    // The one that the set was on still has its turn.
+    await h.pass(5);
+    expect(h.starts).toEqual(["mac"]);
+
+    const chosen = harness();
+    chosen.state.chosen = MAC;
+    chosen.fail(CLOSED, gone, known);
+    chosen.state.open = listOf(MAC, PHONE);
+    await chosen.pass(5);
+    expect(chosen.trouble()?.offer).toBeNull();
+  });
+
   it("is tried again no sooner than ten seconds after the last try", async () => {
     const h = harness();
     h.fail();
