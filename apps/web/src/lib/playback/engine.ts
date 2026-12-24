@@ -89,6 +89,8 @@ interface Slot {
   correctedAt: number;
   /** Clock time the deck was first asked to sound without being ready. */
   waitingSince: number | null;
+  /** The deck has been started on this song, not only loaded for later. */
+  started: boolean;
 }
 
 function keyOf(entry: PlaybackEntry): string {
@@ -131,6 +133,7 @@ export class PlaybackEngine {
           trackId: null,
           correctedAt: Number.NEGATIVE_INFINITY,
           waitingSince: null,
+          started: false,
         };
         return slot;
       });
@@ -144,6 +147,7 @@ export class PlaybackEngine {
     slot.trackId = null;
     slot.waitingSince = null;
     slot.correctedAt = Number.NEGATIVE_INFINITY;
+    slot.started = false;
   }
 
   private fail(slot: Slot, trackId: string, failure: DeckFailure): void {
@@ -178,20 +182,24 @@ export class PlaybackEngine {
       wanted.set(keyOf(entry), { entry, sound: soundAt(entry, positionSeconds), cue: false });
     }
     if (playing && wanted.size < slots.length) {
-      const upcoming = nextThrough(plan, positionSeconds, "file");
-      if (
-        upcoming &&
-        upcoming.soundFromSeconds - positionSeconds <= CUE_AHEAD_SECONDS &&
-        !wanted.has(keyOf(upcoming))
-      ) {
+      const upcoming = nextUp(plan, positionSeconds);
+      if (upcoming && !wanted.has(keyOf(upcoming.entry))) {
         // Cued where it will come in, which after a cut is not its first second.
-        const sound = { ...soundAt(upcoming, upcoming.soundFromSeconds), level: 0 };
-        wanted.set(keyOf(upcoming), { entry: upcoming, sound, cue: true });
+        const sound = { ...soundAt(upcoming.entry, upcoming.fromSeconds), level: 0 };
+        wanted.set(keyOf(upcoming.entry), { entry: upcoming.entry, sound, cue: true });
       }
     }
 
     for (const slot of slots) {
-      if (slot.key !== null && !wanted.has(slot.key)) this.release(slot);
+      const { key } = slot;
+      if (key === null) continue;
+      const over = slot.started && wanted.get(key)?.cue === true;
+      if (wanted.has(key) && !over) continue;
+      this.release(slot);
+      // A song that is over and comes in again, as in a mix played round and
+      // round. Loaded for that at the next step, not now: a deck let go of
+      // fades out, and one loaded at once would stop dead.
+      if (over) wanted.delete(key);
     }
 
     for (const [key, want] of wanted) {
@@ -217,8 +225,13 @@ export class PlaybackEngine {
       if (want.cue || !playing) {
         if (!deck.paused) deck.pause();
         // A paused deck follows the transport, so a seek while paused is
-        // where Play resumes from.
-        if (!fresh && !want.cue && Math.abs(deck.position - offset) > DRIFT_TOLERANCE_SECONDS) {
+        // where Play resumes from. One loaded for the next song only follows
+        // a jump, which is what an edit to where that song comes in is.
+        if (
+          !fresh &&
+          (jumped || !want.cue) &&
+          Math.abs(deck.position - offset) > DRIFT_TOLERANCE_SECONDS
+        ) {
           move();
         }
         slot.waitingSince = null;
@@ -237,6 +250,7 @@ export class PlaybackEngine {
       if (deck.paused) {
         if (!fresh && adrift) move();
         slot.correctedAt = nowSeconds;
+        slot.started = true;
         deck.play();
       } else if (
         adrift &&
@@ -271,6 +285,29 @@ export class PlaybackEngine {
     this.reset();
     this.slots = null;
   }
+}
+
+/**
+ * The next song to come in from a file and where in the plan it does, once
+ * that is near enough to load it. At the end of something played round and
+ * round, that is the song it starts over with.
+ */
+function nextUp(
+  plan: PlaybackPlan,
+  positionSeconds: number,
+): { entry: PlaybackEntry; fromSeconds: number } | null {
+  const next = nextThrough(plan, positionSeconds, "file");
+  if (next !== null) {
+    return next.soundFromSeconds - positionSeconds <= CUE_AHEAD_SECONDS
+      ? { entry: next, fromSeconds: next.soundFromSeconds }
+      : null;
+  }
+  const { repeatFromSeconds, totalSeconds } = plan;
+  if (repeatFromSeconds === undefined || totalSeconds - positionSeconds > CUE_AHEAD_SECONDS) {
+    return null;
+  }
+  const first = soundingAt(plan, repeatFromSeconds).find(({ entry }) => entry.medium === "file");
+  return first ? { entry: first.entry, fromSeconds: repeatFromSeconds } : null;
 }
 
 function setSound(deck: Deck, { level, rate, effects }: TrackSound, atOnce: boolean): void {

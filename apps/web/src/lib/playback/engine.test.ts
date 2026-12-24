@@ -231,6 +231,62 @@ describe("PlaybackEngine", () => {
     expect(incoming.calls).toEqual(["play"]);
   });
 
+  it("has the first song ready again before a mix that repeats starts over", () => {
+    const { engine, holding } = harness();
+    // Heard from 82 to 108, round and round.
+    const round: PlaybackPlan = {
+      ...planOf(
+        entry(0, 0, 100, { fadeOutSeconds: 10, soundFromSeconds: 82 }),
+        entry(1, 90, 190, { fadeInSeconds: 10, soundUntilSeconds: 108 }),
+      ),
+      totalSeconds: 108,
+      repeatFromSeconds: 82,
+    };
+    engine.sync(round, 99, true, 0);
+    const outgoing = holding("t0")!;
+    const incoming = holding("t1")!;
+
+    // Its song is over: let go of, which is what fades it, and only then
+    // loaded for the next time round.
+    outgoing.calls.length = 0;
+    engine.sync(round, 101, true, 2);
+    expect(outgoing.calls).toEqual(["clear"]);
+    engine.sync(round, 101.05, true, 2.05);
+    expect(outgoing.calls).toEqual(["clear", "load /audio/t0", "seek 82"]);
+    // And left alone until then.
+    engine.sync(round, 107.9, true, 8.9);
+    expect(outgoing.calls).toHaveLength(3);
+
+    incoming.position = 18;
+    incoming.calls.length = 0;
+    engine.sync(round, 82, true, 9, true);
+    // Straight into the first song, with the second ready for its own start.
+    expect(outgoing.calls.slice(3)).toEqual(["play"]);
+    expect(incoming.calls).toEqual(["clear"]);
+    engine.sync(round, 82.05, true, 9.05);
+    expect(incoming.calls).toEqual(["clear", "load /audio/t1", "seek 0"]);
+  });
+
+  it("moves a deck loaded for later when an edit moves where its song comes in", () => {
+    const { engine, holding } = harness();
+    engine.sync(MIXED, 88, true, 0);
+    const incoming = holding("t1")!;
+    incoming.calls.length = 0;
+    // The mix becomes a cut at its middle.
+    const cut = planOf(
+      entry(0, 0, 100, { soundUntilSeconds: 95 }),
+      entry(1, 90, 190, { soundFromSeconds: 95 }),
+    );
+    engine.sync(cut, 88, true, 0.1, true);
+    expect(incoming.calls).toEqual(["seek 5"]);
+  });
+
+  it("does not go back to the start of what plays once", () => {
+    const { engine, holding } = harness();
+    engine.sync({ ...MIXED, totalSeconds: 108 }, 105, true, 0);
+    expect(holding("t0")).toBeUndefined();
+  });
+
   it("lets go of a deck when its track has finished", () => {
     const { engine, holding, decks } = harness();
     engine.sync(MIXED, 95, true, 0);

@@ -77,6 +77,9 @@ export const COMMAND_PALETTE_KEY = "k";
 /** The letter that opens the selected transition in the timeline, from the graph. */
 export const EDIT_IN_TIMELINE_KEY = "e";
 
+/** The letter that plays the selected transition on its own, in any view. A for audition. */
+export const HEAR_MIX_KEY = "a";
+
 /** True on the platforms whose command key is ⌘ rather than Ctrl. */
 export function isApplePlatform(platform: string): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
@@ -122,7 +125,8 @@ export type CommandShortcutId =
   | "redo"
   | "shortcut-reference"
   | "command-palette"
-  | "edit-in-timeline";
+  | "edit-in-timeline"
+  | "hear-mix";
 
 export function commandShortcut(
   id: CommandShortcutId,
@@ -139,6 +143,8 @@ export function commandShortcut(
       return [chord(names.mod, COMMAND_PALETTE_KEY.toUpperCase())];
     case "edit-in-timeline":
       return [chord(EDIT_IN_TIMELINE_KEY.toUpperCase())];
+    case "hear-mix":
+      return [chord(HEAR_MIX_KEY.toUpperCase())];
   }
 }
 
@@ -332,10 +338,15 @@ export function shortcutGroups(
       ],
     },
     {
-      // booth-view.tsx, the reference's own listener, and command-palette.tsx.
+      // booth-view.tsx, the reference's own listener, command-palette.tsx and
+      // inspector/transition-commands.ts.
       id: "general",
       title: "General",
       shortcuts: [
+        {
+          inputs: commandShortcut("hear-mix", names),
+          action: "Hear the selected transition on its own, or stop it",
+        },
         { inputs: [chord("Esc")], action: "Leave booth view" },
         {
           inputs: commandShortcut("shortcut-reference", names),

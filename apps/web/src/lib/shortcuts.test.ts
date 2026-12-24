@@ -76,6 +76,13 @@ describe("shortcutGroups", () => {
     expect(actions).toContain("Move the focused track earlier or later");
   });
 
+  it("lists the key that plays the selected transition, and no tool has it", () => {
+    const [input] = commandShortcut("hear-mix", modifierNames(""));
+    expect(input).toEqual({ kind: "chord", keys: ["A"] });
+    const taken = keysOf(shortcutGroups(TOOLS, modifierNames(""))).filter((keys) => keys === "A");
+    expect(taken).toHaveLength(1);
+  });
+
   it("lists the key that opens the reference", () => {
     expect(keysOf(shortcutGroups(TOOLS, modifierNames("")))).toContain(
       SHORTCUT_REFERENCE_KEY,
