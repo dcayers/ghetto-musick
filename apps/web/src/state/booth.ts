@@ -75,6 +75,14 @@ interface BoothState {
   chooseRoute: (transitionId: string | null) => void;
   /** Records "Played it" as one step and moves to `next`. */
   play: (next: BoothPosition, titles: { from: string; to: string }) => void;
+  /**
+   * Goes where Play is in the running order.
+   *
+   * Not a step, and the end of the steps before it: nobody pressed anything,
+   * so there is no mis-tap to take back, and an undo would put the booth on a
+   * song that is not the one coming out of the speakers.
+   */
+  follow: (index: number) => void;
   undo: () => string | null;
   redo: () => string | null;
   /** Back to the top of the set with both stacks empty. On every exit. */
@@ -100,6 +108,9 @@ export const useBooth = create<BoothState>((set, get) => ({
       future: [],
     }));
   },
+
+  follow: (index) =>
+    set({ position: { index, offPlanId: null, tookInstead: null }, past: [], future: [] }),
 
   undo: () => {
     const { past } = get();
