@@ -19,10 +19,10 @@ import {
 } from "../ui.js";
 import {
   CUE_MARK_COLOR,
-  PEAKS_ARE_SYNTHETIC,
   formatDuration,
   hotCuesFor,
   stemsFor,
+  waveformNote,
   type HotCue,
   type WorkspaceTrack,
   type Provenance,
@@ -41,6 +41,7 @@ import {
   formatCueTime,
   inkOn,
 } from "../../lib/track-analysis.js";
+import { useWaveformState } from "../../lib/waveform-hook.js";
 import { useWorkspace } from "../../state/workspace.js";
 
 /**
@@ -78,10 +79,6 @@ export const NOT_STORED_REASON =
 
 /** Every stem control is disabled, so nothing can reach this. */
 const NO_OP = () => {};
-
-/** Stated once beneath the detail waveform, where the graphic is big enough to be mistaken for analysis. */
-const SYNTHETIC_WAVEFORM_CAPTION =
-  "Placeholder shape — FlowGraph has not analysed this audio.";
 
 /**
  * The demo snapshot's cue line. Its tracks are not files, so no import can
@@ -463,6 +460,7 @@ function LibraryCues({
 function InspectorBody({ track }: { track: WorkspaceTrack }) {
   const tracks = useWorkspace((state) => state.tracks);
   const setTrackEnergy = useWorkspace((state) => state.setTrackEnergy);
+  const waveform = useWaveformState(track.id);
 
   const [position, setPosition] = useState(0);
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
@@ -604,9 +602,9 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
           <span>{formatDuration(position)}</span>
           <span>{formatDuration(track.durationSeconds)}</span>
         </div>
-        {PEAKS_ARE_SYNTHETIC && (
-          <p className="text-ink-subtle mt-1 text-meta">{SYNTHETIC_WAVEFORM_CAPTION}</p>
-        )}
+        {/* Whether that is the song's shape, stated where the graphic is big
+            enough to be taken for it. */}
+        <p className="text-ink-subtle mt-1 text-meta">{waveformNote(track, waveform)}</p>
       </div>
 
       <Section id="track-metadata" title="Metadata">

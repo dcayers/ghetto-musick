@@ -91,8 +91,41 @@ export const AUDIO_TRACKS = [
 
 const SAMPLE_RATE = 44_100;
 
+/** One song of a library that `swapInAudioLibrary` writes. */
+interface LibraryEntry {
+  readonly title: string;
+  readonly artist: string;
+  readonly bpm: string;
+  readonly key: string;
+  readonly seconds: number;
+  readonly lowHz?: number;
+  readonly highHz?: number;
+  /** Level of the second half beside the first. 1 when it is not said. */
+  readonly secondHalf?: number;
+  /** The file's contents, in place of the tones. */
+  readonly bytes?: Buffer;
+  /** Listed by its id at a streaming service, with no file written. */
+  readonly streaming?: boolean;
+}
+
+/**
+ * Songs for the steps that look at waveforms: one loud for its first half and
+ * at a fifth of that for its second, one whose file is not audio, and one that
+ * is streamed and so has no file. Two minutes each, so that a clip of the
+ * timeline is wide enough to show them.
+ */
+export const SHAPED_TRACKS: readonly LibraryEntry[] = [
+  { title: "Loud Then Quiet", artist: "Tone", bpm: "120.00", key: "8A", seconds: 120, lowHz: 110, highHz: 880, secondHalf: 0.2 },
+  { title: "Not Really Audio", artist: "Noise", bpm: "120.00", key: "9A", seconds: 120, bytes: Buffer.from("not a wav") },
+  { title: "Only Streamed", artist: "Cloud", bpm: "120.00", key: "10A", seconds: 120, streaming: true },
+];
+
 /** A 16-bit mono WAV of these frequencies together, each a quarter of full level. */
-export function toneWav(seconds: number, frequencies: readonly number[]): Buffer {
+export function toneWav(
+  seconds: number,
+  frequencies: readonly number[],
+  secondHalf = 1,
+): Buffer {
   const samples = seconds * SAMPLE_RATE;
   const wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF", 0, "ascii");
@@ -110,36 +143,51 @@ export function toneWav(seconds: number, frequencies: readonly number[]): Buffer
   for (let index = 0; index < samples; index += 1) {
     const time = index / SAMPLE_RATE;
     const level = frequencies.reduce((sum, hz) => sum + Math.sin(2 * Math.PI * hz * time) / 4, 0);
-    wav.writeInt16LE(Math.round(level * 32_767), 44 + index * 2);
+    const share = index < samples / 2 ? 1 : secondHalf;
+    wav.writeInt16LE(Math.round(level * share * 32_767), 44 + index * 2);
   }
   return wav;
 }
 
 /**
- * Swaps the library for `AUDIO_TRACKS`, with their files written next to it.
+ * Swaps the library for these songs, with their files written next to it.
  * Returns what puts the first library back.
  */
-export function swapInAudioLibrary(seratoRoot: string): () => void {
+export function swapInAudioLibrary(
+  seratoRoot: string,
+  tracks: readonly LibraryEntry[] = AUDIO_TRACKS,
+): () => void {
   const database = join(seratoRoot, "database V2");
   const before = readFileSync(database);
   const folder = join(dirname(seratoRoot), "Audio");
   mkdirSync(folder, { recursive: true });
 
   const records: SeratoRecord[] = [text("vrsn", "2.0/Serato Scratch LIVE Database")];
-  for (const entry of AUDIO_TRACKS) {
+  for (const entry of tracks) {
     const file = join(folder, `${entry.title}.wav`);
-    writeFileSync(file, toneWav(entry.seconds, [entry.lowHz, entry.highHz]));
+    if (!entry.streaming) {
+      const tones = [entry.lowHz, entry.highHz].filter((hz) => hz !== undefined);
+      writeFileSync(file, entry.bytes ?? toneWav(entry.seconds, tones, entry.secondHalf));
+    }
     records.push(
       track([
-        text("ttyp", "wav"),
+        text("ttyp", entry.streaming ? "streaming" : "wav"),
         // As Serato stores a path: from the root of the volume, without the
-        // leading separator.
-        text("pfil", file.replace(/^\/+/, "")),
+        // leading separator. A streaming entry has a provider's id there.
+        text(
+          "pfil",
+          entry.streaming
+            ? `fixtureId${entry.title.replaceAll(" ", "")}.spotify`
+            : file.replace(/^\/+/, ""),
+        ),
         text("tsng", entry.title),
         text("tart", entry.artist),
         text("tbpm", entry.bpm),
         text("tkey", entry.key),
-        text("tlen", `0:${entry.seconds}`),
+        text(
+          "tlen",
+          `${Math.floor(entry.seconds / 60)}:${String(entry.seconds % 60).padStart(2, "0")}`,
+        ),
       ]),
     );
   }
