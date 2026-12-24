@@ -34,6 +34,7 @@ import {
 } from "../lib/set-api.js";
 import { ApiError, updateTrackEnergy as updateTrackEnergyRequest } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
+import type { SetEffect } from "../lib/set-effects-api.js";
 import {
   GraphConflictError,
   addNode as addNodeRequest,
@@ -303,7 +304,24 @@ export type EditOp =
       readonly notes: string | null;
     }
   | { readonly op: "removeSetItem"; readonly slot: SetItemSlot }
-  | { readonly op: "reorderSetItem"; readonly slot: SetItemSlot; readonly toIndex: number };
+  | { readonly op: "reorderSetItem"; readonly slot: SetItemSlot; readonly toIndex: number }
+  | EffectOp;
+
+/**
+ * One effect clip going from one state to another.
+ *
+ * Null is no clip, so this one op is an add, a removal and every change in
+ * between, and undoing it is the same op the other way round. `effectId` is
+ * the id `state/set-effects.ts` knows the clip by, which outlives the row on
+ * the server: a clip that is deleted and brought back has a new row and the
+ * same id here.
+ */
+export interface EffectOp {
+  readonly op: "changeEffect";
+  readonly effectId: string;
+  readonly from: SetEffect | null;
+  readonly to: SetEffect | null;
+}
 
 /**
  * What can be undone.
@@ -311,8 +329,9 @@ export type EditOp =
  * Exactly the edits to the *plan* that the API can express in both
  * directions: placing, moving and removing a track on the canvas; drawing,
  * refining and removing a transition; adding, removing and reordering set
- * items. Each has an inverse request, so an undo is a write the server
- * accepts or refuses like any other — never a local illusion.
+ * items; and every edit to an effect clip. Each has an inverse request, so an
+ * undo is a write the server accepts or refuses like any other — never a
+ * local illusion.
  *
  * Left out on purpose: a Serato import (it creates library rows from a file
  * the DJ owns; "un-importing" would delete records the plan may reference),
@@ -330,6 +349,11 @@ export type EditKind =
   | "add-to-set"
   | "remove-from-set"
   | "reorder-set"
+  | "add-effect"
+  | "move-effect"
+  | "stretch-effect"
+  | "adjust-effect"
+  | "remove-effect"
   | "batch";
 
 export interface HistoryEntry {
@@ -701,7 +725,7 @@ let layoutInFlight = false;
 
 /** Optimistic ids for nodes the server has not acknowledged yet. */
 const TEMP_NODE_PREFIX = "pending-";
-const isTempId = (id: string) => id.startsWith(TEMP_NODE_PREFIX);
+export const isTempId = (id: string) => id.startsWith(TEMP_NODE_PREFIX);
 
 /**
  * Optimistic ids for transitions in flight.
@@ -1139,8 +1163,10 @@ function coalesceRefinement(
   previous: HistoryEntry,
   entry: HistoryEntry,
 ): HistoryEntry | null {
-  if (previous.kind !== "refine-transition" || entry.kind !== "refine-transition") return null;
   if (entry.at - previous.at > HISTORY_COALESCE_MS) return null;
+  if (previous.kind !== "refine-transition" || entry.kind !== "refine-transition") {
+    return coalesceEffect(previous, entry);
+  }
 
   const previousRevert = previous.revert[0];
   const previousReapply = previous.reapply[0];
@@ -1178,6 +1204,43 @@ function coalesceRefinement(
     ],
   };
 }
+
+/**
+ * The same for an effect clip: a held arrow key nudges it many times, and one
+ * Cmd-Z takes it back to where it was. Only the same edit to the same clip,
+ * and never one that added or removed it. Two of its settings are two edits,
+ * however soon one follows the other.
+ */
+function coalesceEffect(previous: HistoryEntry, entry: HistoryEntry): HistoryEntry | null {
+  if (previous.kind !== entry.kind) return null;
+  const first = previous.reapply[0];
+  const last = entry.reapply[0];
+  if (first?.op !== "changeEffect" || last?.op !== "changeEffect") return null;
+  if (first.effectId !== last.effectId) return null;
+  if (first.from === null || first.to === null || last.to === null) return null;
+  if (changedSettings(first) !== changedSettings(last)) return null;
+
+  const op: EffectOp = { ...first, to: last.to };
+  return {
+    ...previous,
+    label: entry.label,
+    after: entry.after,
+    at: entry.at,
+    revert: [inverseEffect(op)],
+    reapply: [op],
+  };
+}
+
+/** The names of the settings an op changes, as one string to compare. */
+function changedSettings({ from, to }: EffectOp): string {
+  const before: Record<string, unknown> = { ...from?.params };
+  return Object.entries({ ...to?.params })
+    .filter(([name, value]) => before[name] !== value)
+    .map(([name]) => name)
+    .join();
+}
+
+const inverseEffect = (op: EffectOp): EffectOp => ({ ...op, from: op.to, to: op.from });
 
 /**
  * Commits one entry. Returns its id.
@@ -1276,12 +1339,63 @@ function rekeyHistory(previousId: string, nextId: string): void {
 }
 
 /** Drops one entry, for a recovery that has already been taken another way. */
-function forgetHistoryEntry(id: number | null): void {
+export function forgetHistoryEntry(id: number | null): void {
   if (id === null) return;
   useWorkspace.setState((state) => ({
     past: state.past.filter((entry) => entry.id !== id),
     future: state.future.filter((entry) => entry.id !== id),
   }));
+}
+
+/* ------------------------------------------------------ effects' history -- */
+
+/**
+ * The effect clips' half of a history step.
+ *
+ * The clips live in `state/set-effects.ts`, not here: they are edited at the
+ * rate of a drag, and nothing that draws the graph should render for that.
+ * That store needs this one, so it cannot be imported back. It hands these
+ * over when it loads instead, and one undo covers both.
+ */
+export interface EffectHistory {
+  /** Shows what an op leads to, at once. */
+  readonly show: (op: EffectOp) => void;
+  /**
+   * Sends what `show` did. Rejects when the server refuses, by which time the
+   * clip is back to what the server has.
+   */
+  readonly send: (op: EffectOp) => Promise<void>;
+  /**
+   * An undo has brought a removed song back, as a new row: `previousId` is the
+   * set item the server deleted, with its effects, and `itemId` its
+   * replacement. Puts the effects back on it. Resolves to a warning when some
+   * would not go back.
+   */
+  readonly restore: (previousId: string, itemId: string) => Promise<string | null>;
+}
+
+let effectHistory: EffectHistory | null = null;
+
+/** Joins the effect clips to the undo stack. Called once, by their store. */
+export function connectEffectHistory(effects: EffectHistory): void {
+  effectHistory = effects;
+}
+
+/**
+ * Records an edit to an effect clip that is already on screen.
+ *
+ * Returns the entry's id for `forgetHistoryEntry`: a new one, or the previous
+ * entry's when the edit was folded into it.
+ */
+export function recordEffectEdit(kind: EditKind, label: string, op: EffectOp): number | null {
+  return pushHistory({
+    kind,
+    label,
+    // Neither of the workspace's own slices changes, so either side will do.
+    before: slicesOf(useWorkspace.getState()),
+    revert: [inverseEffect(op)],
+    reapply: [op],
+  });
 }
 
 /* --------------------------------------------------- history: execution -- */
@@ -1351,7 +1465,8 @@ type ResolvedOp =
       readonly staged: Staged | null;
     }
   | { readonly kind: "removeSetItem"; readonly itemId: string }
-  | { readonly kind: "reorderSetItem"; readonly itemId: string; readonly toIndex: number };
+  | { readonly kind: "reorderSetItem"; readonly itemId: string; readonly toIndex: number }
+  | { readonly kind: "changeEffect"; readonly op: EffectOp };
 
 function findNodeByTrack(
   state: WorkspaceState,
@@ -1476,6 +1591,11 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
         );
         break;
       }
+
+      // Its store knows the clip's row on the server, whatever that is by now.
+      case "changeEffect":
+        plan.push({ kind: "changeEffect", op });
+        break;
     }
   }
 
@@ -1779,7 +1899,9 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
         },
       }));
       settleStaged(staged, created.id);
-      return null;
+      // The server deleted the song's effects along with it. Part of this
+      // step, so an undo queued behind it finds them there.
+      return (await effectHistory?.restore(staged.staleId, created.id)) ?? null;
     }
 
     case "removeSetItem":
@@ -1788,6 +1910,10 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
 
     case "reorderSetItem":
       await reorderSetItemRequest(requireSetId(), op.itemId, op.toIndex);
+      return null;
+
+    case "changeEffect":
+      await effectHistory?.send(op.op);
       return null;
   }
 }
@@ -1943,6 +2069,7 @@ function stepHistory(direction: "undo" | "redo"): string | null {
     undoOffer: null,
     saveState: live ? "saving" : "unsaved",
   }));
+  for (const op of ops) if (op.op === "changeEffect") effectHistory?.show(op);
 
   if (!live) return null;
   stepInFlight = runStep(staged.plan, direction, entry).then((ok) => {
@@ -1965,10 +2092,10 @@ function stepHistory(direction: "undo" | "redo"): string | null {
 /**
  * Set writes still open.
  *
- * Each add, remove and reorder captures the set id it was made against, so
- * the request itself always reaches the right set. Its *response* does not
- * know that: a rollback puts items back into whatever `state.set` is when it
- * returns. A switch therefore waits for these, and for any undo or redo in
+ * Each add, remove and reorder, and each write of an effect clip, captures the
+ * set id it was made against, so the request itself always reaches the right
+ * set. Its *response* does not know that: a rollback puts items back into
+ * whatever `state.set` is when it returns. A switch therefore waits for these, and for any undo or redo in
  * flight, before it swaps the set — otherwise a failed reorder of the old set
  * would write the old set's order into the new one.
  *
@@ -1977,7 +2104,7 @@ function stepHistory(direction: "undo" | "redo"): string | null {
  */
 const setWritesInFlight = new Set<Promise<void>>();
 
-function trackSetWrite(write: Promise<void>): void {
+export function trackSetWrite(write: Promise<void>): void {
   setWritesInFlight.add(write);
   void write.finally(() => setWritesInFlight.delete(write));
 }
@@ -2037,7 +2164,12 @@ async function switchTo(
   }
 }
 
-const SET_OPS: ReadonlySet<EditOp["op"]> = new Set(["addSetItem", "removeSetItem", "reorderSetItem"]);
+const SET_OPS: ReadonlySet<EditOp["op"]> = new Set([
+  "addSetItem",
+  "removeSetItem",
+  "reorderSetItem",
+  "changeEffect",
+]);
 
 /**
  * Same running order, compared by what the DJ planned rather than by row id.
