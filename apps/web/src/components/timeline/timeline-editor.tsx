@@ -4,6 +4,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ComponentProps,
@@ -19,6 +20,7 @@ import { CursorSnapGuide, SnapGuide, TimelinePlayhead } from "../playback-marks.
 import { cx } from "../primitives.js";
 import { TRACK_MIME, type Slot } from "../set-lane.js";
 import { letGoOfKeyboard } from "../transport-keys.js";
+import { AsItWas } from "./as-it-was.js";
 import type { ClipActions } from "./clip-menu.js";
 import type { CuePress } from "./cue-marks.js";
 import { EffectClip } from "./effect-clip.js";
@@ -191,6 +193,15 @@ interface DropTarget {
   /** The gap a track would go into, or the position of the mix. */
   readonly at: number;
 }
+
+/** How long after the last turn of the wheel a zoom is taken to be over. */
+const ZOOM_RESTS_MS = 150;
+/**
+ * For a song that is left as it was drawn: a box of no width at the start of
+ * the lanes, which cuts off all of it. It takes no room there and is not seen,
+ * and unlike something hidden it keeps the keyboard if it has it.
+ */
+const PUT_ASIDE = "absolute inset-y-0 left-0 w-0 overflow-clip";
 
 const NOTHING_TO_ZOOM_TO = "Select a song, a mix or an effect first, or set a loop.";
 
@@ -462,10 +473,11 @@ function Editor({
     const left = scrollerRef.current?.scrollLeft ?? 0;
     const isSeen = ({ startSeconds, endSeconds }: Stretch) =>
       toContentX(endSeconds) > left + GUTTER_WIDTH && toContentX(startSeconds) < left + scrollerWidth;
-    return them.find(isSeen) ?? them[0] ?? (order === null ? null : loopNow);
+    return them.find(isSeen) ?? them[0] ?? loopHere;
   }
-  /** The loop, where there is one. */
   const loopNow = usePlayback((state) => state.loop);
+  /** The loop, where there is one. It is the set's, so a lone pair has none. */
+  const loopHere = order === null ? null : loopNow;
 
   /** Where a moment is, from the start of what scrolls. */
   const toContentX = (seconds: number) => GUTTER_WIDTH + LANE_PAD + scale.toX(seconds);
@@ -543,7 +555,26 @@ function Editor({
   // A long set still scrolls when it is fitted, so this has a place to keep too.
   const fitSet = () => rescale(null);
 
-  /** Fills the window with what is selected, and goes to it. */
+  /** Fills the window with a stretch of the set. False when it did already. */
+  function fillWith(scroller: HTMLElement, stretch: Stretch): boolean {
+    const seconds = (stretch.startSeconds + stretch.endSeconds) / 2;
+    const offset = GUTTER_WIDTH + viewport / 2;
+    const next = zoomToShow(stretch, viewport, fit);
+    if (next !== zoom) {
+      anchor.current = { seconds, offset };
+      setZoom(next);
+      return true;
+    }
+    const before = scroller.scrollLeft;
+    scroller.scrollLeft = toContentX(seconds) - offset;
+    return Math.abs(scroller.scrollLeft - before) > 1;
+  }
+
+  /**
+   * Fills the window with what is selected, and goes to it. From there, to the
+   * loop: nothing on the timeline takes the selection off a song, so the loop
+   * could not be got to otherwise.
+   */
   function zoomToSelected(): void {
     const scroller = scrollerRef.current;
     const stretch = selectedStretch();
@@ -552,15 +583,27 @@ function Editor({
       announce(NOTHING_TO_ZOOM_TO);
       return;
     }
-    const seconds = (stretch.startSeconds + stretch.endSeconds) / 2;
-    const offset = GUTTER_WIDTH + viewport / 2;
-    const next = zoomToShow(stretch, viewport, fit);
-    if (next === zoom) {
-      scroller.scrollLeft = toContentX(seconds) - offset;
-      return;
-    }
-    anchor.current = { seconds, offset };
-    setZoom(next);
+    if (!fillWith(scroller, stretch) && loopHere !== null) fillWith(scroller, loopHere);
+  }
+
+  /** While the wheel or a pinch is zooming, and for a moment after. */
+  const isZooming = useRef(false);
+  const [, drawAll] = useReducer((count: number) => count + 1, 0);
+
+  /**
+   * Whether a song can be left as it was drawn until the zoom is over: not in
+   * the window at this scale, nor within a window's width of it. Where the
+   * window is going to be, that is, because it is scrolled after this.
+   */
+  function isPutAside(box: { readonly x: number; readonly width: number }): boolean {
+    if (!isZooming.current) return false;
+    const at = anchor.current;
+    const left = Math.min(
+      at === null ? (scrollerRef.current?.scrollLeft ?? 0) : toContentX(at.seconds) - at.offset,
+      width - viewport,
+    );
+    const start = GUTTER_WIDTH + LANE_PAD + box.x;
+    return start > left + scrollerWidth * 2 || start + box.width < left - scrollerWidth;
   }
 
   // One listener each for the life of the view, reading the latest closures:
@@ -574,16 +617,26 @@ function Editor({
     // would otherwise make the whole page larger.
     const editor = editorRef.current;
     if (editor === null) return;
+    let resting = 0;
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
+      isZooming.current = true;
+      window.clearTimeout(resting);
+      resting = window.setTimeout(() => {
+        isZooming.current = false;
+        drawAll();
+      }, ZOOM_RESTS_MS);
       // A browser says that Ctrl is down for a pinch, whether it is or not.
       const factor = wheelFactor(event.deltaY, event.deltaMode, event.ctrlKey);
       const isOverLanes = scrollerRef.current?.contains(event.target as Node) ?? false;
       zoomRef.current.about(factor, isOverLanes ? event.clientX : undefined);
     };
     editor.addEventListener("wheel", onWheel, { passive: false });
-    return () => editor.removeEventListener("wheel", onWheel);
+    return () => {
+      window.clearTimeout(resting);
+      editor.removeEventListener("wheel", onWheel);
+    };
   }, [scrollerRef]);
 
   useEffect(() => {
@@ -1474,8 +1527,14 @@ function Editor({
                     const actions = clipActions(position);
                     const isDropTarget =
                       (target?.kind === "mix" && target.at === position) || fx.chipMix === position;
+                    const isAside = isPutAside(boxes[position]!);
                     return (
-                      <li key={slot.itemId} data-item={slot.itemId}>
+                      <li
+                        key={slot.itemId}
+                        data-item={slot.itemId}
+                        className={isAside ? PUT_ASIDE : undefined}
+                      >
+                        <AsItWas isKept={isAside}>
                         <TrackClip
                           slot={slot}
                           clip={clip}
@@ -1620,6 +1679,7 @@ function Editor({
                               onStep={(direction, stride) => onStep(span, direction, stride)}
                             />
                           ))}
+                        </AsItWas>
                       </li>
                     );
                   })}
