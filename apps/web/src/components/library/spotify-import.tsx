@@ -3,8 +3,6 @@ import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-compone
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, ListMusic } from "lucide-react";
 
-import { listAllTracks } from "../../lib/api.js";
-import { adaptTrack } from "../../lib/adapt.js";
 import {
   SPOTIFY_OUTCOME_MESSAGE,
   beginSpotifyAuthorization,
@@ -24,6 +22,7 @@ import {
   type SpotifyPlaylist,
 } from "../../lib/spotify-api.js";
 import { useRegisterCommands } from "../../state/commands.js";
+import { refreshLibrary } from "../../state/library-refresh.js";
 import { useSpotifyImport } from "../../state/spotify-import.js";
 import { useWorkspace } from "../../state/workspace.js";
 
@@ -358,7 +357,6 @@ type Outcome = { kind: "done"; text: string } | { kind: "failed"; text: string }
 
 function PlaylistStep({ status, onClose }: { status: SpotifyConnection; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const replaceTracks = useWorkspace((state) => state.replaceTracks);
   const announce = useWorkspace((state) => state.announce);
   const announceFailure = useWorkspace((state) => state.announceFailure);
 
@@ -412,8 +410,7 @@ function PlaylistStep({ status, onClose }: { status: SpotifyConnection; onClose:
     try {
       // Re-read rather than trusting the summary, as the Serato import does:
       // the summary counts rows and the library needs the rows.
-      const library = await listAllTracks();
-      replaceTracks(library.items.map(adaptTrack), { truncated: library.truncated });
+      await refreshLibrary();
     } catch {
       // The import happened; only the refresh did not. Saying "failed" about
       // the import would send the DJ to run it again for nothing.

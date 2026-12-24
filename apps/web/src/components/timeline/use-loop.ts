@@ -239,24 +239,41 @@ export function useLoop({
     say(loopMarkText(edge, seconds));
   }
 
+  /** As `mark`, for a key or the menu. Not while anything is in hand. */
+  function markHere(edge: LoopEdge): void {
+    const waitsFor = editWaitsFor(hand.holding(), "set the loop");
+    if (waitsFor !== null) say(waitsFor);
+    else mark(edge);
+  }
+
+  /** Takes back the one end that has been marked. */
+  function forgetMark(): void {
+    const { loopMark, markLoop } = useTimelineEditor.getState();
+    if (loopMark === null) return;
+    markLoop(null);
+    say(`Loop ${loopMark.edge} taken away.`);
+  }
+
   useEditorKeys(
     (event) => {
       if (event.metaKey || event.ctrlKey || !isInEditor()) return;
       const key = event.key.toLowerCase();
-      const { loopMark, markLoop } = useTimelineEditor.getState();
+      const { loopMark } = useTimelineEditor.getState();
       if (key === "escape" && loopMark !== null && hand.holding() === null) {
-        markLoop(null);
-        say(`Loop ${loopMark.edge} taken away.`);
+        forgetMark();
         event.preventDefault();
         return;
       }
       if (key !== LOOP_START_KEY && key !== LOOP_END_KEY && key !== LOOP_KEY) return;
       event.preventDefault();
       if (event.repeat) return;
+      if (key !== LOOP_KEY) {
+        markHere(key === LOOP_START_KEY ? "start" : "end");
+        return;
+      }
       const waitsFor = editWaitsFor(hand.holding(), "set the loop");
       if (waitsFor !== null) say(waitsFor);
-      else if (key === LOOP_KEY) toggleLoop();
-      else mark(key === LOOP_START_KEY ? "start" : "end");
+      else toggleLoop();
     },
     { scrollerRef, isEnabled },
   );
@@ -270,6 +287,8 @@ export function useLoop({
     onRulerPress: (event: ReactPointerEvent<HTMLElement>) => take(event, null),
     onHandlePress: take,
     onHandleKey,
+    markHere,
+    forgetMark,
     /** For whatever was pressed, which keeps the pointer for as long as it is held. */
     handlers: hold.handlers,
   };

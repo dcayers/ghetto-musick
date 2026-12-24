@@ -1,6 +1,7 @@
 import { type HTMLAttributes, type ReactNode } from "react";
 import {
   Button,
+  type PressEvent,
   Radio,
   RadioGroup,
   Slider,
@@ -581,7 +582,7 @@ export function IconButton({
 }: {
   icon: typeof Star;
   label: string;
-  onPress?: () => void;
+  onPress?: (event: PressEvent) => void;
   isActive?: boolean;
   isDisabled?: boolean;
   size?: number;
