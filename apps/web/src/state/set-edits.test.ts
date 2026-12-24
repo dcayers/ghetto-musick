@@ -878,6 +878,96 @@ describe("an effect still being saved when its song is taken out and put back", 
   });
 });
 
+describe("an effect moved to a song the server refuses", () => {
+  const moveToC = () => {
+    const { id } = effectsState().effects[0]!;
+    effectsState().update(id, { setItemId: itemOf("c").id });
+    return id;
+  };
+
+  it("goes back to where it was when it has been changed again on the way", async () => {
+    await openSet(["a", "b"], [clipOf()]);
+    const answer = hold("addSetItem", REFUSED);
+    state().addTrackToSet("c");
+    const id = moveToC();
+    await flush();
+    effectsState().update(id, { startSeconds: 12 });
+    await answer();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(["a@10"]);
+    expectAgreement();
+    expect(arrived.filter((request) => request.startsWith("deleteSetEffect"))).toEqual([]);
+  });
+
+  it("does so when the refused song was one an undo was putting back", async () => {
+    await openSet(["a", "b", "c"], [clipOf()]);
+    state().removeSetItem("item-c");
+    await settled();
+    const answer = hold("addSetItem", REFUSED);
+    state().undo();
+    await flush();
+    const id = moveToC();
+    await flush();
+    effectsState().update(id, { startSeconds: 12 });
+    await answer();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(["a@10"]);
+    expectAgreement();
+  });
+
+  it("is kept when it has gone on to a third song by then", async () => {
+    await openSet(["a", "b"], [clipOf()]);
+    const answer = hold("addSetItem", REFUSED);
+    state().addTrackToSet("c");
+    const id = moveToC();
+    await flush();
+    effectsState().update(id, { setItemId: "item-b", startSeconds: 12 });
+    await answer();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(["b@12"]);
+    expectAgreement();
+  });
+
+  it("is not lost when removing the song it was moved to is refused as well", async () => {
+    await openSet(["a", "b"], [clipOf()]);
+    const move = hold("updateSetEffect", REFUSED);
+    const removal = hold("removeSetItem", REFUSED);
+    refuse("createSetEffect");
+    effectsState().update(effectsState().effects[0]!.id, { setItemId: "item-b" });
+    await flush();
+    state().removeSetItem("item-b");
+    await flush();
+    await move();
+    await removal();
+    await settled();
+
+    expect(onScreen()).toBe("a b");
+    expect(clips).toHaveLength(1);
+    expectAgreement();
+  });
+});
+
+describe("an effect still being added when it moves to another song", () => {
+  it("is on the server once when that song is taken out and put back", async () => {
+    await openSet(["a", "b", "c"]);
+    const added = hold("createSetEffect");
+    const id = effectsState().create(echo("item-b", 97))!;
+    await flush();
+    effectsState().update(id, { setItemId: "item-c", startSeconds: 3 });
+    state().removeSetItem("item-c");
+    state().undo();
+    await flush();
+    await added();
+    await settled();
+
+    expect(clipsOnServer()).toEqual(["c@3"]);
+    expectAgreement();
+  });
+});
+
 /**
  * The same question of runs of edits nobody thought to write down.
  *
@@ -899,9 +989,37 @@ describe("any run of edits", () => {
     return { chance: (odds: number) => roll() < odds, below: (n: number) => Math.floor(roll() * n) };
   }
 
+  /** The songs and the clips the set opened with, and has not been told to drop. */
+  let kept = { songs: new Set<string>(), clips: new Set<string>() };
+
+  /** Takes a song or a clip for one the DJ has asked to be rid of. */
+  function letGo({ itemId, effectId }: { itemId?: string; effectId?: string }): void {
+    if (effectId !== undefined) kept.clips.delete(effectId);
+    const song = state().set.items.find((item) => item.id === itemId);
+    if (song === undefined) return;
+    kept.songs.delete(song.trackId);
+    // What is on it goes with it. So does a clip that is on its way to another
+    // song, for as long as the server has not agreed to that: refused, it is
+    // still on this one, and an undo brings back both.
+    for (const effect of [...effectsState().effects, ...clips]) {
+      if (effect.setItemId === song.id) kept.clips.delete(effect.id);
+    }
+  }
+
+  /** What is gone from the server that nobody asked to be rid of. */
+  const lost = () => [
+    ...[...kept.songs].filter((trackId) => !songs.some((song) => song.trackId === trackId)),
+    // A clip is known here by the row it was read from, whatever row it has now.
+    ...[...kept.clips].filter((id) => !effectsState().effects.some((effect) => effect.id === id)),
+  ];
+
   async function work(seed: number, refusals: number): Promise<string[]> {
     const { chance, below } = dice(seed);
     await openSet(["a", "b", "c"], [clipOf(), clipOf({ setItemId: "item-b", startSeconds: 50 })]);
+    kept = {
+      songs: new Set(["a", "b", "c"]),
+      clips: new Set(effectsState().effects.map((effect) => effect.id)),
+    };
     const open: (() => Promise<void>)[] = [];
     fate = (request) => {
       const isRefused = chance(refusals);
@@ -915,7 +1033,10 @@ describe("any run of edits", () => {
       const item = items[below(items.length)];
       const kind = below(9);
       if (kind === 0) state().addTrackToSet("de"[below(2)]!, below(items.length + 1));
-      else if (kind === 1 && item) state().removeSetItem(item.id);
+      else if (kind === 1 && item) {
+        letGo({ itemId: item.id });
+        state().removeSetItem(item.id);
+      }
       else if (kind === 2 && item) state().reorderSet(below(items.length), below(items.length));
       else if (kind === 3 && item) {
         state().trimSetItem(item.id, { inSeconds: below(20), outSeconds: null });
@@ -924,7 +1045,10 @@ describe("any run of edits", () => {
         const onto = chance(0.3) && item ? { setItemId: item.id } : {};
         effectsState().update(clip.id, { startSeconds: below(100), ...onto });
       }
-      else if (kind === 6 && clip) effectsState().remove(clip.id);
+      else if (kind === 6 && clip) {
+        letGo({ effectId: clip.id });
+        effectsState().remove(clip.id);
+      }
       else if (kind === 7) state().undo();
       else if (kind === 8) state().redo();
       did.push(`${kind}: ${onScreen()}`);
@@ -979,6 +1103,7 @@ describe("any run of edits", () => {
       expect([onScreen(), clipsOnScreen()], run).toEqual([onServer(), clipsOnServer()]);
       expect(state().set.items.filter((item) => item.id.startsWith("pending-")), run).toEqual([]);
       expectAgreement();
+      expect(lost(), run).toEqual([]);
 
       // Every step that is still offered can be taken, and says the same thing
       // on both sides when it has been.
@@ -986,6 +1111,12 @@ describe("any run of edits", () => {
       await stepBack();
       expect(problems(), run).toEqual([]);
       expectAgreement();
+      // What was refused never happened and what was not is undone, so these are
+      // the songs the set was opened with. In that order as a rule, but "after
+      // the same song" can be two places once a move has been refused.
+      const left = state().set.items.map((item) => item.trackId);
+      expect(left.sort(), run).toEqual(["a", "b", "c"]);
+      expect(lost(), run).toEqual([]);
       await stepForward();
       expect(problems(), run).toEqual([]);
       expectAgreement();

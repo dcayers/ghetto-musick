@@ -1753,13 +1753,23 @@ function pushHistory({ before, ...edit }: PendingEdit): Edit {
   return { entryId: commitHistory({ ...edit, change }), change };
 }
 
+/**
+ * The entry of the step in flight, or null. A new edit empties the redo stack
+ * the step has put it on, and a refusal still has to put it back where it was.
+ */
+let entryInFlight: HistoryEntry | null = null;
+
+/** Corrects every entry there is, or drops those `correct` answers null for. */
+function correctHistory(correct: (entry: HistoryEntry) => HistoryEntry | null): void {
+  const each = (entries: readonly HistoryEntry[]) =>
+    entries.flatMap((entry) => correct(entry) ?? []);
+  useWorkspace.setState(({ past, future }) => ({ past: each(past), future: each(future) }));
+  if (entryInFlight !== null) entryInFlight = correct(entryInFlight);
+}
+
 /** Drops one entry, for a recovery that has already been taken another way. */
 export function forgetHistoryEntry(id: number | null): void {
-  if (id === null) return;
-  useWorkspace.setState((state) => ({
-    past: state.past.filter((entry) => entry.id !== id),
-    future: state.future.filter((entry) => entry.id !== id),
-  }));
+  if (id !== null) correctHistory((entry) => (entry.id === id ? null : entry));
 }
 
 /** Whether an entry is about any of these rows, or an effect on one of them. */
@@ -1785,7 +1795,9 @@ function concerns({ change, reapply }: HistoryEntry, ids: ReadonlySet<string>): 
  * - One that says where the same song goes, or what the same field is, still
  *   stands. The screen keeps it, and it now starts from where the refused
  *   change did, so that undoing it does not bring the refused one back.
- * - One to a row the server never made goes with the row.
+ * - One to a row the server never made goes with the row. An effect that was
+ *   put on such a song goes back to where it was before that, or stays where
+ *   it has been moved to since.
  */
 function takeBack(change: EditChange, since: number): void {
   const unmade = new Set(
@@ -1795,11 +1807,12 @@ function takeBack(change: EditChange, since: number): void {
   );
   const isMoot = (entry: HistoryEntry) =>
     unmade.size > 0 && entry.id > since && concerns(entry, unmade);
+  const strays = new Map<string, SetEffect | null>();
 
   useWorkspace.setState((state) => {
     let left = change;
     const past = state.past
-      .filter((entry) => !isMoot(entry))
+      .flatMap((entry) => (isMoot(entry) ? leaveOut(entry, unmade, strays) : [entry]))
       .map((entry) => {
         if (entry.id <= since) return entry;
         const nodes = handOver(left.nodes, entry.change.nodes);
@@ -1817,6 +1830,10 @@ function takeBack(change: EditChange, since: number): void {
       future: state.future.filter((entry) => !isMoot(entry)),
     };
   });
+  // Before anything that waited for the song hears that it was refused.
+  for (const [effectId, to] of strays) {
+    effectHistory?.show({ op: "changeEffect", effectId, from: null, to });
+  }
   for (const { id, from } of change.items) if (from === null) finishMaking(id);
   for (const id of unmade) {
     finishMaking(id);
@@ -1826,6 +1843,32 @@ function takeBack(change: EditChange, since: number): void {
   // A row that was to stand in for a deleted one does not, so the deleted one
   // goes by its own id again. The next undo starts from there.
   for (const [id, next] of remade) if (unmade.has(next)) remade.delete(id);
+}
+
+/**
+ * What is left of an entry about a row the server never made: nothing, unless
+ * it took an effect off that song again. Then it is of the effect going from
+ * where it had been before to where it is now.
+ *
+ * `strays` gathers, oldest entry first, what each effect was before it was put
+ * on the song. Those still in it at the end have to go back to that.
+ */
+function leaveOut(
+  entry: HistoryEntry,
+  unmade: ReadonlySet<string>,
+  strays: Map<string, SetEffect | null>,
+): readonly HistoryEntry[] {
+  const [op] = entry.reapply;
+  if (op?.op !== "changeEffect") return [];
+  if (!strays.has(op.effectId)) strays.set(op.effectId, op.from);
+  if (op.to !== null && unmade.has(idNow(op.to.setItemId))) return [];
+
+  const from = strays.get(op.effectId) ?? null;
+  strays.delete(op.effectId);
+  // Put on the song and taken off it again, and never anywhere else.
+  if (from === null && op.to === null) return [];
+  const left: EffectOp = { ...op, from };
+  return [{ ...entry, revert: [inverseEffect(left)], reapply: [left] }];
 }
 
 /** Gives a newer change what a refused one started from, wherever both say the same thing. */
@@ -1890,7 +1933,7 @@ const isNodeBatch = ({ op }: EditOp): boolean => op === "placeNodes" || op === "
  */
 function takeBackNodes(entryId: number | null, change: EditChange, since: number): void {
   takeBack({ ...change, transitions: [], items: [] }, since);
-  const withoutNodes = (entry: HistoryEntry): HistoryEntry =>
+  correctHistory((entry) =>
     entry.id !== entryId
       ? entry
       : {
@@ -1898,11 +1941,8 @@ function takeBackNodes(entryId: number | null, change: EditChange, since: number
           change: { ...entry.change, nodes: [] },
           revert: entry.revert.filter((op) => !isNodeBatch(op)),
           reapply: entry.reapply.filter((op) => !isNodeBatch(op)),
-        };
-  useWorkspace.setState(({ past, future }) => ({
-    past: past.map(withoutNodes),
-    future: future.map(withoutNodes),
-  }));
+        },
+  );
 }
 
 /** "Opus", "Opus and Strobe", from track ids. */
@@ -2568,11 +2608,13 @@ async function runStep({ direction, entry, plan, change, since }: Step): Promise
     const others = (entries: readonly HistoryEntry[]) =>
       entries.filter((held) => held.id !== entry.id);
     const isCovered = past.some((held) => held.id > since);
+    // None, when the edit it is of has turned out to be one the server refused.
+    const back = entryInFlight === null ? [] : [entryInFlight];
     useWorkspace.setState({
-      past: direction === "undo" ? byAge([...others(past), entry]) : others(past),
+      past: direction === "undo" ? byAge([...others(past), ...back]) : others(past),
       // A new edit is what empties the redo stack, and there has been one.
       future:
-        direction === "undo" || isCovered ? others(future) : [...others(future), entry],
+        direction === "undo" || isCovered ? others(future) : [...others(future), ...back],
       saveState: "saved",
     });
     // Names the step and says the entry is still there: the recovery from a
@@ -2696,10 +2738,12 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
     return !(isMaking && op.tempId !== null && awaited.has(op.tempId));
   });
   const step: Step = { direction, entry, plan, change, since: historySeq };
+  entryInFlight = entry;
   const running = ops.some((op) => ORDER_OPS.has(op.op))
     ? inTurn(state.set.items, () => runStep(step))
     : runStep(step);
   stepInFlight = running.then(async (ok) => {
+    entryInFlight = null;
     if (ok) await restoreEffects(step.plan);
     stepInFlight = null;
     // The queued steps were pressed on the assumption this one would land.
@@ -2724,6 +2768,9 @@ function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | nul
  * write has been answered and the screen says so, and never rejects.
  */
 let lastOrderWrite: Promise<void> | null = null;
+
+/** That write, for what may not go ahead until it is known how it went. */
+export const openOrderWrite = (): Promise<void> | null => lastOrderWrite;
 
 /** The running order as the server has it, by id, while a write is open. */
 let serverOrder: readonly string[] = [];
@@ -3137,15 +3184,13 @@ function takeBackTrim(itemId: string, refused: TrimPoints, points: TrimPoints): 
   const newer = trimSaves.get(idNow(itemId));
   if (newer !== undefined && sameTrim(newer.confirmed, refused)) newer.confirmed = points;
 
-  const correct = (entries: readonly HistoryEntry[]) =>
-    entries.map((entry) => {
-      const [row] = entry.change.items;
-      if (!row?.from || row.to !== null || idNow(row.id) !== idNow(itemId)) return entry;
-      if (!sameTrim(row.from, refused)) return entry;
-      const items = [{ ...row, from: { ...row.from, ...points } }];
-      return { ...entry, change: { ...entry.change, items } };
-    });
-  useWorkspace.setState(({ past, future }) => ({ past: correct(past), future: correct(future) }));
+  correctHistory((entry) => {
+    const [row] = entry.change.items;
+    if (!row?.from || row.to !== null || idNow(row.id) !== idNow(itemId)) return entry;
+    if (!sameTrim(row.from, refused)) return entry;
+    const items = [{ ...row, from: { ...row.from, ...points } }];
+    return { ...entry, change: { ...entry.change, items } };
+  });
 }
 
 /**
