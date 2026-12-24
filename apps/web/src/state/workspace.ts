@@ -40,15 +40,15 @@ import type { SetEffect } from "../lib/set-effects-api.js";
 import { UNTRIMMED } from "../lib/timeline-trim.js";
 import {
   GraphConflictError,
-  addNode as addNodeRequest,
-  addNodes as addNodesRequest,
+  addNode,
+  addNodes,
   MAX_NODES_PER_BATCH,
-  createTransition as createTransitionRequest,
-  deleteTransition as deleteTransitionRequest,
-  updateTransition as updateTransitionRequest,
+  createTransition,
+  deleteTransition,
+  updateTransition,
   getGraph,
-  removeNode as removeNodeRequest,
-  removeNodes as removeNodesRequest,
+  removeNode,
+  removeNodes,
   saveLayout,
   type NodePosition,
   type TransitionTechnique,
@@ -466,10 +466,35 @@ interface WorkspaceState {
   future: readonly HistoryEntry[];
 
   /* Actions */
-  /** Replaces the demo snapshot with a live graph and library page. */
+  /**
+   * Opens a live graph, set and library page in place of the demo snapshot.
+   *
+   * Once. While a live workspace is open this does nothing: the store owns the
+   * set, its undo history and the selection from then on, and what a caller
+   * has of them is only as new as the page load. Later reads come in through
+   * `refreshGraph` and `replaceTracks`.
+   */
   hydrateLive: (payload: LiveGraphPayload) => void;
-  /** Folds a freshly-read library in, leaving the rest of the workspace alone. */
-  replaceTracks: (tracks: readonly WorkspaceTrack[], load: { truncated: boolean }) => void;
+  /**
+   * Takes a later read of the open graph, unless it could undo something done
+   * here. See "reading again" for when that is.
+   */
+  refreshGraph: (graph: AdaptedGraph, startedAt: number) => void;
+  /**
+   * Folds a freshly-read library in, leaving the rest of the workspace alone.
+   *
+   * `startedAt` is when the read began, from `timedRead`. One that something
+   * newer has overtaken is dropped, and a rating given since is kept.
+   */
+  replaceTracks: (
+    tracks: readonly WorkspaceTrack[],
+    load: { readonly truncated: boolean; readonly startedAt?: number },
+  ) => void;
+  /**
+   * Puts the live workspace away, so that the next `hydrateLive` opens one.
+   * For a new sign-in, which may be somebody else's.
+   */
+  closeWorkspace: () => void;
   selectTrack: (trackId: string | null) => void;
   /** Selects one place in the set, and its track with it. */
   selectSetItem: (itemId: string) => void;
@@ -725,6 +750,155 @@ function persist(state: WorkspaceState): void {
   }
 }
 
+/* ------------------------------------------------------- reading again -- */
+
+/**
+ * Later reads of what the page load read.
+ *
+ * The graph and the library are read again when the DJ comes back to the
+ * browser tab, because another tab may have changed them. The answer describes
+ * the server at some moment while the read was open, so it can be older than
+ * what is on screen, and it must never win over an edit made here.
+ *
+ * - **The set is not read again.** It, its undo history and the selection are
+ *   this store's from the moment the workspace opens.
+ * - **The library** is folded in track by track (`replaceTracks`). The energy
+ *   rating is the one thing about a track that is edited here, so a rating
+ *   given since the read began, or still being saved, is kept.
+ * - **The graph** is taken whole or not at all (`refreshGraph`). It is not
+ *   taken while any edit to it is queued or on its way, nor when one has been
+ *   sent or answered since the read began. Working out which rows such a read
+ *   is right about would be guesswork, and nothing is lost by leaving it: the
+ *   next return to the tab reads again. It is also left while there is a graph
+ *   edit to undo or redo, because a history step puts back the whole graph as
+ *   it was and would take the other window's work with it. A layout saved over
+ *   a change nobody here has seen is refused by the server, and `reloadGraph`
+ *   says so.
+ *
+ * `moment` counts edits and reads so that two of them can be put in order. It
+ * is not a time: a clock can tie, or be set back.
+ */
+let moment = 0;
+
+function tick(): number {
+  moment += 1;
+  return moment;
+}
+
+/** Reads something, and says when the read began. */
+export async function timedRead<T>(
+  read: () => Promise<T>,
+): Promise<{ readonly startedAt: number; readonly data: T }> {
+  const startedAt = tick();
+  return { startedAt, data: await read() };
+}
+
+/** When the graph and the library on screen were read. */
+let graphReadAt = 0;
+let libraryReadAt = 0;
+
+/** When a graph edit was last sent or answered, and how many are open. */
+let graphEditedAt = 0;
+let graphWritesOpen = 0;
+
+/** When each track's energy was last changed here. */
+const energyEditedAt = new Map<string, number>();
+
+/**
+ * A request that edits the graph. Every one goes through here rather than
+ * being counted where it is sent, so that none can be forgotten.
+ */
+function graphWrite<Args extends unknown[], Answer>(
+  send: (...args: Args) => Promise<Answer>,
+): (...args: Args) => Promise<Answer> {
+  return async (...args) => {
+    graphWritesOpen += 1;
+    graphEditedAt = tick();
+    try {
+      return await send(...args);
+    } finally {
+      graphWritesOpen -= 1;
+      graphEditedAt = tick();
+    }
+  };
+}
+
+const addNodeRequest = graphWrite(addNode);
+const addNodesRequest = graphWrite(addNodes);
+const removeNodeRequest = graphWrite(removeNode);
+const removeNodesRequest = graphWrite(removeNodes);
+const saveLayoutRequest = graphWrite(saveLayout);
+const createTransitionRequest = graphWrite(createTransition);
+const updateTransitionRequest = graphWrite(updateTransition);
+const deleteTransitionRequest = graphWrite(deleteTransition);
+
+/** True while an edit to the graph is queued or on its way. */
+function isGraphBusy(): boolean {
+  return (
+    graphWritesOpen > 0 ||
+    pendingPositions.size > 0 ||
+    pendingTransitionEdits.size > 0 ||
+    stepInFlight !== null
+  );
+}
+
+const editsGraph = ({ before, after }: HistoryEntry): boolean =>
+  before.nodes !== after.nodes || before.transitions !== after.transitions;
+
+/** Whether two rows say the same. Fields are single values or lists of them. */
+function sameRow<Row extends object>(a: Row, b: Row): boolean {
+  if (a === b) return true;
+  const other = b as Record<string, unknown>;
+  const fields = Object.entries(a);
+  return (
+    fields.length === Object.keys(b).length &&
+    fields.every(([name, value]) => {
+      const theirs = other[name];
+      return Array.isArray(value) && Array.isArray(theirs)
+        ? value.length === theirs.length && value.every((entry, index) => entry === theirs[index])
+        : value === theirs;
+    })
+  );
+}
+
+/**
+ * Newly read rows, with those that say nothing new left as the objects they
+ * were: a component holding one is then not drawn again. `held` itself when
+ * nothing changed at all. `carry` brings over what the server does not store.
+ */
+function takeRows<Row extends { readonly id: string }>(
+  held: readonly Row[],
+  read: readonly Row[],
+  carry: (row: Row, here: Row) => Row = (row) => row,
+): readonly Row[] {
+  const byId = new Map(held.map((row) => [row.id, row]));
+  const next = read.map((row) => {
+    const here = byId.get(row.id);
+    if (here === undefined) return row;
+    const carried = carry(row, here);
+    return sameRow(carried, here) ? here : carried;
+  });
+  const isSame = next.length === held.length && next.every((row, index) => row === held[index]);
+  return isSame ? held : next;
+}
+
+/**
+ * The transitions there are, after a read of the graph.
+ *
+ * The read lists only those between two songs that are both on its canvas. It
+ * says nothing about the others, which the server has all the same and a set
+ * can use, so they stay as they are here.
+ */
+function transitionsAfter(
+  read: AdaptedGraph,
+  held: readonly WorkspaceTransition[],
+): readonly WorkspaceTransition[] {
+  const placed = new Set(read.nodes.map((node) => node.trackId));
+  const isListed = (tx: WorkspaceTransition) =>
+    placed.has(tx.sourceTrackId) && placed.has(tx.targetTrackId);
+  return [...read.transitions, ...held.filter((tx) => !isListed(tx))];
+}
+
 /* ------------------------------------------------------- server writes -- */
 
 /**
@@ -798,7 +972,7 @@ async function flushLayout(): Promise<void> {
   useWorkspace.setState({ saveState: "saving" });
 
   try {
-    const version = await saveLayout(graphId, state.graphVersion, batch);
+    const version = await saveLayoutRequest(graphId, state.graphVersion, batch);
     useWorkspace.setState((current) => ({
       graphVersion: version,
       // Another move may have been queued while this request was open; saying
@@ -837,11 +1011,12 @@ async function reloadGraph(graphId: string, message: string): Promise<void> {
     const before = useWorkspace.getState();
     const hadHistory = before.past.length > 0 || before.future.length > 0;
     queuedSteps.length = 0;
+    graphReadAt = tick();
     useWorkspace.setState((current) => ({
       graphId: detail.graphId,
       graphVersion: detail.graphVersion,
       nodes: detail.nodes,
-      transitions: detail.transitions,
+      transitions: transitionsAfter(detail, current.transitions),
       tracks: mergeTracks(current.tracks, detail.nodeTracks),
       saveState: "saved",
       // The reloaded graph is the truth. Every snapshot on either stack —
@@ -2540,6 +2715,7 @@ async function flushTrackEnergy(trackId: string): Promise<void> {
     // Everything asked for since is dropped with it: those ratings were made
     // on top of one the server never took.
     energyWrites.delete(trackId);
+    energyEditedAt.set(trackId, tick());
     applyTrackEnergy(trackId, write.confirmed);
     settleEnergySaveState();
     const state = useWorkspace.getState();
@@ -2557,6 +2733,7 @@ async function flushTrackEnergy(trackId: string): Promise<void> {
     return;
   }
   energyWrites.delete(trackId);
+  energyEditedAt.set(trackId, tick());
   // The server's answer, in case it differs from what was sent. Only now that
   // nothing newer is waiting: a late answer must not paint over a later click.
   applyTrackEnergy(trackId, write.confirmed);
@@ -2601,7 +2778,8 @@ const initial = loadPersisted();
  */
 let localItemSeq = 0;
 
-export const useWorkspace = create<WorkspaceState>((set, get) => ({
+/** What the store holds while no live workspace is open. */
+const DEMO_WORKSPACE = {
   source: "demo",
   graphId: null,
   graphVersion: 0,
@@ -2618,6 +2796,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   selectedTransitionId: null,
   selectedItemId: null,
   multiSelectedTrackIds: [],
+  boothOpen: false,
+  undoOffer: null,
+  past: [],
+  future: [],
+} satisfies Partial<WorkspaceState>;
+
+export const useWorkspace = create<WorkspaceState>((set, get) => ({
+  ...DEMO_WORKSPACE,
 
   view: initial.view,
   overlayMetric: initial.overlayMetric,
@@ -2625,13 +2811,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   filters: EMPTY_FILTERS,
   panels: initial.panels,
   openSections: initial.openSections,
-  boothOpen: false,
   messages: [],
-  undoOffer: null,
-  past: [],
-  future: [],
 
   hydrateLive: ({ graph, tracks, set: liveSet, libraryTruncated }) => {
+    if (get().source === "live") return;
+    // Anything still being read was asked for before this workspace opened.
+    graphReadAt = libraryReadAt = tick();
     pendingPositions.clear();
     queuedSteps.length = 0;
     // A switch still loading would otherwise land over the workspace this
@@ -2667,15 +2852,87 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     });
   },
 
-  replaceTracks: (tracks, { truncated }) =>
-    set((state) => ({
+  refreshGraph: (graph, startedAt) => {
+    const state = get();
+    if (state.source !== "live" || graph.graphId !== state.graphId) return;
+    if (startedAt <= graphReadAt || startedAt < graphEditedAt || isGraphBusy()) return;
+    if (state.past.some(editsGraph) || state.future.some(editsGraph)) return;
+    graphReadAt = startedAt;
+
+    const nodes = takeRows(state.nodes, graph.nodes);
+    const listed = transitionsAfter(graph, state.transitions);
+    const transitions = takeRows(state.transitions, listed, (row, here) => ({
+      ...here,
+      // What the server stores, field by field: `adaptTransition` fills the
+      // rest with blanks, and those must not replace what was set here.
+      sourceTrackId: row.sourceTrackId,
+      targetTrackId: row.targetTrackId,
+      technique: row.technique,
+      confidence: row.confidence,
+      bars: row.bars,
+      notes: row.notes,
+      ...(row.tags !== undefined ? { tags: row.tags } : {}),
+    }));
+    const isSame =
+      nodes === state.nodes &&
+      transitions === state.transitions &&
+      graph.graphVersion === state.graphVersion;
+    if (isSame) return;
+
+    // Every step left on the stacks edits only the set, so it is made to hold
+    // this graph and leaves it alone when it is stepped over.
+    const onThisGraph = (entries: readonly HistoryEntry[]) =>
+      entries.map((entry) => ({
+        ...entry,
+        before: { ...entry.before, nodes, transitions },
+        after: { ...entry.after, nodes, transitions },
+      }));
+    set({
+      graphVersion: graph.graphVersion,
+      nodes,
+      transitions,
+      tracks: mergeTracks(state.tracks, graph.nodeTracks),
+      past: onThisGraph(state.past),
+      future: onThisGraph(state.future),
+      ...(transitions.some((tx) => tx.id === state.selectedTransitionId)
+        ? {}
+        : { selectedTransitionId: null }),
+    });
+  },
+
+  replaceTracks: (tracks, { truncated, startedAt }) => {
+    if (startedAt !== undefined && startedAt <= libraryReadAt) return;
+    libraryReadAt = startedAt ?? tick();
+    const readAt = libraryReadAt;
+
+    const state = get();
+    const held = new Map(state.tracks.map((track) => [track.id, track]));
+    const read = tracks.map((track) => {
+      const here = held.get(track.id);
+      if (here === undefined) return track;
+      const isRatedSince =
+        energyWrites.has(track.id) || (energyEditedAt.get(track.id) ?? 0) > readAt;
+      const next = isRatedSince ? { ...track, energy: here.energy } : track;
+      return sameRow(next, here) ? here : next;
+    });
+    const isSame = read.every((track) => held.get(track.id) === track);
+    set({
       libraryTruncated: truncated,
       // The new page first, so refreshed metadata wins: an import that
       // re-read a tempo must show the new one. Existing entries follow, which
       // keeps a graph node's inline track present even when the page it came
       // from does not reach that far.
-      tracks: mergeTracks(tracks, state.tracks),
-    })),
+      ...(isSame ? {} : { tracks: mergeTracks(read, state.tracks) }),
+    });
+  },
+
+  closeWorkspace: () => {
+    pendingPositions.clear();
+    queuedSteps.length = 0;
+    // A switch still loading belongs to the workspace this puts away.
+    switchTicket += 1;
+    set({ ...DEMO_WORKSPACE, saveState: "saved" });
+  },
 
   selectTrack: (trackId) =>
     set({
@@ -3783,6 +4040,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (track === undefined || track.energy === energy) return;
 
     const live = state.source === "live";
+    energyEditedAt.set(trackId, tick());
     applyTrackEnergy(trackId, energy);
     set({ saveState: live ? "saving" : "unsaved" });
     // The demo has no server: the rating lives in this tab, like its other edits.
