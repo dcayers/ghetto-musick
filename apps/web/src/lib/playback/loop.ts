@@ -11,10 +11,13 @@
 
 import { clipPlan } from "./audition.js";
 import {
+  goOf,
+  heardSeconds,
   isAudible,
   samePlace,
   settle,
   songSecondsAt,
+  soundingAt,
   type PlaybackEntry,
   type PlaybackPlan,
 } from "./plan.js";
@@ -29,6 +32,10 @@ export interface LoopRegion {
  * The shortest loop with a song on Spotify in it. Spotify takes up to a second
  * to do what it is told, and every pass is one command to it: much shorter, and
  * most of what is heard is the wait.
+ *
+ * It is also what keeps the commands to six a minute, so it is counted in
+ * seconds that are heard, and once for every song on Spotify that a pass starts
+ * (`shortestLoop`).
  */
 export const SHORTEST_SPOTIFY_LOOP_SECONDS = 10;
 
@@ -50,8 +57,24 @@ const isHeardIn = (region: LoopRegion) => (entry: PlaybackEntry) =>
 export const hasSpotify = (plan: PlaybackPlan, region: LoopRegion): boolean =>
   plan.entries.some((entry) => entry.medium === "spotify" && isHeardIn(region)(entry));
 
-/** The song that a moment is in: during a mix, the one coming in. */
+/** The songs on Spotify in it: how often Spotify is told to play in one pass. */
+const startsIn = (plan: PlaybackPlan, region: LoopRegion): number =>
+  new Set(
+    plan.entries
+      .filter((entry) => entry.medium === "spotify" && isHeardIn(region)(entry))
+      .map((entry) => goOf(plan, entry)),
+  ).size;
+
+/** How much of the loop has to be heard. Nothing much where Spotify plays none of it. */
+export const shortestLoop = (plan: PlaybackPlan, region: LoopRegion): number =>
+  startsIn(plan, region) * SHORTEST_SPOTIFY_LOOP_SECONDS;
+
+/**
+ * The song that a moment is in: the one heard there, and during a mix the one
+ * coming in. Where nothing is heard, the last that has started.
+ */
 const songAt = (plan: PlaybackPlan, seconds: number): PlaybackEntry | undefined =>
+  soundingAt(plan, seconds + SAME).at(-1)?.entry ??
   plan.entries.findLast((entry) => entry.startSeconds <= seconds + SAME);
 
 /** The region as far as the set goes. */
@@ -60,19 +83,56 @@ export const cutToSet = (plan: PlaybackPlan, region: LoopRegion): LoopRegion => 
   endSeconds: Math.min(region.endSeconds, plan.totalSeconds),
 });
 
+/** "a Spotify song", or "2 Spotify songs". */
+const spotifySongs = (count: number): string =>
+  count === 1 ? "a Spotify song" : `${count} Spotify songs`;
+
+/** "Only 2 seconds of this loop can be heard, because Night Drive has no audio to play." */
+function littleHeard(plan: PlaybackPlan, region: LoopRegion, heard: number): string {
+  const silent = plan.entries.filter((entry) => !isAudible(entry) && isHeardIn(region)(entry));
+  const whole = Math.floor(heard + SAME);
+  const much = whole === 0 ? "Less than a second" : `Only ${whole} second${whole === 1 ? "" : "s"}`;
+  const why =
+    silent.length === 0
+      ? ""
+      : silent.length === 1
+        ? `, because ${silent[0]!.title} has no audio to play`
+        : `, because ${silent.length} songs in it have no audio to play`;
+  return `${much} of this loop can be heard${why}.`;
+}
+
 /** Why a stretch cannot be looped, in words a DJ can act on; null when it can. */
 export function loopRefusal(plan: PlaybackPlan, region: LoopRegion): string | null {
   const beat = songAt(plan, region.startSeconds)?.beatSeconds ?? 0.5;
   if (lengthOf(region) < beat - SAME) {
     return "A loop has to be at least a beat long. Move its start and end further apart.";
   }
-  if (
-    hasSpotify(plan, region) &&
-    lengthOf(region) < SHORTEST_SPOTIFY_LOOP_SECONDS - SAME
-  ) {
-    return `A loop with a Spotify song in it has to be at least ${SHORTEST_SPOTIFY_LOOP_SECONDS} seconds long, because Spotify takes a moment to jump back. Make it longer.`;
+  const shortest = shortestLoop(plan, region);
+  if (shortest === 0) return null;
+  const starts = startsIn(plan, region);
+  const songs = `A loop with ${spotifySongs(starts)} in it`;
+  const because =
+    starts === 1
+      ? "because Spotify takes a moment to jump back"
+      : "because Spotify is told to play each of them at every pass";
+  if (lengthOf(region) < shortest - SAME) {
+    return `${songs} has to be at least ${shortest} seconds long, ${because}. Make it longer.`;
+  }
+  // What has no audio is passed over, so the loop is as short as what is left.
+  const heard = heardSeconds(plan, region.startSeconds, region.endSeconds);
+  if (heard < shortest - SAME) {
+    return `${littleHeard(plan, region, heard)} ${songs} needs at least ${shortest}, ${because}. Move it, or make it longer.`;
   }
   return null;
+}
+
+/** Why a loop was stopped that came round sooner than it can be told to. */
+export function shortPassMessage(plan: PlaybackPlan, region: LoopRegion): string {
+  return (
+    "The loop has stopped. A song in it is over sooner than your library says, and what is left " +
+    `is under ${shortestLoop(plan, region)} seconds, which is too short with ` +
+    `${spotifySongs(startsIn(plan, region))} in it. Move the loop, or turn it off.`
+  );
 }
 
 /** Whether there is anything in the loop to hear. */
@@ -106,6 +166,57 @@ export function firstInLoop(plan: PlaybackPlan): PlaybackEntry | null {
 
 /* ------------------------------------------------- when the set changes -- */
 
+/** Where a moment of the set has gone, and whether its music is still in the set. */
+interface Carried {
+  readonly seconds: number;
+  readonly isKept: boolean;
+}
+
+/** Where an entry has a moment of its song on the set's clock, or null when it does not play it. */
+function placeIn(
+  entry: PlaybackEntry | undefined,
+  trackId: string,
+  songSeconds: number,
+): number | null {
+  if (entry === undefined || entry.trackId !== trackId) return null;
+  const seconds = entry.startSeconds + songSeconds - entry.inSeconds;
+  return seconds >= entry.startSeconds - SAME && seconds <= entry.endSeconds + SAME
+    ? seconds
+    : null;
+}
+
+const itemIn = (plan: PlaybackPlan, setItemId: string): PlaybackEntry | undefined =>
+  plan.entries.find((entry) => entry.setItemId === setItemId);
+
+function carried(before: PlaybackPlan, after: PlaybackPlan, seconds: number): Carried {
+  const was = songAt(before, seconds);
+  if (was === undefined || after.entries.length === 0) return { seconds, isKept: true };
+  const song = songSecondsAt(was, seconds);
+
+  const same = itemIn(after, was.setItemId);
+  const kept = new Set(before.entries.map((entry) => entry.setItemId));
+  for (const entry of [
+    same,
+    // Only one that was not there before: another copy of the song is another song.
+    ...after.entries.filter((entry) => !kept.has(entry.setItemId)),
+  ]) {
+    const place = placeIn(entry, was.trackId, song);
+    if (place !== null) return { seconds: place, isKept: true };
+  }
+  if (same !== undefined) {
+    const place = same.startSeconds + song - same.inSeconds;
+    return {
+      seconds: Math.min(same.endSeconds, Math.max(same.startSeconds, place)),
+      isKept: false,
+    };
+  }
+  for (const next of before.entries.slice(before.entries.indexOf(was) + 1)) {
+    const still = itemIn(after, next.setItemId);
+    if (still !== undefined) return { seconds: still.startSeconds, isKept: false };
+  }
+  return { seconds: after.totalSeconds, isKept: false };
+}
+
 /**
  * Where the music at a moment has gone, after an edit.
  *
@@ -115,36 +226,14 @@ export function firstInLoop(plan: PlaybackPlan): PlaybackEntry | null {
  * comes in or goes out, and a song that was taken out has left the place where
  * the next one starts.
  */
-export function carriedPlace(before: PlaybackPlan, after: PlaybackPlan, seconds: number): number {
-  const was = songAt(before, seconds);
-  if (was === undefined || after.entries.length === 0) return seconds;
-  const song = songSecondsAt(was, seconds);
-  const place = (entry: PlaybackEntry) => entry.startSeconds + song - entry.inSeconds;
-  const holds = (entry: PlaybackEntry) =>
-    entry.trackId === was.trackId &&
-    place(entry) >= entry.startSeconds - SAME &&
-    place(entry) <= entry.endSeconds + SAME;
-
-  const same = after.entries.find((entry) => entry.setItemId === was.setItemId);
-  if (same !== undefined && holds(same)) return place(same);
-  const kept = new Set(before.entries.map((entry) => entry.setItemId));
-  // Only one that was not there before: another copy of the song is another song.
-  const other = after.entries.find((entry) => holds(entry) && !kept.has(entry.setItemId));
-  if (other !== undefined) return place(other);
-  if (same !== undefined) {
-    return Math.min(same.endSeconds, Math.max(same.startSeconds, place(same)));
-  }
-  for (const next of before.entries.slice(before.entries.indexOf(was) + 1)) {
-    const still = after.entries.find((entry) => entry.setItemId === next.setItemId);
-    if (still !== undefined) return still.startSeconds;
-  }
-  return after.totalSeconds;
-}
+export const carriedPlace = (before: PlaybackPlan, after: PlaybackPlan, seconds: number): number =>
+  carried(before, after, seconds).seconds;
 
 /**
  * The loop after the set changed, on the music it was on; null when there is
- * nothing left of it. `isEdit` is false when a song turned out to be another
- * length, which moves it as it moves the cursor.
+ * nothing left of it, so that it does not go round a song nobody looped.
+ * `isEdit` is false when a song turned out to be another length, which moves it
+ * as it moves the cursor.
  */
 export function carriedLoop(
   before: PlaybackPlan,
@@ -153,15 +242,43 @@ export function carriedLoop(
   isEdit = true,
 ): LoopRegion | null {
   if (before.entries.length === 0 || after.entries.length === 0) return region;
-  const move = isEdit ? carriedPlace : samePlace;
-  const startSeconds = move(before, after, region.startSeconds);
-  const endSeconds = move(before, after, region.endSeconds);
+  const move = (seconds: number): Carried =>
+    isEdit
+      ? carried(before, after, seconds)
+      : { seconds: samePlace(before, after, seconds), isKept: true };
+  const start = move(region.startSeconds);
+  const end = move(region.endSeconds);
+  const isReversed = end.seconds <= start.seconds + SAME;
+  if (isReversed && !(start.isKept && end.isKept)) return null;
   // Songs that changed places can have put its end before its start. Then it
   // is as long as it was, from where it starts.
   const moved = cutToSet(after, {
-    startSeconds,
-    endSeconds: endSeconds > startSeconds + SAME ? endSeconds : startSeconds + lengthOf(region),
+    startSeconds: start.seconds,
+    endSeconds: isReversed ? start.seconds + lengthOf(region) : end.seconds,
   });
   const beat = songAt(after, moved.startSeconds)?.beatSeconds ?? 0.5;
   return lengthOf(moved) < beat - SAME ? null : moved;
+}
+
+/**
+ * The loop as it was in an earlier plan of the set, where this one has it; null
+ * when it is not all there. That is what an undo gives back: the same places in
+ * the set, with the music that was under the loop's ends, as far apart.
+ */
+export function restoredLoop(
+  was: PlaybackPlan,
+  now: PlaybackPlan,
+  region: LoopRegion,
+): LoopRegion | null {
+  const place = (seconds: number): number | null => {
+    const entry = songAt(was, seconds);
+    return entry === undefined
+      ? null
+      : placeIn(itemIn(now, entry.setItemId), entry.trackId, songSecondsAt(entry, seconds));
+  };
+  const startSeconds = place(region.startSeconds);
+  const endSeconds = place(region.endSeconds);
+  if (startSeconds === null || endSeconds === null) return null;
+  const isAsLong = Math.abs(endSeconds - startSeconds - lengthOf(region)) < SAME;
+  return isAsLong ? { startSeconds, endSeconds } : null;
 }

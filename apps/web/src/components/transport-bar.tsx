@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Slider, SliderThumb, SliderTrack } from "react-aria-components";
 import {
   ChevronFirst,
@@ -12,19 +12,19 @@ import {
 import { IconButton } from "./ui.js";
 import { cx, Truncate } from "./primitives.js";
 import { LoopControl } from "./loop-control.js";
+import { SpotifyDeviceControl } from "./spotify/device-control.js";
 import { letGoOfKeyboard } from "./transport-keys.js";
 import {
-  comingSkips,
-  comingSkipsMessage,
   playBlocker,
   playBlockerFix,
   soundingAt,
   stepTarget,
 } from "../lib/playback/plan.js";
 import { cursorClock } from "../lib/timeline-cursor.js";
+import { skipNote } from "../lib/skip-note.js";
 import { formatDuration } from "../lib/workspace-data.js";
 import type { SpotifyNowPlaying } from "../lib/playback/spotify-remote.js";
-import { usePlayback } from "../state/playback.js";
+import { hasSpotifySongs, usePlayback } from "../state/playback.js";
 import { useWorkspace } from "../state/workspace.js";
 
 /**
@@ -67,6 +67,7 @@ function Transport() {
   );
   const step = usePlayback((state) => state.step);
   const spotify = usePlayback((state) => state.spotify);
+  const loop = usePlayback((state) => state.loop);
   // Only ever about songs played from a file: nothing is done to Spotify's.
   const doing = usePlayback((state) => state.soundingNow.names).join(" · ");
   const isStopped = status === "stopped";
@@ -113,12 +114,14 @@ function Transport() {
   // Said for as long as it is true, from the first second: by the time the
   // skip happens it is too late to explain why the music stopped.
   // About a mix on its own, the note is what to expect of it.
-  const skipNote =
-    audition === null ? comingSkipsMessage(comingSkips(plan, position)) : audition.note;
+  const note = audition === null ? skipNote(plan, position, loop) : audition.note;
   // The track Spotify is playing, and what Spotify has said about it so far.
   const onSpotify = !isStopped && current !== null && current.medium === "spotify";
   const credit =
     onSpotify && spotify !== null && spotify.trackId === current.trackId ? spotify : null;
+  // Where Spotify will play, until it does: then the credit says where it is.
+  const usesSpotify = useMemo(() => hasSpotifySongs(plan), [plan]);
+  const isDeviceShown = usesSpotify && !(onSpotify && playing);
 
   return (
     <section
@@ -238,7 +241,7 @@ function Transport() {
             <span
               className={cx(
                 "flex min-w-0 items-baseline gap-1.5",
-                (skipNote !== null || doing !== "") && "max-w-[55%]",
+                (note !== null || doing !== "") && "max-w-[55%]",
               )}
             >
               {/* Nothing is on. This is what the cursor is over. */}
@@ -270,13 +273,17 @@ function Transport() {
           )}
           {/* A neutral notice, as streaming-only is everywhere else: nothing is
               wrong with the track, it simply has no file here to play. */}
-          {skipNote !== null && (
-            <Truncate className="text-ink-muted min-w-0 flex-1">{skipNote}</Truncate>
+          {note !== null && (
+            <Truncate className="text-ink-muted min-w-0 flex-1">{note}</Truncate>
           )}
         </p>
 
-        {onSpotify && <SpotifyCredit title={current.title} now={credit} />}
+        {onSpotify && (playing || credit !== null) && (
+          <SpotifyCredit title={current.title} now={credit} />
+        )}
       </div>
+
+      {isDeviceShown && <SpotifyDeviceControl isBare={credit !== null} />}
 
       <LoopControl />
 

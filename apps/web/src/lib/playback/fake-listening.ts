@@ -140,6 +140,10 @@ type CommandKind = "play" | "pause" | "look";
 export class FakeSpotify {
   /** Every command sent, in order. Looks are left out. */
   readonly commands: string[] = [];
+  /** When each start was sent, in seconds of the test's clock. */
+  readonly playsAt: number[] = [];
+  /** How often it has been asked what it is doing. */
+  looks = 0;
   /** Music of the listener's own that a command of ours stopped. */
   readonly wronged: string[] = [];
   /**
@@ -150,6 +154,13 @@ export class FakeSpotify {
   readonly needless: string[] = [];
   landsMs = 200;
   answersMs = 300;
+  /** How long after a question what it is doing is looked at. As it answers, without one. */
+  seesMs: number | null = null;
+  /**
+   * What it says of its place in a song that has run out. Spotify does not
+   * document it, so whatever goes by it has to be right for each of these.
+   */
+  saysOfTheEnd: "back at the start" | "at the end" | "nothing" = "back at the start";
   /** Why the next commands are refused, by kind. Nothing lands when they are. */
   refuses: Partial<Record<CommandKind, string>> = {};
   /**
@@ -165,11 +176,18 @@ export class FakeSpotify {
   private sound: SpotifySound | null = null;
   private pausedAt = 0;
   private isPlaying = false;
+  private hasRunOut = false;
   private unanswered = 0;
+  private landing = 0;
 
   /** True when nothing has been asked of it that it has yet to answer. */
   get isSettled(): boolean {
     return this.unanswered === 0;
+  }
+
+  /** True while a start is on its way that will replace whatever is on when it lands. */
+  get isBeingStarted(): boolean {
+    return this.landing > 0;
   }
 
   private lengthOf(spotifyId: string): number {
@@ -189,6 +207,7 @@ export class FakeSpotify {
     }
     if (this.autoplay === null || this.autoplay === sound.spotifyId) {
       this.isPlaying = false;
+      this.hasRunOut = true;
       this.pausedAt = 0;
     } else {
       // Its own choice, but only on because of the song that was asked for.
@@ -231,6 +250,9 @@ export class FakeSpotify {
 
   readonly play = (trackId: string, positionMs: number) => {
     this.commands.push(`play ${trackId} ${Math.round(positionMs / 1000)}`);
+    this.playsAt.push(performance.now() / 1000);
+    this.landing += 1;
+    setTimeout(() => (this.landing -= 1), this.landsMs);
     const spotifyId = `sp-${trackId}`;
     return this.send(
       "play",
@@ -242,6 +264,7 @@ export class FakeSpotify {
           isOurs: true,
         };
         this.isPlaying = true;
+        this.hasRunOut = false;
       },
       () => ({
         spotifyId,
@@ -271,38 +294,48 @@ export class FakeSpotify {
   };
 
   /** What it answers when it is asked what it is doing. */
-  readonly look = () =>
-    this.send(
+  readonly look = () => {
+    this.looks += 1;
+    let seen: ReturnType<FakeSpotify["seen"]> | null = null;
+    if (this.seesMs !== null) setTimeout(() => (seen = this.seen()), this.seesMs);
+    return this.send(
       "look",
       () => undefined,
-      () => {
-        const now = this.isOpen ? this.now() : null;
-        return {
-          device: this.isOpen ? { name: "Dee's MacBook" } : null,
-          isPlaying: now?.isPlaying ?? false,
-          progressMs: now === null ? null : now.seconds * 1000,
-          item:
-            now === null
-              ? null
-              : {
-                  spotifyId: now.spotifyId,
-                  // As the library has it, for a song that was asked for.
-                  title: now.spotifyId.replace(/^sp-/, "Title "),
-                  artist: now.spotifyId.startsWith("sp-") ? "The Artist" : "Somebody Else",
-                  album: null,
-                  durationMs: this.lengthOf(now.spotifyId) * 1000,
-                  artworkUrl: null,
-                  url: `https://open.spotify.com/track/${now.spotifyId}`,
-                },
-        };
-      },
+      () => seen ?? this.seen(),
     );
+  };
+
+  private seen() {
+    const now = this.isOpen ? this.now() : null;
+    const end = this.hasRunOut ? this.saysOfTheEnd : null;
+    return {
+      device: this.isOpen ? { name: "Dee's MacBook" } : null,
+      isPlaying: now?.isPlaying ?? false,
+      progressMs:
+        now === null || end === "nothing"
+          ? null
+          : (end === "at the end" ? this.lengthOf(now.spotifyId) : now.seconds) * 1000,
+      item:
+        now === null
+          ? null
+          : {
+              spotifyId: now.spotifyId,
+              // As the library has it, for a song that was asked for.
+              title: now.spotifyId.replace(/^sp-/, "Title "),
+              artist: now.spotifyId.startsWith("sp-") ? "The Artist" : "Somebody Else",
+              album: null,
+              durationMs: this.lengthOf(now.spotifyId) * 1000,
+              artworkUrl: null,
+              url: `https://open.spotify.com/track/${now.spotifyId}`,
+            },
+    };
+  }
 
   /** The listener presses pause in the Spotify app. */
   listenerPauses(): void {
     const now = this.now();
     if (now === null) return;
-    this.pausedAt = now.seconds;
+    if (now.isPlaying) this.pausedAt = now.seconds;
     this.isPlaying = false;
   }
 
@@ -310,5 +343,6 @@ export class FakeSpotify {
   listenerPlays(spotifyId: `own-${string}`): void {
     this.sound = { spotifyId, fromSeconds: 0, since: performance.now(), isOurs: false };
     this.isPlaying = true;
+    this.hasRunOut = false;
   }
 }
