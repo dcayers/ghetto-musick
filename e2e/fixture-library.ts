@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { serializeRecords, type SeratoRecord } from "@flowgraph/serato";
+import { buildSeratoMp3, cueEntry, type SeratoFileFixture } from "@flowgraph/serato/fixtures";
 
 /**
  * A real `_Serato_` directory, written with the parser's own encoder.
@@ -104,6 +105,12 @@ interface LibraryEntry {
   readonly secondHalf?: number;
   /** The file's contents, in place of the tones. */
   readonly bytes?: Buffer;
+  /**
+   * The beat grid and hot cues Serato wrote into the file. Serato's tags are
+   * only read out of an MP3 or an AIFF, so the song is then an MP3: a silent
+   * one, because there is no encoder here to make a tone with.
+   */
+  readonly serato?: SeratoFileFixture;
   /** Listed by its id at a streaming service, with no file written. */
   readonly streaming?: boolean;
   /** Listed without a length, as Serato has a file it has not read yet. */
@@ -132,6 +139,44 @@ export const SPOTIFY_AND_FILES = [
   { title: "On Disk", artist: "Tone", bpm: "120.00", key: "8A", seconds: 60, lowHz: 110, highHz: 5000 },
   { title: "No Length", artist: "Tone", bpm: "120.00", key: "9A", seconds: 20, lowHz: 180, highHz: 7000, lengthMissing: true },
 ] as const satisfies readonly LibraryEntry[];
+
+/**
+ * Songs for the steps about beat grids and hot cues: one that Serato has
+ * analysed, one that it has not, and one that is streamed and has no file.
+ *
+ * The first beat is not at 0:00, as it hardly ever is, so that a beat of the
+ * grid and a beat counted from the tempo are different times. Three cues are on
+ * the grid, and the one on pad 4 is half a beat off it: an edge that comes to
+ * that one was brought there by the cue and not by a beat.
+ */
+export const CUED_TRACKS = [
+  {
+    title: "Marked Up",
+    artist: "Tone",
+    bpm: "120.00",
+    key: "8A",
+    seconds: 120,
+    serato: {
+      beatGrid: [{ positionSeconds: 0.3, bpm: 120 }],
+      markers2: [
+        cueEntry({ index: 0, positionMs: 300, color: "#cc0000" }),
+        cueEntry({ index: 1, positionMs: 32_300, color: "#cc8800", name: "Drop" }),
+        cueEntry({ index: 3, positionMs: 61_050, color: "#0000cc" }),
+        cueEntry({ index: 4, positionMs: 90_300, color: "#00cc00", name: "Way out" }),
+      ],
+    },
+  },
+  { title: "Plain", artist: "Tone", bpm: "120.00", key: "9A", seconds: 60, lowHz: 180, highHz: 7000 },
+  { title: "Only Streamed", artist: "Cloud", bpm: "120.00", key: "10A", seconds: 60, streaming: true },
+] as const satisfies readonly LibraryEntry[];
+
+/** Silence as MPEG audio: whole frames of 1,152 samples, with nothing in them. */
+function silentMp3Frames(seconds: number): Buffer {
+  // MPEG 1 Layer III, 32 kbit/s, 44.1 kHz, one channel, which is 104 bytes.
+  const frame = Buffer.alloc(104);
+  frame.writeUInt32BE(0xfffb10c0, 0);
+  return Buffer.concat(new Array(Math.ceil((seconds * SAMPLE_RATE) / 1152)).fill(frame));
+}
 
 /** A 16-bit mono WAV of these frequencies together, each a quarter of full level. */
 export function toneWav(
@@ -177,14 +222,20 @@ export function swapInAudioLibrary(
 
   const records: SeratoRecord[] = [text("vrsn", "2.0/Serato Scratch LIVE Database")];
   for (const entry of tracks) {
-    const file = join(folder, `${entry.title}.wav`);
-    if (!entry.streaming) {
+    const type = entry.serato === undefined ? "wav" : "mp3";
+    const file = join(folder, `${entry.title}.${type}`);
+    if (entry.serato !== undefined) {
+      writeFileSync(
+        file,
+        Buffer.concat([buildSeratoMp3(entry.serato), silentMp3Frames(entry.seconds)]),
+      );
+    } else if (!entry.streaming) {
       const tones = [entry.lowHz, entry.highHz].filter((hz) => hz !== undefined);
       writeFileSync(file, entry.bytes ?? toneWav(entry.seconds, tones, entry.secondHalf));
     }
     records.push(
       track([
-        text("ttyp", entry.streaming ? "streaming" : "wav"),
+        text("ttyp", entry.streaming ? "streaming" : type),
         // As Serato stores a path: from the root of the volume, without the
         // leading separator. A streaming entry has a provider's id there.
         text(
