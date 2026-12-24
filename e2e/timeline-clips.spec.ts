@@ -208,6 +208,9 @@ test.describe("a set of twenty songs on the Timeline", () => {
     await page.keyboard.press("Shift+F10");
     await expect(menu).toBeVisible();
     await expect(menu.getByRole("menuitem", { name: "Move earlier in the set" })).toBeDisabled();
+    // A clip's tooltip can still be there for a moment, and an Escape is the
+    // tooltip's own for as long as it is.
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(clip(1)).toBeFocused();
