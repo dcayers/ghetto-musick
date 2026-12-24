@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 import { useEdgeScroll } from "./use-edge-scroll.js";
 import type { Hand } from "./hand.js";
@@ -119,6 +119,13 @@ export function useEffectBox({
   });
 
   useEdgeScroll({ isHeld: box !== null, pointer, scrollerRef, gutter, onScrolled: follow });
+
+  // Its first corner is at a moment, which is somewhere else at another scale,
+  // and the pointer has not moved.
+  const { pxPerSecond } = scale;
+  const latestFollow = useRef(follow);
+  latestFollow.current = follow;
+  useLayoutEffect(() => latestFollow.current(), [pxPerSecond]);
 
   function onPointerDown(event: ReactPointerEvent<HTMLElement>): void {
     if (!isEnabled || event.pointerType === "touch" || !takesHold(event)) return;
