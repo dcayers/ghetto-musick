@@ -24760,11 +24760,16 @@
                     "device": {
                       "type": "object",
                       "required": [
+                        "ref",
                         "name",
                         "type",
                         "isActive"
                       ],
                       "properties": {
+                        "ref": {
+                          "type": "string",
+                          "nullable": true
+                        },
                         "name": {
                           "type": "string"
                         },
@@ -25213,7 +25218,7 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25252,50 +25257,14 @@
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "retryAfterSeconds"
                       ],
                       "properties": {
-                        "errors": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "path",
-                              "message",
-                              "code"
-                            ],
-                            "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
-                              },
-                              "message": {
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": "string"
-                              },
-                              "expected": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "errorCount": {
+                        "retryAfterSeconds": {
                           "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
                         }
                       },
                       "additionalProperties": false
@@ -25753,7 +25722,7 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25792,50 +25761,14 @@
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "retryAfterSeconds"
                       ],
                       "properties": {
-                        "errors": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "path",
-                              "message",
-                              "code"
-                            ],
-                            "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
-                              },
-                              "message": {
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": "string"
-                              },
-                              "expected": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "errorCount": {
+                        "retryAfterSeconds": {
                           "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
                         }
                       },
                       "additionalProperties": false
@@ -25883,11 +25816,16 @@
                     "device": {
                       "type": "object",
                       "required": [
+                        "ref",
                         "name",
                         "type",
                         "isActive"
                       ],
                       "properties": {
+                        "ref": {
+                          "type": "string",
+                          "nullable": true
+                        },
                         "name": {
                           "type": "string"
                         },
@@ -26472,7 +26410,7 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26511,50 +26449,14 @@
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "retryAfterSeconds"
                       ],
                       "properties": {
-                        "errors": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "path",
-                              "message",
-                              "code"
-                            ],
-                            "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
-                              },
-                              "message": {
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": "string"
-                              },
-                              "expected": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "errorCount": {
+                        "retryAfterSeconds": {
                           "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
                         }
                       },
                       "additionalProperties": false
@@ -26994,7 +26896,7 @@
             }
           },
           "503": {
-            "description": "Not configured, or Spotify is limiting requests.",
+            "description": "Not configured, or Spotify is limiting requests. Then `details.retryAfterSeconds` is how long it said to wait, and until then reads are answered with this and Spotify is not asked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27033,50 +26935,14 @@
                     "details": {
                       "type": "object",
                       "required": [
-                        "errors",
-                        "errorCount"
+                        "retryAfterSeconds"
                       ],
                       "properties": {
-                        "errors": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "path",
-                              "message",
-                              "code"
-                            ],
-                            "properties": {
-                              "path": {
-                                "type": "array",
-                                "items": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "number"
-                                    }
-                                  ]
-                                }
-                              },
-                              "message": {
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": "string"
-                              },
-                              "expected": {
-                                "type": "string"
-                              }
-                            },
-                            "additionalProperties": false
-                          }
-                        },
-                        "errorCount": {
+                        "retryAfterSeconds": {
                           "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
                         }
                       },
                       "additionalProperties": false

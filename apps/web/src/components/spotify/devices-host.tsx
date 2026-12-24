@@ -6,6 +6,7 @@ import { hasSpotifySongs, usePlayback } from "../../state/playback.js";
 import {
   forgetSpotifyDevices,
   refreshSpotifyDevices,
+  refreshSpotifyDevicesOnFocus,
   setSpotifyAccountName,
 } from "../../state/spotify-devices.js";
 import { useWorkspace } from "../../state/workspace.js";
@@ -16,8 +17,9 @@ import { useWorkspace } from "../../state/workspace.js";
  *
  * Read when that begins, which for a set with Spotify songs is when the
  * workspace opens, and when the window gets the focus again: going to Spotify
- * and back is what changes the answer. Never on a timer, and never for a set
- * that is played from files alone.
+ * and back is what changes the answer. Never on a timer, never for a set that
+ * is played from files alone, and not for a window that is only gone back and
+ * forth to (`refreshSpotifyDevicesOnFocus`).
  */
 export function SpotifyDevicesHost() {
   const isLive = useWorkspace((state) => state.source === "live");
@@ -50,8 +52,8 @@ export function SpotifyDevicesHost() {
   useEffect(() => {
     if (!isNeeded) return;
     refreshSpotifyDevices();
-    window.addEventListener("focus", refreshSpotifyDevices);
-    return () => window.removeEventListener("focus", refreshSpotifyDevices);
+    window.addEventListener("focus", refreshSpotifyDevicesOnFocus);
+    return () => window.removeEventListener("focus", refreshSpotifyDevicesOnFocus);
   }, [isNeeded, account]);
 
   return null;
