@@ -538,7 +538,10 @@ describe("a 404 in words nobody has seen before", () => {
       throw new SpotifyUpstreamError("Spotify answered 500");
     };
 
-    await expect(play()).rejects.toBeInstanceOf(SpotifyTrackUnavailableError);
+    await expect(play()).rejects.toMatchObject({
+      name: "SpotifyTrackUnavailableError",
+      message: expect.stringContaining("did not say why"),
+    });
   });
 
   it("does not blame the track alone when the device may have gone", async () => {
@@ -598,6 +601,24 @@ describe("a Spotify that says not to ask for a while", () => {
     pass(100);
     expect((await service.devices(WORKSPACE)).devices).toHaveLength(1);
     expect((await service.state(WORKSPACE)).device?.name).toBe("Device mac");
+  });
+
+  it("is not asked what is on either, and the song that has waited is not started", async () => {
+    const { service, spotify } = setup();
+    spotify.devices = [device("mac")];
+    await service.devices(WORKSPACE);
+    const lift = limit(spotify, 120);
+    await service.devices(WORKSPACE, true).catch(() => undefined);
+    lift();
+    spotify.playerCalls.length = 0;
+    const start = service.play(WORKSPACE, {
+      trackId: TRACK,
+      positionMs: 0,
+      startedBy: "wait",
+      deviceRef: deviceRef(WORKSPACE, "mac"),
+    });
+    await expect(start).rejects.toBeInstanceOf(SpotifyRateLimitedError);
+    expect(spotify.playerCalls).toEqual([]);
   });
 
   it("is still told to play and to pause, which only the DJ asks for", async () => {
@@ -1153,6 +1174,19 @@ describe("a start that nobody pressed", () => {
     expect(spotify.playing?.trackId).toBe("their-own");
     expect(spotify.playerCalls).toEqual(["devices", "state"]);
     expect(facts(log[0])).toMatchObject({ case: "in-use", refused: [] });
+  });
+
+  it("tells whoever looks next that another device has become the active one", async () => {
+    const world = setup();
+    const { spotify, service } = world;
+    spotify.devices = [device("mac", { isActive: true }), device("phone")];
+    await service.devices(WORKSPACE);
+    spotify.devices = [device("mac"), device("phone", { isActive: true })];
+    spotify.playing = { trackId: "their-own", positionMs: 0, isPlaying: true };
+    await expect(start(world, "wait", "mac")).rejects.toMatchObject({ code: "in-use" });
+    // The list from a moment ago is not given out again.
+    const { devices } = await service.devices(WORKSPACE);
+    expect(devices).toMatchObject([{ isActive: false }, { isActive: true }]);
   });
 
   it("is made when it has waited and nothing is on, straight after the look", async () => {
