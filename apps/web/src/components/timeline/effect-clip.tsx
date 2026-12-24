@@ -1,4 +1,4 @@
-import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { KeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { Button } from "react-aria-components";
 import { ChevronDown, VolumeX } from "lucide-react";
 
@@ -121,6 +121,12 @@ export function EffectClip({
   const isLit = isSounding && !isGhost;
   const ink = isLit ? "text-black" : isSilent ? "text-ink-muted" : "text-ink";
 
+  // A right-click on an edge is one on its clip, which the edge lies over.
+  const onContextMenu = (event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    onOpenMenu({ x: event.clientX, y: event.clientY });
+  };
+
   const wash = (percent: number) => `color-mix(in srgb, ${color} ${percent}%, transparent)`;
   const surface = isSelected ? "var(--color-surface-selected)" : "var(--color-surface)";
 
@@ -200,10 +206,7 @@ export function EffectClip({
             onOpenMenu(null);
           } else onKeyDown(event);
         }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          onOpenMenu({ x: event.clientX, y: event.clientY });
-        }}
+        onContextMenu={onContextMenu}
         aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Delete Shift+F10"
         onPointerDown={(event) => onGrab(event, effect, "body")}
         className={cx(
@@ -256,6 +259,7 @@ export function EffectClip({
                 isHeld={held === edge}
                 effect={effect}
                 onGrab={onGrab}
+                onContextMenu={onContextMenu}
               />
             )
           );
@@ -297,6 +301,7 @@ function EdgeHandle({
   isHeld,
   effect,
   onGrab,
+  onContextMenu,
 }: {
   edge: "start" | "end";
   grip: Grip;
@@ -306,6 +311,7 @@ function EdgeHandle({
   isHeld: boolean;
   effect: SetEffect;
   onGrab: EffectGrabHandler;
+  onContextMenu: (event: MouseEvent<HTMLElement>) => void;
 }) {
   return (
     // Hidden from the accessibility tree: Shift with the arrow keys does this,
@@ -315,6 +321,7 @@ function EdgeHandle({
       data-effect-edge={edge}
       title={`Drag to change where it ${edge === "start" ? "starts" : "ends"}`}
       onPointerDown={(event) => onGrab(event, effect, edge)}
+      onContextMenu={onContextMenu}
       // `touch-none`, or a finger on the grip scrolls the timeline instead.
       className="group/edge absolute inset-y-0 flex cursor-ew-resize touch-none items-center justify-center"
       style={{ left: grip.x, width: grip.width }}

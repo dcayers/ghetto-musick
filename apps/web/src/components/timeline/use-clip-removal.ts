@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
+import { afterMenu } from "./after-menu.js";
 import { isTypingTarget } from "../canvas-tools.js";
 import type { Slot } from "../set-lane.js";
 import { useSay } from "./use-say.js";
 import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
 
-/** How long to wait for a menu to close: about a second, and then it is not going to. */
-const MENU_FRAMES = 60;
+/** Marks what the timeline shows of a set with nothing in it, which takes the focus from the last song. */
+export const EMPTY_SET = { "data-empty-set": "" } as const;
 
 /**
  * Taking a song out of the set from the timeline, and Delete, which does it to
@@ -15,6 +16,9 @@ const MENU_FRAMES = 60;
  * Only the selected one. Focus goes on to the next clip once a song has gone,
  * without selecting it, so a second press of the key does not take that as
  * well: it says how to.
+ *
+ * Not while an edge is held. The song that would go can be the one the edge is
+ * of, and any other moves what is in hand along the set.
  *
  * Called after `useEffectEditing`, whose Delete comes first: with an effect
  * selected the key is for that.
@@ -26,6 +30,7 @@ export function useClipRemoval({
   lanesRef,
   scrollerRef,
   isEnabled,
+  isEdgeHeld,
 }: {
   slots: readonly Slot[];
   /** Whether a clip is drawn as the selected one. */
@@ -34,6 +39,7 @@ export function useClipRemoval({
   lanesRef: RefObject<HTMLElement | null>;
   scrollerRef: RefObject<HTMLElement | null>;
   isEnabled: boolean;
+  isEdgeHeld: boolean;
 }): (slot: Slot, isFocusKept: boolean) => void {
   const say = useSay();
 
@@ -43,28 +49,33 @@ export function useClipRemoval({
     if (focusNext.current === null) return;
     const itemId = focusNext.current;
     focusNext.current = null;
-    let frames = 0;
-    // An open menu keeps the focus, and gives it back to what opened it as it
-    // closes. Removed from a menu, that is a clip that has gone or a button
-    // with nothing left to act on, so this waits until the menu has closed.
-    (function attempt() {
-      if (document.querySelector('[role="menu"]') !== null) {
-        if ((frames += 1) < MENU_FRAMES) requestAnimationFrame(attempt);
-        return;
-      }
+    afterMenu(() =>
       lanesRef.current
         ?.querySelector<HTMLElement>(`[data-item="${CSS.escape(itemId)}"] [data-clip-body] button`)
-        ?.focus();
-    })();
+        ?.focus(),
+    );
   });
 
   function remove(slot: Slot, isFocusKept: boolean): void {
+    if (isEdgeHeld) {
+      say("Let go of the edge first, then remove the song.");
+      return;
+    }
     const at = slots.findIndex(({ itemId }) => itemId === slot.itemId);
     const beside = slots[at + 1] ?? slots[at - 1];
     onRemove(slot);
     // Refused, it is still there, and so is whatever had the focus.
     const isGone = !useWorkspace.getState().set.items.some(({ id }) => id === slot.itemId);
-    if (isGone && isFocusKept && beside !== undefined) focusNext.current = beside.itemId;
+    if (!isGone || !isFocusKept) return;
+    if (beside !== undefined) {
+      focusNext.current = beside.itemId;
+      return;
+    }
+    // The lanes go with the last song, and this with them. What there is
+    // instead has been drawn by the next frame.
+    requestAnimationFrame(() =>
+      afterMenu(() => document.querySelector<HTMLElement>("[data-empty-set]")?.focus()),
+    );
   }
 
   /** The clip whose body has the focus, or null. */

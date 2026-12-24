@@ -8,6 +8,7 @@ import {
 
 import type { CueActions, TrimActions } from "./clip-menu.js";
 import { snapSource } from "./snap-source.js";
+import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { KEY_REST_MS, useSay } from "./use-say.js";
 import { playedPart } from "../../lib/set-effects-layout.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
@@ -39,7 +40,7 @@ import {
   type TrimSong,
 } from "../../lib/timeline-trim.js";
 import { useSetEffects } from "../../state/set-effects.js";
-import { useWorkspace } from "../../state/workspace.js";
+import { idNow, useWorkspace } from "../../state/workspace.js";
 
 /** A press that has moved less than this is a press, not a drag. */
 const DRAG_THRESHOLD_PX = 3;
@@ -199,10 +200,9 @@ export function useTrim({
   const pointer = useRef({ x: 0, alt: false });
 
   function start(event: ReactPointerEvent<HTMLElement>, clip: TrimClip, edge: TrimEdge): void {
-    if (event.button !== 0 || draftRef.current !== null) return;
+    if (draftRef.current !== null || !hold.take(event)) return;
     // Or the browser starts selecting text under the pointer.
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
     pointer.current = { x: event.clientX, alt: event.altKey };
     const stretch = stretchOf(clip);
     setDraft({
@@ -278,12 +278,14 @@ export function useTrim({
     });
   }
 
-  function end(isKept: boolean): void {
+  function end(how: HoldEnd): void {
     const current = draftRef.current;
     if (current === null) return;
     setDraft(null);
-    if (!isKept) return;
     const { itemId, points, origin, stretch, edge } = current;
+    // Drawn again under another id, it is the song that was held.
+    if (how === "gone" && clips.some((clip) => clip.itemId === idNow(itemId))) say(SET_CHANGED);
+    if (how !== "kept") return;
     selectSetItem(itemId);
     // The keys go on from where the pointer left off.
     lanesRef.current
@@ -298,20 +300,20 @@ export function useTrim({
     say(trimSentence(clip.title, edge, stretch) + silencedNote(itemId, origin, stretch, current.song));
   }
 
-  const latest = useRef({ follow, end });
-  latest.current = { follow, end };
-
   const isHeld = draft !== null;
+  const hold = useHold({
+    isHeld,
+    onMove: (event) => {
+      pointer.current = { x: event.clientX, alt: event.altKey };
+      follow();
+    },
+    onEnd: end,
+  });
+
+  const latest = useRef(follow);
+  latest.current = follow;
   useEffect(() => {
     if (!isHeld) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      latest.current.end(false);
-    };
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-
     // Held against an edge of the window, the lanes go by underneath. They are
     // moved and not scrolled: the start of the first song is as far left as
     // there is to scroll, and pulling its in point back out goes past it.
@@ -329,32 +331,13 @@ export function useTrim({
         // more of the song to come.
         const isPulled = by !== 0 && Math.sign(x - current.originX - current.panX) === Math.sign(by);
         if (isPulled && !isAtLimit(current, by < 0 ? -1 : 1)) {
-          latest.current.follow(current.panX - by);
+          latest.current(current.panX - by);
         }
       }
       frame = requestAnimationFrame(pan);
     });
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, { capture: true });
-      cancelAnimationFrame(frame);
-    };
+    return () => cancelAnimationFrame(frame);
   }, [isHeld, gutter, scrollerRef]);
-
-  // Leaving the view with an edge in hand leaves the clip as it was.
-  const letGo = useRef(onDraft);
-  letGo.current = onDraft;
-  useEffect(() => () => letGo.current(null), []);
-
-  /** For the handle, which keeps the pointer for as long as it is held. */
-  const handlers = {
-    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-      if (draftRef.current === null) return;
-      pointer.current = { x: event.clientX, alt: event.altKey };
-      follow();
-    },
-    onPointerUp: () => end(true),
-    onPointerCancel: () => end(false),
-  };
 
   /* ---------------------------------------------------------------- keys -- */
 
@@ -411,7 +394,7 @@ export function useTrim({
 
   return {
     start,
-    handlers,
+    handlers: hold.handlers,
     actionsFor: (clip: TrimClip): TrimActions => ({
       step: stepText(beatsOf(clip)),
       nudge: (edge, direction) => nudge(clip, edge, direction),

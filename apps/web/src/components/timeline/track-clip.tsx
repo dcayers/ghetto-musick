@@ -19,6 +19,7 @@ import { clockText } from "../../lib/set-clock.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
 import {
   ENERGY_CLIP,
+  GRIP_WIDTH,
   LENGTH_CLIP,
   WHOLE_LENGTH_CLIP,
   clipFace,
@@ -193,7 +194,21 @@ export function TrackClip({
   // On a clip with little to spare they are there only while it is the
   // selected one: a row of thin clips would be a row of grips.
   const hasGrips = trim !== null && (isAcross || isSelected || trim.held !== null);
+  /** Where an edge's grip is, or null where there is no room for one. */
+  const gripAt = (edge: TrimEdge): Grip | null =>
+    (edge === "in" ? grips.start : grips.end) ??
+    // Never let go of an edge that is being held, whatever happens to the room.
+    (trim?.held === edge
+      ? { x: edge === "in" ? -GRIP_WIDTH : box.width, width: GRIP_WIDTH }
+      : null);
   const menuLabel = `Actions for ${track.title}`;
+  const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
+    // The menus that open from the clip are inside it to React, wherever they
+    // are drawn. One in there is not on the clip.
+    if (editing === null || !event.currentTarget.contains(event.target as Node)) return;
+    event.preventDefault();
+    editing.onOpenMenu({ x: event.clientX, y: event.clientY });
+  };
 
   return (
     // Not itself draggable: a grip inside something draggable would start that
@@ -220,10 +235,7 @@ export function TrackClip({
           : {
               "aria-keyshortcuts":
                 "ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight Delete Shift+F10",
-              onContextMenu: (event: ReactMouseEvent) => {
-                event.preventDefault();
-                editing.onOpenMenu({ x: event.clientX, y: event.clientY });
-              },
+              onContextMenu,
             })}
         data-clip-body=""
         className="rounded-card absolute inset-0"
@@ -250,6 +262,9 @@ export function TrackClip({
               }
               // The browser would otherwise scroll the lane out from under the clip.
               event.preventDefault();
+              // Each move is an edit that is saved and can be undone, so a key
+              // held down is one of them and not thirty a second.
+              if (event.repeat) return;
               const card = event.currentTarget;
               (delta === -1 ? editing.actions.moveEarlier : editing.actions.moveLater)?.();
               // The clip keeps focus across the move (it is keyed by set item),
@@ -360,13 +375,9 @@ export function TrackClip({
       </div>
 
       {hasGrips &&
-        (
-          [
-            ["in", grips.start],
-            ["out", grips.end],
-          ] as const
-        ).map(
-          ([edge, grip]) =>
+        (["in", "out"] as const).map((edge) => {
+          const grip = gripAt(edge);
+          return (
             grip !== null && (
               <TrimHandle
                 key={edge}
@@ -377,9 +388,11 @@ export function TrackClip({
                 isHugging={!grips.isBeside && !isAcross}
                 isQuiet={!isSelected}
                 clearLeft={clearLeft}
+                onContextMenu={onContextMenu}
               />
-            ),
-        )}
+            )
+          );
+        })}
     </div>
   );
 }
@@ -622,6 +635,7 @@ function TrimHandle({
   isHugging,
   isQuiet,
   clearLeft,
+  onContextMenu,
 }: {
   edge: TrimEdge;
   grip: Grip;
@@ -633,6 +647,8 @@ function TrimHandle({
   /** True until the clip is selected: the grip then shows under the pointer only. */
   isQuiet: boolean;
   clearLeft: number;
+  /** A right-click on it is one on its clip, which it lies over. */
+  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
 }) {
   const isHeld = trim.held === edge;
   return (
@@ -644,6 +660,7 @@ function TrimHandle({
       title={`Drag to change where it ${edge === "in" ? "comes in" : "goes out"}`}
       onPointerDown={(event) => trim.onGrab(event, edge)}
       {...trim.handlers}
+      onContextMenu={onContextMenu}
       // `touch-none`, or a finger on the grip scrolls the timeline instead.
       className={cx(
         "group/edge absolute bottom-0 flex cursor-ew-resize touch-none items-center",

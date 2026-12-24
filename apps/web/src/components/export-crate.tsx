@@ -153,6 +153,7 @@ function useLeftOut(
   setId: string,
   source: ExportSource,
   versions: readonly SetVersionSummary[],
+  preview: CratePreview | null,
 ): string | null {
   const items = useWorkspace((state) => state.set.items);
   const liveEffects = useSetEffects((state) =>
@@ -167,17 +168,20 @@ function useLeftOut(
     // A version never changes, so a fetched one never goes stale.
     staleTime: Number.POSITIVE_INFINITY,
   });
+  // Said of the list it is over, which after another choice is the last one's
+  // until its own arrives.
+  if (preview === null || (preview.versionNumber ?? "live") !== source) return null;
   if (source === "live") {
     return leftOutOfCrate({
       subject: "this set",
       effects: liveEffects,
-      trimmed: trimmedCount(items),
+      trimmed: trimmedCount(items, preview.entries),
     });
   }
   return leftOutOfCrate({
     subject: "this version",
     effects: versions.find((version) => version.number === source)?.effectCount ?? null,
-    trimmed: trimmedCount(detail.data?.items ?? []),
+    trimmed: detail.data === undefined ? null : trimmedCount(detail.data.items, preview.entries),
   });
 }
 
@@ -377,7 +381,7 @@ function ExportCrateForm({
     }
   };
 
-  const leftOut = useLeftOut(setId, source, versions);
+  const leftOut = useLeftOut(setId, source, versions, preview);
   const busy = phase.kind === "writing";
   const done = phase.kind === "done";
   const close = () => onClose(done);
