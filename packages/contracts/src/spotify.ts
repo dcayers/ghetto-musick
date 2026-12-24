@@ -159,6 +159,8 @@ export function grantsSpotifyPlayback(scopes: readonly string[]): boolean {
  * server; a device the DJ can choose is named by `spotifyDeviceRefSchema`.
  */
 export const spotifyPlayerDeviceSchema = z.object({
+  /** The same device in the device list. Null when Spotify gave no id for it. */
+  ref: z.string().nullable(),
   name: z.string(),
   /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
   type: z.string().nullable(),
@@ -232,6 +234,19 @@ export const spotifyPlayerConflictSchema = errorResponseSchema.omit({ details: t
   code: z.enum(spotifyDeviceProblemCodes).optional(),
   /** What Spotify listed when the Play failed. Absent when it was not asked, or did not say. */
   details: z.object({ devices: z.array(spotifyOpenDeviceSchema) }).optional(),
+});
+
+/**
+ * A 503 from a player route: Spotify is taking no more requests for now, or
+ * this install has no Spotify app of its own.
+ */
+export const spotifyPlayerUnavailableSchema = errorResponseSchema.omit({ details: true }).extend({
+  /**
+   * How long Spotify said to wait. Until then the server answers every read
+   * of the player and the devices with this, and asks Spotify nothing. Absent
+   * when waiting is not what helps.
+   */
+  details: z.object({ retryAfterSeconds: z.number().int().positive() }).optional(),
 });
 
 /**

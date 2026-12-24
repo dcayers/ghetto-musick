@@ -1,6 +1,10 @@
 import "reflect-metadata";
 import { describe, expect, it } from "vitest";
-import { spotifyPlayerConflictSchema, type StartSpotifyPlaybackInput } from "@flowgraph/contracts";
+import {
+  spotifyPlayerConflictSchema,
+  spotifyPlayerUnavailableSchema,
+  type StartSpotifyPlaybackInput,
+} from "@flowgraph/contracts";
 
 import { NoWorkspaceError, UnauthenticatedError } from "../../auth/workspace-context.js";
 import { SpotifyNoDeviceError, SpotifyRateLimitedError } from "./spotify-api.js";
@@ -50,7 +54,7 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
       return {
         spotifyId: "56GaYWGPrKJt6e6SGKKiUD",
         url: "https://open.spotify.com/track/56GaYWGPrKJt6e6SGKKiUD",
-        device: { name: "Studio Mac", type: "Computer", isActive: true },
+        device: { ref: DEVICE_REF, name: "Studio Mac", type: "Computer", isActive: true },
       };
     },
     pause: async (workspaceId: string) => {
@@ -180,6 +184,20 @@ describe("Spotify player routes", () => {
       code: "device-unusable",
       details: { devices: [car] },
     });
+  });
+
+  it("sends how long Spotify said to wait, as the contract has it", async () => {
+    const { every, failWith } = setup();
+    failWith(new SpotifyRateLimitedError(120, false));
+
+    for (const call of every) {
+      const failure = await call().catch((thrown: unknown) => thrown);
+      const body = { ...(sent(failure).body as object), path: "/player", requestId: "1" };
+      expect(spotifyPlayerUnavailableSchema.parse(body)).toMatchObject({
+        statusCode: 503,
+        details: { retryAfterSeconds: 120 },
+      });
+    }
   });
 
   it("does not dress up a failure it has no status for", async () => {
