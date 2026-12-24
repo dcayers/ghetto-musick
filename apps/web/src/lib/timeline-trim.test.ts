@@ -7,6 +7,7 @@ import {
   parseTime,
   playsText,
   shortestStretch,
+  snapTrim,
   trimLimit,
   trimReadout,
   trimSentence,
@@ -20,6 +21,38 @@ const song: TrimSong = { audioSeconds: 300.3, bpm: 120 };
 const untimed: TrimSong = { audioSeconds: 300.3, bpm: null };
 const whole: Stretch = { inSeconds: 0, outSeconds: 300.3 };
 const NONE = { inSeconds: null, outSeconds: null };
+
+describe("an edge near something to snap to", () => {
+  const cursor = { seconds: 32.3, text: "at the cursor" };
+
+  it("goes there and not to the beat", () => {
+    expect(snapTrim(whole, "in", 32, song, [cursor])).toEqual({
+      stretch: { inSeconds: 32.3, outSeconds: 300.3 },
+      snap: cursor,
+    });
+    expect(snapTrim(whole, "out", 32, song, [cursor])).toEqual({
+      stretch: { inSeconds: 0, outSeconds: 32.3 },
+      snap: cursor,
+    });
+  });
+
+  it("goes to the beat where there is nothing it can reach", () => {
+    expect(snapTrim(whole, "in", 32.1, song, [])).toEqual({
+      stretch: { inSeconds: 32, outSeconds: 300.3 },
+      snap: null,
+    });
+    // Too near the other edge: a bar of the song has to be left.
+    const short: Stretch = { inSeconds: 0, outSeconds: 33 };
+    expect(snapTrim(short, "in", 32.1, song, [cursor])).toEqual({
+      stretch: { inSeconds: 31, outSeconds: 33 },
+      snap: null,
+    });
+  });
+
+  it("goes anywhere when it is free", () => {
+    expect(snapTrim(whole, "in", 32.123, song, [], true).stretch.inSeconds).toBe(32.123);
+  });
+});
 
 describe("where an edge may go", () => {
   it("snaps to the beat, counted from the start of the song", () => {

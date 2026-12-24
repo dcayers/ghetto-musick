@@ -96,6 +96,23 @@ export function snapBars(raw: number, pxPerBar: number, longest: number): number
 }
 
 /**
+ * The whole number of bars that brings an edge nearest to something it was
+ * dragged to, and whether that is exactly there. Null when the two tracks have
+ * no room for a mix that reaches it.
+ */
+export function barsReaching(
+  overlapSeconds: number,
+  perBar: number,
+  longest: number,
+): { readonly bars: number; readonly isExact: boolean } | null {
+  const raw = overlapSeconds / perBar;
+  const bars = clampBars(Math.round(raw), longest);
+  const off = Math.abs(bars - raw);
+  // Half a bar is as far as rounding goes. Further is the clamp's doing.
+  return off > 0.5 + 1e-6 ? null : { bars, isExact: off * perBar < 0.01 };
+}
+
+/**
  * The next length up or down from the keyboard: one bar, or the next stop.
  *
  * Null when there is nowhere left to go that way. A length that is not set

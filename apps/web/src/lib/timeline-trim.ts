@@ -12,6 +12,7 @@ import { clockTenths } from "./set-effect-text.js";
 import { clamp, hasTempo, nextStep, snapStep, toMs } from "./set-effects.js";
 import type { TrimPoints } from "./set-api.js";
 import { secondsPerBar } from "./timeline-layout.js";
+import { snapTo, type SnapPoint } from "./timeline-snap.js";
 
 export type { TrimPoints };
 
@@ -74,6 +75,28 @@ export function trimTo(
     ...stretch,
     outSeconds: Math.min(audioSeconds, toMs(clamp(at, earliest, audioSeconds))),
   };
+}
+
+/**
+ * As `trimTo`, taking the first of the points near the edge that it can be put
+ * at before the beat. `near` is nearest first, and empty when it is free.
+ */
+export function snapTrim(
+  stretch: Stretch,
+  edge: TrimEdge,
+  toSeconds: number,
+  song: TrimSong,
+  near: readonly SnapPoint[],
+  isFree = false,
+): { readonly stretch: Stretch; readonly snap: SnapPoint | null } {
+  const snapped = snapTo(near, ({ seconds }) => {
+    const placed = trimTo(stretch, edge, seconds, song, true);
+    const at = edge === "in" ? placed.inSeconds : placed.outSeconds;
+    return Math.abs(at - seconds) < 0.0015 ? placed : null;
+  });
+  return snapped === null
+    ? { stretch: trimTo(stretch, edge, toSeconds, song, isFree), snap: null }
+    : { stretch: snapped.placed, snap: snapped.point };
 }
 
 /** One beat earlier or later at one end, or null when it can go no further. */

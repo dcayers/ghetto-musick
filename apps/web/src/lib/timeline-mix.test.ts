@@ -6,6 +6,7 @@ import {
   MAX_BARS,
   MIX_HANDLE_WIDTH,
   barCount,
+  barsReaching,
   cutReason,
   mixCentre,
   mixControls,
@@ -228,5 +229,19 @@ describe("a mix's controls", () => {
     );
     expect(control!.body.x).toBeLessThanOrEqual(100);
     expect(control!.body.x + control!.body.width).toBeGreaterThanOrEqual(150);
+  });
+});
+
+describe("the bars that reach somewhere", () => {
+  it("is the nearest whole number, and says when that is exactly there", () => {
+    expect(barsReaching(24, 2, 64)).toEqual({ bars: 12, isExact: true });
+    expect(barsReaching(24.8, 2, 64)).toEqual({ bars: 12, isExact: false });
+    expect(barsReaching(25.2, 2, 64)).toEqual({ bars: 13, isExact: false });
+  });
+
+  it("is none where there is no room for a mix that long, or it would be shorter than a bar", () => {
+    expect(barsReaching(40, 2, 16)).toBeNull();
+    expect(barsReaching(-6, 2, 16)).toBeNull();
+    expect(barsReaching(1.2, 2, 16)).toEqual({ bars: 1, isExact: false });
   });
 });
