@@ -353,6 +353,62 @@ describe("the selected item", () => {
     }
   });
 
+  /** Adds the first song once more and picks that copy. */
+  function pickCopy(): string {
+    state().addTrackToSet(FIRST.trackId);
+    const copy = state().set.items.at(-1)!.id;
+    state().selectSetItem(copy);
+    return copy;
+  }
+
+  // Everything that knows only of tracks goes by `selectedTrackId`, and would
+  // take the first copy for the selected one: the track is not selected either.
+  it("is no other copy of the song once it has been taken out", () => {
+    const copy = pickCopy();
+    state().removeSetItem(copy);
+    expect([selectedSetItem(state()), state().selectedTrackId]).toEqual([null, null]);
+
+    state().undo();
+    expect(selectedSetItem(state())?.id).toBe(copy);
+    expect(state().selectedTrackId).toBe(FIRST.trackId);
+    state().redo();
+    expect([selectedSetItem(state()), state().selectedTrackId]).toEqual([null, null]);
+  });
+
+  it("is no other copy of the song once its add has been undone", () => {
+    pickCopy();
+    state().undo();
+    expect(state().set.items).toHaveLength(ACTIVE_SET.items.length);
+    expect([selectedSetItem(state()), state().selectedTrackId]).toEqual([null, null]);
+  });
+
+  it("stays when another song or another copy is taken out", () => {
+    const copy = pickCopy();
+    state().removeSetItem(FIRST.id);
+    state().removeSetItem(SECOND.id);
+    expect(selectedSetItem(state())?.id).toBe(copy);
+  });
+
+  it("does not come back with an undo when something else has been picked since", () => {
+    const others: (() => void)[] = [
+      () => state().selectTrack(SECOND.trackId),
+      () => state().selectTransition(TRANSITIONS[0]!.id),
+      () => state().clearSelection(),
+      () => void state().createTransition(SECOND.trackId, FIRST.trackId, "cut"),
+    ];
+    for (const select of others) {
+      reset("demo");
+      state().selectSetItem(FIRST.id);
+      state().removeSetItem(FIRST.id);
+      select();
+      const { selectedTrackId } = state();
+      while (state().past.length > 0) state().undo();
+      expect(state().set.items.map((item) => item.id)).toContain(FIRST.id);
+      expect(selectedSetItem(state())).toBeNull();
+      expect(state().selectedTrackId).toBe(selectedTrackId);
+    }
+  });
+
   it("lets go of a transition, and is no step of undo", () => {
     state().selectTransition(TRANSITIONS[0]!.id);
     state().selectSetItem(FIRST.id);

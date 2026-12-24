@@ -1186,6 +1186,7 @@ async function readSetAgain(): Promise<() => void> {
     const [kept, keptToo] = [historyForSet(past), historyForSet(future)];
     useWorkspace.setState((state) => ({
       set: { ...state.set, items: read.set.items },
+      selectedTrackId: trackSelectedIn(state, read.set.items),
       tracks: mergeTracks(state.tracks, read.itemTracks),
       past: kept.kept,
       future: keptToo.kept,
@@ -2304,18 +2305,39 @@ function applyRows<Row extends { readonly id: string }>(
   return next;
 }
 
+/**
+ * The selected track, once the set has these songs in it.
+ *
+ * A place in the set that was picked and is gone takes its track with it. What
+ * goes by the track alone would otherwise take another copy of the song for
+ * the one that was picked. It is remembered, and is the selected one again if
+ * it comes back and nothing else has been picked since.
+ */
+function trackSelectedIn(
+  state: Pick<WorkspaceState, "selectedItemId" | "selectedTrackId" | "set">,
+  items: readonly WorkspaceSetItem[],
+): string | null {
+  const { selectedItemId, selectedTrackId } = state;
+  if (selectedItemId === null) return selectedTrackId;
+  const itemId = idNow(selectedItemId);
+  const item = items.find((candidate) => candidate.id === itemId);
+  if (item !== undefined) return selectedTrackId ?? item.trackId;
+  return selectedSetItem(state) === null ? selectedTrackId : null;
+}
+
 /** The workspace with one change taken to either side of it. */
 function applyChange(
   state: WorkspaceState,
   change: EditChange,
   side: Side,
-): EditableSlices & Pick<WorkspaceState, "selectedTransitionId"> {
+): EditableSlices & Pick<WorkspaceState, "selectedTransitionId" | "selectedTrackId"> {
   const transitions = applyRows(state.transitions, change.transitions, side);
   const items = applyRows(state.set.items, change.items, side);
   return {
     nodes: applyRows(state.nodes, change.nodes, side),
     transitions,
     set: items === state.set.items ? state.set : { ...state.set, items },
+    selectedTrackId: trackSelectedIn(state, items),
     // Selection is not an edit — stepping over one must not move the
     // inspector — but a selected transition that is gone would leave the
     // inspector describing nothing.
@@ -4655,13 +4677,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const removed = before.set.items.find((item) => item.id === itemId);
     if (removed === undefined) return;
 
-    set((state) => ({
-      set: {
-        ...state.set,
-        items: state.set.items.filter((item) => item.id !== itemId),
-      },
-      saveState: state.source === "live" ? "saving" : "unsaved",
-    }));
+    set((state) => {
+      const items = state.set.items.filter((item) => item.id !== itemId);
+      return {
+        set: { ...state.set, items },
+        selectedTrackId: trackSelectedIn(state, items),
+        saveState: state.source === "live" ? "saving" : "unsaved",
+      };
+    });
 
     const edit = pushHistory({
       kind: "remove-from-set",
@@ -4735,6 +4758,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         nodes: [...state.nodes, { id: `node-${trackId}`, trackId, x, y }],
         selectedTrackId: trackId,
         selectedTransitionId: null,
+        selectedItemId: null,
         saveState: "unsaved",
       }));
       recordPlace();
@@ -4751,6 +4775,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       nodes: [...state.nodes, { id: tempId, trackId, x, y }],
       selectedTrackId: trackId,
       selectedTransitionId: null,
+      selectedItemId: null,
       saveState: "saving",
     }));
     const edit = recordPlace();
@@ -4821,6 +4846,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       nodes: [...state.nodes, ...additions],
       selectedTrackId: trackIds[0] ?? null,
       selectedTransitionId: null,
+      selectedItemId: null,
       // One track is an ordinary selection; several are the canvas's group,
       // which is what lets the block be dragged as one straight away.
       multiSelectedTrackIds: trackIds.length > 1 ? trackIds : [],
@@ -4883,7 +4909,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         tx.technique === technique,
     );
     if (existing) {
-      set({ selectedTransitionId: existing.id, selectedTrackId: null, multiSelectedTrackIds: [] });
+      set({
+        selectedTransitionId: existing.id,
+        selectedTrackId: null,
+        selectedItemId: null,
+        multiSelectedTrackIds: [],
+      });
       return refuse("Those tracks are already connected with that technique.");
     }
 
@@ -4919,6 +4950,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       transitions: [...state.transitions, draft],
       selectedTransitionId: tempId,
       selectedTrackId: null,
+      selectedItemId: null,
       multiSelectedTrackIds: [],
       saveState: live ? "saving" : "unsaved",
     }));
@@ -5070,7 +5102,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     set((state) => ({
       nodes: state.nodes.filter((node) => node.id !== nodeId),
-      selectedTrackId: state.selectedTrackId === removed.trackId ? null : state.selectedTrackId,
+      ...(state.selectedTrackId === removed.trackId
+        ? { selectedTrackId: null, selectedItemId: null }
+        : {}),
       multiSelectedTrackIds: state.multiSelectedTrackIds.filter((id) => id !== removed.trackId),
       saveState: before.source === "live" ? "saving" : "unsaved",
     }));
