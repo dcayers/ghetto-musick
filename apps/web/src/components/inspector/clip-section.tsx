@@ -153,7 +153,12 @@ function ClipSectionBody({
         </Button>
         {hasNextPart && (
           <Button
-            onPress={() => join(item.id)}
+            onPress={() => {
+              join(item.id);
+              // Done, this button goes with the second part, and the focus to the clip.
+              const isLeft = isFollowedByItself(useWorkspace.getState().set, item.id);
+              if (!isLeft) focusClip(item.id);
+            }}
             className="border-border text-ink-muted hover:border-border-strong hover:text-ink rounded-control flex items-center gap-1 border px-2 py-1 text-label transition-colors"
           >
             <FoldHorizontal size={11} aria-hidden="true" />

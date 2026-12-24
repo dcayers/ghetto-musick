@@ -1160,6 +1160,28 @@ connectEffectHistory({
           { op, effectId: id, from: null, to: { ...to, id, createdAt: now, updatedAt: now } },
         ];
       }),
+
+  isComingOff: (itemId) => {
+    const isOn = (effect: SetEffect | null) =>
+      effect !== null && idNow(effect.setItemId) === itemId;
+    const edits = new Set([...unsettled.values()].flatMap((open) => [...open]));
+    return (
+      [...rows].some(([id, row]) => isOn(row) && !isOn(find(id))) ||
+      // One of a group can have been answered for, and still be put back with the others.
+      [...edits].some(({ ops }) => ops.some((op) => isOn(op.from) && !isOn(find(op.effectId))))
+    );
+  },
+
+  join: (firstId, secondId) =>
+    useSetEffects
+      .getState()
+      .effects.filter((effect) => effect.setItemId === secondId)
+      .map((from) => ({
+        op: "changeEffect",
+        effectId: from.id,
+        from,
+        to: { ...from, setItemId: firstId } as SetEffect,
+      })),
 });
 
 /* ------------------------------------------------------------ following -- */

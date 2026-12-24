@@ -3,7 +3,6 @@ import {
   joinAt,
   joinSentence,
   joinWithNext,
-  type SongPart,
 } from "../../lib/timeline-join.js";
 import { usePlayback } from "../../state/playback.js";
 import { useSetEffects } from "../../state/set-effects.js";
@@ -40,21 +39,10 @@ export function useJoin(): (itemId: string | null) => void {
     const isFocused =
       document.activeElement?.closest(`[data-item="${CSS.escape(second.item.id)}"]`) != null;
     // False is a refusal, which has been explained.
-    if (!joinInStore(first, second)) return;
+    if (!workspace.joinSetItems(first.item.id, second.item.id)) return;
     if (selectedId === second.item.id) workspace.selectSetItem(first.item.id);
     if (isFocused) focusClip(first.item.id);
     const { items } = useWorkspace.getState().set;
     say(joinSentence(join, items.findIndex(({ id }) => id === first.item.id), uncovered));
   };
-}
-
-/**
- * NOT DONE YET. The one place where a join meets the store: everything around
- * it is finished. It is to become `workspace.joinSetItems(first.id, second.id)`
- * once `state/workspace.ts` can be edited, which answers false for a refusal
- * that it has explained ("The last step is still being saved").
- */
-function joinInStore(_first: SongPart, _second: SongPart): boolean {
-  useWorkspace.getState().announceFailure("Joining two parts is not ready yet.");
-  return false;
 }

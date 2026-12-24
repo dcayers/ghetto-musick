@@ -27,12 +27,6 @@ import { listenIn } from "./listening.js";
  * its player routes are answered by the test.
  */
 
-/**
- * NOT DONE YET. The steps that need a join to be made wait for `joinInStore` in
- * `components/timeline/use-join.ts`. To be `test` again once that is there.
- */
-const whenJoined = test.fixme;
-
 const ACCOUNT = {
   name: "Join Songs",
   email: `e2e-timeline-join-${Date.now()}@example.test`,
@@ -292,7 +286,7 @@ test.describe("joining a split song on the Timeline", () => {
       // the write that one of these steps makes fail.
       if (
         message.type() === "error" &&
-        !/401 \(Unauthorized\)|500 \(Internal/.test(message.text())
+        !/401 \(Unauthorized\)|422 \(Unprocessable/.test(message.text())
       ) {
         consoleErrors.push(message.text());
       }
@@ -361,7 +355,7 @@ test.describe("joining a split song on the Timeline", () => {
   const JOINED = `${LOW.title} is one clip again, joined at 0:10. It is at position 1 of the set.`;
   const joinButton = () => inspector().getByRole("button", { name: "Join with the next part" });
 
-  whenJoined("J makes one song of its parts, with the effects of both on their music", async () => {
+  test("J makes one song of its parts, with the effects of both on their music", async () => {
     await open(SPLIT, ON_PARTS);
     const total = page.getByTestId("set-total");
     await expect(total).toHaveText("3 tracks · 0:38");
@@ -390,7 +384,7 @@ test.describe("joining a split song on the Timeline", () => {
     await expectSaved(WHOLE, ON_WHOLE);
   });
 
-  whenJoined("J undoes what S did, with the cursor where that left it", async () => {
+  test("J undoes what S did, with the cursor where that left it", async () => {
     await open(WHOLE);
     await placeCursor(10);
     await press("s");
@@ -433,7 +427,7 @@ test.describe("joining a split song on the Timeline", () => {
     expect(sent).toEqual([]);
   });
 
-  whenJoined("two parts that do not meet can be joined once that is done", async () => {
+  test("two parts that do not meet can be joined once that is done", async () => {
     // Cut between two tenths, as one on a beat at most tempos is.
     await open([
       [LOW.title, null, 10.123],
@@ -476,7 +470,7 @@ test.describe("joining a split song on the Timeline", () => {
     expect(sent).toEqual([]);
   });
 
-  whenJoined("the menu joins them by keyboard, and the focus stays on the clip", async () => {
+  test("the menu joins them by keyboard, and the focus stays on the clip", async () => {
     await open(SPLIT);
     await openMenu(clip(1));
     // By its first letter, which with a menu open is not the key.
@@ -489,7 +483,7 @@ test.describe("joining a split song on the Timeline", () => {
     await expect(clip(1)).toBeFocused();
   });
 
-  whenJoined("the inspector's button joins them, and is gone with the second part", async () => {
+  test("the inspector's button joins them, and is gone with the second part", async () => {
     await open(SPLIT);
     await clip(1).click();
     await joinButton().focus();
@@ -499,10 +493,10 @@ test.describe("joining a split song on the Timeline", () => {
     await expect(clip(1)).toHaveAttribute("aria-current", "true");
     await expect(inspector().getByRole("textbox", { name: "Goes out at" })).toHaveValue("0:20");
     // Not on nothing, which is where it is when a button goes away under it.
-    expect(await page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    await expect(clip(1)).toBeFocused();
   });
 
-  whenJoined("what was selected and had the focus on the second part goes to the clip", async () => {
+  test("what was selected and had the focus on the second part goes to the clip", async () => {
     await open(SPLIT);
     await clip(2).click();
     await clip(2).focus();
@@ -527,7 +521,7 @@ test.describe("joining a split song on the Timeline", () => {
     expect(sent).toEqual([]);
   });
 
-  whenJoined("a join the server refuses is taken back whole, and says so", async () => {
+  test("a join the server refuses is taken back whole, and says so", async () => {
     await open(SPLIT, ON_PARTS);
     await page.route(/\/v1\/sets\/[^/]+\/items\/[^/]+$/, (route) =>
       route.request().method() === "PATCH"
@@ -546,7 +540,7 @@ test.describe("joining a split song on the Timeline", () => {
 
   /* ----------------------------------------------------------- playback -- */
 
-  whenJoined("Play goes through a join without a gap, and the deck is told nothing", async () => {
+  test("Play goes through a join without a gap, and the deck is told nothing", async () => {
     await open(SPLIT);
     await placeCursor(7);
     await press("j");
@@ -562,7 +556,7 @@ test.describe("joining a split song on the Timeline", () => {
     await press("Space");
   });
 
-  whenJoined("a song goes on playing while its parts are joined, on either side", async () => {
+  test("a song goes on playing while its parts are joined, on either side", async () => {
     for (const from of [6, 11]) {
       await open(SPLIT);
       await placeCursor(from);
@@ -581,7 +575,7 @@ test.describe("joining a split song on the Timeline", () => {
     }
   });
 
-  whenJoined("a loop in the second part stays where it is", async () => {
+  test("a loop in the second part stays where it is", async () => {
     await open(SPLIT);
     const ends = () =>
       page.evaluate(async (path) => {
@@ -599,7 +593,7 @@ test.describe("joining a split song on the Timeline", () => {
     expect(await ends()).toEqual([12, 16]);
   });
 
-  whenJoined("Spotify is told nothing when the parts of what it plays are joined", async () => {
+  test("Spotify is told nothing when the parts of what it plays are joined", async () => {
     const commands: string[] = [];
     let started = { at: 0, positionMs: 0 };
     const device = { name: "Ada's MacBook", type: "Computer", isActive: true };

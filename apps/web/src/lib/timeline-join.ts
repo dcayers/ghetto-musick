@@ -169,13 +169,13 @@ export function joinAt(
   );
   if (meeting !== undefined) return joinOf(inSet, meeting.first, meeting.second);
 
+  // Where a song starts it is in that song: it is the one Play would start.
   const under = parts.filter(
-    (part) => part.startSeconds < seconds - SAME && part.endSeconds > seconds + SAME,
+    (part) => part.startSeconds <= seconds + SAME && part.endSeconds > seconds + SAME,
   );
   if (under.length === 0) {
     return {
-      reason:
-        "The cursor is between two songs, or at an end of the set. Move it into one of the parts to join.",
+      reason: "The cursor is at the end of the set. Move it into one of the parts to join.",
     };
   }
   const pairsWith = (part: SongPart) => [

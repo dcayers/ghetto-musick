@@ -143,8 +143,8 @@ describe("the parts at the cursor", () => {
   const at = (items: readonly WorkspaceSetItem[], seconds: number, selected?: string) =>
     told(joinAt(setOf(items), seconds, selected));
 
-  it("are the same two from either of them, and where they meet", () => {
-    for (const seconds of [10, 79, 80, 81, 190]) expect(at(SPLIT, seconds)).toBe("a and b");
+  it("are the same two from either of them, from where the first comes in, and where they meet", () => {
+    for (const seconds of [0, 10, 79, 80, 81, 190]) expect(at(SPLIT, seconds)).toBe("a and b");
   });
 
   it("are the one it is in and the next, of three", () => {
@@ -166,9 +166,10 @@ describe("the parts at the cursor", () => {
 
   it("says why not where there are none", () => {
     expect(at([], 0)).toBe("There is no song to join.");
-    expect(at(SPLIT, 0)).toMatch(/^The cursor is between two songs, or at an end of the set\./);
-    expect(at(SPLIT, 200)).toMatch(/^The cursor is between two songs, or at an end of the set\./);
-    expect(at(SPLIT, 250)).toBe("Strobe has no other part next to it to join it with.");
+    expect(at(SPLIT.slice(0, 2), 200)).toMatch(/^The cursor is at the end of the set\./);
+    for (const seconds of [200, 250]) {
+      expect(at(SPLIT, seconds)).toBe("Strobe has no other part next to it to join it with.");
+    }
     const apart = [item("a", "Opus", null, 80), item("s", "Strobe"), item("b", "Opus", 80)];
     for (const seconds of [40, 300]) {
       expect(at(apart, seconds)).toBe(
