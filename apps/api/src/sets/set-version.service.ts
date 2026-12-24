@@ -7,6 +7,7 @@ import {
   type SetVersionEffectDto,
   type SetVersionSummary,
 } from "@flowgraph/contracts";
+import { toCamelot } from "@flowgraph/domain";
 
 import { buildSnapshot } from "./set-snapshot.js";
 import { SetNotFoundError, trimOf } from "./set.service.js";
@@ -160,7 +161,10 @@ function toDetail(version: SetVersionWithContent): SetVersionDetail {
       album: item.album,
       genre: item.genre,
       bpm: item.bpm === null ? null : Number(item.bpm),
-      keySignature: item.keySignature,
+      // As `toTrackDto` does. A published version is frozen, so one that
+      // recorded a key as Serato wrote it keeps that spelling in the row; it
+      // is read out as the Camelot code it stands for.
+      keySignature: toCamelot(item.keySignature),
       durationSeconds: item.durationSeconds,
       source: item.source === null ? null : trackSourceSchema.parse(item.source),
     })),

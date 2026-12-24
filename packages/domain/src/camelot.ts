@@ -103,6 +103,20 @@ export function formatKey(key: CamelotKey): string {
 }
 
 /**
+ * Any notation `parseKey` reads, as a Camelot code: "Em" → "9A", "8a" → "8A".
+ *
+ * A stored key is a Camelot code everywhere in the product — it is sorted,
+ * filtered and labelled as one — and imported metadata often is not. This is
+ * the step between the two. Null for an absent or unrecognised key, so that it
+ * is shown as unknown; a string that is not a code would be shown as if it
+ * were one.
+ */
+export function toCamelot(input: string | null | undefined): string | null {
+  const key = parseKey(input);
+  return key === null ? null : formatKey(key);
+}
+
+/**
  * Shortest distance around the 12-position wheel, 0–6.
  *
  * The wheel is circular, so 12 and 1 are adjacent — a plain subtraction would

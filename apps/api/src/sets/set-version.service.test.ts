@@ -223,6 +223,26 @@ describe("SetVersionService", () => {
     expect(items[0]).toMatchObject({ inSeconds: 12.5, outSeconds: null });
   });
 
+  it("returns an item's key as a Camelot code, whatever the version recorded", async () => {
+    const { repository, versions } = fakeRepository();
+    const service = new SetVersionService(repository);
+    await service.publish("ws-1", "set-1");
+    // A version is frozen. One published while the import still stored keys
+    // as Serato wrote them holds "Em", and the versions view labels the field
+    // "Camelot".
+    const item = { bpm: null, source: null, inSeconds: null, outSeconds: null };
+    Object.assign(versions[0]!, {
+      items: [
+        { ...item, position: 0, keySignature: "Em" },
+        { ...item, position: 1, keySignature: "8A" },
+        { ...item, position: 2, keySignature: null },
+      ],
+    });
+
+    const { items } = await service.getVersion("ws-1", "set-1", 1);
+    expect(items.map((entry) => entry.keySignature)).toEqual(["9A", "8A", null]);
+  });
+
   it("tells a version with no effects from one that never recorded them", async () => {
     const { repository, versions } = fakeRepository();
     const service = new SetVersionService(repository);

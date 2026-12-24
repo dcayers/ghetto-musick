@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   parseKey,
   formatKey,
+  toCamelot,
   wheelDistance,
   harmonicRelation,
   harmonicScore,
@@ -51,6 +52,47 @@ describe("parseKey", () => {
     expect(parseKey("0A")).toBeNull();
     expect(parseKey("8C")).toBeNull();
     expect(parseKey("not a key")).toBeNull();
+  });
+});
+
+describe("toCamelot", () => {
+  it("turns a musical key into its Camelot code", () => {
+    expect(toCamelot("Em")).toBe("9A");
+    expect(toCamelot("F#m")).toBe("11A");
+    expect(toCamelot("C")).toBe("8B");
+    expect(toCamelot("Bb minor")).toBe("3A");
+  });
+
+  it("returns a Camelot code in its one spelling", () => {
+    // The same key must be the same string, or a filter on "9A" misses "9a".
+    expect(toCamelot("9A")).toBe("9A");
+    expect(toCamelot("9a")).toBe("9A");
+    expect(toCamelot("  12b ")).toBe("12B");
+  });
+
+  it("gives every spelling of one key the same code", () => {
+    const spellings = ["Em", "em", "E minor", "Emin", "E min", " 9A "];
+    expect(new Set(spellings.map(toCamelot))).toEqual(new Set(["9A"]));
+  });
+
+  it("is null for a key that is absent or cannot be read", () => {
+    // Null is drawn as "unknown". A string that is not a code would be drawn
+    // as one: "Camelot Em".
+    expect(toCamelot(null)).toBeNull();
+    expect(toCamelot(undefined)).toBeNull();
+    expect(toCamelot("")).toBeNull();
+    expect(toCamelot("13A")).toBeNull();
+    expect(toCamelot("H")).toBeNull();
+    expect(toCamelot("not a key")).toBeNull();
+  });
+
+  it("returns only codes the contract accepts", () => {
+    const contract = /^(?:[1-9]|1[0-2])[AB]$/;
+    const notes = ["A", "A#", "Bb", "B", "C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab"];
+    for (const note of notes) {
+      expect(toCamelot(note)).toMatch(contract);
+      expect(toCamelot(`${note}m`)).toMatch(contract);
+    }
   });
 });
 

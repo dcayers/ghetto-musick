@@ -24,6 +24,7 @@ interface FakeTrack {
   title: string;
   artist: string;
   bpm: number | null;
+  keySignature: string | null;
   genre: string | null;
   durationSeconds: number | null;
   sourceProvider: string | null;
@@ -146,6 +147,46 @@ describe("applyManifests", () => {
     const [track] = [...tracks.values()];
     expect(track?.bpm).toBe(126);
     expect(track?.genre).toBe("Techno");
+  });
+
+  it("stores a key as its Camelot code, however Serato wrote it", async () => {
+    // Serato hands over what is in the tag. The library sorts, filters and
+    // labels the stored key as a Camelot code, so "Em" must not reach it.
+    const { repository, tracks } = fakeRepository();
+
+    await service(repository).applyManifests("w1", [
+      manifest({ filePath: "Users/dj/Music/a.mp3", title: "Musical", key: "Em" }),
+      manifest({ filePath: "Users/dj/Music/b.mp3", title: "Spelled out", key: "F# minor" }),
+      manifest({ filePath: "Users/dj/Music/c.mp3", title: "Camelot", key: "6A" }),
+      manifest({ filePath: "Users/dj/Music/d.mp3", title: "Lower case", key: "6a" }),
+    ]);
+
+    const stored = new Map([...tracks.values()].map((track) => [track.title, track.keySignature]));
+    expect(stored).toEqual(
+      new Map([
+        ["Musical", "9A"],
+        ["Spelled out", "11A"],
+        ["Camelot", "6A"],
+        ["Lower case", "6A"],
+      ]),
+    );
+  });
+
+  it("stores no key for one it cannot read", async () => {
+    const { repository, tracks } = fakeRepository();
+
+    await service(repository).applyManifests("w1", [manifest({ key: "off-key" })]);
+
+    expect([...tracks.values()][0]?.keySignature).toBeNull();
+  });
+
+  it("keeps the stored key when a later import brings one it cannot read", async () => {
+    const { repository, tracks } = fakeRepository();
+
+    await service(repository).applyManifests("w1", [manifest({ key: "Em" })]);
+    await service(repository).applyManifests("w1", [manifest({ key: "off-key" })]);
+
+    expect([...tracks.values()][0]?.keySignature).toBe("9A");
   });
 
   it("treats a streaming entry as a track with no file", async () => {

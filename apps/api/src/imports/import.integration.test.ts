@@ -106,6 +106,32 @@ describe("Serato import", () => {
     expect(track.genre).toBe("Techno");
   });
 
+  it("stores a key as its Camelot code, however Serato wrote it", async () => {
+    // The column holds Camelot codes; the library sorts, filters and labels
+    // it as one. Serato hands over whatever is in the tag.
+    await service.applyManifests(workspaceId, [
+      local({ title: "Musical", key: "Em" }),
+      streaming({ title: "Streaming", key: "F#m" }),
+    ]);
+
+    const stored = await db().track.findMany({ where: { workspaceId }, orderBy: { title: "asc" } });
+    expect(stored.map((track) => [track.title, track.keySignature])).toEqual([
+      ["Musical", "9A"],
+      ["Streaming", "11A"],
+    ]);
+  });
+
+  it("repairs a row that still holds the key as Serato wrote it", async () => {
+    // What an import before this conversion left behind.
+    await service.applyManifests(workspaceId, [local({ key: "Em" })]);
+    await db().track.updateMany({ where: { workspaceId }, data: { keySignature: "Em" } });
+
+    await service.applyManifests(workspaceId, [local({ key: "Em" })]);
+
+    const track = await db().track.findFirstOrThrow({ where: { workspaceId } });
+    expect(track.keySignature).toBe("9A");
+  });
+
   it("leaves the user's own work alone across a re-import", async () => {
     // The reason anyone would press the button twice. An import that reset
     // tags is one you learn not to run.
