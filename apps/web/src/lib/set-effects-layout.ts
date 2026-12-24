@@ -272,6 +272,22 @@ export function cursorSpan(song: EffectSong, setSeconds: number): EffectSpan {
   return isWorthHaving(exact, song) ? exact : newSpan(song, setSeconds);
 }
 
+/** Whether a song is on at a moment of the set. */
+export const plays = (song: EffectSong, seconds: number): boolean =>
+  seconds >= song.startSeconds && seconds < song.startSeconds + song.playedSeconds;
+
+/**
+ * Where an effect goes that is added to a song without being put anywhere: at
+ * the cursor when it is on this song, and where the song comes in when it is
+ * not. Exactly there where the cursor stands, because the DJ stood it there;
+ * on the beat nearest to one that is running along.
+ */
+export function addedSpan(song: EffectSong, cursorSeconds: number, isRunning: boolean): EffectSpan {
+  // Freely, because where a song comes in need not be on a beat: a cue is not.
+  if (!plays(song, cursorSeconds)) return newSpan(song, song.startSeconds, true);
+  return isRunning ? newSpan(song, cursorSeconds) : cursorSpan(song, cursorSeconds);
+}
+
 /** Which of the two songs of a mix. */
 export type MixSide = "out" | "in";
 

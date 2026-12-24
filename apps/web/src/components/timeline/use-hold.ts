@@ -5,6 +5,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
+import type { Hand, Holdable } from "./hand.js";
 import { currentPlatform, isApplePlatform } from "../../lib/shortcuts.js";
 
 /**
@@ -33,7 +34,8 @@ export function takesHold(
  * Something on the timeline that is dragged by a handle of its own: the edge
  * of a clip or of a mix, or the cursor along the ruler.
  *
- * One pointer has it until that pointer lets go. While something is held a
+ * One pointer has it until that pointer lets go, and nothing else on the
+ * timeline can be taken hold of meanwhile (`hand.ts`). While something is held a
  * good deal of the timeline waits for it, so it is never left held by nobody:
  * Escape puts it back, and so does whatever else takes it out of the hand. The
  * set can change in mid-drag, by the server's answer or by undo, and take the
@@ -41,11 +43,16 @@ export function takesHold(
  * a menu of its own.
  */
 export function useHold({
+  hand,
+  what,
   isHeld,
   isGone = false,
   onMove,
   onEnd,
 }: {
+  /** The timeline's one hand, which every handle on it shares. */
+  hand: Hand;
+  what: Holdable;
   isHeld: boolean;
   /** True when the handle is there still and is not that thing's any more. */
   isGone?: boolean;
@@ -55,6 +62,7 @@ export function useHold({
   const hold = useRef<{ readonly pointerId: number; readonly handle: Element } | null>(null);
   function end(how: HoldEnd): void {
     hold.current = null;
+    hand.letGo(hold);
     onEnd(how);
   }
   const latest = useRef(end);
@@ -101,7 +109,7 @@ export function useHold({
   return {
     /** For a press on the handle. False when it takes hold of nothing. */
     take: (event: ReactPointerEvent<HTMLElement>): boolean => {
-      if (hold.current !== null || !takesHold(event)) return false;
+      if (!takesHold(event) || !hand.take(hold, what)) return false;
       event.currentTarget.setPointerCapture(event.pointerId);
       hold.current = { pointerId: event.pointerId, handle: event.currentTarget };
       return true;

@@ -176,6 +176,30 @@ export function movedPoints(
 
 export const UNTRIMMED: TrimPoints = { inSeconds: null, outSeconds: null };
 
+/** An item's own points, from among these. None for one that is not there. */
+export function pointsOf(
+  items: readonly (Partial<TrimPoints> & { readonly id: string })[],
+  itemId: string,
+): TrimPoints {
+  const item = items.find(({ id }) => id === itemId);
+  return { inSeconds: item?.inSeconds ?? null, outSeconds: item?.outSeconds ?? null };
+}
+
+export const samePoints = (a: TrimPoints, b: TrimPoints): boolean =>
+  a.inSeconds === b.inSeconds && a.outSeconds === b.outSeconds;
+
+/**
+ * The time that is meant by one that was typed, or null for one past the end of
+ * the song. By what is shown, which is tenths: a song is hardly ever a whole
+ * number of them, and one that says it is 4:05 long ends at 4:05, whichever way
+ * that was rounded.
+ */
+export function typedPoint(seconds: number, audioSeconds: number | null): number | null {
+  if (audioSeconds === null) return seconds;
+  if (clockTenths(seconds) === clockTenths(audioSeconds)) return audioSeconds;
+  return seconds > audioSeconds ? null : seconds;
+}
+
 /** True when a set item has either point, whether or not it takes anything off. */
 export function isTrimmed(points: Partial<TrimPoints>): boolean {
   return (points.inSeconds ?? null) !== null || (points.outSeconds ?? null) !== null;
@@ -194,6 +218,10 @@ export function trimSentence(title: string, edge: TrimEdge, stretch: Stretch): s
   const at = clockTenths(edge === "in" ? stretch.inSeconds : stretch.outSeconds);
   return `${title} ${edge === "in" ? "comes in" : "goes out"} at ${at} and ${playsText(stretch)}.`;
 }
+
+/** "Opus was not trimmed to cue 1, Way in: it goes out before this." */
+export const notToCueSentence = (title: string, cue: string, reason: string): string =>
+  `${title} was not trimmed to ${cue}: ${reason}.`;
 
 /** Why a point would not move any further, for a key that did nothing. */
 export function trimLimit(

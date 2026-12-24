@@ -17,6 +17,7 @@ import {
   playsText,
   shortestStretch,
   trimSentence,
+  typedPoint,
   type Stretch,
   type TrimEdge,
   type TrimPoints,
@@ -67,7 +68,9 @@ function ClipSectionBody({
   const split = useSplit((trackId) => (trackId === track.id ? grid : null));
 
   /** Keeps a typed time. The reason when it cannot be, for beside the field. */
-  function keep(edge: TrimEdge, seconds: number): string | null {
+  function keep(edge: TrimEdge, typed: number): string | null {
+    const seconds = typedPoint(typed, whole);
+    if (seconds === null) return `${track.title} is ${clockTenths(whole!)} long.`;
     const least = shortestStretch(
       { audioSeconds: slot.audioSeconds, bpm: track.bpm, grid },
       edge === "in" ? stretch.outSeconds : stretch.inSeconds,
@@ -75,12 +78,7 @@ function ClipSectionBody({
     const next: Stretch =
       edge === "in"
         ? { ...stretch, inSeconds: seconds }
-        : { ...stretch, outSeconds: whole === null ? seconds : Math.min(seconds, whole) };
-    // By what is shown, which is tenths: a song is hardly ever a whole number
-    // of them, and the length in this very field is one that can be typed.
-    if (whole !== null && seconds > whole && clockTenths(seconds) !== clockTenths(whole)) {
-      return `${track.title} is ${clockTenths(whole)} long.`;
-    }
+        : { ...stretch, outSeconds: seconds };
     // Where it ends is not known, so there is nothing to be too close to.
     const isEndOpen = edge === "in" && slot.assumed;
     if (!isEndOpen && next.outSeconds - next.inSeconds < least - 0.0005) {

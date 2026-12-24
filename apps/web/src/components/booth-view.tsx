@@ -151,7 +151,11 @@ export function BoothView({ onExit }: { onExit: () => void }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onExit();
+      if (event.key !== "Escape") return;
+      // Over the booth it is for what is open there, which it closes.
+      const isForDialog =
+        event.target instanceof Element && event.target.closest('[role="dialog"]') !== null;
+      if (!isForDialog) onExit();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

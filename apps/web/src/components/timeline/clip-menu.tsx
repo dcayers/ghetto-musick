@@ -12,12 +12,18 @@ import {
 import { ChevronRight } from "lucide-react";
 
 import { EffectItems, MENU_ITEM, MENU_POPOVER } from "./effect-menu.js";
+import { cx } from "../primitives.js";
 import type { EffectKind } from "../../lib/set-effects-api.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
 import { SPLIT_KEY, currentPlatform, modifierNames } from "../../lib/shortcuts.js";
 
-/** Putting one end of a clip on a cue, or why that cannot be done. */
-type CueEnd = { readonly run: () => void } | { readonly reason: string };
+/** Putting one end of a clip on a cue. */
+interface CueEnd {
+  /** Why it cannot be done, or null when it can. */
+  readonly reason: string | null;
+  /** Does it, or says why not. */
+  readonly run: () => void;
+}
 
 /** One of the song's hot cues, for a clip to come in or go out at. */
 export interface CueActions extends Readonly<Record<TrimEdge, CueEnd>> {
@@ -100,7 +106,10 @@ const submenu = (id: string, text: string, items: ReactNode) => (
 
 /**
  * The song's cues, for one end of the clip. One that end cannot go to stays in
- * the list and says why: a pad that was missing would be looked for.
+ * the list and says why: a pad that was missing would be looked for. It can be
+ * gone to with the arrow keys as well, which pass over what is disabled, or its
+ * reason would be there for the eye alone. Chosen, it does nothing but say it,
+ * and the menu stays for another.
  */
 function CueItems({
   label,
@@ -121,16 +130,26 @@ function CueItems({
             key={id}
             id={id}
             textValue={text}
-            isDisabled={"reason" in end}
-            {...("run" in end ? { onAction: end.run } : {})}
+            onAction={end.run}
+            {...(end.reason === null
+              ? {}
+              : {
+                  shouldCloseOnSelect: false,
+                  // Not `isDisabled`, which cannot have the focus.
+                  render: (props) =>
+                    "href" in props ? <a {...props} /> : <div {...props} aria-disabled="true" />,
+                })}
             // Quieter and not faint, as the others are: this one says why.
-            className="text-ink data-[focused]:bg-surface-hover data-[disabled]:text-ink-subtle flex cursor-pointer items-baseline gap-4 rounded px-2 py-1.5 text-body outline-none data-[disabled]:cursor-default"
+            className={cx(
+              "data-[focused]:bg-surface-hover flex items-baseline gap-4 rounded px-2 py-1.5 text-body outline-none",
+              end.reason === null ? "text-ink cursor-pointer" : "text-ink-subtle cursor-default",
+            )}
           >
             <Text slot="label" className="max-w-[16rem] flex-1 truncate">
               {text}
             </Text>
             <Text slot="description" className="text-ink-subtle text-meta whitespace-nowrap">
-              {"reason" in end && `${end.reason} · `}
+              {end.reason !== null && `${end.reason} · `}
               <span className="font-mono tabular-nums">{time}</span>
             </Text>
           </MenuItem>

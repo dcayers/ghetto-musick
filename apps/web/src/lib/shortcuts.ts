@@ -275,7 +275,7 @@ export function shortcutGroups(
         },
         {
           inputs: [chord("Home"), chord("End")],
-          action: "Take the cursor to the start or the end of the set",
+          action: "Take the cursor to the start or the end of the set, from anywhere on the timeline",
         },
         {
           inputs: [chord(PREVIOUS_CUE_KEY), chord(NEXT_CUE_KEY)],

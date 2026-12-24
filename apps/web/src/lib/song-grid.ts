@@ -53,8 +53,6 @@ export interface SongBeats {
 
 /** Times are kept to the millisecond, so one on a beat is only ever almost on it. */
 const SAME = 0.0015;
-/** Beats this close to a whole one are that one, whatever the division left over. */
-const SLIVER = 1e-6;
 
 const steady = (beatSeconds: number): SongGrid => ({
   isRead: false,
@@ -197,14 +195,27 @@ export function nextLine(
   return timeOfBeat(grid, to * per);
 }
 
-/** The last beat at or before a moment. */
-export function beatBy(grid: SongGrid, seconds: number): number {
-  return timeOfBeat(grid, Math.floor(beatAt(grid, seconds) + SLIVER));
+/** The beat a moment is on, or as near to as `withinSeconds`. Null between two. */
+function beatOn(grid: SongGrid, seconds: number, withinSeconds: number): number | null {
+  const nearest = nearestLine(grid, seconds);
+  return Math.abs(nearest - seconds) < withinSeconds ? nearest : null;
 }
 
-/** The first beat at or after a moment. */
-export function beatFrom(grid: SongGrid, seconds: number): number {
-  return timeOfBeat(grid, Math.ceil(beatAt(grid, seconds) - SLIVER));
+/**
+ * The last beat at or before a moment. One that is after it by less than
+ * `withinSeconds` is at it, which is a rounding unless more is asked for.
+ */
+export function beatBy(grid: SongGrid, seconds: number, withinSeconds = SAME): number {
+  return (
+    beatOn(grid, seconds, withinSeconds) ?? timeOfBeat(grid, Math.floor(beatAt(grid, seconds)))
+  );
+}
+
+/** The first beat at or after a moment, by the same rule. */
+export function beatFrom(grid: SongGrid, seconds: number, withinSeconds = SAME): number {
+  return (
+    beatOn(grid, seconds, withinSeconds) ?? timeOfBeat(grid, Math.ceil(beatAt(grid, seconds)))
+  );
 }
 
 /* -------------------------------------------------------------- naming -- */
