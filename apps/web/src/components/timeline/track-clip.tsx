@@ -15,6 +15,8 @@ import { AddEffectMenu } from "./effect-menu.js";
 import { Readout } from "./readout.js";
 import type { TrimClip } from "./use-trim.js";
 import { cardLabel, reorderDelta, type Slot } from "../set-lane.js";
+import { ByHand } from "../tempo/by-hand.js";
+import { openSetTempoFrom } from "../tempo/set-tempo.js";
 import { clockText } from "../../lib/set-clock.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
 import {
@@ -38,7 +40,15 @@ import {
 } from "../../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../../lib/timeline-layout.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
-import { formatDuration, peaksAreInvented, type WorkspaceTrack } from "../../lib/workspace-data.js";
+import type { SongGrid } from "../../lib/song-grid.js";
+import { formatCueTime } from "../../lib/track-analysis.js";
+import {
+  byHandClause,
+  formatDuration,
+  isSetByHand,
+  peaksAreInvented,
+  type WorkspaceTrack,
+} from "../../lib/workspace-data.js";
 
 /** The right grip starts under the buttons in that corner. */
 const BELOW_BUTTONS = 28;
@@ -120,6 +130,12 @@ const CORNER_MARK =
   "border-border bg-surface text-ink-subtle grid size-[18px] place-items-center rounded-full border transition-colors";
 const CORNER_HOVER = "group-hover/corner:border-border-strong group-hover/corner:text-ink";
 
+/** The one in place of a tempo that is not known. */
+const TEMPO_BUTTON =
+  "border-border bg-surface text-ink-muted flex h-[18px] items-center rounded-full border px-1.5 text-meta whitespace-nowrap transition-colors group-focus-visible/corner:ring-2 group-focus-visible/corner:ring-accent";
+const tempoButtonText = (clipWidth: number): string =>
+  clipWidth >= LENGTH_CLIP ? "Set tempo" : "Set";
+
 /**
  * One track on its deck, drawn for as long as it plays.
  *
@@ -188,6 +204,8 @@ export function TrackClip({
       : []),
     `${lane.label}`,
     `comes in at ${clockText(clip.startSeconds, layout)}`,
+    ...(isSetByHand(track, "bpm") ? ["tempo set by hand"] : []),
+    ...(isSetByHand(track, "keySignature") ? ["key set by hand"] : []),
   ];
   if (clip.assumed) {
     extra.push(`length unknown, drawn at an assumed ${formatDuration(clip.audioSeconds)}`);
@@ -205,6 +223,8 @@ export function TrackClip({
       ? { x: edge === "in" ? -GRIP_WIDTH : box.width, width: GRIP_WIDTH }
       : null);
   const menuLabel = `Actions for ${track.title}`;
+  // Where the tempo would be. A song of the demo has no server to keep one.
+  const canSetTempo = editing !== null && face.hasMenu && track.bpm === null && !track.isDemo;
   const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     // The menus that open from the clip are inside it to React, wherever they
     // are drawn. One in there is not on the clip.
@@ -308,6 +328,7 @@ export function TrackClip({
                 isTrimmed={isTrimmed}
                 isSelected={isSelected}
                 hasButtons={editing !== null}
+                hasTempoButton={canSetTempo}
                 stickyLeft={stickyLeft}
               />
             ) : (
@@ -325,6 +346,22 @@ export function TrackClip({
         </TooltipTrigger>
 
         <CueMarks clip={clip} scale={scale} onPress={onCue} />
+
+        {canSetTempo && (
+          <span className="pointer-events-none absolute inset-x-1.5 bottom-0.5 flex">
+            <Button
+              aria-label={`Set the tempo of ${track.title}`}
+              onPress={({ target }) => {
+                const body = target.closest("[data-clip-body]");
+                openSetTempoFrom(track.id, () => body?.querySelector("button") ?? null);
+              }}
+              className="group/corner pointer-events-auto sticky z-[11] flex h-6 items-center outline-none"
+              style={{ left: stickyLeft }}
+            >
+              <span className={cx(TEMPO_BUTTON, CORNER_HOVER)}>{tempoButtonText(box.width)}</span>
+            </Button>
+          </span>
+        )}
 
         {/* Siblings of the clip: a button inside a button is neither valid nor
             operable. The same 24px target as the bottom panel's. */}
@@ -431,6 +468,7 @@ function Across({
   isTrimmed,
   isSelected,
   hasButtons,
+  hasTempoButton,
   stickyLeft,
 }: {
   track: WorkspaceTrack;
@@ -445,10 +483,13 @@ function Across({
   isSelected: boolean;
   /** False where there is nothing in the corner to keep clear of. */
   hasButtons: boolean;
+  /** True when the button that sets the tempo is drawn over where that would be. */
+  hasTempoButton: boolean;
   stickyLeft: number;
 }) {
   const isHeader = face.title === "header";
-  const bars = barLines(clip.grid ?? null, clip, pxPerSecond, 1);
+  const grid = clip.grid ?? null;
+  const bars = grid?.isByHand ? null : barLines(grid, clip, pxPerSecond, 1);
   return (
     <>
       <span
@@ -476,6 +517,7 @@ function Across({
         className="relative -mx-1.5 min-h-0 flex-1"
         style={bars === null ? undefined : { background: bars }}
       >
+        {grid?.isByHand && <BarsByHand grid={grid} clip={clip} pxPerSecond={pxPerSecond} />}
         <SongWaveform
           track={track}
           left={-1 - Math.round(clip.inSeconds * pxPerSecond)}
@@ -488,8 +530,19 @@ function Across({
         className="sticky flex w-fit max-w-full min-w-0 items-center gap-x-2"
         style={{ left: stickyLeft }}
       >
-        <Bpm value={track.bpm} />
-        <CamelotKey value={track.keySignature} />
+        {hasTempoButton ? (
+          // Its room in the line. The button itself cannot be inside this one.
+          <span aria-hidden="true" className={cx(TEMPO_BUTTON, "invisible")}>
+            {tempoButtonText(width)}
+          </span>
+        ) : (
+          <ByHand track={track} field="bpm">
+            <Bpm value={track.bpm} />
+          </ByHand>
+        )}
+        <ByHand track={track} field="keySignature">
+          <CamelotKey value={track.keySignature} />
+        </ByHand>
         {width >= ENERGY_CLIP && <EnergyDots value={track.energy} size="5px" />}
         {width >= LENGTH_CLIP && (
           <span className="text-ink-subtle font-mono text-meta tabular-nums">
@@ -501,6 +554,32 @@ function Across({
         )}
       </span>
     </>
+  );
+}
+
+/**
+ * The bars of a song that were counted from a first beat the DJ set: the same
+ * lines, and dashed. They are as exact as whoever set it was, and a small error
+ * in a tempo adds up over a song, which lines read from the file do not have.
+ */
+function BarsByHand({
+  grid,
+  clip,
+  pxPerSecond,
+}: {
+  grid: SongGrid;
+  clip: TrimClip;
+  pxPerSecond: number;
+}) {
+  // `barLines` draws the bars of a grid that was read, and none for any other.
+  const bars = barLines({ ...grid, isRead: true }, clip, pxPerSecond, 1);
+  return bars === null ? null : (
+    <span
+      aria-hidden="true"
+      data-bars-by-hand=""
+      className="absolute inset-0 [mask-image:repeating-linear-gradient(0deg,black_0_4px,transparent_4px_8px)]"
+      style={{ background: bars }}
+    />
   );
 }
 
@@ -582,7 +661,7 @@ function ClipTooltip({
   placement,
 }: {
   track: WorkspaceTrack;
-  clip: TimelineClip;
+  clip: TrimClip;
   layout: TimelineLayout;
   isTrimmed: boolean;
   isEditable: boolean;
@@ -600,9 +679,12 @@ function ClipTooltip({
       <span className="mt-1 flex flex-wrap items-baseline gap-x-2">
         <span className="text-bpm font-mono tabular-nums">
           {track.bpm === null ? "—" : track.bpm.toFixed(1)}
-          <span className="font-sans"> BPM</span>
+          <span className="font-sans"> BPM{byHandClause(track, "bpm")}</span>
         </span>
-        <span className="text-key font-mono tabular-nums">{track.keySignature ?? "—"}</span>
+        <span className="text-key font-mono tabular-nums">
+          {track.keySignature ?? "—"}
+          <span className="font-sans">{byHandClause(track, "keySignature")}</span>
+        </span>
         <span>
           {clip.assumed
             ? `length not known, drawn at ${formatDuration(clip.audioSeconds)}`
@@ -612,6 +694,11 @@ function ClipTooltip({
         </span>
         <span className="text-ink-muted">in at {clockText(clip.startSeconds, layout)}</span>
       </span>
+      {clip.grid?.isByHand && track.firstBeatSeconds != null && (
+        <span className="text-ink-muted mt-1 block">
+          Bars counted from {formatCueTime(track.firstBeatSeconds * 1000)}, set by hand
+        </span>
+      )}
       {isEditable && (
         <span className="text-ink-subtle mt-1 block text-meta">
           Drag to move it, or an edge to trim it. Right-click for more.

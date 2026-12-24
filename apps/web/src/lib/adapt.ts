@@ -42,13 +42,25 @@ const TRACK_FIELDS_WITHOUT_COLUMNS = {
   rating: null,
   comment: "",
   hasStems: false,
-  /**
-   * Empty rather than guessed. `ProvenanceMark` renders nothing for an absent
-   * entry, so every metadata row simply shows no origin — which is true: the
-   * API records no per-field provenance yet.
-   */
-  provenance: {},
 } as const satisfies Partial<WorkspaceTrack>;
+
+/**
+ * The origins there can be, made once each: a row that is read again and says
+ * the same is only seen to when it holds the same object.
+ *
+ * Empty rather than guessed. `ProvenanceMark` renders nothing for an absent
+ * entry, so a metadata row simply shows no origin. The one thing the API does
+ * record is that the DJ set a tempo or a key by hand (ADR-0019).
+ */
+const NOTHING_BY_HAND: WorkspaceTrack["provenance"] = {};
+const TEMPO_BY_HAND: WorkspaceTrack["provenance"] = { bpm: "manual" };
+const KEY_BY_HAND: WorkspaceTrack["provenance"] = { keySignature: "manual" };
+const BOTH_BY_HAND: WorkspaceTrack["provenance"] = { bpm: "manual", keySignature: "manual" };
+
+function provenanceOf({ setByHand }: TrackDto): WorkspaceTrack["provenance"] {
+  if (setByHand?.bpm === true) return setByHand.keySignature ? BOTH_BY_HAND : TEMPO_BY_HAND;
+  return setByHand?.keySignature === true ? KEY_BY_HAND : NOTHING_BY_HAND;
+}
 
 export function adaptTrack(dto: TrackDto): WorkspaceTrack {
   return {
@@ -58,6 +70,8 @@ export function adaptTrack(dto: TrackDto): WorkspaceTrack {
     artist: dto.artist,
     bpm: dto.bpm,
     keySignature: dto.keySignature,
+    firstBeatSeconds: dto.firstBeatSeconds ?? null,
+    provenance: provenanceOf(dto),
     album: dto.album,
     genre: dto.genre,
     durationSeconds: dto.durationSeconds,

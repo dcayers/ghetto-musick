@@ -88,6 +88,21 @@ describe("adaptTrack", () => {
     expect(adaptTrack(trackDto).energy).toBeNull();
   });
 
+  it("says which of the tempo and the key the DJ set by hand, and where a bar starts", () => {
+    const by = (bpm: boolean, keySignature: boolean) =>
+      adaptTrack({ ...trackDto, setByHand: { bpm, keySignature }, firstBeatSeconds: 0.42 });
+    expect(by(true, true).provenance).toEqual({ bpm: "manual", keySignature: "manual" });
+    expect(by(true, false).provenance).toEqual({ bpm: "manual" });
+    expect(by(false, true).provenance).toEqual({ keySignature: "manual" });
+    expect(by(false, false).provenance).toEqual({});
+    expect(by(true, false).firstBeatSeconds).toBe(0.42);
+    expect(adaptTrack(trackDto).firstBeatSeconds).toBeNull();
+    // The same object for the same answer: the workspace compares rows by it,
+    // to leave alone what a second reading of the library did not change.
+    expect(by(true, false).provenance).toBe(by(true, false).provenance);
+    expect(adaptTrack(trackDto).provenance).toBe(by(false, false).provenance);
+  });
+
   it("leaves every field without a column null rather than deriving one", () => {
     const track = adaptTrack(trackDto);
 
