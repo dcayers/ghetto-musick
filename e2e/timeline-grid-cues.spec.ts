@@ -235,6 +235,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     await expect(marks(3)).toHaveCount(4);
     await expect(marks(2)).toHaveCount(0);
     await scrollTo(0);
+    await expect(marks(1)).toHaveCount(4);
   });
 
   test("bar lines start at the song's first beat, and are not guessed for one without a grid", async () => {

@@ -229,6 +229,8 @@ test.describe("zooming the Timeline in to the beat", () => {
   test("beats, bars and phrases are where the song has them", async () => {
     await zoomTo(page, CLOSEST);
     await scrollTo(0);
+    // Drawn from the start of the song again once the browser has told of the scroll.
+    await expect.poll(async () => (await lines(1))[0]?.first).toBeLessThan(100);
     const [bar, sixteen, beat, ...others] = await lines(1);
     expect(others).toEqual([]);
     expect(bar!.first).toBeCloseTo(FIRST_BEAT * CLOSEST, 1);
