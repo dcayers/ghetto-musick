@@ -395,6 +395,9 @@ test.describe("the Timeline as an editor", () => {
     const tail = mix("Reverb tail", OPUS, INNERBLOOM);
     await expect(tail).toHaveAccessibleName(/, 8 bars$/);
 
+    await page.route(/\/v1\/integrations\/spotify\/player\/devices$/, (route) =>
+      route.fulfill({ json: { devices: [], defaultRef: null } }),
+    );
     await page.route(/\/v1\/integrations\/spotify$/, (route) =>
       route.fulfill({
         status: 200,

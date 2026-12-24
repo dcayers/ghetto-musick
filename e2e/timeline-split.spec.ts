@@ -609,6 +609,9 @@ test.describe("splitting a song on the Timeline", () => {
     let started = { at: 0, positionMs: 0 };
     const device = { name: "Ada's MacBook", type: "Computer", isActive: true };
     const song = { spotifyId: "e2eInnerbloom", url: "https://open.spotify.com/track/e2eInnerbloom" };
+    await page.route(/\/v1\/integrations\/spotify\/player\/devices$/, (route) =>
+      json(route, { devices: [], defaultRef: null }),
+    );
     await page.route(/\/v1\/integrations\/spotify$/, (route) =>
       json(route, {
         configured: true,
