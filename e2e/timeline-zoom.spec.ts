@@ -520,6 +520,21 @@ test.describe("zooming the Timeline in to the beat", () => {
     );
   });
 
+  test("a mix that is chosen elsewhere is brought into the window, at a size to work on", async () => {
+    await zoomTo(page, CLOSEST);
+    await scrollTo(230);
+    const mix = order().locator(`[data-transition="${mixId}"]`);
+    await expect(mix).not.toBeInViewport();
+    await page.evaluate(
+      async ([path, id]) => (await import(path)).useWorkspace.getState().selectTransition(id),
+      ["/src/state/workspace.ts", mixId] as const,
+    );
+    await expect(mix).toBeInViewport({ ratio: 1 });
+    const { width } = await boxOf(mix);
+    expect(width).toBeGreaterThan(220);
+    expect(width).toBeLessThan((await boxOf(scroller())).width * 0.7);
+  });
+
   test("the cursor goes to the beat, and the view goes with the playhead", async () => {
     await zoomTo(page, CLOSEST);
     await scrollTo(0);

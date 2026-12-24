@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { layoutTimeline } from "./timeline-layout.js";
 import { COMPACT_LABEL_WIDTH, mixSpans } from "./timeline-mix.js";
+import { snapReach } from "./timeline-snap.js";
 import {
   MAX_FIT,
   MAX_PX_PER_SECOND,
@@ -128,6 +129,14 @@ describe("zooming", () => {
     // A dozen presses, from a set of twenty songs fitted into a laptop's window.
     const presses = Math.log(MAX_PX_PER_SECOND / 0.2) / Math.log(ZOOM_STEP);
     expect(presses).toBeLessThan(15);
+  });
+
+  it("leaves most of a beat to the pointer there, however near a cue or an edge is", () => {
+    for (const bpm of [70, 120, 180]) {
+      const reachPx = snapReach(MAX_PX_PER_SECOND, bpm) * MAX_PX_PER_SECOND;
+      expect(reachPx).toBeCloseTo(6);
+      expect(reachPx).toBeLessThan(((60 / bpm) * MAX_PX_PER_SECOND) / 3);
+    }
   });
 
   it("returns to where it was after a wheel up and the same wheel down", () => {
