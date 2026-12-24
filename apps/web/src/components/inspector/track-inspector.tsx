@@ -366,8 +366,9 @@ function PlaceholderCues({ cues }: { cues: readonly HotCue[] }) {
  * The chip is the pad: its number is the pad's number on the controller, not
  * the row's place in the list, so a DJ who uses pads 1, 2 and 5 sees 1, 2 and
  * 5. Its colour is the one stored with the cue — the DJ's own data, which is
- * why it is the one place in the interface a hue comes from outside the
- * theme — and the number over it switches ink to stay legible on any of them.
+ * why this and the cue's mark on the Timeline are the only places in the
+ * interface a hue comes from outside the theme — and the number over it
+ * switches ink to stay legible on any of them.
  * The number is the identity either way; the colour only matches the pad.
  */
 function ImportedCueRow({ cue }: { cue: TrackCue }) {

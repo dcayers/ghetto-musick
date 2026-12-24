@@ -26,7 +26,9 @@ export interface TimelineEditorState {
    * pixel of a drag is not what was asked for.
    */
   scrubSeconds: number | null;
-  scrubTo: (seconds: number | null) => void;
+  /** What it has been caught by there: "at cue 2". Null on a beat, or nothing. */
+  scrubSnap: string | null;
+  scrubTo: (seconds: number | null, snap?: string | null) => void;
   /** Whether the view goes along with the playhead. */
   follow: FollowState;
   setFollow: (follow: FollowState) => void;
@@ -36,7 +38,8 @@ export const useTimelineEditor = create<TimelineEditorState>((set) => ({
   zooms: {},
   setZoom: (key, zoom) => set(({ zooms }) => ({ zooms: { ...zooms, [key]: zoom } })),
   scrubSeconds: null,
-  scrubTo: (scrubSeconds) => set({ scrubSeconds }),
+  scrubSnap: null,
+  scrubTo: (scrubSeconds, scrubSnap = null) => set({ scrubSeconds, scrubSnap }),
   follow: "on",
   setFollow: (follow) => set({ follow }),
 }));

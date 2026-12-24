@@ -3,6 +3,7 @@ import { isApproximate } from "../lib/set-clock.js";
 import { clockTenths } from "../lib/set-effect-text.js";
 import type { TimeScale } from "../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../lib/timeline-layout.js";
+import { withSnap } from "../lib/timeline-snap.js";
 import { formatDuration } from "../lib/workspace-data.js";
 import { usePlayback, type PlaybackState } from "../state/playback.js";
 import { useTimelineEditor } from "../state/timeline-editor.js";
@@ -63,6 +64,7 @@ export function TimelinePlayhead({
   const position = usePlayback((state) => state.positionSeconds);
   const cursor = usePlayback((state) => state.cursorSeconds);
   const scrub = useTimelineEditor((state) => state.scrubSeconds);
+  const caught = useTimelineEditor((state) => state.scrubSnap);
   const place = { scale, layout };
   return (
     <>
@@ -71,10 +73,15 @@ export function TimelinePlayhead({
           {...place}
           isQuiet
           seconds={isOn ? cursor : (scrub ?? moved(cursor))}
+          caught={isOn ? null : caught}
         />
       )}
       {isOn && (
-        <CursorLine {...place} seconds={scrub ?? (isMoving ? position : moved(position))} />
+        <CursorLine
+          {...place}
+          seconds={scrub ?? (isMoving ? position : moved(position))}
+          caught={caught}
+        />
       )}
     </>
   );
@@ -84,11 +91,14 @@ function CursorLine({
   seconds,
   scale,
   layout,
+  caught,
   isQuiet = false,
 }: {
   seconds: number;
   scale: TimeScale;
   layout: TimelineLayout;
+  /** What it is snapped to while it is in hand. */
+  caught: string | null;
   isQuiet?: boolean;
 }) {
   const x = scale.toX(seconds);
@@ -114,7 +124,7 @@ function CursorLine({
         )}
       >
         {isApproximate(seconds, layout) ? "≈" : ""}
-        {time}
+        {withSnap(time, caught)}
       </span>
     </div>
   );
@@ -134,6 +144,14 @@ export function SnapGuide({ x, text }: { x: number; text: string }) {
       style={{ left: x }}
     />
   );
+}
+
+/** The same for the cursor, caught by a cue as it is dragged along the ruler. */
+export function CursorSnapGuide({ scale }: { scale: TimeScale }) {
+  const seconds = useTimelineEditor((state) => state.scrubSeconds);
+  const text = useTimelineEditor((state) => state.scrubSnap);
+  if (seconds === null || text === null) return null;
+  return <SnapGuide x={scale.toX(seconds)} text={text} />;
 }
 
 /**

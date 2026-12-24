@@ -3,6 +3,7 @@ import { Button, Input, TextField } from "react-aria-components";
 import { RotateCcw, X } from "lucide-react";
 
 import { Field, Section } from "../ui.js";
+import { useTrackBeats } from "../timeline/use-song-marks.js";
 import { usePlayedSlot } from "../use-played-slot.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
 import type { TimelineSlot } from "../../lib/timeline-layout.js";
@@ -60,10 +61,14 @@ function ClipSectionBody({
     outSeconds: item.outSeconds ?? null,
   };
   const whole = track.durationSeconds;
+  const grid = useTrackBeats(track);
 
   /** Keeps a typed time. The reason when it cannot be, for beside the field. */
   function keep(edge: TrimEdge, seconds: number): string | null {
-    const least = shortestStretch({ audioSeconds: slot.audioSeconds, bpm: track.bpm });
+    const least = shortestStretch(
+      { audioSeconds: slot.audioSeconds, bpm: track.bpm, grid },
+      edge === "in" ? stretch.outSeconds : stretch.inSeconds,
+    );
     const next: Stretch =
       edge === "in"
         ? { ...stretch, inSeconds: seconds }

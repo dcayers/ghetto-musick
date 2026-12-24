@@ -1,7 +1,7 @@
 /**
- * What an edge or a clip in hand snaps to besides the beat: the cursor, the
- * mixes over the song, where the song comes in and goes out, and the other
- * effects on it.
+ * What an edge or a clip in hand snaps to besides the beat: the song's hot
+ * cues, the cursor, the mixes over the song, where the song comes in and goes
+ * out, and the other effects on it.
  *
  * Every point is in the song's own time, as effects and trims are, so it stays
  * on its music while a trim moves the clocks. Pure: what is near the pointer
@@ -10,11 +10,13 @@
 
 import { EFFECT_LABEL, snapStep, type EffectSpan } from "./set-effects.js";
 import type { EffectKind } from "./set-effects-api.js";
+import type { SongCue } from "./song-cues.js";
+import type { Beats } from "./song-grid.js";
 
 export interface SnapPoint {
   /** Seconds into the song. */
   readonly seconds: number;
-  /** What is there, for beside the readout: "at the cursor", "start of the mix". */
+  /** What is there, for beside the readout: "at cue 2", "start of the mix". */
   readonly text: string;
 }
 
@@ -41,6 +43,8 @@ export interface SnapSong {
   readonly startSeconds: number;
   readonly inSeconds: number;
   readonly playedSeconds: number;
+  /** Its hot cues, played or not. None while they are not known. */
+  readonly cues?: readonly SongCue[];
   /** How long the mix into it lasts, and the mix out of it. Zero for none. */
   readonly mixInSeconds: number;
   readonly mixOutSeconds: number;
@@ -71,14 +75,21 @@ const BEAT_SHARE = 0.75;
  * one. Otherwise the beats either side of every effect and every mix could
  * only be reached by placing freely.
  */
-export function snapReach(pxPerSecond: number, bpm: number | null): number {
+export function snapReach(pxPerSecond: number, beats: Beats, atSeconds = 0): number {
   if (pxPerSecond <= 0) return 0;
-  const beatPx = snapStep(bpm) * pxPerSecond;
+  const beatPx = snapStep(beats, atSeconds) * pxPerSecond;
   const px = beatPx < AIMABLE_BEAT_PX ? REACH_PX : Math.min(REACH_PX, beatPx * BEAT_SHARE);
   return px / pxPerSecond;
 }
 
 type PlainSong = Omit<SnapSong, "mixInSeconds" | "mixOutSeconds">;
+
+/** What a cue is said to be when something is put on it. */
+export const atCueText = ({ pad }: SongCue): string => `at cue ${pad}`;
+
+function cuePoints({ cues = [] }: PlainSong): SnapPoint[] {
+  return cues.map((cue) => ({ seconds: cue.seconds, text: atCueText(cue) }));
+}
 
 function cursorPoints(song: PlainSong, cursorSeconds: number | null): SnapPoint[] {
   if (cursorSeconds === null) return [];
@@ -118,6 +129,7 @@ export function snapPoints(
           { seconds: startSeconds + length, text: "end of the mix" },
         ];
   return [
+    ...cuePoints(song),
     ...cursorPoints(song, cursorSeconds),
     ...mix(inSeconds, mixInSeconds),
     ...mix(outSeconds - mixOutSeconds, mixOutSeconds),
@@ -136,10 +148,18 @@ export function edgeSnapPoints(
   song: PlainSong,
   { cursorSeconds, effects }: SnapSource,
 ): SnapPoint[] {
-  return [...cursorPoints(song, cursorSeconds), ...effectPoints(song, effects, null)];
+  return [
+    ...cuePoints(song),
+    ...cursorPoints(song, cursorSeconds),
+    ...effectPoints(song, effects, null),
+  ];
 }
 
-/** The points within reach of a moment, nearest first. Ties keep their order. */
+/**
+ * The points within reach of a moment, nearest first. Ties keep their order,
+ * and two within a millisecond are one: a cursor put on a cue has been to the
+ * set's clock and back, and is a hair to one side of it.
+ */
 export function pointsNear(
   points: readonly SnapPoint[],
   seconds: number,
@@ -148,7 +168,7 @@ export function pointsNear(
   const away = (point: SnapPoint) => Math.abs(point.seconds - seconds);
   return points
     .filter((point) => away(point) <= reachSeconds)
-    .sort((a, b) => away(a) - away(b));
+    .sort((a, b) => Math.round(away(a) * 1000) - Math.round(away(b) * 1000));
 }
 
 /**

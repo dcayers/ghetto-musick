@@ -10,6 +10,7 @@ import type { SetEffect } from "../../lib/set-effects-api.js";
 import type { EffectGrab, PlacedEffect } from "../../lib/set-effects-layout.js";
 import { effectDetail } from "../../lib/set-effect-text.js";
 import { EFFECT_LABEL, spanText } from "../../lib/set-effects.js";
+import type { Beats } from "../../lib/song-grid.js";
 import { gripsBeside, type Grip, type Room } from "../../lib/timeline-clip-face.js";
 import { EFFECT_ROW_GAP, EFFECT_ROW_HEIGHT, type Lane } from "../../lib/timeline-lanes.js";
 
@@ -45,7 +46,7 @@ export function EffectClip({
   room,
   lane,
   songTitle,
-  bpm,
+  beats,
   isSelected,
   isSounding,
   planned,
@@ -65,7 +66,8 @@ export function EffectClip({
   room: Room;
   lane: Lane;
   songTitle: string;
-  bpm: number | null;
+  /** Its song's, to count its length in. */
+  beats: Beats;
   isSelected: boolean;
   isSounding: boolean;
   /** Why it will not be heard, or null when it will be. */
@@ -97,7 +99,7 @@ export function EffectClip({
     ...placed.notes,
     ...(planned === null ? [] : [planned]),
   ];
-  const name = [`${word}: ${detail}, on ${songTitle} at ${spanText(effect, bpm)}`, ...notes].join(
+  const name = [`${word}: ${detail}, on ${songTitle} at ${spanText(effect, beats)}`, ...notes].join(
     ". ",
   );
 
