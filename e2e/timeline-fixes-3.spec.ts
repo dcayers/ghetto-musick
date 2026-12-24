@@ -441,16 +441,16 @@ test.describe("what a review of the timeline found", () => {
     );
     await expect.poll(async () => (await transport()).status).toBe("playing");
     await ruler().focus();
+    /** Playing on from there, and so past it already. */
     const expectPlayingFrom = (seconds: number) =>
       expect(async () => {
         const { status, positionSeconds } = await transport();
         expect(status).toBe("playing");
-        expect(positionSeconds).toBeGreaterThanOrEqual(seconds - 0.05);
+        expect(positionSeconds).toBeGreaterThan(seconds + 0.2);
         expect(positionSeconds).toBeLessThan(seconds + 1);
       }).toPass({ intervals: [20] });
     await page.keyboard.press(",");
     await expectPlayingFrom(61.05);
-    // As soon as it plays from there, which is after the cue by then.
     await page.keyboard.press(",");
     await expectPlayingFrom(32.3);
     await page.keyboard.press(",");
