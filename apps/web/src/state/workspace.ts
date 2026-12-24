@@ -37,7 +37,6 @@ import {
 import { ApiError, updateTrackEnergy as updateTrackEnergyRequest } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
-import { UNTRIMMED } from "../lib/timeline-trim.js";
 import {
   GraphConflictError,
   addNode,
@@ -209,7 +208,7 @@ export const EMPTY_SET: WorkspaceSet = {
 /* --------------------------------------------------------------- history -- */
 
 /**
- * The slices an edit may touch.
+ * The parts of the workspace an edit may touch.
  *
  * Selection, view, filters, panels, sections, overlayMetric, boothOpen,
  * saveState, messages, undoOffer and tracks are deliberately excluded: none of
@@ -234,19 +233,6 @@ export interface TransitionIdentity {
   readonly sourceTrackId: string;
   readonly targetTrackId: string;
   readonly technique: TransitionTechnique;
-}
-
-/**
- * Which occurrence of a track in the set an op means.
- *
- * A set may play the same track twice, and item ids do not survive
- * delete-and-restore, so an op names the occurrence and resolves the live id
- * at execution time.
- */
-export interface SetItemSlot {
-  readonly trackId: string;
-  /** Index among that track's occurrences, not among all items. */
-  readonly occurrence: number;
 }
 
 /** One track and where it lands, in flow coordinates (top-left corner). */
@@ -300,17 +286,16 @@ export type EditOp =
         notes?: string | null;
       };
     }
-  | {
-      readonly op: "addSetItem";
-      readonly trackId: string;
-      readonly position: number;
-      readonly notes: string | null;
-      /** The points it was trimmed to, so a removed song comes back trimmed. */
-      readonly trim: TrimPoints;
-    }
-  | { readonly op: "removeSetItem"; readonly slot: SetItemSlot }
-  | { readonly op: "reorderSetItem"; readonly slot: SetItemSlot; readonly toIndex: number }
-  | { readonly op: "trimSetItem"; readonly slot: SetItemSlot; readonly trim: TrimPoints }
+  /**
+   * A song of the set is named by its item's id, because a set may hold one
+   * track twice. The id is the one it had when the edit was made: `idNow` has
+   * the one it goes by since. Where it goes, and the note and the trim it is
+   * put back with, are read off the workspace once the step is on screen.
+   */
+  | { readonly op: "addSetItem"; readonly itemId: string }
+  | { readonly op: "removeSetItem"; readonly itemId: string }
+  | { readonly op: "reorderSetItem"; readonly itemId: string }
+  | { readonly op: "trimSetItem"; readonly itemId: string }
   | EffectOp;
 
 /**
@@ -363,7 +348,32 @@ export type EditKind =
   | "remove-effect"
   | "batch";
 
+/** One row an edit touched, as the edit found it and as it left it. */
+export interface RowChange<Row> {
+  /** What the row was called at the time. `idNow` has what it is called since. */
+  readonly id: string;
+  /**
+   * The whole row where the edit made it or took it away, and otherwise only
+   * the fields that changed. Null is no row.
+   */
+  readonly from: Partial<Row> | null;
+  readonly to: Partial<Row> | null;
+  /**
+   * The ids of the whole list, in order, before the edit and after it. Null
+   * for a row that stayed where it was.
+   */
+  readonly order: { readonly from: readonly string[]; readonly to: readonly string[] } | null;
+}
+
+/** What one edit did to the workspace, and nothing of what was there besides. */
+export interface EditChange {
+  readonly nodes: readonly RowChange<WorkspaceGraphNode>[];
+  readonly transitions: readonly RowChange<WorkspaceTransition>[];
+  readonly items: readonly RowChange<WorkspaceSetItem>[];
+}
+
 export interface HistoryEntry {
+  /** Counts up, so of two entries the one with the higher id is the newer edit. */
   readonly id: number;
   readonly kind: EditKind;
   /**
@@ -371,8 +381,7 @@ export interface HistoryEntry {
    * `Undo ${label}` / `Redo ${label}` — the control must name its target.
    */
   readonly label: string;
-  readonly before: EditableSlices;
-  readonly after: EditableSlices;
+  readonly change: EditChange;
   /** Applied on undo, in order. Empty for an edit the API cannot express. */
   readonly revert: readonly EditOp[];
   /** Applied on redo, in order. */
@@ -381,7 +390,7 @@ export interface HistoryEntry {
   readonly at: number;
 }
 
-/** Entries kept. Each is three array references plus a small op list. */
+/** Entries kept. Each is the rows one edit touched plus a small op list. */
 export const HISTORY_LIMIT = 50;
 
 /**
@@ -777,10 +786,10 @@ function persist(state: WorkspaceState): void {
  *   sent or answered since the read began. Working out which rows such a read
  *   is right about would be guesswork, and nothing is lost by leaving it: the
  *   next return to the tab reads again. It is also left while there is a graph
- *   edit to undo or redo, because a history step puts back the whole graph as
- *   it was and would take the other window's work with it. A layout saved over
- *   a change nobody here has seen is refused by the server, and `reloadGraph`
- *   says so.
+ *   edit to undo or redo. That step names rows of the graph it was made on,
+ *   and would put a second copy of a track on a canvas where another window
+ *   has already put it back. A layout saved over a change nobody here has seen
+ *   is refused by the server, and `reloadGraph` says so.
  *
  * `moment` counts edits and reads so that two of them can be put in order. It
  * is not a time: a clock can tie, or be set back.
@@ -849,8 +858,8 @@ function isGraphBusy(): boolean {
   );
 }
 
-const editsGraph = ({ before, after }: HistoryEntry): boolean =>
-  before.nodes !== after.nodes || before.transitions !== after.transitions;
+const editsGraph = ({ change }: HistoryEntry): boolean =>
+  change.nodes.length > 0 || change.transitions.length > 0;
 
 /** Whether two rows say the same. Fields are single values or lists of them. */
 function sameRow<Row extends object>(a: Row, b: Row): boolean {
@@ -927,9 +936,25 @@ const pendingPositions = new Map<string, NodePosition>();
 let layoutTimer: ReturnType<typeof setTimeout> | null = null;
 let layoutInFlight = false;
 
-/** Optimistic ids for nodes the server has not acknowledged yet. */
-const TEMP_NODE_PREFIX = "pending-";
-export const isTempId = (id: string) => id.startsWith(TEMP_NODE_PREFIX);
+/** Optimistic ids for rows the server has not acknowledged yet. */
+const TEMP_PREFIX = "pending-";
+export const isTempId = (id: string) => id.startsWith(TEMP_PREFIX);
+
+/**
+ * Numbers the ids made here, for nodes and set items.
+ *
+ * A plain counter, so that no two rows ever share an id: a track taken off
+ * the canvas and placed again before the first request is back is two rows.
+ */
+let localSeq = 0;
+
+function localId(prefix: string, trackId: string): string {
+  localSeq += 1;
+  return `${prefix}${trackId}-${localSeq}`;
+}
+
+const tempNodeId = (trackId: string) => localId(TEMP_PREFIX, trackId);
+const tempItemId = (trackId: string) => localId(`${TEMP_PREFIX}item-`, trackId);
 
 /**
  * Optimistic ids for transitions in flight.
@@ -940,6 +965,74 @@ export const isTempId = (id: string) => id.startsWith(TEMP_NODE_PREFIX);
  */
 const TEMP_TRANSITION_PREFIX = "pending-tx-";
 let tempTransitionSeq = 0;
+
+function tempTransitionId(): string {
+  tempTransitionSeq += 1;
+  return `${TEMP_TRANSITION_PREFIX}${tempTransitionSeq}`;
+}
+
+/**
+ * What became of a row's id.
+ *
+ * It changes when the server answers for a row made here (`rowIds`), and when
+ * an undo makes a row in place of a deleted one, because there is no
+ * un-delete (`remade`). The undo stack and any request still waiting its turn
+ * go on holding the id they were given, and look it up here instead of being
+ * rewritten: `rowIdOf` for that very row, `idNow` for the one that stands in
+ * its place today.
+ */
+const rowIds = new Map<string, string>();
+const remade = new Map<string, string>();
+
+/** The server's id for a row, or its temporary one while the server has not answered. */
+export const rowIdOf = (id: string): string => rowIds.get(id) ?? id;
+
+export function idNow(id: string): string {
+  const row = rowIdOf(id);
+  const next = remade.get(row);
+  return next === undefined ? row : idNow(next);
+}
+
+function nameRow(tempId: string, id: string): void {
+  rowIds.set(tempId, id);
+  // It may have been taken out and put back before it was answered for.
+  moveKey(remade, tempId, id);
+}
+
+function moveKey<Value>(map: Map<string, Value>, from: string, to: string): void {
+  const value = map.get(from);
+  if (value === undefined) return;
+  map.delete(from);
+  map.set(to, value);
+}
+
+/**
+ * Songs whose row is being made, by temporary id.
+ *
+ * An edit made to such a song is on screen at once like any other, and the
+ * part of it the server has to be told waits here until there is a row to
+ * name. A song goes in when it is shown and comes out when the server has
+ * answered, whichever way.
+ */
+const beingMade = new Map<string, { readonly made: Promise<void>; readonly done: () => void }>();
+
+function startMaking(tempId: string): void {
+  let done!: () => void;
+  const made = new Promise<void>((resolve) => (done = resolve));
+  beingMade.set(tempId, { made, done });
+}
+
+function finishMaking(tempId: string): void {
+  beingMade.get(tempId)?.done();
+  beingMade.delete(tempId);
+}
+
+/** The id the server has a song under, once it has one. Null if it refused to add it. */
+export async function itemOnServer(itemId: string): Promise<string | null> {
+  await beingMade.get(itemId)?.made;
+  const id = rowIdOf(itemId);
+  return isTempId(id) ? null : id;
+}
 
 /**
  * Temporary ids the user removed before their create came back.
@@ -1026,9 +1119,9 @@ async function reloadGraph(graphId: string, message: string): Promise<void> {
       transitions: transitionsAfter(detail, current.transitions),
       tracks: mergeTracks(current.tracks, detail.nodeTracks),
       saveState: "saved",
-      // The reloaded graph is the truth. Every snapshot on either stack —
-      // and any standing offer — describes the workspace this one replaced,
-      // so replaying one would reinstate rows the other window deleted.
+      // The reloaded graph is the truth. Every step on either stack — and
+      // any standing offer — describes the workspace this one replaced, so
+      // taking one would reinstate rows the other window deleted.
       past: [],
       future: [],
       undoOffer: null,
@@ -1254,19 +1347,34 @@ function pushMessage(
 /* --------------------------------------------------------------- history -- */
 
 /**
- * Undo/redo, as snapshots plus an op list.
+ * Undo/redo, as what each edit changed plus an op list.
  *
- * Two representations because they answer two different questions. The
- * snapshot is what the workspace looked like, and it restores every field —
- * including the ones the API has no column for, which is the only way `fx`,
- * `warnings` and cue bindings come back at all. The op list is what the
- * *server* has to be told, and it is data rather than closures so an entry
- * survives being re-pushed after a failed revert and so a test can assert
- * what an undo will send.
+ * Two representations because they answer two different questions. The change
+ * is what the edit did on screen: the rows it touched, each as it was and as
+ * it became, in every field — including the ones the API has no column for,
+ * which is the only way `fx`, `warnings` and cue bindings come back at all.
+ * The op list is what the *server* has to be told, and it is data rather than
+ * closures so an entry survives being re-pushed after a failed revert and so
+ * a test can assert what an undo will send.
+ *
+ * ## A step takes back its own edit, and nothing else
+ *
+ * Undo, redo and a refusal all do one thing: they take one change to its
+ * other side on the workspace *as it is now* (`applyChange`). Entries used to
+ * hold the whole graph and set from before and after the edit instead, and
+ * putting one of those back also put back everything else in it: a trim the
+ * server had refused since, a song it had never added, and not the edit made
+ * while the request was open. The other way out was to keep the snapshots and
+ * rewrite every one of them each time the server refused something, renamed a
+ * row, or opened or renamed a set. An entry that only knows its own rows has
+ * nothing in it to correct.
+ *
+ * One case is left, where a newer edit stands on top of a refused one: the
+ * same song moved twice, and the first move refused. See `takeBack`.
  *
  * What is not exact, stated plainly: node and set-item ids change across a
  * remove and an undo, because there is no un-delete — the op re-creates the
- * row and the reconciliation below swaps the new id in. A re-created
+ * row and `idNow` leads from the old id to the new one. A re-created
  * transition takes the server's freshly computed score, which is
  * deterministic over the same pair and technique. `fx`, `warnings`, the cue
  * bindings, `origin`, `provenance` and `tags` have no PATCH columns, so they
@@ -1277,10 +1385,6 @@ let historySeq = 0;
 
 function nowMs(): number {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
-}
-
-function slicesOf(state: WorkspaceState): EditableSlices {
-  return { nodes: state.nodes, transitions: state.transitions, set: state.set };
 }
 
 /**
@@ -1322,20 +1426,147 @@ function edgeOf(tx: {
   };
 }
 
-/** Which occurrence of its own track the item at `index` is. */
-function slotAt(items: readonly WorkspaceSetItem[], index: number): SetItemSlot {
-  const item = items[index];
-  if (item === undefined) return { trackId: "", occurrence: 0 };
-  let occurrence = 0;
-  for (let i = 0; i < index; i += 1) {
-    if (items[i]?.trackId === item.trackId) occurrence += 1;
+const idsOf = (rows: readonly { readonly id: string }[]): readonly string[] =>
+  rows.map((row) => row.id);
+
+/**
+ * Where in `ids` a row goes to follow the row it follows in `order`.
+ *
+ * That row may have gone since, or not be known where `ids` come from, and
+ * then it is the nearest one before it that can be found.
+ */
+function indexAfter(ids: readonly string[], order: readonly string[], id: string): number {
+  for (let index = order.indexOf(id) - 1; index >= 0; index -= 1) {
+    const at = ids.indexOf(order[index]!);
+    if (at !== -1) return at + 1;
   }
-  return { trackId: item.trackId, occurrence };
+  return 0;
+}
+
+/** The rows that differ between two versions of a list. `moved` changed places. */
+function rowChanges<Row extends { readonly id: string }>(
+  before: readonly Row[],
+  after: readonly Row[],
+  moved: ReadonlySet<string> = new Set(),
+): readonly RowChange<Row>[] {
+  if (before === after) return [];
+  const [was, is] = [before, after].map((rows) => new Map(rows.map((row) => [row.id, row])));
+  const order = { from: idsOf(before), to: idsOf(after) };
+  const changes: RowChange<Row>[] = [];
+  for (const id of new Set([...order.from, ...order.to])) {
+    const [from, to] = [was!.get(id), is!.get(id)];
+    if (from === undefined || to === undefined) {
+      changes.push({ id, from: from ?? null, to: to ?? null, order });
+    } else if (from !== to || moved.has(id)) {
+      changes.push({ id, ...changedFields(from, to), order: moved.has(id) ? order : null });
+    }
+  }
+  return changes;
+}
+
+/** The fields two versions of a row disagree on. One that is absent is null. */
+function changedFields<Row extends object>(
+  before: Row,
+  after: Row,
+): { from: Partial<Row>; to: Partial<Row> } {
+  const from: Partial<Row> = {};
+  const to: Partial<Row> = {};
+  for (const name of new Set(Object.keys({ ...before, ...after }) as (keyof Row)[])) {
+    if ((before[name] ?? null) === (after[name] ?? null)) continue;
+    Object.assign(from, { [name]: before[name] });
+    Object.assign(to, { [name]: after[name] });
+  }
+  return { from, to };
+}
+
+/**
+ * What an edit did, from the workspace either side of it. Which song a reorder
+ * moved cannot be seen from the two orders (of two neighbours that changed
+ * places, either one may have been dragged), so that is read from the ops.
+ */
+function changeBetween(
+  before: EditableSlices,
+  after: EditableSlices,
+  ops: readonly EditOp[],
+): EditChange {
+  const moved = ops.flatMap((op) => (op.op === "reorderSetItem" ? [idNow(op.itemId)] : []));
+  return {
+    nodes: rowChanges(before.nodes, after.nodes),
+    transitions: rowChanges(before.transitions, after.transitions),
+    items: rowChanges(before.set.items, after.set.items, new Set(moved)),
+  };
+}
+
+type Side = "from" | "to";
+
+const otherSide = (side: Side): Side => (side === "from" ? "to" : "from");
+
+/** A list with some changes taken to one side of them, and the rest of it as it is. */
+function applyRows<Row extends { readonly id: string }>(
+  rows: readonly Row[],
+  changes: readonly RowChange<Row>[],
+  side: Side,
+): readonly Row[] {
+  if (changes.length === 0) return rows;
+  const next = [...rows];
+  // First to last, so that each finds the row it follows already in place.
+  const placeOf = ({ id, order }: RowChange<Row>) => order?.[side].indexOf(id) ?? 0;
+  for (const change of [...changes].sort((a, b) => placeOf(a) - placeOf(b))) {
+    const id = idNow(change.id);
+    const at = next.findIndex((row) => row.id === id);
+    const here = next[at];
+    const wanted = change[side];
+    if (wanted === null) {
+      if (here !== undefined) next.splice(at, 1);
+      continue;
+    }
+    // Put back some other way already, or gone since: there is nothing to do.
+    const isMade = change[otherSide(side)] === null;
+    if ((here === undefined) !== isMade) continue;
+
+    const row = { ...here, ...wanted, id } as Row;
+    if (change.order === null) {
+      next[at] = row;
+      continue;
+    }
+    if (here !== undefined) next.splice(at, 1);
+    next.splice(indexAfter(idsOf(next), change.order[side].map(idNow), id), 0, row);
+  }
+  return next;
+}
+
+/** The workspace with one change taken to either side of it. */
+function applyChange(
+  state: WorkspaceState,
+  change: EditChange,
+  side: Side,
+): EditableSlices & Pick<WorkspaceState, "selectedTransitionId"> {
+  const transitions = applyRows(state.transitions, change.transitions, side);
+  const items = applyRows(state.set.items, change.items, side);
+  return {
+    nodes: applyRows(state.nodes, change.nodes, side),
+    transitions,
+    set: items === state.set.items ? state.set : { ...state.set, items },
+    // Selection is not an edit — stepping over one must not move the
+    // inspector — but a selected transition that is gone would leave the
+    // inspector describing nothing.
+    selectedTransitionId: transitions.some((tx) => tx.id === state.selectedTransitionId)
+      ? state.selectedTransitionId
+      : null,
+  };
+}
+
+/** An edit that is on screen, for the request that may yet be refused. */
+interface Edit {
+  /** Its history entry, or null when it went into a batch. */
+  readonly entryId: number | null;
+  readonly change: EditChange;
 }
 
 interface PendingEdit {
   readonly kind: EditKind;
   readonly label: string;
+  /** The workspace as it was. What the edit changed is worked out from it. */
   readonly before: EditableSlices;
   readonly revert: readonly EditOp[];
   readonly reapply: readonly EditOp[];
@@ -1349,7 +1580,6 @@ interface PendingEdit {
  */
 let openBatch: {
   readonly label: string;
-  readonly before: EditableSlices;
   readonly revert: EditOp[];
   readonly reapply: EditOp[];
 } | null = null;
@@ -1377,8 +1607,8 @@ function coalesceRefinement(
   const previousReapply = previous.reapply[0];
   const entryRevert = entry.revert[0];
   const entryReapply = entry.reapply[0];
-  // An edit the API cannot express carries no ops, and two of those are not
-  // "the same transition" — they are two snapshots that happen to be adjacent.
+  // An edit the API cannot express carries no ops, and nothing here says two
+  // of those are of the same transition.
   if (previousRevert === undefined || previousRevert.op !== "patchTransition") return null;
   if (previousReapply === undefined || previousReapply.op !== "patchTransition") return null;
   if (entryRevert === undefined || entryRevert.op !== "patchTransition") return null;
@@ -1388,7 +1618,7 @@ function coalesceRefinement(
   return {
     ...previous,
     label: entry.label,
-    after: entry.after,
+    change: followedBy(previous.change, entry.change),
     at: entry.at,
     revert: [
       {
@@ -1416,20 +1646,37 @@ function coalesceRefinement(
  * follows the other.
  */
 function coalesceTrim(previous: HistoryEntry, entry: HistoryEntry): HistoryEntry | null {
-  const [firstBack, lastBack] = [previous.revert[0], entry.revert[0]];
-  const [first, last] = [previous.reapply[0], entry.reapply[0]];
-  if (firstBack?.op !== "trimSetItem" || lastBack?.op !== "trimSetItem") return null;
-  if (first?.op !== "trimSetItem" || last?.op !== "trimSetItem") return null;
-  if (first.slot.trackId !== last.slot.trackId || first.slot.occurrence !== last.slot.occurrence) {
-    return null;
-  }
-  if (movedPoints(firstBack.trim, first.trim) !== movedPoints(lastBack.trim, last.trim)) return null;
-  return { ...previous, after: entry.after, at: entry.at, reapply: [last] };
+  if (previous.kind !== "trim-item" || entry.kind !== "trim-item") return null;
+  const [first, last] = [previous.change.items[0], entry.change.items[0]];
+  if (first === undefined || last === undefined || idNow(first.id) !== idNow(last.id)) return null;
+  if (fieldsOf(first) !== fieldsOf(last)) return null;
+  return { ...previous, change: followedBy(previous.change, entry.change), at: entry.at };
 }
 
-/** Which of the two points differ, as one word to compare. */
-function movedPoints(a: TrimPoints, b: TrimPoints): string {
-  return `${a.inSeconds === b.inSeconds ? "" : "in"}${a.outSeconds === b.outSeconds ? "" : "out"}`;
+/** The names of the fields a change is about, as one string to compare. */
+const fieldsOf = (change: RowChange<object>): string =>
+  Object.keys(change.to ?? {}).sort().join();
+
+/** Two changes to fields of the same rows as one: from before the first to after the last. */
+function followedBy(first: EditChange, last: EditChange): EditChange {
+  const join = <Row>(
+    earlier: readonly RowChange<Row>[],
+    later: readonly RowChange<Row>[],
+  ): readonly RowChange<Row>[] =>
+    earlier.map((change) => {
+      const next = later.find((other) => idNow(other.id) === idNow(change.id));
+      if (next === undefined) return change;
+      return {
+        ...change,
+        from: { ...next.from, ...change.from } as Partial<Row>,
+        to: { ...change.to, ...next.to } as Partial<Row>,
+      };
+    });
+  return {
+    nodes: join(first.nodes, last.nodes),
+    transitions: join(first.transitions, last.transitions),
+    items: join(first.items, last.items),
+  };
 }
 
 /**
@@ -1451,7 +1698,6 @@ function coalesceEffect(previous: HistoryEntry, entry: HistoryEntry): HistoryEnt
   return {
     ...previous,
     label: entry.label,
-    after: entry.after,
     at: entry.at,
     revert: [inverseEffect(op)],
     reapply: [op],
@@ -1477,19 +1723,10 @@ const inverseEffect = (op: EffectOp): EffectOp => ({ ...op, from: op.to, to: op.
  * or a rail toggle pushes nothing, so the offer survives those — which is the
  * whole point of splitting the two channels.
  */
-function commitHistory(edit: PendingEdit): number {
+function commitHistory(edit: Omit<HistoryEntry, "id" | "at">): number {
   historySeq += 1;
   const state = useWorkspace.getState();
-  const entry: HistoryEntry = {
-    id: historySeq,
-    kind: edit.kind,
-    label: edit.label,
-    before: edit.before,
-    after: slicesOf(state),
-    revert: edit.revert,
-    reapply: edit.reapply,
-    at: nowMs(),
-  };
+  const entry: HistoryEntry = { ...edit, id: historySeq, at: nowMs() };
 
   const previous = state.past[state.past.length - 1];
   const merged = previous === undefined ? null : coalesceRefinement(previous, entry);
@@ -1501,68 +1738,15 @@ function commitHistory(edit: PendingEdit): number {
   return merged ? merged.id : entry.id;
 }
 
-/** Records an edit, or folds it into the open batch. */
-function pushHistory(edit: PendingEdit): number | null {
+/** Records an edit that is on screen, or folds it into the open batch. */
+function pushHistory({ before, ...edit }: PendingEdit): Edit {
+  const change = changeBetween(before, useWorkspace.getState(), edit.reapply);
   if (openBatch !== null) {
     openBatch.revert.push(...edit.revert);
     openBatch.reapply.push(...edit.reapply);
-    return null;
+    return { entryId: null, change };
   }
-  return commitHistory(edit);
-}
-
-/**
- * Rewrites one row id everywhere the history holds it.
- *
- * A snapshot captured while a create was still open holds that row's
- * temporary id, and the server's id arrives afterwards. Restoring such a
- * snapshot unchanged would put a dead id back on a row the server knows by
- * another one, and every later edit to it would refuse as "still saving".
- * The ops resolve by natural key — track id, edge identity, set slot — and
- * this is what keeps the snapshots beside them honest.
- */
-function rekeyHistory(previousId: string, nextId: string): void {
-  if (previousId === nextId) return;
-
-  const rewrite = (slices: EditableSlices): EditableSlices => {
-    const nodes = slices.nodes.some((node) => node.id === previousId)
-      ? slices.nodes.map((node) => (node.id === previousId ? { ...node, id: nextId } : node))
-      : slices.nodes;
-    const transitions = slices.transitions.some((tx) => tx.id === previousId)
-      ? slices.transitions.map((tx) => (tx.id === previousId ? { ...tx, id: nextId } : tx))
-      : slices.transitions;
-    const set = slices.set.items.some((item) => item.id === previousId)
-      ? {
-          ...slices.set,
-          items: slices.set.items.map((item) =>
-            item.id === previousId ? { ...item, id: nextId } : item,
-          ),
-        }
-      : slices.set;
-    // Identity preserved when nothing matched, so an unrelated create does
-    // not invalidate every snapshot reference in the stacks.
-    return nodes === slices.nodes && transitions === slices.transitions && set === slices.set
-      ? slices
-      : { nodes, transitions, set };
-  };
-
-  const walk = (entries: readonly HistoryEntry[]): readonly HistoryEntry[] => {
-    let changed = false;
-    const next = entries.map((entry) => {
-      const before = rewrite(entry.before);
-      const after = rewrite(entry.after);
-      if (before === entry.before && after === entry.after) return entry;
-      changed = true;
-      return { ...entry, before, after };
-    });
-    return changed ? next : entries;
-  };
-
-  useWorkspace.setState((state) => {
-    const past = walk(state.past);
-    const future = walk(state.future);
-    return past === state.past && future === state.future ? {} : { past, future };
-  });
+  return { entryId: commitHistory({ ...edit, change }), change };
 }
 
 /** Drops one entry, for a recovery that has already been taken another way. */
@@ -1572,6 +1756,119 @@ export function forgetHistoryEntry(id: number | null): void {
     past: state.past.filter((entry) => entry.id !== id),
     future: state.future.filter((entry) => entry.id !== id),
   }));
+}
+
+/** Whether an entry is about any of these rows, or an effect on one of them. */
+function concerns({ change, reapply }: HistoryEntry, ids: ReadonlySet<string>): boolean {
+  const isOne = (id: string) => ids.has(idNow(id));
+  return (
+    [...change.nodes, ...change.transitions, ...change.items].some((row) => isOne(row.id)) ||
+    reapply.some(
+      (op) =>
+        op.op === "changeEffect" &&
+        [op.from, op.to].some((effect) => effect !== null && isOne(effect.setItemId)),
+    )
+  );
+}
+
+/**
+ * Takes a change the server refused back off the screen, and leaves alone what
+ * has been done since.
+ *
+ * `since` is the last entry made before the change. Edits newer than that may
+ * be standing on it:
+ *
+ * - One that says where the same song goes, or what the same field is, still
+ *   stands. The screen keeps it, and it now starts from where the refused
+ *   change did, so that undoing it does not bring the refused one back.
+ * - One to a row the server never made goes with the row.
+ */
+function takeBack(change: EditChange, since: number): void {
+  const unmade = new Set(
+    [...change.nodes, ...change.transitions, ...change.items]
+      .filter((row) => row.from === null)
+      .map((row) => idNow(row.id)),
+  );
+  const isMoot = (entry: HistoryEntry) =>
+    unmade.size > 0 && entry.id > since && concerns(entry, unmade);
+
+  useWorkspace.setState((state) => {
+    let left = change;
+    const past = state.past
+      .filter((entry) => !isMoot(entry))
+      .map((entry) => {
+        if (entry.id <= since) return entry;
+        const nodes = handOver(left.nodes, entry.change.nodes);
+        const transitions = handOver(left.transitions, entry.change.transitions);
+        const items = handOver(left.items, entry.change.items);
+        left = { nodes: nodes.left, transitions: transitions.left, items: items.left };
+        return {
+          ...entry,
+          change: { nodes: nodes.newer, transitions: transitions.newer, items: items.newer },
+        };
+      });
+    return {
+      ...applyChange(state, left, "from"),
+      past,
+      future: state.future.filter((entry) => !isMoot(entry)),
+    };
+  });
+  for (const { id, from } of change.items) if (from === null) finishMaking(id);
+  for (const id of unmade) finishMaking(id);
+  // A row that was to stand in for a deleted one does not, so the deleted one
+  // goes by its own id again. The next undo starts from there.
+  for (const [id, next] of remade) if (unmade.has(next)) remade.delete(id);
+}
+
+/** Gives a newer change what a refused one started from, wherever both say the same thing. */
+function handOver<Row>(
+  refused: readonly RowChange<Row>[],
+  newer: readonly RowChange<Row>[],
+): { left: readonly RowChange<Row>[]; newer: readonly RowChange<Row>[] } {
+  const left = [...refused];
+  return {
+    newer: newer.map((change) => {
+      const index = left.findIndex((row) => idNow(row.id) === idNow(change.id));
+      const under = left[index];
+      if (!under?.from || !under.to || !change.from) return change;
+
+      const from = { ...change.from };
+      const rest = { ...under.from };
+      for (const name of Object.keys(under.from) as (keyof Row)[]) {
+        if (!(name in from)) continue;
+        Object.assign(from, { [name]: under.from[name] });
+        delete rest[name];
+      }
+      const isMoved = under.order !== null && change.order !== null;
+      left[index] = { ...under, from: rest, order: isMoved ? null : under.order };
+      return {
+        ...change,
+        from,
+        order: isMoved ? { ...change.order!, from: under.order!.from } : change.order,
+      };
+    }),
+    left,
+  };
+}
+
+/**
+ * The edits that have been undone, by entry. An undo does not wait for the
+ * edit to be answered, so the refusal can come after it.
+ */
+const undoneEntries = new Set<number>();
+
+/** Takes back an edit the server refused, and the step that offered to undo it. */
+function takeBackEdit({ entryId, change }: Edit): void {
+  if (entryId !== null && undoneEntries.has(entryId)) {
+    // It is off the screen already. What is left is whoever waits for its row.
+    for (const { id, from } of change.items) if (from === null) finishMaking(id);
+  } else {
+    const entry = useWorkspace.getState().past.find((held) => held.id === entryId);
+    // The entry's own copy where there is one: an older refusal may have moved
+    // what it starts from since.
+    takeBack(entry?.change ?? change, entryId ?? historySeq);
+  }
+  forgetHistoryEntry(entryId);
 }
 
 /* ------------------------------------------------------ effects' history -- */
@@ -1593,12 +1890,17 @@ export interface EffectHistory {
    */
   readonly send: (op: EffectOp) => Promise<void>;
   /**
-   * An undo has brought a removed song back, as a new row: `previousId` is the
-   * set item the server deleted, with its effects, and `itemId` its
-   * replacement. Puts the effects back on it. Resolves to a warning when some
-   * would not go back.
+   * Null when every effect of the set is known here. Otherwise they are read,
+   * again if that has failed before, and this resolves to whether they are
+   * known now.
    */
-  readonly restore: (previousId: string, itemId: string) => Promise<string | null>;
+  readonly known: () => Promise<boolean> | null;
+  /**
+   * An undo has brought a removed song back, and `itemId` is its new row. The
+   * server deleted its effects with the old one; this puts them back on it.
+   * Resolves to a warning when some would not go back.
+   */
+  readonly restore: (itemId: string) => Promise<string | null>;
 }
 
 let effectHistory: EffectHistory | null = null;
@@ -1618,11 +1920,11 @@ export function recordEffectEdit(kind: EditKind, label: string, op: EffectOp): n
   return pushHistory({
     kind,
     label,
-    // Neither of the workspace's own slices changes, so either side will do.
-    before: slicesOf(useWorkspace.getState()),
+    // Nothing in this store changes: the clip is the op's to describe.
+    before: useWorkspace.getState(),
     revert: [inverseEffect(op)],
     reapply: [op],
-  });
+  }).entryId;
 }
 
 /* --------------------------------------------------- history: execution -- */
@@ -1636,23 +1938,6 @@ const REFUSE_NO_UNDO = "There is nothing to undo.";
 const REFUSE_NO_REDO = "There is nothing to redo.";
 const PARTIAL_TRANSITION = "Put the transition back, but could not restore its bar count.";
 
-/**
- * A row a step is re-creating, as the workspace shows it while the request
- * is open.
- *
- * The snapshot being restored still carries the id the row had before it was
- * deleted — an id the server no longer knows. Left in place, a drag or a
- * refinement made during the round trip would be written against that dead
- * id. Staging swaps it for a temporary one, which every edit path already
- * treats as "still saving", and the step's own success handler swaps the
- * server's id in.
- */
-interface Staged {
-  readonly tempId: string;
-  /** The id the snapshot held, so the stacks can be rekeyed too. */
-  readonly staleId: string;
-}
-
 /** An `EditOp` with every live id already looked up. */
 type ResolvedOp =
   | {
@@ -1660,14 +1945,15 @@ type ResolvedOp =
       readonly trackId: string;
       readonly x: number;
       readonly y: number;
-      readonly staged: Staged | null;
+      /** What the row it makes is called until the server names it. See `nameNewRows`. */
+      readonly tempId: string | null;
     }
   | { readonly kind: "removeNode"; readonly nodeId: string }
   | {
       readonly kind: "placeNodes";
       readonly nodes: readonly TrackPlacement[];
-      /** Aligned with `nodes`; null where the snapshot holds no row to stage. */
-      readonly staged: readonly (Staged | null)[];
+      /** Aligned with `nodes`; null where the step has no row for one. */
+      readonly tempIds: readonly (string | null)[];
     }
   | { readonly kind: "removeNodes"; readonly nodeIds: readonly string[] }
   | { readonly kind: "moveNode"; readonly nodeId: string; readonly x: number; readonly y: number }
@@ -1676,7 +1962,7 @@ type ResolvedOp =
       readonly edge: TransitionIdentity;
       readonly bars: number | null;
       readonly notes: string;
-      readonly staged: Staged | null;
+      readonly tempId: string | null;
     }
   | { readonly kind: "deleteTransition"; readonly transitionId: string }
   | {
@@ -1684,72 +1970,82 @@ type ResolvedOp =
       readonly transitionId: string;
       readonly patch: { technique?: TransitionTechnique; bars?: number | null; notes?: string | null };
     }
+  /** `order` is the running order the step leads to, by id. */
   | {
       readonly kind: "addSetItem";
-      readonly trackId: string;
-      readonly position: number;
-      readonly notes: string | null;
-      readonly trim: TrimPoints;
-      readonly staged: Staged | null;
+      readonly item: WorkspaceSetItem;
+      readonly order: readonly string[];
+      /** The row whose removal this undoes. */
+      readonly instead: string;
     }
-  | { readonly kind: "removeSetItem"; readonly itemId: string }
-  | { readonly kind: "reorderSetItem"; readonly itemId: string; readonly toIndex: number }
+  | { readonly kind: "removeSetItem"; readonly item: WorkspaceSetItem }
+  | {
+      readonly kind: "reorderSetItem";
+      readonly itemId: string;
+      readonly order: readonly string[];
+    }
   /** `from` is what the item was trimmed to before the step moved anything. */
   | { readonly kind: "trimSetItem"; readonly itemId: string; readonly from: TrimPoints }
   | { readonly kind: "changeEffect"; readonly op: EffectOp };
 
 function findNodeByTrack(
-  state: WorkspaceState,
+  state: EditableSlices,
   trackId: string,
 ): WorkspaceGraphNode | undefined {
   return state.nodes.find((node) => node.trackId === trackId);
 }
 
 function findTransitionByEdge(
-  state: WorkspaceState,
+  state: EditableSlices,
   edge: TransitionIdentity,
 ): WorkspaceTransition | undefined {
   return state.transitions.find((tx) => sameEdge(edgeOf(tx), edge));
 }
 
-function findSetItemBySlot(
-  state: WorkspaceState,
-  slot: SetItemSlot,
-): WorkspaceSetItem | undefined {
-  let seen = 0;
-  for (const item of state.set.items) {
-    if (item.trackId !== slot.trackId) continue;
-    if (seen === slot.occurrence) return item;
-    seen += 1;
-  }
-  return undefined;
-}
+/** Finishes a plan once the step is on screen, which is where its new rows are. */
+type Plan = (shown: EditableSlices) => readonly ResolvedOp[];
 
 type Resolution =
-  | { readonly ok: true; readonly plan: readonly ResolvedOp[] }
+  | { readonly ok: true; readonly plan: Plan }
   | { readonly ok: false; readonly reason: string };
 
 /**
  * Looks every op's target up *before* anything moves.
  *
  * An op that cannot be resolved aborts the whole step with the stacks
- * untouched, so a refused undo leaves the workspace exactly as it was. An op
- * whose target is still under a temporary id refuses too: there is no server
- * row to address yet, and waiting a moment is a better answer than entangling
- * undo with the optimistic-create reconciliation.
+ * untouched, so a refused undo leaves the workspace exactly as it was. On the
+ * graph, an op whose target is still under a temporary id refuses too: there
+ * is no server row to address yet, and waiting a moment is a better answer
+ * than entangling undo with the optimistic-create reconciliation. A song in
+ * the set does not refuse, because its writes know how to wait: see `inTurn`
+ * and `itemOnServer`.
  */
 function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution {
-  const plan: ResolvedOp[] = [];
+  const plan: (ResolvedOp | ((shown: EditableSlices) => ResolvedOp))[] = [];
 
   for (const op of ops) {
     switch (op.op) {
-      case "placeNode":
-        plan.push({ kind: "placeNode", trackId: op.trackId, x: op.x, y: op.y, staged: null });
+      case "placeNode": {
+        const { trackId, x, y } = op;
+        plan.push((shown) => ({
+          kind: "placeNode",
+          trackId,
+          x,
+          y,
+          tempId: findNodeByTrack(shown, trackId)?.id ?? null,
+        }));
         break;
+      }
 
-      case "placeNodes":
-        plan.push({ kind: "placeNodes", nodes: op.nodes, staged: op.nodes.map(() => null) });
+      case "placeNodes": {
+        const { nodes } = op;
+        plan.push((shown) => ({
+          kind: "placeNodes",
+          nodes,
+          tempIds: nodes.map(({ trackId }) => findNodeByTrack(shown, trackId)?.id ?? null),
+        }));
         break;
+      }
 
       case "removeNodes": {
         const nodeIds: string[] = [];
@@ -1776,15 +2072,17 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
         break;
       }
 
-      case "createTransition":
-        plan.push({
+      case "createTransition": {
+        const { edge, bars, notes } = op;
+        plan.push((shown) => ({
           kind: "createTransition",
-          edge: op.edge,
-          bars: op.bars,
-          notes: op.notes,
-          staged: null,
-        });
+          edge,
+          bars,
+          notes,
+          tempId: findTransitionByEdge(shown, edge)?.id ?? null,
+        }));
         break;
+      }
 
       case "deleteTransition":
       case "patchTransition": {
@@ -1799,35 +2097,33 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
         break;
       }
 
-      case "addSetItem":
-        plan.push({
+      case "addSetItem": {
+        const { itemId } = op;
+        const instead = idNow(itemId);
+        plan.push(({ set }) => ({
           kind: "addSetItem",
-          trackId: op.trackId,
-          position: op.position,
-          notes: op.notes,
-          trim: op.trim,
-          staged: null,
-        });
-        break;
-
-      case "trimSetItem": {
-        const item = findSetItemBySlot(state, op.slot);
-        if (item === undefined) return { ok: false, reason: REFUSE_NO_SET_ITEM };
-        if (isTempId(item.id)) return { ok: false, reason: REFUSE_PENDING };
-        plan.push({ kind: "trimSetItem", itemId: item.id, from: trimOf(item) });
+          item: set.items.find((item) => item.id === idNow(itemId))!,
+          order: idsOf(set.items),
+          instead,
+        }));
         break;
       }
 
       case "removeSetItem":
-      case "reorderSetItem": {
-        const item = findSetItemBySlot(state, op.slot);
+      case "reorderSetItem":
+      case "trimSetItem": {
+        const item = itemById(idNow(op.itemId));
         if (item === undefined) return { ok: false, reason: REFUSE_NO_SET_ITEM };
-        if (isTempId(item.id)) return { ok: false, reason: REFUSE_PENDING };
-        plan.push(
-          op.op === "removeSetItem"
-            ? { kind: "removeSetItem", itemId: item.id }
-            : { kind: "reorderSetItem", itemId: item.id, toIndex: op.toIndex },
-        );
+        if (op.op === "removeSetItem") plan.push({ kind: "removeSetItem", item });
+        else if (op.op === "trimSetItem") {
+          plan.push({ kind: "trimSetItem", itemId: item.id, from: trimOf(item) });
+        } else {
+          plan.push(({ set }) => ({
+            kind: "reorderSetItem",
+            itemId: item.id,
+            order: idsOf(set.items),
+          }));
+        }
         break;
       }
 
@@ -1838,79 +2134,34 @@ function resolvePlan(state: WorkspaceState, ops: readonly EditOp[]): Resolution 
     }
   }
 
-  return { ok: true, plan };
+  return {
+    ok: true,
+    plan: (shown) => plan.map((op) => (typeof op === "function" ? op(shown) : op)),
+  };
 }
 
 /**
- * Gives every row a step re-creates a temporary id in the slices it restores.
+ * Gives every row a step is about to make again a temporary id.
  *
- * See `Staged`. Only the rows a create op will answer for are touched; the
- * rest of the snapshot is returned by reference.
+ * The row it takes the place of is gone, and its id is one the server no
+ * longer knows: a drag or a refinement made during the round trip would be
+ * written against it. Every edit path treats a temporary id as "still
+ * saving", and the step's own success handler swaps the server's id in.
  */
-function stageCreates(
-  plan: readonly ResolvedOp[],
-  slices: EditableSlices,
-): { plan: readonly ResolvedOp[]; slices: EditableSlices } {
-  let { nodes, transitions, set } = slices;
-
-  const staged = plan.map((op): ResolvedOp => {
-    switch (op.kind) {
-      case "placeNode": {
-        const stale = nodes.find((node) => node.trackId === op.trackId);
-        if (stale === undefined) return op;
-        // The same temporary id `addTrackToGraph` mints, so a node is
-        // "pending" under one spelling however it came to be pending.
-        const tempId = `${TEMP_NODE_PREFIX}${op.trackId}`;
-        nodes = nodes.map((node) => (node === stale ? { ...node, id: tempId } : node));
-        return { ...op, staged: { tempId, staleId: stale.id } };
-      }
-
-      case "placeNodes": {
-        const staged = op.nodes.map(({ trackId }): Staged | null => {
-          const stale = nodes.find((node) => node.trackId === trackId);
-          if (stale === undefined) return null;
-          const tempId = `${TEMP_NODE_PREFIX}${trackId}`;
-          nodes = nodes.map((node) => (node === stale ? { ...node, id: tempId } : node));
-          return { tempId, staleId: stale.id };
-        });
-        return { ...op, staged };
-      }
-
-      case "createTransition": {
-        const stale = transitions.find((tx) => sameEdge(edgeOf(tx), op.edge));
-        if (stale === undefined) return op;
-        tempTransitionSeq += 1;
-        const tempId = `${TEMP_TRANSITION_PREFIX}${tempTransitionSeq}`;
-        transitions = transitions.map((tx) => (tx === stale ? { ...tx, id: tempId } : tx));
-        return { ...op, staged: { tempId, staleId: stale.id } };
-      }
-
-      case "addSetItem": {
-        const stale = set.items[op.position];
-        if (stale === undefined || stale.trackId !== op.trackId) return op;
-        localItemSeq += 1;
-        const tempId = `${TEMP_NODE_PREFIX}item-${op.trackId}-${localItemSeq}`;
-        set = {
-          ...set,
-          items: set.items.map((item) => (item === stale ? { ...item, id: tempId } : item)),
-        };
-        return { ...op, staged: { tempId, staleId: stale.id } };
-      }
-
-      default:
-        return op;
-    }
-  });
-
-  return { plan: staged, slices: { nodes, transitions, set } };
-}
-
-/** Swaps the server's id in for a staged row, on both the workspace and the stacks. */
-function settleStaged(staged: Staged, realId: string): void {
-  rekeyHistory(staged.staleId, realId);
-  // An edit made while the request was open was recorded under the
-  // temporary id, so it is rewritten too.
-  rekeyHistory(staged.tempId, realId);
+function nameNewRows(change: EditChange, side: Side): void {
+  const isNew = (row: RowChange<unknown>) =>
+    row[side] !== null && row[otherSide(side)] === null;
+  for (const row of change.nodes.filter(isNew)) {
+    remade.set(idNow(row.id), tempNodeId(row[side]?.trackId ?? ""));
+  }
+  for (const row of change.transitions.filter(isNew)) {
+    remade.set(idNow(row.id), tempTransitionId());
+  }
+  for (const row of change.items.filter(isNew)) {
+    const tempId = tempItemId(row[side]?.trackId ?? "");
+    remade.set(idNow(row.id), tempId);
+    startMaking(tempId);
+  }
 }
 
 function requireGraphId(): string {
@@ -1928,7 +2179,7 @@ function requireSetId(): string {
 /**
  * Swaps the server's ids in for a batch of optimistic nodes.
  *
- * `pending[i]` is the temporary row `created[i]` answers for, or null when
+ * `tempIds[i]` is the temporary row `created[i]` answers for, or null when
  * nothing local stands for it. The same three cases `addTrackToGraph` handles
  * for one node: removed while the request was open (delete what was just
  * made), dragged while it was open (keep the local position and queue it), or
@@ -1937,15 +2188,15 @@ function requireSetId(): string {
 function adoptPlacedNodes(
   graphId: string,
   created: readonly WorkspaceGraphNode[],
-  pending: readonly (Staged | { readonly tempId: string; readonly staleId: null } | null)[],
+  tempIds: readonly (string | null)[],
 ): void {
   const orphans: string[] = [];
   const adopted = new Map<string, WorkspaceGraphNode>();
   created.forEach((node, index) => {
-    const temp = pending[index];
-    if (temp === null || temp === undefined) return;
-    if (cancelledTempIds.delete(temp.tempId)) orphans.push(node.id);
-    else adopted.set(temp.tempId, node);
+    const tempId = tempIds[index] ?? null;
+    if (tempId === null) return;
+    if (cancelledTempIds.delete(tempId)) orphans.push(node.id);
+    else adopted.set(tempId, node);
   });
 
   if (orphans.length > 0) {
@@ -1957,19 +2208,13 @@ function adoptPlacedNodes(
   }
   if (adopted.size === 0) return;
 
+  for (const [tempId, node] of adopted) nameRow(tempId, node.id);
   useWorkspace.setState((state) => ({
     nodes: state.nodes.map((node) => {
       const real = adopted.get(node.id);
       return real === undefined ? node : { ...real, x: node.x, y: node.y };
     }),
   }));
-
-  created.forEach((node, index) => {
-    const temp = pending[index];
-    if (temp === null || temp === undefined || !adopted.has(temp.tempId)) return;
-    if (temp.staleId !== null) rekeyHistory(temp.staleId, node.id);
-    rekeyHistory(temp.tempId, node.id);
-  });
 
   let moved = false;
   for (const real of adopted.values()) {
@@ -1995,12 +2240,12 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       const created = adaptNode(
         await addNodeRequest(graphId, { trackId: op.trackId, x: op.x, y: op.y }),
       );
-      const staged = op.staged;
-      if (staged === null) return null;
+      const { tempId } = op;
+      if (tempId === null) return null;
 
       // Removed again while the request was open: the row exists now and
       // nothing on the client points at it, so take it back out.
-      if (cancelledTempIds.delete(staged.tempId)) {
+      if (cancelledTempIds.delete(tempId)) {
         void removeNodeRequest(graphId, created.id).catch(() => {
           useWorkspace
             .getState()
@@ -2010,15 +2255,15 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       }
 
       // Re-placed, not un-deleted: the row is gone, so this is a fresh node at
-      // the same coordinates and its id changes under the snapshot. The local
+      // the same coordinates and its id changes under the history. The local
       // position is kept — the node may have been dragged meanwhile — and
       // queued under the real id if it differs from what was posted.
+      nameRow(tempId, created.id);
       useWorkspace.setState((state) => ({
         nodes: state.nodes.map((node) =>
-          node.id === staged.tempId ? { ...created, x: node.x, y: node.y } : node,
+          node.id === tempId ? { ...created, x: node.x, y: node.y } : node,
         ),
       }));
-      settleStaged(staged, created.id);
       const placed = useWorkspace.getState().nodes.find((node) => node.id === created.id);
       if (placed !== undefined && (placed.x !== created.x || placed.y !== created.y)) {
         pendingPositions.set(created.id, { id: created.id, x: placed.x, y: placed.y });
@@ -2034,7 +2279,7 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
     case "placeNodes": {
       const graphId = requireGraphId();
       const created = (await addNodesRequest(graphId, op.nodes)).map(adaptNode);
-      adoptPlacedNodes(graphId, created, op.staged);
+      adoptPlacedNodes(graphId, created, op.tempIds);
       return null;
     }
 
@@ -2073,10 +2318,10 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
         }
       }
 
-      const staged = op.staged;
-      if (staged === null) return warning;
+      const { tempId } = op;
+      if (tempId === null) return warning;
 
-      if (cancelledTempIds.delete(staged.tempId)) {
+      if (cancelledTempIds.delete(tempId)) {
         void deleteTransitionRequest(created.id).catch(() => {
           useWorkspace
             .getState()
@@ -2087,13 +2332,14 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
 
       // A refinement made while the request was open is the newer claim, so
       // it is laid over the restored row and then sent under the real id.
-      const queued = pendingTransitionEdits.get(staged.tempId)?.patch ?? {};
+      const queued = pendingTransitionEdits.get(tempId)?.patch ?? {};
+      nameRow(tempId, created.id);
       useWorkspace.setState((state) => ({
         transitions: state.transitions.map((tx) =>
-          tx.id === staged.tempId
+          tx.id === tempId
             ? applyTransitionPatch(
                 // `confidence` is the server's freshly computed score, not the
-                // snapshot's: it is deterministic over the same pair and
+                // one it had: it is deterministic over the same pair and
                 // technique, so it comes back equal without being asserted.
                 { ...tx, id: created.id, confidence: created.confidence, bars },
                 queued,
@@ -2101,10 +2347,9 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
             : tx,
         ),
         selectedTransitionId:
-          state.selectedTransitionId === staged.tempId ? created.id : state.selectedTransitionId,
+          state.selectedTransitionId === tempId ? created.id : state.selectedTransitionId,
       }));
-      rekeyTransitionPatch(staged.tempId, created.id);
-      settleStaged(staged, created.id);
+      rekeyTransitionPatch(tempId, created.id);
       return warning;
     }
 
@@ -2122,40 +2367,20 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
       return null;
 
     case "addSetItem": {
-      const created = adaptSetItem(
-        await addSetItemRequest(requireSetId(), {
-          trackId: op.trackId,
-          position: op.position,
-          ...(op.notes !== null ? { notes: op.notes } : {}),
-          ...(op.trim.inSeconds !== null ? { inSeconds: op.trim.inSeconds } : {}),
-          ...(op.trim.outSeconds !== null ? { outSeconds: op.trim.outSeconds } : {}),
-        }),
-      );
-      const staged = op.staged;
-      if (staged === null) return null;
-      useWorkspace.setState((state) => ({
-        set: {
-          ...state.set,
-          items: state.set.items.map((item) => (item.id === staged.tempId ? created : item)),
-        },
-        // The song that was selected when it was taken out is back under a new
-        // id, and is still the one the DJ picked.
-        ...(state.selectedItemId === staged.staleId || state.selectedItemId === staged.tempId
-          ? { selectedItemId: created.id }
-          : {}),
-      }));
-      settleStaged(staged, created.id);
-      // The server deleted the song's effects along with it. Part of this
-      // step, so an undo queued behind it finds them there.
-      return (await effectHistory?.restore(staged.staleId, created.id)) ?? null;
+      const { item, order, instead } = op;
+      // The song was never added in the first place, which has been said.
+      if (isTempId(rowIdOf(instead))) return null;
+      if (serverOrder.includes(rowIdOf(instead))) keepRow(item, instead);
+      else await sendAdd(requireSetId(), item, order);
+      return null;
     }
 
     case "removeSetItem":
-      await removeSetItemRequest(requireSetId(), op.itemId);
+      await sendRemoval(requireSetId(), op.item);
       return null;
 
     case "reorderSetItem":
-      await reorderSetItemRequest(requireSetId(), op.itemId, op.toIndex);
+      await sendMove(requireSetId(), op.itemId, op.order);
       return null;
 
     case "trimSetItem": {
@@ -2173,19 +2398,53 @@ async function runOp(op: ResolvedOp): Promise<string | null> {
 }
 
 /**
- * Sends a resolved step, and puts the workspace back if the server refuses.
+ * Puts back the effects of the songs a step has put back: the server deleted
+ * them along with the old rows.
+ *
+ * Part of the step, so an undo queued behind it finds them there, but not of
+ * its turn at the running order. One of them may be moved in the meantime to a
+ * song that is waiting for the next turn, and each would wait for the other.
+ */
+async function restoreEffects(plan: readonly ResolvedOp[]): Promise<void> {
+  for (const op of plan) {
+    if (op.kind !== "addSetItem") continue;
+    const itemId = rowIdOf(op.item.id);
+    // Back on the row it had, which kept them; or never added at all.
+    if (itemId === rowIdOf(op.instead) || isTempId(itemId)) continue;
+    const warning = await effectHistory?.restore(itemId);
+    if (warning) useWorkspace.getState().announceFailure(warning);
+  }
+}
+
+/** A history step that is on screen. */
+interface Step {
+  readonly direction: "undo" | "redo";
+  readonly entry: HistoryEntry;
+  readonly plan: readonly ResolvedOp[];
+  /** What it changed on screen, which is not always all the entry says. */
+  readonly change: EditChange;
+  /** The last edit made before it. */
+  readonly since: number;
+}
+
+/** Oldest first, whatever order they were put there in. */
+const byAge = (entries: readonly HistoryEntry[]): readonly HistoryEntry[] =>
+  [...entries].sort((a, b) => a.id - b.id);
+
+/**
+ * Sends a resolved step, and takes it back if the server refuses.
  *
  * Local state and the stacks must never diverge from what the server
- * accepted, so a failure rolls the slices the other way and re-pushes the
- * entry on the stack it came from. Only a batch can hold more than one
- * awaiting op, and the only batch the app produces is a marquee drag, whose
- * ops do not await — so the ops before a failure have not been accepted.
+ * accepted, so a failure takes the step's own change back off the screen and
+ * returns the entry to the stack it came from. Edits made while the request
+ * was open are newer than the entry and stay where they are, on screen and on
+ * the stack: a refused undo goes back in underneath them. Only a batch can
+ * hold more than one awaiting op, and the only batch the app produces is a
+ * marquee drag, whose ops do not await — so the ops before a failure have not
+ * been accepted.
  */
-async function runStep(
-  plan: readonly ResolvedOp[],
-  direction: "undo" | "redo",
-  entry: HistoryEntry,
-): Promise<boolean> {
+async function runStep({ direction, entry, plan, change, since }: Step): Promise<boolean> {
+  const { graphId, setId } = useWorkspace.getState();
   const warnings: string[] = [];
   try {
     for (const op of plan) {
@@ -2195,11 +2454,10 @@ async function runStep(
   } catch (error) {
     /*
      * A 409 from the graph means the rows this entry describes moved under
-     * us — another window, another tab. Re-trying would replay a snapshot of
-     * a graph that no longer exists, so the server's state is read back and
-     * the stacks go with it, the same recovery a stale layout write gets.
+     * us — another window, another tab. Re-trying would replay an edit to a
+     * graph that no longer exists, so the server's state is read back and the
+     * stacks go with it, the same recovery a stale layout write gets.
      */
-    const graphId = useWorkspace.getState().graphId;
     if (error instanceof GraphConflictError && graphId !== null) {
       await reloadGraph(
         graphId,
@@ -2208,33 +2466,37 @@ async function runStep(
       return false;
     }
 
-    const rollback = direction === "undo" ? entry.after : entry.before;
-    useWorkspace.setState((state) => ({
-      nodes: rollback.nodes,
-      transitions: rollback.transitions,
-      set: rollback.set,
-      past:
-        direction === "undo"
-          ? [...state.past, entry]
-          : state.past.filter((held) => held.id !== entry.id),
+    const now = useWorkspace.getState();
+    // The workspace it was a step in has been closed.
+    if (now.graphId !== graphId || now.setId !== setId) return false;
+
+    if (direction === "undo") undoneEntries.delete(entry.id);
+    else undoneEntries.add(entry.id);
+    takeBack(change, since);
+    const { past, future } = useWorkspace.getState();
+    const others = (entries: readonly HistoryEntry[]) =>
+      entries.filter((held) => held.id !== entry.id);
+    const isCovered = past.some((held) => held.id > since);
+    useWorkspace.setState({
+      past: direction === "undo" ? byAge([...others(past), entry]) : others(past),
+      // A new edit is what empties the redo stack, and there has been one.
       future:
-        direction === "undo"
-          ? state.future.filter((held) => held.id !== entry.id)
-          : [...state.future, entry],
+        direction === "undo" || isCovered ? others(future) : [...others(future), entry],
       saveState: "saved",
-    }));
+    });
     // Names the step and says the entry is still there: the recovery from a
     // refused undo is to press Undo again, and the DJ has to be told that it
     // is still available rather than left guessing whether it was spent.
     const reason =
       error instanceof Error && error.message ? ` ${error.message.replace(/\.$/, "")}.` : "";
+    const next = !isCovered
+      ? `Nothing changed; ${direction === "undo" ? "Undo" : "Redo"} will try it again.`
+      : direction === "undo"
+        ? "What you have done since is kept, and Undo takes that back first."
+        : "What you have done since is kept.";
     useWorkspace
       .getState()
-      .announceFailure(
-        `Could not ${direction} ${entry.label}.${reason} Nothing changed; ${
-          direction === "undo" ? "Undo" : "Redo"
-        } will try it again.`,
-      );
+      .announceFailure(`Could not ${direction} ${entry.label}.${reason} ${next}`);
     return false;
   }
 
@@ -2271,6 +2533,19 @@ export async function historySettled(): Promise<void> {
   while (stepInFlight !== null) await stepInFlight;
 }
 
+/** Takes the next queued step, or drops them all when it cannot be taken. */
+function nextStep(): void {
+  const next = queuedSteps.shift();
+  if (next !== undefined && stepHistory(next) !== null) queuedSteps.length = 0;
+}
+
+/** The ops that change which songs are in the set, or their order. */
+const ORDER_OPS: ReadonlySet<EditOp["op"]> = new Set([
+  "addSetItem",
+  "removeSetItem",
+  "reorderSetItem",
+]);
+
 /** One step in either direction. Returns the refusal, or null. */
 function stepHistory(direction: "undo" | "redo"): string | null {
   if (stepInFlight !== null) {
@@ -2278,46 +2553,46 @@ function stepHistory(direction: "undo" | "redo"): string | null {
     return null;
   }
 
-  const state = useWorkspace.getState();
-  const stack = direction === "undo" ? state.past : state.future;
-  const entry = stack[stack.length - 1];
-
+  const { past, future } = useWorkspace.getState();
+  const entry = (direction === "undo" ? past : future).at(-1);
   if (entry === undefined) {
     const reason = direction === "undo" ? REFUSE_NO_UNDO : REFUSE_NO_REDO;
     useWorkspace.getState().announceFailure(reason);
     return reason;
   }
 
+  return takeStep(direction, entry);
+}
+
+/** Shows a step and sends it. Returns the refusal, or null. */
+function takeStep(direction: "undo" | "redo", entry: HistoryEntry): string | null {
+  const state = useWorkspace.getState();
   const live = state.source === "live";
   const ops = direction === "undo" ? entry.revert : entry.reapply;
+  const side: Side = direction === "undo" ? "from" : "to";
 
-  // Demo mode is a pure snapshot swap and is exact — there is no server to
+  // Demo mode only changes the screen and is exact — there is no server to
   // tell, so there is nothing to resolve and nothing that can refuse.
-  const resolved: Resolution = live ? resolvePlan(state, ops) : { ok: true, plan: [] };
+  const resolved: Resolution = live ? resolvePlan(state, ops) : { ok: true, plan: () => [] };
   if (!resolved.ok) {
     useWorkspace.getState().announceFailure(resolved.reason);
     return resolved.reason;
   }
 
-  const target = direction === "undo" ? entry.before : entry.after;
-  const staged = live ? stageCreates(resolved.plan, target) : { plan: resolved.plan, slices: target };
-  const slices = staged.slices;
+  if (direction === "undo") undoneEntries.add(entry.id);
+  else undoneEntries.delete(entry.id);
+  if (live) nameNewRows(entry.change, side);
+  const shown = applyChange(state, entry.change, side);
+  // A refused trim is taken back where it is saved, to the points the server
+  // has. Those need not be the ones this step started from.
+  const isTrim = ops.some((op) => op.op === "trimSetItem");
+  const change = changeBetween(state, isTrim ? state : shown, ops);
+  const others = (entries: readonly HistoryEntry[]) =>
+    entries.filter((held) => held.id !== entry.id);
   useWorkspace.setState((current) => ({
-    nodes: slices.nodes,
-    transitions: slices.transitions,
-    set: slices.set,
-    past:
-      direction === "undo" ? current.past.slice(0, -1) : [...current.past, entry],
-    future:
-      direction === "undo" ? [...current.future, entry] : current.future.slice(0, -1),
-    // Selection is not part of the snapshot — stepping over an edit must not
-    // move the inspector — but a selected transition the step removed would
-    // leave the inspector describing a row that is gone.
-    selectedTransitionId: slices.transitions.some(
-      (tx) => tx.id === current.selectedTransitionId,
-    )
-      ? current.selectedTransitionId
-      : null,
+    ...shown,
+    past: direction === "undo" ? others(current.past) : byAge([...current.past, entry]),
+    future: direction === "undo" ? [...current.future, entry] : others(current.future),
     // An offer standing over the edit we just stepped over would, if taken,
     // apply the same recovery a second time.
     undoOffer: null,
@@ -2326,19 +2601,204 @@ function stepHistory(direction: "undo" | "redo"): string | null {
   for (const op of ops) if (op.op === "changeEffect") effectHistory?.show(op);
 
   if (!live) return null;
-  stepInFlight = runStep(staged.plan, direction, entry).then((ok) => {
+  const step: Step = { direction, entry, plan: resolved.plan(shown), change, since: historySeq };
+  const running = ops.some((op) => ORDER_OPS.has(op.op))
+    ? inTurn(state.set.items, () => runStep(step))
+    : runStep(step);
+  stepInFlight = running.then(async (ok) => {
+    if (ok) await restoreEffects(step.plan);
     stepInFlight = null;
     // The queued steps were pressed on the assumption this one would land.
     // It did not, and the failure has been said; running them anyway would
     // undo past an edit the DJ believes is still undone-able.
-    if (!ok) {
-      queuedSteps.length = 0;
-      return;
-    }
-    const next = queuedSteps.shift();
-    if (next !== undefined) stepHistory(next);
+    if (ok) nextStep();
+    else queuedSteps.length = 0;
   });
   return null;
+}
+
+/* ---------------------------------------------------------- running order -- */
+
+/**
+ * The last write to the running order that is still open, or null.
+ *
+ * Adding, removing and moving a song are sent one at a time, in the order
+ * they were made. Two of them need it. A song that is taken out or moved
+ * before its add has been answered has no row to name yet, and its turn comes
+ * when it has. And where a song goes is sent as an index, which means nothing
+ * except against the order the server has at that moment. Resolves when the
+ * write has been answered and the screen says so, and never rejects.
+ */
+let lastOrderWrite: Promise<void> | null = null;
+
+/** The running order as the server has it, by id, while a write is open. */
+let serverOrder: readonly string[] = [];
+
+/**
+ * Runs a write to the running order once those before it are done. `before` is
+ * the set it was made on.
+ */
+function inTurn<T>(
+  before: readonly WorkspaceSetItem[],
+  write: () => Promise<T>,
+): Promise<T> {
+  // With nothing open, what is on screen is what the server has.
+  if (lastOrderWrite === null) serverOrder = idsOf(before);
+  const turn = lastOrderWrite === null ? write() : lastOrderWrite.then(write);
+  const isDone = () => {
+    if (lastOrderWrite !== done) return;
+    lastOrderWrite = null;
+    showServerOrder();
+    settleSaveState();
+  };
+  const done: Promise<void> = turn.then(isDone, isDone);
+  lastOrderWrite = done;
+  return turn;
+}
+
+/**
+ * Puts the songs on screen in the order the server ended on.
+ *
+ * It nearly always is that order. Where a move was refused and another had
+ * been made around it, "after the same song" can come to two places, and the
+ * server's is the one that will be there after a reload.
+ */
+function showServerOrder(): void {
+  useWorkspace.setState(({ set }) => {
+    const items = serverOrder.map((id) => set.items.find((item) => item.id === id));
+    const isSame = items.every((item, index) => item === set.items[index]);
+    if (isSame || items.length !== set.items.length || items.includes(undefined)) return {};
+    return { set: { ...set, items: items as WorkspaceSetItem[] } };
+  });
+}
+
+/** The index that puts a song on the server after the one it follows in `order`. */
+function serverIndex(itemId: string, order: readonly string[]): number {
+  const id = rowIdOf(itemId);
+  return indexAfter(
+    serverOrder.filter((other) => other !== id),
+    order.map(rowIdOf),
+    id,
+  );
+}
+
+/** Makes the row of a song that is on screen under a temporary id. Returns its id. */
+async function sendAdd(
+  setId: string,
+  shown: WorkspaceSetItem,
+  order: readonly string[],
+): Promise<string> {
+  const item = asItIsNow(shown);
+  const { inSeconds, outSeconds } = trimOf(item);
+  const position = serverIndex(item.id, order);
+  const created = adaptSetItem(
+    await addSetItemRequest(setId, {
+      trackId: item.trackId,
+      position,
+      ...(item.notes !== null ? { notes: item.notes } : {}),
+      ...(inSeconds !== null ? { inSeconds } : {}),
+      ...(outSeconds !== null ? { outSeconds } : {}),
+    }),
+  );
+  serverOrder = serverOrder.toSpliced(position, 0, created.id);
+  const save = trimSaves.get(item.id);
+  if (save !== undefined) save.confirmed = trimOf(created);
+  showRow(item.id, created);
+  return created.id;
+}
+
+/**
+ * Undoes a removal that the server refused in the meantime: the row is still
+ * there, its effects with it, and the song goes back to it.
+ */
+function keepRow(shown: WorkspaceSetItem, instead: string): void {
+  const id = rowIdOf(instead);
+  remade.delete(id);
+  showRow(shown.id, { ...asItIsNow(shown), id });
+}
+
+/** A song as it is by now: on screen, or in the copy that taking it out again has made. */
+function asItIsNow(item: WorkspaceSetItem): WorkspaceSetItem {
+  const removal = useWorkspace
+    .getState()
+    .past.flatMap((entry) => entry.change.items)
+    .findLast((row) => row.id === item.id && row.to === null);
+  return itemById(item.id) ?? { ...item, ...removal?.from };
+}
+
+/** Gives a song that is on screen under a temporary id the row it has now. */
+function showRow(tempId: string, row: WorkspaceSetItem): void {
+  nameRow(tempId, row.id);
+  // A trim made since is waiting for this row, and is the newer claim.
+  moveKey(trimSaves, tempId, row.id);
+  moveKey(settledTrimEntries, tempId, row.id);
+  const isTrimmedSince = trimSaves.has(row.id);
+  useWorkspace.setState((state) => ({
+    set: {
+      ...state.set,
+      items: state.set.items.map((held) =>
+        held.id === tempId ? { ...row, ...(isTrimmedSince ? trimOf(held) : {}) } : held,
+      ),
+    },
+  }));
+  finishMaking(tempId);
+}
+
+/**
+ * Deletes a song's row, and its effects with it: that is the server's rule.
+ *
+ * So the effects have to be known here first. Undo puts them back from what
+ * this page has, and a song removed while they were still being read, or when
+ * they could not be, would come back without them and nobody would be told.
+ */
+async function sendRemoval(setId: string, item: WorkspaceSetItem): Promise<void> {
+  const id = rowIdOf(item.id);
+  // It was never added, and that has been said.
+  if (isTempId(id)) return;
+  const reading = effectHistory?.known() ?? null;
+  if (reading !== null && !(await reading)) {
+    const title = titleOf(useWorkspace.getState(), item.trackId);
+    throw new Error(
+      `The effects on ${title} could not be read, so it was not removed: they would have been lost for good.`,
+    );
+  }
+  // A trim that is still open is about the same row, and was made first.
+  await trimSaves.get(id)?.running;
+  await removeSetItemRequest(setId, id);
+  serverOrder = serverOrder.filter((other) => other !== id);
+}
+
+/** Moves a song's row. One row: the server leaves the rest of the set alone (plan §7.4). */
+async function sendMove(setId: string, itemId: string, order: readonly string[]): Promise<void> {
+  const id = rowIdOf(itemId);
+  if (isTempId(id)) return;
+  const toIndex = serverIndex(id, order);
+  // It is there: what this undoes was refused in the meantime.
+  if (serverOrder[toIndex] === id) return;
+  await reorderSetItemRequest(setId, id, toIndex);
+  serverOrder = serverOrder.filter((other) => other !== id).toSpliced(toIndex, 0, id);
+}
+
+/** Sends an edit to the running order that is on screen, and takes it back if it is refused. */
+function sendOrderEdit(
+  { setId, set }: WorkspaceState,
+  edit: Edit,
+  send: () => Promise<unknown>,
+  failure: string,
+): void {
+  const write = async () => {
+    try {
+      await send();
+    } catch (error) {
+      // The workspace it was made in has been closed.
+      if (useWorkspace.getState().setId !== setId) return;
+      // An order on screen that the database does not have is worse than a
+      // visible failure.
+      takeBackEdit(edit);
+      useWorkspace.getState().announceFailure(error instanceof Error ? error.message : failure);
+    }
+  };
+  trackSetWrite(inTurn(set.items, write));
 }
 
 /* ----------------------------------------------------------- set switching -- */
@@ -2348,10 +2808,10 @@ function stepHistory(direction: "undo" | "redo"): string | null {
  *
  * Each add, remove and reorder, and each write of an effect clip, captures the
  * set id it was made against, so the request itself always reaches the right
- * set. Its *response* does not know that: a rollback puts items back into
- * whatever `state.set` is when it returns. A switch therefore waits for these, and for any undo or redo in
- * flight, before it swaps the set — otherwise a failed reorder of the old set
- * would write the old set's order into the new one.
+ * set. Its *response* does not know that: a rollback changes whatever
+ * `state.set` is when it returns. A switch therefore waits for these, and for
+ * any undo or redo in flight, before it swaps the set — otherwise a refused
+ * trim of the old set would be taken back in the new one.
  *
  * Module scope for the same reason the layout queue is: transport state that
  * nothing renders.
@@ -2426,62 +2886,28 @@ const SET_OPS: ReadonlySet<EditOp["op"]> = new Set([
   "changeEffect",
 ]);
 
-/**
- * Same running order, compared by what the DJ planned rather than by row id.
- *
- * Ids are not enough to compare on: a rekey rewrites a temporary item id in
- * `before` and `after` separately, so two slices can hold the same order
- * under different object identities.
- */
-function sameRunningOrder(a: WorkspaceSet, b: WorkspaceSet): boolean {
-  if (a === b) return true;
-  if (a.id !== b.id || a.items.length !== b.items.length) return false;
-  return a.items.every((item, index) => {
-    const other = b.items[index];
-    return (
-      other !== undefined &&
-      other.trackId === item.trackId &&
-      other.notes === item.notes &&
-      sameTrim(other, item)
-    );
-  });
-}
-
-function touchesSet(entry: HistoryEntry): boolean {
-  return (
-    entry.revert.some((op) => SET_OPS.has(op.op)) ||
-    entry.reapply.some((op) => SET_OPS.has(op.op)) ||
-    !sameRunningOrder(entry.before.set, entry.after.set)
-  );
+function touchesSet({ change, revert, reapply }: HistoryEntry): boolean {
+  return change.items.length > 0 || [...revert, ...reapply].some((op) => SET_OPS.has(op.op));
 }
 
 /**
  * What of one stack survives opening another set.
  *
  * An entry that edited the old set cannot be stepped over any more: its ops
- * would run against the new set, and its snapshot would paint the old set's
- * order onto the new one. Dropping only those would leave graph entries
- * either side of the gap, and undoing past the gap would then restore a
- * canvas that silently skips an edit the server still has. So the stack is
- * cut at the newest such entry, and what is kept — graph edits made since —
- * carries the new set in its snapshots, so stepping over it leaves the set
- * alone. Both stacks are oldest first with the next step last, so the same
- * cut works for each.
+ * would run against the new set. Dropping only those would leave graph
+ * entries either side of the gap, and undoing past the gap would silently
+ * skip an edit the server still has. So the stack is cut at the newest such
+ * entry, and what is kept is the graph edits made since. Both stacks are
+ * oldest first with the next step last, so the same cut works for each.
  */
 function historyForSet(
   entries: readonly HistoryEntry[],
-  next: WorkspaceSet,
 ): { kept: readonly HistoryEntry[]; dropped: number } {
   let cut = -1;
   entries.forEach((entry, index) => {
     if (touchesSet(entry)) cut = index;
   });
-  const kept = entries.slice(cut + 1).map((entry) => ({
-    ...entry,
-    before: { ...entry.before, set: next },
-    after: { ...entry.after, set: next },
-  }));
-  return { kept, dropped: cut + 1 };
+  return { kept: entries.slice(cut + 1), dropped: cut + 1 };
 }
 
 /**
@@ -2492,8 +2918,8 @@ function historyForSet(
  */
 function openSet(adapted: AdaptedSet, verb: "Opened" | "Created", lead = ""): void {
   const current = useWorkspace.getState();
-  const past = historyForSet(current.past, adapted.set);
-  const future = historyForSet(current.future, adapted.set);
+  const past = historyForSet(current.past);
+  const future = historyForSet(current.future);
 
   useWorkspace.setState({
     setId: adapted.set.id,
@@ -2533,8 +2959,8 @@ function closeSet(): void {
   useWorkspace.setState({
     setId: null,
     set: EMPTY_SET,
-    past: historyForSet(current.past, EMPTY_SET).kept,
-    future: historyForSet(current.future, EMPTY_SET).kept,
+    past: historyForSet(current.past).kept,
+    future: historyForSet(current.future).kept,
     undoOffer: null,
     boothOpen: false,
   });
@@ -2560,6 +2986,11 @@ function sameTrim(
 interface TrimSave {
   /** The points the server last confirmed, which a refusal goes back to. */
   confirmed: TrimPoints;
+  /**
+   * The points asked for last. Kept here as well as on the item, which may be
+   * taken out of the set before they have been sent, and may yet come back.
+   */
+  wanted: TrimPoints;
   /** Bumped by every edit, so an earlier one knows a later one took over. */
   turn: number;
   /** The undo entries for points the server has not agreed to yet. */
@@ -2601,6 +3032,29 @@ function applyTrim(itemId: string, points: TrimPoints): void {
 }
 
 /**
+ * Puts a song back to the points the server has for it, where it still has the
+ * ones that were refused: on screen, and in the copy that taking it out of the
+ * set since has made. Undoing that must not bring them back. A newer trim that
+ * is waiting for the song to be put back takes them for what the server has.
+ */
+function takeBackTrim(itemId: string, refused: TrimPoints, points: TrimPoints): void {
+  const shown = itemById(idNow(itemId));
+  if (shown !== undefined && sameTrim(shown, refused)) applyTrim(shown.id, points);
+  const newer = trimSaves.get(idNow(itemId));
+  if (newer !== undefined && sameTrim(newer.confirmed, refused)) newer.confirmed = points;
+
+  const correct = (entries: readonly HistoryEntry[]) =>
+    entries.map((entry) => {
+      const [row] = entry.change.items;
+      if (!row?.from || row.to !== null || idNow(row.id) !== idNow(itemId)) return entry;
+      if (!sameTrim(row.from, refused)) return entry;
+      const items = [{ ...row, from: { ...row.from, ...points } }];
+      return { ...entry, change: { ...entry.change, items } };
+    });
+  useWorkspace.setState(({ past, future }) => ({ past: correct(past), future: correct(future) }));
+}
+
+/**
  * Brings the server to the points an item has here. `from` is what they were
  * before the edit, which is what the server has when nothing is in flight.
  */
@@ -2612,27 +3066,39 @@ async function saveTrim(
 ): Promise<{ readonly isLatest: boolean; readonly refusal: unknown }> {
   let save = trimSaves.get(itemId);
   if (save === undefined) {
-    save = { confirmed: from, turn: 0, entries: new Set(), running: Promise.resolve(null) };
+    save = {
+      confirmed: from,
+      wanted: from,
+      turn: 0,
+      entries: new Set(),
+      running: Promise.resolve(null),
+    };
     trimSaves.set(itemId, save);
     useWorkspace.setState({ saveState: "saving" });
     save.running = sendTrims(setId, itemId, save);
   }
   if (entryId !== null && settledTrimEntries.get(itemId) !== entryId) save.entries.add(entryId);
+  save.wanted = trimOf(itemById(itemId) ?? from);
   save.turn += 1;
   const { turn } = save;
   const refusal = await save.running;
   return { isLatest: save.turn === turn, refusal };
 }
 
-async function sendTrims(setId: string, itemId: string, save: TrimSave): Promise<unknown> {
+async function sendTrims(setId: string, shownId: string, save: TrimSave): Promise<unknown> {
   // So that the edit that started this is in `save` before the first look.
   await Promise.resolve();
+  let itemId = shownId;
   try {
+    if (isTempId(shownId)) {
+      const made = await itemOnServer(shownId);
+      // Never added, which has been said, and the trim has gone with the song.
+      if (made === null) return null;
+      itemId = made;
+    }
     for (;;) {
-      const item = itemById(itemId);
-      // Gone from the set, and its row with it; or there is nothing left to say.
-      if (item === undefined || sameTrim(item, save.confirmed)) return null;
-      const wanted = trimOf(item);
+      const { wanted } = save;
+      if (sameTrim(wanted, save.confirmed)) return null;
       const sent = [...save.entries];
       try {
         const answer = trimOf(adaptSetItem(await trimSetItemRequest(setId, itemId, wanted)));
@@ -2643,14 +3109,16 @@ async function sendTrims(setId: string, itemId: string, save: TrimSave): Promise
         }
         // The answer is what was stored, times rounded. Unless the points have
         // moved again since, in which case those are the newer claim.
-        const now = itemById(itemId);
-        if (now !== undefined && sameTrim(now, wanted)) applyTrim(itemId, answer);
+        if (!sameTrim(save.wanted, wanted)) continue;
+        save.wanted = answer;
+        applyTrim(itemId, answer);
       } catch (error) {
-        const now = itemById(itemId);
-        if (now === undefined) return null;
+        // Its song has been taken out of the set, and the row went with it.
+        const isGone = error instanceof ApiError && error.status === 404;
+        if (isGone && itemById(itemId) === undefined) return null;
         // Moved again since: that gets a try of its own.
-        if (!sameTrim(now, wanted)) continue;
-        applyTrim(itemId, save.confirmed);
+        if (!sameTrim(save.wanted, wanted)) continue;
+        takeBackTrim(itemId, wanted, save.confirmed);
         // Every step the server never took, not only the last: an entry for a
         // trim that was refused would offer to undo something that never was.
         for (const entry of save.entries) forgetHistoryEntry(entry);
@@ -2660,12 +3128,8 @@ async function sendTrims(setId: string, itemId: string, save: TrimSave): Promise
   } finally {
     // In the same breath as the last look, so an edit made after it starts a
     // save of its own and is never left with nobody to send it.
-    trimSaves.delete(itemId);
-    if (trimSaves.size === 0) {
-      useWorkspace.setState((state) =>
-        state.saveState === "saving" ? { saveState: "saved" } : {},
-      );
-    }
+    if (trimSaves.get(itemId) === save) trimSaves.delete(itemId);
+    settleSaveState();
   }
 }
 
@@ -2702,8 +3166,8 @@ function applyTrackEnergy(trackId: string, energy: number | null): void {
 }
 
 /** "saved" again, unless another kind of write is still waiting its turn. */
-function settleEnergySaveState(): void {
-  if (energyWrites.size > 0) return;
+function settleSaveState(): void {
+  if (energyWrites.size > 0 || trimSaves.size > 0 || lastOrderWrite !== null) return;
   useWorkspace.setState((state) =>
     state.saveState === "saving"
       ? { saveState: pendingPositions.size > 0 ? "unsaved" : "saved" }
@@ -2724,7 +3188,7 @@ async function flushTrackEnergy(trackId: string): Promise<void> {
     energyWrites.delete(trackId);
     energyEditedAt.set(trackId, tick());
     applyTrackEnergy(trackId, write.confirmed);
-    settleEnergySaveState();
+    settleSaveState();
     const state = useWorkspace.getState();
     const title = state.tracks.find((track) => track.id === trackId)?.title ?? "that track";
     state.announceFailure(
@@ -2744,46 +3208,19 @@ async function flushTrackEnergy(trackId: string): Promise<void> {
   // The server's answer, in case it differs from what was sent. Only now that
   // nothing newer is waiting: a late answer must not paint over a later click.
   applyTrackEnergy(trackId, write.confirmed);
-  settleEnergySaveState();
+  settleSaveState();
 }
 
-/**
- * Writes a set's new name into the open set and into every snapshot of it.
- *
- * The snapshots matter: an undo restores `set` wholesale, so a snapshot still
- * holding the old name would quietly rename the set back on screen while the
- * server kept the new one.
- */
+/** Writes a set's new name into the open set. */
 function applySetName(setId: string, name: string): void {
-  const rename = (slices: EditableSlices): EditableSlices =>
-    slices.set.id === setId && slices.set.name !== name
-      ? { ...slices, set: { ...slices.set, name } }
-      : slices;
-  const walk = (entries: readonly HistoryEntry[]) =>
-    entries.map((entry) => {
-      const before = rename(entry.before);
-      const after = rename(entry.after);
-      return before === entry.before && after === entry.after ? entry : { ...entry, before, after };
-    });
-
-  useWorkspace.setState((state) => ({
-    set: state.set.id === setId ? { ...state.set, name } : state.set,
-    past: walk(state.past),
-    future: walk(state.future),
-  }));
+  useWorkspace.setState((state) =>
+    state.set.id === setId ? { set: { ...state.set, name } } : {},
+  );
 }
 
 /* ------------------------------------------------------------------ store -- */
 
 const initial = loadPersisted();
-
-/**
- * Local ids for set items the server has not named yet.
- *
- * A plain counter. It previously borrowed the announce counter, which tied a
- * row's identity to how much had been said on screen.
- */
-let localItemSeq = 0;
 
 /** The transition selected in the step that is running, for `setView`. */
 let justSelected: string | null = null;
@@ -2890,21 +3327,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       graph.graphVersion === state.graphVersion;
     if (isSame) return;
 
-    // Every step left on the stacks edits only the set, so it is made to hold
-    // this graph and leaves it alone when it is stepped over.
-    const onThisGraph = (entries: readonly HistoryEntry[]) =>
-      entries.map((entry) => ({
-        ...entry,
-        before: { ...entry.before, nodes, transitions },
-        after: { ...entry.after, nodes, transitions },
-      }));
     set({
       graphVersion: graph.graphVersion,
       nodes,
       transitions,
       tracks: mergeTracks(state.tracks, graph.nodeTracks),
-      past: onThisGraph(state.past),
-      future: onThisGraph(state.future),
       ...(transitions.some((tx) => tx.id === state.selectedTransitionId)
         ? {}
         : { selectedTransitionId: null }),
@@ -3051,7 +3478,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     pushHistory({
       kind: "move-track",
       label: `Move ${titleOf(before, moved.trackId)}`,
-      before: slicesOf(before),
+      before,
       revert: [{ op: "moveNode", trackId: moved.trackId, x: moved.x, y: moved.y }],
       reapply: [{ op: "moveNode", trackId: moved.trackId, x, y }],
     });
@@ -3082,124 +3509,69 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: state.source === "live" ? "saving" : "unsaved",
     }));
 
-    // Slots, not item ids: an id does not survive a delete and restore, and a
-    // set may hold the same track twice. The revert's slot is read from the
-    // moved order because that is the order it will resolve against.
-    const entryId = pushHistory({
+    const edit = pushHistory({
       kind: "reorder-set",
       label: `Move ${titleOf(before, moved.trackId)} in the set`,
-      before: slicesOf(before),
-      revert: [{ op: "reorderSetItem", slot: slotAt(next, to), toIndex: from }],
-      reapply: [{ op: "reorderSetItem", slot: slotAt(items, from), toIndex: to }],
+      before,
+      revert: [{ op: "reorderSetItem", itemId: moved.id }],
+      reapply: [{ op: "reorderSetItem", itemId: moved.id }],
     });
 
     const setId = before.setId;
     if (before.source !== "live" || setId === null) return;
-
-    trackSetWrite((async () => {
-      try {
-        // One row: the server computes a rank between the item's new
-        // neighbours and leaves the rest of the set alone (plan §7.4).
-        await reorderSetItemRequest(setId, moved.id, to);
-        set({ saveState: "saved" });
-      } catch (error) {
-        // Put the order back. A timeline showing an order the database does
-        // not have is worse than a visible failure.
-        set((state) => ({ set: { ...state.set, items }, saveState: "saved" }));
-        forgetHistoryEntry(entryId);
-        get().announceFailure(
-          error instanceof Error ? error.message : "Could not reorder the set.",
-        );
-      }
-    })());
+    sendOrderEdit(
+      before,
+      edit,
+      () => sendMove(setId, moved.id, idsOf(next)),
+      "Could not reorder the set.",
+    );
   },
 
   addTrackToSet: (trackId, position) => {
     const before = get();
     const at = Math.max(0, Math.min(before.set.items.length, position ?? before.set.items.length));
 
-    /* Recorded after the splice either way, so the revert's slot is read from
-       the order the item is actually in. Forgotten again if the write is
-       rolled back. */
-    let entryId: number | null = null;
-    const recordAdd = () => {
-      entryId = pushHistory({
-        kind: "add-to-set",
-        label: `Add ${titleOf(before, trackId)} to the set`,
-        before: slicesOf(before),
-        revert: [{ op: "removeSetItem", slot: slotAt(get().set.items, at) }],
-        reapply: [{ op: "addSetItem", trackId, position: at, notes: null, trim: UNTRIMMED }],
-      });
-    };
-
-    if (before.source !== "live") {
-      localItemSeq += 1;
-      const localId = `item-${trackId}-${localItemSeq}`;
-      set((state) => {
-        const items = [...state.set.items];
-        items.splice(at, 0, { id: localId, trackId, notes: null });
-        return { set: { ...state.set, items }, saveState: "unsaved" };
-      });
-      recordAdd();
-      return;
-    }
-
+    const live = before.source === "live";
     const setId = before.setId;
-    if (setId === null) {
+    if (live && setId === null) {
       get().announce("This workspace has no set yet. Create one from the set menu in the top bar.");
       return;
     }
 
     // Optimistic, under a temporary id — a drop that waits for a round trip
     // before drawing anything reads as a failed drop.
-    localItemSeq += 1;
-    const tempId = `${TEMP_NODE_PREFIX}item-${trackId}-${localItemSeq}`;
-    set((state) => {
-      const items = [...state.set.items];
-      items.splice(at, 0, { id: tempId, trackId, notes: null });
-      return { set: { ...state.set, items }, saveState: "saving" };
+    const id = live ? tempItemId(trackId) : localId("item-", trackId);
+    const item: WorkspaceSetItem = { id, trackId, notes: null };
+    const next = before.set.items.toSpliced(at, 0, item);
+    if (live) startMaking(id);
+    set((state) => ({
+      set: { ...state.set, items: next },
+      saveState: live ? "saving" : "unsaved",
+    }));
+    const edit = pushHistory({
+      kind: "add-to-set",
+      label: `Add ${titleOf(before, trackId)} to the set`,
+      before,
+      revert: [{ op: "removeSetItem", itemId: id }],
+      reapply: [{ op: "addSetItem", itemId: id }],
     });
-    recordAdd();
 
-    trackSetWrite((async () => {
-      try {
-        const created = adaptSetItem(await addSetItemRequest(setId, { trackId, position: at }));
-        set((state) => ({
-          set: {
-            ...state.set,
-            items: state.set.items.map((item) => (item.id === tempId ? created : item)),
-          },
-          ...(state.selectedItemId === tempId ? { selectedItemId: created.id } : {}),
-          saveState: "saved",
-        }));
-        rekeyHistory(tempId, created.id);
-      } catch (error) {
-        set((state) => ({
-          set: {
-            ...state.set,
-            items: state.set.items.filter((item) => item.id !== tempId),
-          },
-          saveState: "saved",
-        }));
-        forgetHistoryEntry(entryId);
-        get().announceFailure(
-          error instanceof Error ? error.message : "Could not add that track to the set.",
-        );
-      }
-    })());
+    if (!live || setId === null) return;
+    sendOrderEdit(
+      before,
+      edit,
+      () => sendAdd(setId, item, idsOf(next)),
+      "Could not add that track to the set.",
+    );
   },
 
-  removeSetItem: (itemId) => {
+  // An id may have been taken from the screen before the server answered for
+  // the song: a trim handle is held for longer than that.
+  removeSetItem: (givenId) => {
+    const itemId = idNow(givenId);
     const before = get();
-    const index = before.set.items.findIndex((item) => item.id === itemId);
-    if (index === -1) return;
-    const removed = before.set.items[index];
+    const removed = before.set.items.find((item) => item.id === itemId);
     if (removed === undefined) return;
-
-    // Read before the splice: the slot the reapply resolves against is the
-    // one the item occupies now, and the note and the trim are what an undo
-    // must carry back — the fields on an item that the DJ gave it.
-    const slot = slotAt(before.set.items, index);
 
     set((state) => ({
       set: {
@@ -3209,72 +3581,41 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: state.source === "live" ? "saving" : "unsaved",
     }));
 
-    const entryId = pushHistory({
+    const edit = pushHistory({
       kind: "remove-from-set",
       label: `Remove ${titleOf(before, removed.trackId)} from the set`,
-      before: slicesOf(before),
-      revert: [
-        {
-          op: "addSetItem",
-          trackId: removed.trackId,
-          position: index,
-          notes: removed.notes,
-          trim: trimOf(removed),
-        },
-      ],
-      reapply: [{ op: "removeSetItem", slot }],
+      before,
+      revert: [{ op: "addSetItem", itemId }],
+      reapply: [{ op: "removeSetItem", itemId }],
     });
 
     const setId = before.setId;
     if (before.source !== "live" || setId === null) return;
-
-    trackSetWrite((async () => {
-      try {
-        await removeSetItemRequest(setId, itemId);
-        set({ saveState: "saved" });
-      } catch (error) {
-        // Put it back at the index it came from, not on the end.
-        set((state) => {
-          const items = [...state.set.items];
-          items.splice(Math.min(index, items.length), 0, removed);
-          return { set: { ...state.set, items }, saveState: "saved" };
-        });
-        forgetHistoryEntry(entryId);
-        get().announceFailure(
-          error instanceof Error ? error.message : "Could not remove that track.",
-        );
-      }
-    })());
+    sendOrderEdit(
+      before,
+      edit,
+      () => sendRemoval(setId, removed),
+      "Could not remove that track.",
+    );
   },
 
-  trimSetItem: (itemId, points) => {
+  trimSetItem: (givenId, points) => {
+    const itemId = idNow(givenId);
     const before = get();
-    const { items } = before.set;
-    const index = items.findIndex((item) => item.id === itemId);
-    const item = items[index];
+    const item = before.set.items.find((held) => held.id === itemId);
     if (item === undefined || sameTrim(item, points)) return false;
 
     const title = titleOf(before, item.trackId);
     const live = before.source === "live";
-    // There is no row to trim until the server has made it. Refused here
-    // rather than kept for later, as an effect on such a song is.
-    if (live && isTempId(itemId)) {
-      before.announceFailure(
-        `${title} is still being added to the set — try again in a moment.`,
-      );
-      return false;
-    }
-
     const from = trimOf(item);
     applyTrim(itemId, points);
     if (!live) set({ saveState: "unsaved" });
-    const slot = slotAt(items, index);
-    const entryId = pushHistory({
+    const { entryId } = pushHistory({
       kind: "trim-item",
       label: `Trim ${title}`,
-      before: slicesOf(before),
-      revert: [{ op: "trimSetItem", slot, trim: from }],
-      reapply: [{ op: "trimSetItem", slot, trim: points }],
+      before,
+      revert: [{ op: "trimSetItem", itemId }],
+      reapply: [{ op: "trimSetItem", itemId }],
     });
 
     const setId = before.setId;
@@ -3298,18 +3639,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const before = get();
     if (before.nodes.some((node) => node.trackId === trackId)) return;
 
-    /* Forgotten again if the write is rolled back: an entry for an edit the
-       server refused would offer to undo something that never happened. */
-    let entryId: number | null = null;
-    const recordPlace = () => {
-      entryId = pushHistory({
+    const recordPlace = () =>
+      pushHistory({
         kind: "place-track",
         label: `Place ${titleOf(before, trackId)}`,
-        before: slicesOf(before),
+        before,
         revert: [{ op: "removeNode", trackId }],
         reapply: [{ op: "placeNode", trackId, x, y }],
       });
-    };
 
     if (before.source !== "live") {
       set((state) => ({
@@ -3327,14 +3664,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     // Placed immediately under a temporary id, then reconciled. A drop that
     // waits for a round trip before drawing anything reads as a failed drop.
-    const tempId = `${TEMP_NODE_PREFIX}${trackId}`;
+    const tempId = tempNodeId(trackId);
     set((state) => ({
       nodes: [...state.nodes, { id: tempId, trackId, x, y }],
       selectedTrackId: trackId,
       selectedTransitionId: null,
       saveState: "saving",
     }));
-    recordPlace();
+    const edit = recordPlace();
 
     void (async () => {
       try {
@@ -3350,6 +3687,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           return;
         }
 
+        nameRow(tempId, created.id);
         set((state) => ({
           // Swapped in place: the node may have been dragged while the request
           // was open, so the server's id is taken but the local position kept,
@@ -3359,7 +3697,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           ),
           saveState: "saved",
         }));
-        rekeyHistory(tempId, created.id);
 
         const placed = get().nodes.find((node) => node.id === created.id);
         if (placed && (placed.x !== created.x || placed.y !== created.y)) {
@@ -3367,11 +3704,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           scheduleLayoutFlush();
         }
       } catch (error) {
-        set((state) => ({
-          nodes: state.nodes.filter((node) => node.id !== tempId),
-          saveState: "saved",
-        }));
-        forgetHistoryEntry(entryId);
+        takeBackEdit(edit);
+        set({ saveState: "saved" });
         get().announceFailure(
           error instanceof Error ? error.message : "Could not place that track.",
         );
@@ -3404,9 +3738,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (live && graphId === null) return refuse("This workspace has no graph to place tracks on.");
 
     const trackIds = placements.map((placement) => placement.trackId);
-    const tempIdOf = (trackId: string) =>
-      live ? `${TEMP_NODE_PREFIX}${trackId}` : `node-${trackId}`;
-    const additions = placements.map(({ trackId, x, y }) => ({ id: tempIdOf(trackId), trackId, x, y }));
+    const additions = placements.map(({ trackId, x, y }) => ({
+      id: live ? tempNodeId(trackId) : `node-${trackId}`,
+      trackId,
+      x,
+      y,
+    }));
 
     set((state) => ({
       nodes: [...state.nodes, ...additions],
@@ -3418,13 +3755,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: live ? "saving" : "unsaved",
     }));
 
-    const entryId = pushHistory({
+    const edit = pushHistory({
       kind: "place-tracks",
       label:
         trackIds.length === 1
           ? `Place ${titleOf(before, trackIds[0]!)}`
           : `Place ${trackIds.length} tracks`,
-      before: slicesOf(before),
+      before,
       revert: [{ op: "removeNodes", trackIds }],
       reapply: [{ op: "placeNodes", nodes: placements }],
     });
@@ -3435,23 +3772,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     void (async () => {
       try {
         const created = (await addNodesRequest(graphId, placements)).map(adaptNode);
-        adoptPlacedNodes(
-          graphId,
-          created,
-          additions.map((node) => ({ tempId: node.id, staleId: null })),
-        );
+        adoptPlacedNodes(graphId, created, idsOf(additions));
         set({ saveState: pendingPositions.size > 0 ? "unsaved" : "saved" });
       } catch (error) {
-        const temps = new Set(additions.map((node) => node.id));
-        for (const tempId of temps) cancelledTempIds.delete(tempId);
+        for (const { id } of additions) cancelledTempIds.delete(id);
+        takeBackEdit(edit);
         set((state) => ({
-          nodes: state.nodes.filter((node) => !temps.has(node.id)),
           multiSelectedTrackIds: state.multiSelectedTrackIds.filter(
             (id) => !trackIds.includes(id),
           ),
           saveState: "saved",
         }));
-        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error && error.message
             ? `Could not place ${trackIds.length === 1 ? "that track" : `those ${trackIds.length} tracks`}. ${error.message.replace(/\.$/, "")}.`
@@ -3485,8 +3816,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       return "Those tracks are already connected with that technique.";
     }
 
-    tempTransitionSeq += 1;
-    const tempId = `${TEMP_TRANSITION_PREFIX}${tempTransitionSeq}`;
+    const tempId = tempTransitionId();
     const draft: WorkspaceTransition = {
       id: tempId,
       sourceTrackId,
@@ -3516,10 +3846,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     const edge: TransitionIdentity = { sourceTrackId, targetTrackId, technique };
     const into = titleOf(before, targetTrackId);
-    const entryId = pushHistory({
+    const edit = pushHistory({
       kind: "draw-transition",
       label: `Draw ${techniqueSpec(technique).label} into ${into}`,
-      before: slicesOf(before),
+      before,
       revert: [{ op: "deleteTransition", edge }],
       reapply: [{ op: "createTransition", edge, bars: null, notes: "", tags: [] }],
     });
@@ -3547,6 +3877,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           return;
         }
 
+        nameRow(tempId, created.id);
         set((state) => ({
           transitions: state.transitions.map((tx) =>
             // Queued edits are re-applied over the server row: the user made
@@ -3562,15 +3893,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           saveState: "saved",
         }));
         rekeyTransitionPatch(tempId, created.id);
-        rekeyHistory(tempId, created.id);
       } catch (error) {
-        set((state) => ({
-          transitions: state.transitions.filter((tx) => tx.id !== tempId),
-          selectedTransitionId:
-            state.selectedTransitionId === tempId ? null : state.selectedTransitionId,
-          saveState: "saved",
-        }));
-        forgetHistoryEntry(entryId);
+        takeBackEdit(edit);
+        set({ saveState: "saved" });
         get().announceFailure(
           error instanceof Error ? error.message : "Could not create that transition.",
         );
@@ -3612,17 +3937,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     let undone = false;
 
     /**
-     * The entry this removal put on the history stack.
+     * This removal, as the history has it.
      *
-     * Taking the offer consumes it, so the toast's Undo and Cmd-Z cannot both
-     * fire for the same removal and place the track back twice. The reverse
-     * direction is covered in `stepHistory`, which clears the offer.
+     * Taking the offer consumes its entry, so the toast's Undo and Cmd-Z
+     * cannot both fire for the same removal and place the track back twice.
+     * The reverse direction is covered in `takeStep`, which clears the offer.
      */
-    let entryId: number | null = null;
+    let edit: Edit | null = null;
 
     const restore = () => {
       undone = true;
-      forgetHistoryEntry(entryId);
+      forgetHistoryEntry(edit?.entryId ?? null);
       set((state) => ({
         nodes: [...state.nodes, removed],
         saveState: state.source === "live" ? "saving" : "unsaved",
@@ -3642,11 +3967,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
               y: removed.y,
             }),
           );
+          remade.set(nodeId, recreated.id);
           set((current) => ({
             nodes: current.nodes.map((node) => (node.id === nodeId ? recreated : node)),
             saveState: "saved",
           }));
-          rekeyHistory(nodeId, recreated.id);
         } catch (error) {
           set((current) => ({
             nodes: current.nodes.filter((node) => node.id !== nodeId),
@@ -3666,10 +3991,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       saveState: before.source === "live" ? "saving" : "unsaved",
     }));
 
-    entryId = pushHistory({
+    edit = pushHistory({
       kind: "remove-track",
       label: `Remove ${name}`,
-      before: slicesOf(before),
+      before,
       revert: [
         { op: "placeNode", trackId: removed.trackId, x: removed.x, y: removed.y },
       ],
@@ -3722,20 +4047,19 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         // exists to prevent, and the failure is no longer a failure — the DJ
         // asked for the node to stay and it stayed.
         if (undone) return;
-        // Cmd-Z reaches the same recovery through the history stack, which
-        // restores the snapshot rather than calling `restore`, so the flag
-        // above cannot see it. Either way the track is on the canvas and a
+        // Cmd-Z reaches the same recovery through the history stack rather
+        // than by calling `restore`, so the flag above cannot see it. Either way the track is on the canvas and a
         // second copy of it is the one outcome worse than a stale row.
         if (get().nodes.some((node) => node.trackId === removed.trackId)) return;
         // Put it back locally only. `restore` re-places the node on the server,
         // which is right after a *successful* delete and wrong here — the row
-        // was never removed, so re-posting would leave two.
-        set((state) => ({ nodes: [...state.nodes, removed] }));
-        // The removal did not happen, so neither the offer nor the history
-        // entry describes anything that can be undone. Matched on the closure
-        // rather than cleared outright: a newer offer belongs to a newer edit.
+        // was never removed, so re-posting would leave two. The removal did
+        // not happen, so its history entry goes too.
+        if (edit !== null) takeBackEdit(edit);
+        // Nor does the offer describe anything that can be undone. Matched on
+        // the closure rather than cleared outright: a newer offer belongs to
+        // a newer edit.
         if (get().undoOffer?.run === restore) get().dismissUndo();
-        forgetHistoryEntry(entryId);
         get().announceFailure(
           error instanceof Error ? error.message : "Could not remove that track.",
         );
@@ -3762,14 +4086,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // `bars` and `notes` are what a re-create can actually carry — the POST
     // takes notes and a follow-up PATCH takes bars. Everything else on the
     // row (fx, warnings, cue bindings, origin, and tags, which `PATCHABLE`
-    // does not include) has no write path, so the snapshot is the only thing
-    // that brings it back. `tags` rides along in the op regardless so the
+    // does not include) has no write path, so the entry's own copy of the row
+    // is the only thing that brings it back. `tags` rides along in the op regardless so the
     // entry describes the whole edge rather than the half of it we can send.
     const into = titleOf(before, removed.targetTrackId);
-    const entryId = pushHistory({
+    const edit = pushHistory({
       kind: "remove-transition",
       label: `Remove ${techniqueSpec(removed.technique).label} into ${into}`,
-      before: slicesOf(before),
+      before,
       revert: [
         {
           op: "createTransition",
@@ -3799,11 +4123,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       } catch (error) {
         // Put it back. A delete that failed on the server but succeeded on
         // screen is the one outcome worse than a visible error.
-        set((state) => ({
-          transitions: [...state.transitions, removed],
-          saveState: "saved",
-        }));
-        forgetHistoryEntry(entryId);
+        takeBackEdit(edit);
+        set({ saveState: "saved" });
         get().announceFailure(
           error instanceof Error ? error.message : "Could not delete that transition.",
         );
@@ -3827,7 +4148,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     /*
      * Only the three persistable fields become ops.
      *
-     * A refinement of anything else is still one undoable step — the snapshot
+     * A refinement of anything else is still one undoable step — the entry
      * restores it — but there is no request that expresses it, and an op the
      * server would reject is worse than no op at all. `PATCHABLE` is the same
      * list the debounced write uses, so a history step and a server PATCH
@@ -3847,7 +4168,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     pushHistory({
       kind: "refine-transition",
       label: `Refine ${techniqueSpec(after.technique).label} into ${into}`,
-      before: slicesOf(state0),
+      before: state0,
       // The identity flips when the technique itself changed: the undo has to
       // find the edge as it is *now*, and the redo as it was before.
       revert: hasOps
@@ -3874,9 +4195,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       return;
     }
 
+    const before = get();
     const open = {
       label,
-      before: slicesOf(get()),
       revert: [] as EditOp[],
       reapply: [] as EditOp[],
     };
@@ -3891,7 +4212,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     commitHistory({
       kind: "batch",
       label: open.label,
-      before: open.before,
+      change: changeBetween(before, get(), open.reapply),
       // Reversed: the last edit made is the first one undone.
       revert: [...open.revert].reverse(),
       reapply: open.reapply,
@@ -4115,6 +4436,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     set((state) => ({ messages: state.messages.filter((held) => held.id !== id) })),
 }));
 
+// Another workspace has opened, or this one has closed. No row of the last one
+// is in it, whatever it was called.
+useWorkspace.subscribe((state, previous) => {
+  if (state.source === previous.source) return;
+  rowIds.clear();
+  remade.clear();
+});
+
 /* ------------------------------------------------------------- selectors -- */
 
 /**
@@ -4153,7 +4482,9 @@ export function selectedSetItem(
   state: Pick<WorkspaceState, "selectedItemId" | "selectedTrackId" | "set">,
 ): WorkspaceSetItem | null {
   if (state.selectedItemId === null) return null;
-  const item = state.set.items.find((candidate) => candidate.id === state.selectedItemId);
+  // A song that was taken out and put back is still the one the DJ picked.
+  const itemId = idNow(state.selectedItemId);
+  const item = state.set.items.find((candidate) => candidate.id === itemId);
   return item !== undefined && item.trackId === state.selectedTrackId ? item : null;
 }
 

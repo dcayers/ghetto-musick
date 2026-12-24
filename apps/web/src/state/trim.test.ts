@@ -303,16 +303,22 @@ describe("trimming against the server", () => {
     expect(selectedSetItem(useWorkspace.getState())?.id).toBe("item-new");
   });
 
-  it("asks for a moment when the song is still being added", async () => {
-    api.addSetItem.mockReturnValue(deferred<never>().promise);
+  it("waits for a song that is still being added, and is sent once it has a row", async () => {
+    const answer = deferred<ItemDto>();
+    api.addSetItem.mockReturnValue(answer.promise as never);
     useWorkspace.getState().addTrackToSet(FIRST.trackId);
-    const added = useWorkspace.getState().set.items.at(-1)!;
+    const last = ACTIVE_SET.items.length;
 
-    expect(trim(added.id, points(4))).toBe(false);
-    expect(failures()).toEqual([
-      `${TITLE} is still being added to the set — try again in a moment.`,
-    ]);
+    expect(trim(itemAt(last).id, points(4))).toBe(true);
+    expect(trimAt(last)).toEqual(points(4));
+    await settle();
     expect(api.trimSetItem).not.toHaveBeenCalled();
+
+    answer.resolve(saved("item-new", FIRST.trackId, NONE));
+    await vi.waitFor(() => expect(sent()).toEqual([["item-new", points(4)]]));
+    expect(itemAt(last).id).toBe("item-new");
+    expect(trimAt(last)).toEqual(points(4));
+    expect(failures()).toEqual([]);
   });
 });
 

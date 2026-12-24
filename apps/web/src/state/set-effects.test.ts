@@ -352,14 +352,22 @@ describe("editing", () => {
     expect(failures()).toEqual([]);
   });
 
-  it("will not lay one on a song the server has not added yet", async () => {
+  it("lays one on a song the server has not added yet, and sends it once it has", async () => {
     await openLive();
-    const set = setOf("s1", "a");
-    useWorkspace.setState({
-      set: { ...set, items: [...set.items, { id: "pending-item-c-1", trackId: "c", notes: null }] },
-    });
-    expect(useSetEffects.getState().create(echo({ setItemId: "pending-item-c-1" }))).toBeNull();
-    expect(failures()[0]).toContain("Song C is still being added");
+    const release = holdRequests();
+    workspace().addTrackToSet("c");
+    const { id } = workspace().set.items.at(-1)!;
+    expect(useSetEffects.getState().create(echo({ setItemId: id }))).not.toBeNull();
+    expect(effects()).toHaveLength(1);
+    expect(api.createSetEffect).not.toHaveBeenCalled();
+
+    release();
+    await settled();
+    const added = workspace().set.items.at(-1)!;
+    expect(added.id).not.toBe(id);
+    expect(stored()).toMatchObject([{ setItemId: added.id, startSeconds: 60 }]);
+    expect(only().setItemId).toBe(added.id);
+    expect(failures()).toEqual([]);
   });
 });
 
