@@ -510,7 +510,7 @@ test.describe("the Timeline's cursor", () => {
     await expect(page.getByRole("grid", { name: "Set list, Saturday" })).toBeVisible();
     await view("Timeline").click();
     await expect.poll(scrolledTo).toBe(500);
-    await expect(page.getByRole("button", { name: "Zoom out (−)" })).toBeEnabled();
+    expect(await zoomOf(page)).toBe(PX_PER_SECOND);
   });
 
   test("the view goes along with the playhead, until the DJ scrolls away", async () => {
