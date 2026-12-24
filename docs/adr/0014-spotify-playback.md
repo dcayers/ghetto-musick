@@ -228,7 +228,7 @@ This is all of it. Nothing else goes to Spotify for playback.
 | Sent | play this track from this position, optionally on a named device | Play, and every jump, change of song or pass of a loop that lands on a Spotify song |
 | Sent | pause | Pause, Stop, the end of a set, a file that is due |
 | Read | the player's state | §5 |
-| Read | the device list | `GET /player/devices`; after a Play that was refused; before a Play on a chosen device; after a Play with none chosen, to name where it went |
+| Read | the device list | when the web app asks for it (the next amendment says when); after a Play that was refused; before a Play on a chosen device; after a Play with none chosen, to name where it went |
 
 Nothing moves playback from one device to another, changes the volume, or touches the queue. No scope was added.
 
@@ -286,9 +286,69 @@ It costs a read of the list before a Play on a chosen device, where a Play with 
 
 A chosen device is used or the Play fails. It is never swapped for another: sound from a speaker nobody asked for is worse than a sentence. For the same reason nothing is sent when the device is not in the list.
 
-This replaces "Choosing the device in FlowGraph" under Deferred, and the last point under Consequences that the refusals carry no code, as far as devices go. The API has it; the control in the transport follows in a change of its own.
+This replaces "Choosing the device in FlowGraph" under Deferred, and the last point under Consequences that the refusals carry no code, as far as devices go. The API has it here, and the transport in the amendment after this one.
 
 ### Still not known
 
 - What the owner's four failures were. The next one will be in the log.
 - Everything marked silent above, until a real account has shown it.
+
+## Amendment (2026-12-25): what the DJ gets when there is no device
+
+The amendment before this one made the server say what is missing. This is the other half: what stands on screen, what can be done from there, and the device that Play will use.
+
+### One message
+
+Four failed presses of Play stood on screen as a pile of the same sentence. That was not Spotify's doing: every announcement was a card of its own, and moving the cursor beside "Loop off." filled the corner as well. The rule is now the region's, for every message there is (`lib/status-cards.ts`):
+
+- **A failure is one card.** When the same thing fails again the card stays where it is and says how many times: "Failed 4 times". Counted, and not only refreshed: a card that did not change would leave the DJ wondering whether the press did anything.
+- **An ordinary message takes the place of the one before it.** Messages said in the same moment stay together.
+- Everything is still read aloud, a repeated message too.
+
+A start that fails also takes back "Playing Friday from the start.", which was said when it was pressed and is not true.
+
+### The way on, under the message
+
+The message is the server's sentence with, when Spotify gave a name, "FlowGraph is connected as Ada Vale." An app that is open under another account is one of the things `no-device` can mean, and only the DJ can see it. Below it:
+
+- **Try again** is Play again, from where the transport is.
+- **Open Spotify** is a `spotify:` link, which the operating system hands to the app. A browser cannot be asked whether anything answers to it, so **Open the web player** is always beside it. Neither is a request to Spotify's API.
+
+When Play began at the song, the transport goes back to where it began, and not to where the clock had got to when the answer came. Nothing was heard of those tenths of a second. A set that gets to such a song by itself is held a few tenths into it: to move a transport that is paused is to move the place Stop goes back to, and that is not the app's to change.
+
+### Waiting for a device
+
+After such a failure the app looks for a device, and starts the song when one appears: "Spotify opened on Ada's MacBook. Playing."
+
+| | |
+|---|---|
+| Pace | One read of the device list every 5 seconds |
+| Limit | 3 minutes from the press of Play, so 35 reads at the most |
+| When a read is turned away | The gap doubles, up to 40 seconds, until one is answered |
+
+Spotify counts an app's requests over the last 30 seconds and does not publish how many are too many. Five seconds is what the transport already asks at while a song is on (§5), and nothing is on while this waits, so waiting is never heavier than playing. Three minutes is enough to find a phone and sign in on it.
+
+A device counts as having appeared when it was not in the list at the time of the failure, or was in it idle and is active now. One that was listed and still is, the same way, is not tried again: it would fail as it did before, every five seconds. When the DJ had chosen a device that is still there, only that one counts.
+
+The song starts by itself, so it has to be a song somebody asked for. The wait is over when:
+
+- its message leaves the screen, or the DJ presses **Stop waiting**;
+- Stop is pressed, the cursor or the set is changed, or another song is under the cursor;
+- anything else is played.
+
+If the app's own start fails, it goes on waiting for what is left of the three minutes and no longer. A loop is no exception: the pass that finds no device holds the transport, so there is one message and one wait and no next pass.
+
+Not waited for: Spotify closing while a song is on. That is something the listener did (§5), and opening it again an hour later is not a wish to hear the set.
+
+### Where Spotify will play
+
+For a set with Spotify songs the transport says "Spotify: Ada's MacBook" or "Spotify is not open" before Play is pressed. While Spotify is playing, the credit with its link says it instead (§7).
+
+The list behind it is read when the workspace opens, when the window gets the focus again, when the DJ opens the choice of devices, and after a Play that failed. There is no timer. A set that is played from files alone shows none of this and asks nothing.
+
+The DJ's choice holds until that device is gone from the list. Then Play is back to the server's rule, and the DJ is told where it will play now. The choice lives as long as the page does.
+
+### Left as it is
+
+- The transport is on screen over the Timeline, and in the other views once something plays. In the Graph and the List a stopped set does not show where Spotify will play.
+- The store of messages still holds three, and a fourth pushes the oldest out before the region sees it. With three different failures up, one that repeats can cost the DJ another. The place to change that is `pushMessage` in `state/workspace.ts`.

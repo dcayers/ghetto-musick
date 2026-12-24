@@ -16,8 +16,13 @@ import { BoothView } from "./booth-view.js";
 import { CommandPalette } from "./command-palette.js";
 import { SpotifyImportHost } from "./library/spotify-import.js";
 import { ShortcutReferenceHost } from "./shortcut-reference.js";
+import { DeviceTrouble } from "./spotify/device-trouble.js";
+import { SpotifyDevicesHost } from "./spotify/devices-host.js";
 import { SetTempoHost } from "./tempo/set-tempo-dialog.js";
 import { useTransportKeys } from "./transport-keys.js";
+import { recoveryNote } from "../lib/spotify-recovery.js";
+import { NO_CARDS, nextCards } from "../lib/status-cards.js";
+import { useSpotifyDevices } from "../state/spotify-devices.js";
 import {
   MESSAGE_TTL_MS,
   PANEL_LIMITS,
@@ -166,6 +171,7 @@ export function WorkspaceLayout({
           its button comes and goes with the layout, and the dialog must not. */}
       <SpotifyImportHost />
       <SetTempoHost />
+      <SpotifyDevicesHost />
     </div>
   );
 }
@@ -663,6 +669,24 @@ function StatusRegion() {
   const dismissMessage = useWorkspace((state) => state.dismissMessage);
   const takeUndo = useWorkspace((state) => state.takeUndo);
   const dismissUndo = useWorkspace((state) => state.dismissUndo);
+  const trouble = useSpotifyDevices((state) => state.trouble);
+
+  /*
+   * What is drawn: one card for each thing there is to say, however often it
+   * was said (`status-cards.ts`). Worked out as the messages change and not in
+   * an effect, or the copy would be on screen for a frame.
+   */
+  const [drawn, setDrawn] = useState({ messages, status: nextCards(NO_CARDS, messages) });
+  if (drawn.messages !== messages) {
+    setDrawn({ messages, status: nextCards(drawn.status, messages) });
+  }
+  const { cards, stale } = drawn.status;
+
+  // The store holds three at the most. A copy left in it would push out a
+  // failure that nobody has read.
+  useEffect(() => {
+    for (const id of stale) dismissMessage(id);
+  }, [stale, dismissMessage]);
 
   /*
    * Informational messages clear themselves; failures do not, and an offer
@@ -714,7 +738,16 @@ function StatusRegion() {
    * it has not spoken — dismissing one of three standing messages must not
    * make the reader recite the remaining two.
    */
-  const [spoken, setSpoken] = useState<{ id: number; text: string }>({ id: 0, text: "" });
+  const [spoken, setSpoken] = useState<{
+    /** Counts what has been said. */
+    turn: number;
+    /** The newest message or offer that has been. */
+    id: number;
+    /** What was last being done about Spotify not being open. */
+    note: string | null;
+    text: string;
+  }>({ turn: 0, id: 0, note: null, text: "" });
+  const note = trouble === null ? null : recoveryNote(trouble);
   useEffect(() => {
     /*
      * Every message that has not been spoken yet, not just the newest.
@@ -744,11 +777,19 @@ function StatusRegion() {
       unspoken.push({ id: offer.id, text: `${offer.message} ${offer.label} is available.` });
     }
 
-    if (unspoken.length === 0) return;
+    if (unspoken.length === 0 && note === spoken.note) return;
     unspoken.sort((a, b) => a.id - b.id);
-    const newest = unspoken[unspoken.length - 1]!;
-    setSpoken({ id: newest.id, text: unspoken.map((entry) => entry.text).join(" ") });
-  }, [messages, offer, spoken.id]);
+    const texts = unspoken.map((entry) => entry.text);
+    // After the failure it is about. That music will start by itself is the
+    // one thing nobody should find out by hearing it.
+    if (note !== null && note !== spoken.note) texts.push(note);
+    setSpoken({
+      turn: texts.length === 0 ? spoken.turn : spoken.turn + 1,
+      id: unspoken.at(-1)?.id ?? spoken.id,
+      note,
+      text: texts.length === 0 ? spoken.text : texts.join(" "),
+    });
+  }, [messages, offer, note, spoken]);
 
   return (
     <>
@@ -757,11 +798,11 @@ function StatusRegion() {
           same time as its text is not announced (§17). The visible surface
           below is a separate node, so dismissing it never mutes the reader. */}
       <div role="status" aria-live="polite" className="sr-only">
-        {/* Keyed on the announce counter, not the message. A live region only
+        {/* Keyed on a counter, not the message. A live region only
             speaks when its content changes, so pressing the same inert control
             twice used to be silent — the second announce wrote an equal string
             and the text node never mutated. Re-keying mounts a fresh node. */}
-        <span key={spoken.id}>{spoken.text}</span>
+        <span key={spoken.turn}>{spoken.text}</span>
       </div>
 
       {/* Bottom-right of the shell, over the canvas so it reads from any panel
@@ -783,13 +824,18 @@ function StatusRegion() {
          * scroll out of reach is not a recovery.
          */}
         <div className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto">
-          {messages.map((message) => (
+          {cards.map((card) => (
             <StatusCard
-              key={message.id}
-              tone={message.tone}
-              message={message.message}
-              onDismiss={() => dismissMessage(message.id)}
-            />
+              key={card.key}
+              tone={card.tone}
+              message={card.message}
+              times={card.times}
+              onDismiss={() => dismissMessage(card.id)}
+            >
+              {trouble !== null && trouble.message === card.message && (
+                <DeviceTrouble trouble={trouble} />
+              )}
+            </StatusCard>
           ))}
         </div>
 
@@ -833,13 +879,19 @@ function StatusRegion() {
 function StatusCard({
   tone,
   message,
+  times = 1,
   onDismiss,
   action,
+  children,
 }: {
   tone: StatusTone;
   message: string;
+  /** How often it has happened while the card was up. Only said of a failure. */
+  times?: number;
   onDismiss: () => void;
   action?: ReactNode;
+  /** Under the message: more to do about it than one button. */
+  children?: ReactNode;
 }) {
   const isFailure = tone === "failure";
 
@@ -862,12 +914,15 @@ function StatusCard({
     >
       {isFailure && (
         <span aria-hidden="true" className="text-danger mt-px shrink-0 text-label font-medium">
-          Failed
+          {times === 1 ? "Failed" : `Failed ${times} times`}
         </span>
       )}
-      <p aria-hidden="true" className="text-ink min-w-0 flex-1 text-label leading-relaxed">
-        {message}
-      </p>
+      <div className="min-w-0 flex-1">
+        <p aria-hidden="true" className="text-ink text-label leading-relaxed">
+          {message}
+        </p>
+        {children}
+      </div>
 
       {action}
 

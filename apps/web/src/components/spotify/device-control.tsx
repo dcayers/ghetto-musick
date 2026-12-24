@@ -1,0 +1,125 @@
+import {
+  Button,
+  Collection,
+  Header,
+  Menu,
+  MenuItem,
+  MenuSection,
+  MenuTrigger,
+  Popover,
+  Separator,
+} from "react-aria-components";
+import { Check, ChevronDown, MonitorSpeaker } from "lucide-react";
+
+import { SPOTIFY_APP_URL, SPOTIFY_WEB_PLAYER_URL } from "../../lib/open-spotify.js";
+import {
+  chooseSpotifyDevice,
+  playsOn,
+  refreshSpotifyDevices,
+  usableDevices,
+  useSpotifyDevices,
+  whereSpotifyPlays,
+} from "../../state/spotify-devices.js";
+import { cx, Truncate } from "../primitives.js";
+import { MENU_ITEM, MENU_POPOVER } from "../timeline/effect-menu.js";
+
+/**
+ * Where Spotify will play, said before Play is pressed, and the choice when
+ * there is more than one place.
+ *
+ * Opening it asks Spotify again: what is listed is about to be used, and it may
+ * be from when the workspace was opened.
+ */
+export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
+  const state = useSpotifyDevices();
+  const label = whereSpotifyPlays(state);
+  const target = playsOn(state);
+  const devices = state.list?.devices ?? [];
+  const usable = usableDevices(state.list);
+
+  return (
+    <MenuTrigger onOpenChange={(isOpen) => isOpen && refreshSpotifyDevices()}>
+      <Button
+        aria-label={`${label}. Choose where Spotify plays`}
+        className="rounded-control text-ink-muted hover:bg-surface-hover hover:text-ink flex h-7 min-w-0 shrink-0 items-center gap-1 px-1.5 text-label transition-colors"
+      >
+        <MonitorSpeaker size={14} aria-hidden="true" className="shrink-0" />
+        {/* Without the words where there is no room, or where the song's own
+            credit beside it names the device already. */}
+        <span className={cx("max-w-44 min-w-0", isBare ? "hidden" : "hidden md:block")}>
+          <Truncate>{label}</Truncate>
+        </span>
+        <ChevronDown size={12} aria-hidden="true" className="shrink-0" />
+      </Button>
+      <Popover placement="bottom end" className={cx(MENU_POPOVER, "max-w-72")}>
+        <Menu
+          aria-label="Where Spotify plays"
+          className="outline-none"
+          onAction={(key) => key === "look" && refreshSpotifyDevices()}
+        >
+          <MenuSection
+            selectionMode="single"
+            disallowEmptySelection
+            selectedKeys={target?.ref == null ? [] : [target.ref]}
+            onSelectionChange={(keys) => {
+              const [ref] = keys;
+              if (typeof ref === "string") chooseSpotifyDevice(ref);
+            }}
+          >
+            <Header className="text-ink-subtle px-2 py-1 text-label">
+              {state.failure ?? (devices.length === 0 ? `${label}.` : "Play Spotify on")}
+            </Header>
+            <Collection
+              items={devices.map((device, index) => ({ device, id: device.ref ?? `none-${index}` }))}
+            >
+              {({ id, device }) => {
+                const canPlay = usable.includes(device);
+                return (
+                  <MenuItem
+                    id={id}
+                    textValue={device.name}
+                    isDisabled={!canPlay}
+                    className={MENU_ITEM}
+                  >
+                    {({ isSelected }) => (
+                      <>
+                        <span className="grid w-3.5 shrink-0 place-items-center" aria-hidden="true">
+                          {isSelected && <Check size={13} className="text-accent-text" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <Truncate>{device.name}</Truncate>
+                          {!canPlay && (
+                            <span className="block text-label">Other apps cannot control it.</span>
+                          )}
+                        </span>
+                      </>
+                    )}
+                  </MenuItem>
+                );
+              }}
+            </Collection>
+          </MenuSection>
+          <Separator className="bg-border-quiet my-1 h-px" />
+          {usable.length === 0 && (
+            <>
+              <MenuItem href={SPOTIFY_APP_URL} className={MENU_ITEM}>
+                Open Spotify
+              </MenuItem>
+              <MenuItem
+                href={SPOTIFY_WEB_PLAYER_URL}
+                target="_blank"
+                rel="noreferrer noopener"
+                className={MENU_ITEM}
+              >
+                Open the web player
+              </MenuItem>
+            </>
+          )}
+          <MenuItem id="look" shouldCloseOnSelect={false} className={MENU_ITEM}>
+            {state.isReading ? "Looking…" : "Look again"}
+          </MenuItem>
+        </Menu>
+      </Popover>
+    </MenuTrigger>
+  );
+}

@@ -1,0 +1,58 @@
+import { useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
+
+import { getSpotifyConnection, spotifyConnectionQueryKey } from "../../lib/spotify-api.js";
+import { hasSpotifySongs, usePlayback } from "../../state/playback.js";
+import {
+  forgetSpotifyDevices,
+  refreshSpotifyDevices,
+  setSpotifyAccountName,
+} from "../../state/spotify-devices.js";
+import { useWorkspace } from "../../state/workspace.js";
+
+/**
+ * Keeps what the app knows about the listener's Spotify devices fresh, for as
+ * long as there is something for Spotify to play.
+ *
+ * Read when that begins, which for a set with Spotify songs is when the
+ * workspace opens, and when the window gets the focus again: going to Spotify
+ * and back is what changes the answer. Never on a timer, and never for a set
+ * that is played from files alone.
+ */
+export function SpotifyDevicesHost() {
+  const isLive = useWorkspace((state) => state.source === "live");
+  const plan = usePlayback((state) => state.audition?.plan ?? state.plan);
+  // Songs count only once the connection may play them, so this is false too
+  // while there is no connection, or one that cannot.
+  const isNeeded = hasSpotifySongs(plan);
+
+  // The same query as `useSpotifyAccess`, which costs no request of its own.
+  const { data } = useQuery({
+    queryKey: spotifyConnectionQueryKey,
+    queryFn: getSpotifyConnection,
+    enabled: isLive,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const account = data?.connected === true ? data.connectedAt : null;
+  const accountName = data?.connected === true ? data.displayName : null;
+
+  useEffect(() => setSpotifyAccountName(accountName), [accountName]);
+
+  const known = useRef(account);
+  useEffect(() => {
+    if (known.current === account) return;
+    known.current = account;
+    // Another connection has other devices.
+    forgetSpotifyDevices();
+  }, [account]);
+
+  useEffect(() => {
+    if (!isNeeded) return;
+    refreshSpotifyDevices();
+    window.addEventListener("focus", refreshSpotifyDevices);
+    return () => window.removeEventListener("focus", refreshSpotifyDevices);
+  }, [isNeeded, account]);
+
+  return null;
+}
