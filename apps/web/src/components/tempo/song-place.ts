@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   isAudible,
@@ -69,6 +69,12 @@ export interface SongPlace {
   /** Plays it, from where it is heard alone. Null when it cannot be. */
   readonly play: (() => void) | null;
   readonly pause: () => void;
+  /**
+   * For a DJ who goes on to another song: pauses what was started from here, so
+   * that nobody taps the next song to this one's music. Says what became of the
+   * music, or null when none was on.
+   */
+  readonly leave: () => string | null;
   /** How far into it this moment is. Null while it is not being heard. */
   readonly now: () => number | null;
   /** Spotify plays it, and is only asked every few seconds how far into it that is. */
@@ -81,6 +87,7 @@ export function useSongPlace(trackId: string): SongPlace {
   const heard = usePlayback((state) => isHeard(state, trackId));
   const entry = usePlayback((state) => playedEntry(state.plan, trackId));
   const [cursorSeconds] = useState(() => cursorInSong(usePlayback.getState(), trackId));
+  const isStartedHere = useRef(false);
 
   return {
     isHeard: heard,
@@ -89,9 +96,20 @@ export function useSongPlace(trackId: string): SongPlace {
         ? null
         : () => {
             const { plan, playFrom } = usePlayback.getState();
+            isStartedHere.current = true;
             playFrom(aloneFrom(plan, entry));
           },
     pause: () => usePlayback.getState().pause(),
+    leave: () => {
+      const { status, pause } = usePlayback.getState();
+      if (status !== "playing") return null;
+      // The DJ had the set on before, and has the transport to stop it with.
+      if (!isStartedHere.current) return "The set is still playing.";
+      // The transport's own Pause, which leaves music alone that FlowGraph did
+      // not start (ADR-0014).
+      pause();
+      return "The music is paused.";
+    },
     now: () => songNow(trackId),
     isOnSpotify: entry?.medium === "spotify",
     cursorSeconds,
