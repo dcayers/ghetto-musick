@@ -509,6 +509,34 @@ describe("what the message promises", () => {
     expect(h.trouble()?.note).toBe(CHOOSE);
   });
 
+  it("is no start by itself on the one computer that the DJ is asked about", async () => {
+    const h = harness();
+    h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-not-chosen", triedRef: null });
+    h.state.open = listOf(MAC);
+    await h.pass(30);
+    expect(h.starts).toEqual([]);
+    expect(h.trouble()).toMatchObject({ note: CHOOSE, offer: { ref: "mac" } });
+  });
+
+  it("is kept when Spotify says that the device has gone, and has it in its list", async () => {
+    for (const isChosen of [true, false]) {
+      const h = harness();
+      if (isChosen) h.state.chosen = MAC;
+      h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-gone", triedRef: "mac" }, {
+        ref: "mac",
+        name: MAC.name,
+      });
+      h.state.open = listOf(MAC, OFFICE);
+      h.recovery.sawDevices(h.state.open);
+      expect(h.trouble()?.note).toBe(BY_ITSELF);
+      // Not at once: it has only just refused.
+      await h.pass(9);
+      expect(h.starts).toEqual([]);
+      await h.pass(1);
+      expect(h.starts).toEqual(["mac"]);
+    }
+  });
+
   it("is kept when nothing was tried on the device that the set was going to", async () => {
     const h = harness();
     h.fail(CLOSED, { devices: [MAC, OFFICE], problem: "device-not-chosen", triedRef: null }, {
@@ -519,6 +547,122 @@ describe("what the message promises", () => {
     h.state.open = listOf(MAC, OFFICE);
     await h.pass(5);
     expect(h.starts).toEqual(["mac"]);
+  });
+});
+
+describe("a device that comes and goes, and does not start", () => {
+  it("is tried less and less often, until a press", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    const tries: number[] = [];
+    for (let second = 1; second <= 100; second += 1) {
+      const before = h.starts.length;
+      await h.pass(1);
+      if (h.starts.length === before) continue;
+      tries.push(second);
+      h.fail(CLOSED, { devices: [], problem: "device-gone", triedRef: "mac" }, {
+        ref: "mac",
+        name: MAC.name,
+      });
+    }
+    expect(tries).toEqual([5, 15, 35, 75]);
+  });
+
+  it("is tried at once when the DJ chooses it", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    await h.pass(5);
+    h.fail(CLOSED, { devices: [], problem: "device-gone", triedRef: "mac" });
+    await h.pass(2);
+    expect(h.starts).toEqual(["mac"]);
+    h.state.chosen = MAC;
+    h.recovery.sawDevices(h.state.open);
+    await h.pass(1);
+    expect(h.starts).toEqual(["mac", "mac"]);
+
+    // Which is one try, and the choice is not a new one every time.
+    h.fail(CLOSED, { devices: [], problem: "device-gone", triedRef: "mac" });
+    await h.pass(9);
+    expect(h.starts).toEqual(["mac", "mac"]);
+  });
+
+  it("does not keep the DJ from another that is open, unless they chose it", async () => {
+    const known = { ref: "mac", name: MAC.name };
+    const gone: NoDevice = { devices: [MAC, PHONE], problem: "device-gone", triedRef: "mac" };
+    const h = harness();
+    h.fail(CLOSED, gone, known);
+    expect(h.trouble()?.offer).toMatchObject({ ref: "phone" });
+    h.state.open = listOf(MAC, PHONE);
+    await h.pass(5);
+    expect(h.trouble()?.offer).toMatchObject({ ref: "phone" });
+    expect(h.starts).toEqual([]);
+    // The one that the set was on still has its turn.
+    await h.pass(5);
+    expect(h.starts).toEqual(["mac"]);
+
+    const chosen = harness();
+    chosen.state.chosen = MAC;
+    chosen.fail(CLOSED, gone, known);
+    chosen.state.open = listOf(MAC, PHONE);
+    await chosen.pass(5);
+    expect(chosen.trouble()?.offer).toBeNull();
+  });
+
+  it("is tried again no sooner than ten seconds after the last try", async () => {
+    const h = harness();
+    h.fail();
+    const tries: number[] = [];
+    for (let second = 0; second < 60; second += 1) {
+      h.state.open = second % 10 < 5 ? listOf(MAC) : listOf();
+      const before = h.starts.length;
+      await h.pass(1);
+      if (h.starts.length === before) continue;
+      tries.push(second);
+      h.fail(CLOSED, { ...NOTHING_OPEN, triedRef: "mac" });
+      h.state.open = listOf();
+      await h.pass(1);
+      second += 1;
+    }
+    expect(tries.length).toBeGreaterThan(2);
+    for (const [index, at] of tries.entries()) {
+      if (index > 0) expect(at - tries[index - 1]!).toBeGreaterThanOrEqual(10);
+    }
+  });
+
+  it("is waited for all the same, and started on when the ten seconds are over", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    await h.pass(5);
+    expect(h.starts).toEqual(["mac"]);
+    // Listed again in the same moment, as if it were new.
+    h.fail(CLOSED, { ...NOTHING_OPEN, triedRef: "mac" });
+    await h.pass(9);
+    expect(h.starts).toEqual(["mac"]);
+    expect(h.trouble()?.phase).toBe("waiting");
+    await h.pass(1);
+    expect(h.starts).toEqual(["mac", "mac"]);
+  });
+});
+
+describe("a press that takes the place of the app's own start", () => {
+  it("has the message say that it is tried, all the way", async () => {
+    const h = harness();
+    h.fail();
+    h.state.open = listOf(MAC);
+    await h.pass(5);
+    expect(h.recovery.deviceRef).toBe("mac");
+    const notes: (string | null | undefined)[] = [];
+    h.recovery.isPressedInstead(() => {
+      h.move({ status: "paused" });
+      notes.push(h.trouble()?.note);
+      h.move({ status: "playing" });
+    });
+    expect([...notes, h.trouble()?.note]).toEqual(["Trying again.", "Trying again."]);
+    // The start is the DJ's, and not one that is made because of the device.
+    expect(h.recovery.deviceRef).toBeNull();
   });
 });
 

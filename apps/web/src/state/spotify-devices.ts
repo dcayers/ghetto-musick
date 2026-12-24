@@ -47,6 +47,8 @@ export interface PlayedOn extends ChosenDevice {
    * so when it is asked to play on one that has gone.
    */
   readonly isOpen: boolean;
+  /** The DJ moved the song here in Spotify. A set that goes on does not leave it for another. */
+  readonly isMovedTo?: boolean | undefined;
 }
 
 export interface SpotifyDevicesState {
@@ -178,8 +180,11 @@ export function learnSpotifyDevices(
   if (playedOn !== null) {
     const isListed = usableDevices(list).some((device) => device.ref === playedOn?.ref);
     // The player has just named it, and knows better than a list that does not.
-    if (isListed || askedAt - heardAt >= HEARD_MS) playedOn = { ...playedOn, isOpen: isListed };
+    const heardFor = HEARD_MS - (askedAt - heardAt);
+    if (isListed || heardFor <= 0) playedOn = { ...playedOn, isOpen: isListed };
+    else learnAgain(list, heardFor);
   }
+  if (list !== before.list) listAskedAt = askedAt;
   useSpotifyDevices.setState({ list, failure: null, playedOn });
   if (isPressedBlind) goWithShownDevice(false);
 
@@ -202,6 +207,31 @@ export function learnSpotifyDevices(
 const HEARD_MS = 10_000;
 /** When Spotify's player last named the device that our music is on, on the clock of `elapsedMs`. */
 let heardAt = -Infinity;
+
+/** When the list there is was asked for, on the same clock. */
+let listAskedAt = -Infinity;
+
+/**
+ * A list that has to wait for what the player said counts once that is old, if
+ * nothing newer was said. The player that names the device again has the last
+ * word on it, and not a list from before that.
+ */
+function learnAgain(list: SpotifyDeviceList, afterMs: number): void {
+  const wasHeardAt = heardAt;
+  setTimeout(() => {
+    if (heardAt === wasHeardAt && useSpotifyDevices.getState().list === list) {
+      learnSpotifyDevices(list);
+    }
+  }, afterMs);
+}
+
+/** The device that was the active one by the list there is, unless that is from before `since`. */
+export function activeSince(since: number): string | null {
+  const { list } = useSpotifyDevices.getState();
+  if (listAskedAt <= since) return null;
+  return usableDevices(list).find((device) => device.isActive)?.ref ?? null;
+}
+
 /** When the DJ made the choice there is, on the same clock. */
 let chosenAt = -Infinity;
 /** Play was pressed while the screen still said that it was looking for a device. */
@@ -224,9 +254,10 @@ export function heardOnDevice(
   const isOverruled =
     chosen !== null && chosen.ref !== ref && movedSince !== null && chosenAt <= movedSince;
   // Said again every few seconds while a song plays, and mostly nothing new.
-  if (playedOn?.ref === ref && playedOn.isOpen && !isOverruled) return;
+  if (playedOn?.ref === ref && playedOn.isOpen && !isOverruled && movedSince === null) return;
+  const isMovedTo = movedSince !== null || wasMovedTo(ref);
   useSpotifyDevices.setState({
-    playedOn: { ref, name, isOpen: true },
+    playedOn: { ref, name, isOpen: true, isMovedTo },
     chosen: isOverruled ? { ref, name } : chosen,
   });
 }
@@ -250,14 +281,21 @@ export function goWithShownDevice(isNew = true): void {
   const shown = playsOn(state);
   isPressedBlind = shown === null && state.list === null && state.isReading;
   if (shown === null && !isNew) return;
-  useSpotifyDevices.setState({
-    playedOn: shown === null ? null : { ref: shown.ref, name: shown.name, isOpen: true },
-  });
+  if (shown === null) forgetPlayedOn();
+  else goWithDevice(shown);
 }
 
 /** The set goes to this device, which the DJ has been told of. */
 export function goWithDevice({ ref, name }: ChosenDevice): void {
-  useSpotifyDevices.setState({ playedOn: { ref, name, isOpen: true } });
+  useSpotifyDevices.setState({
+    playedOn: { ref, name, isOpen: true, isMovedTo: wasMovedTo(ref) },
+  });
+}
+
+/** The set is on this device, because the DJ moved it there. */
+function wasMovedTo(ref: string): boolean | undefined {
+  const { playedOn } = useSpotifyDevices.getState();
+  return playedOn?.ref === ref ? playedOn.isMovedTo : undefined;
 }
 
 /**
@@ -368,14 +406,23 @@ export function refreshSpotifyDevicesOnFocus(): void {
   refreshSpotifyDevices(true);
 }
 
-/** Has Play use this device from now on, until another is chosen. */
+/** Has Play use this device from now on, until another is chosen. For one in the list. */
 export function chooseSpotifyDevice(ref: string): void {
   const { list, chosen } = useSpotifyDevices.getState();
   const device = usableDevices(list).find((each) => each.ref === ref);
   if (list === null || device === undefined || ref === chosen?.ref) return;
-  chosenAt = elapsedMs();
-  useSpotifyDevices.setState({ chosen: { ref, name: device.name } });
-  useWorkspace.getState().announce(`Spotify will play on ${device.name}.`);
+  chooseOfferedDevice({ ref, name: device.name });
   // What is open has not changed, and what it means for a Play that waits has.
   for (const listener of listeners) listener(list);
+}
+
+/**
+ * The same for a device that the DJ was asked about. It need not be in the list
+ * on screen: the question can come from a refused Play, when no list can be read.
+ */
+export function chooseOfferedDevice({ ref, name }: ChosenDevice): void {
+  if (ref === useSpotifyDevices.getState().chosen?.ref) return;
+  chosenAt = elapsedMs();
+  useSpotifyDevices.setState({ chosen: { ref, name } });
+  useWorkspace.getState().announce(`Spotify will play on ${name}.`);
 }
