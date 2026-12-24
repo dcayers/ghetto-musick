@@ -80,6 +80,20 @@ export interface AnalysisUpsert {
   readonly cues: readonly CueUpsert[];
 }
 
+/**
+ * What matching a streaming entry reads from a stored track: which row it
+ * is, and the provider id it holds, if any.
+ */
+export type StreamingTrackRow = Pick<Track, "id" | "sourceProvider" | "sourceExternalId">;
+
+/** The stored streaming tracks of one workspace, as they were when read. */
+export interface StreamingTrackIndex {
+  /** By `externalKey`. Only rows that hold a provider id are here. */
+  readonly byExternalId: ReadonlyMap<string, StreamingTrackRow>;
+  /** By `streamingKey`. Every row is here, oldest first under each key. */
+  readonly byTitleArtist: ReadonlyMap<string, readonly StreamingTrackRow[]>;
+}
+
 export class ImportRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -134,22 +148,30 @@ export class ImportRepository {
    * provider id we could not read, and it is deliberately not presented as
    * more than a guess: it is case-folded and exact, and anything it fails to
    * match becomes a new track rather than merging into a plausible neighbour.
+   *
+   * A title and artist can belong to several rows: two recordings of one
+   * song, or a track typed in by hand beside the one imported. So
+   * `byTitleArtist` holds every row for a key rather than whichever was read
+   * last, oldest first, and the caller decides which of them an entry may
+   * take. The order is fixed so that the same guess is made on every run.
    */
-  async streamingTrackIndex(workspaceId: string): Promise<{
-    byExternalId: Map<string, Track>;
-    byTitleArtist: Map<string, Track>;
-  }> {
+  async streamingTrackIndex(workspaceId: string): Promise<StreamingTrackIndex> {
     const tracks = await this.prisma.track.findMany({
       where: { workspaceId, deletedAt: null, localFile: { is: null } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
 
     const byExternalId = new Map<string, Track>();
-    const byTitleArtist = new Map<string, Track>();
+    const byTitleArtist = new Map<string, Track[]>();
     for (const track of tracks) {
       if (track.sourceProvider !== null && track.sourceExternalId !== null) {
         byExternalId.set(externalKey(track.sourceProvider, track.sourceExternalId), track);
       }
-      byTitleArtist.set(streamingKey(track.title, track.artist), track);
+
+      const key = streamingKey(track.title, track.artist);
+      const sharing = byTitleArtist.get(key);
+      if (sharing) sharing.push(track);
+      else byTitleArtist.set(key, [track]);
     }
     return { byExternalId, byTitleArtist };
   }

@@ -11,6 +11,8 @@ import {
   type ImportCounts,
   type ImportRepository,
   type LocalFileUpsert,
+  type StreamingTrackIndex,
+  type StreamingTrackRow,
   type TrackUpsert,
 } from "./import.repository.js";
 import {
@@ -29,9 +31,9 @@ import {
  *
  * Idempotent, which §12.4 requires. A local entry matches on its canonical
  * path; a streaming entry matches on the provider id Serato stores in the
- * `pfil` slot, falling back to case-folded title and artist when there is
- * none. Re-running produces updates rather than duplicates, and the run
- * summary says which.
+ * `pfil` slot, falling back to case-folded title and artist only where no
+ * provider id contradicts it (`StreamingMatcher`, below). Re-running produces
+ * updates rather than duplicates, and the run summary says which.
  *
  * A local file that is on the disk is also looked inside, for the beat grid
  * and cue points Serato keeps in the file itself (ADR-0010 §2). That is a
@@ -110,7 +112,10 @@ export class ImportService {
     manifests: readonly SeratoTrackManifest[],
   ): Promise<ImportCounts> {
     const byHash = await this.repository.localFilesByHash(workspaceId);
-    const streamingIndex = await this.repository.streamingTrackIndex(workspaceId);
+    const streamingRows = new StreamingMatcher(
+      await this.repository.streamingTrackIndex(workspaceId),
+      manifests,
+    );
 
     let created = 0;
     let updated = 0;
@@ -129,22 +134,17 @@ export class ImportService {
       if (manifest.filePath === null) {
         streaming += 1;
 
-        // The provider id is exact and survives a retitle, so it is tried
-        // first; title and artist are the fallback for an entry we could not
-        // read one from.
+        // What makes two entries the same entry: the provider id, which is
+        // exact and survives a retitle, or title and artist for an entry we
+        // could not read one from.
         const identity =
-          manifest.streamingProvider !== null && manifest.streamingId !== null
-            ? externalKey(manifest.streamingProvider, manifest.streamingId)
-            : streamingKey(manifest.title, manifest.artist);
+          providerKey(manifest.streamingProvider, manifest.streamingId) ??
+          streamingKey(manifest.title, manifest.artist);
 
         if (seenStreamingKeys.has(identity)) continue;
         seenStreamingKeys.add(identity);
 
-        const existing =
-          (manifest.streamingProvider !== null && manifest.streamingId !== null
-            ? streamingIndex.byExternalId.get(identity)
-            : undefined) ??
-          streamingIndex.byTitleArtist.get(streamingKey(manifest.title, manifest.artist));
+        const existing = streamingRows.find(manifest);
 
         if (existing) {
           await this.repository.updateTrackWithFile(workspaceId, existing.id, track, null);
@@ -202,6 +202,88 @@ export class ImportService {
       streamingSeen: streaming,
     };
   }
+}
+
+/**
+ * Finds the stored row for a streaming entry, if it has one.
+ *
+ * There are two ways to match, and they are not equals.
+ *
+ * **Exactly.** The entry and the row have the same identity: the same
+ * provider id, or, for an entry with no id, a row with no id and the same
+ * title and artist. A provider id survives a retitle, which is why an entry
+ * that has one is looked up by it and by nothing else.
+ *
+ * **By a guess**, on title and artist, when exactly one of the two holds a
+ * provider id. Both directions are worth having: an entry whose id could not
+ * be read this time still finds its row, and a row first imported without an
+ * id gains one when Serato supplies it.
+ *
+ * What never matches is an entry with one provider id and a row with
+ * another. Those are two recordings that share a title, a radio edit and an
+ * extended mix, and matching them wrote the newer one over the stored one,
+ * provider id included.
+ *
+ * Within a run a row goes to one entry. Every exact match is settled before
+ * any guess is made, so an entry that names a row keeps it wherever it sits
+ * in the list, and a row one guess has taken is not offered to the next. An
+ * entry left with no row is created: Serato lists it separately, so it is a
+ * track of its own.
+ *
+ * The index is read once, before the run, and not refreshed. It does not
+ * need to be. A row created during the run belongs to the entry that created
+ * it, and no other entry in the run has that entry's identity.
+ */
+class StreamingMatcher {
+  /** Rows that belong to an entry in this run, and so are closed to a guess. */
+  private readonly spokenFor = new Set<string>();
+
+  constructor(
+    private readonly index: StreamingTrackIndex,
+    manifests: readonly SeratoTrackManifest[],
+  ) {
+    for (const manifest of manifests) {
+      if (manifest.filePath !== null) continue;
+      const own = this.exact(manifest);
+      if (own) this.spokenFor.add(own.id);
+    }
+  }
+
+  /** Call once for each entry: a row found by a guess is taken. */
+  find(manifest: SeratoTrackManifest): StreamingTrackRow | undefined {
+    const own = this.exact(manifest);
+    if (own) return own;
+
+    const hasId = providerKey(manifest.streamingProvider, manifest.streamingId) !== null;
+    const guess = this.sharingTitle(manifest).find(
+      (row) =>
+        (providerKey(row.sourceProvider, row.sourceExternalId) !== null) !== hasId &&
+        !this.spokenFor.has(row.id),
+    );
+    if (guess) this.spokenFor.add(guess.id);
+    return guess;
+  }
+
+  private exact(manifest: SeratoTrackManifest): StreamingTrackRow | undefined {
+    const key = providerKey(manifest.streamingProvider, manifest.streamingId);
+    return key !== null
+      ? this.index.byExternalId.get(key)
+      : this.sharingTitle(manifest).find(
+          (row) => providerKey(row.sourceProvider, row.sourceExternalId) === null,
+        );
+  }
+
+  private sharingTitle(manifest: SeratoTrackManifest): readonly StreamingTrackRow[] {
+    return this.index.byTitleArtist.get(streamingKey(manifest.title, manifest.artist)) ?? [];
+  }
+}
+
+/**
+ * The key a provider id is matched on, or null where there is not a whole
+ * one. Half an id, a provider with no id or the reverse, names nothing.
+ */
+function providerKey(provider: string | null, externalId: string | null): string | null {
+  return provider !== null && externalId !== null ? externalKey(provider, externalId) : null;
 }
 
 function toTrackUpsert(manifest: SeratoTrackManifest): TrackUpsert {
