@@ -585,6 +585,23 @@ test.describe("what a review of the timeline found", () => {
     await list.locator("tbody tr").first().focus();
     await expectReference();
 
+    // The command palette has it too, with no canvas there to offer it.
+    // Its key goes by the platform the page is told it is on, not by this one.
+    const isApple = await page.evaluate(() =>
+      /mac|iphone|ipad|ipod/i.test(
+        (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
+          ?.platform ?? navigator.platform,
+      ),
+    );
+    await page.keyboard.press(isApple ? "Meta+k" : "Control+k");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.getByRole("searchbox", { name: /search commands/i }).fill("Show keys");
+    await palette.getByRole("menuitem", { name: /^Show keys and gestures/ }).click();
+    await expect(palette).toHaveCount(0);
+    await expect(reference()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(reference()).toHaveCount(0);
+
     // In the booth, Escape closes what is open there and not the booth.
     await page.getByRole("button", { name: "Open booth view" }).click();
     const booth = page.getByRole("region", { name: /^Booth view/ });
