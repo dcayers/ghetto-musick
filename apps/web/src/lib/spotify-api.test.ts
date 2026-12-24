@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError } from "./api.js";
+import { ApiError, api } from "./api.js";
 import {
   SPOTIFY_OUTCOME_MESSAGE,
+  SpotifyDeviceError,
   describeSpotifyImport,
   grantsSpotifyPlayback,
   isSpotifyConnectionProblem,
+  playOnSpotify,
   readSpotifyOutcome,
   spotifyAccessOf,
   spotifyFailureMessage,
@@ -192,7 +194,7 @@ describe("spotifyAccessOf", () => {
 
 describe("spotifyFailureMessage", () => {
   it("passes on the server's sentence, which is written to be acted on", () => {
-    const message = "Spotify is not open anywhere on this account. Open Spotify on this computer or on a phone, then press Play again.";
+    const message = "Spotify says it has no active device to play on. Play any song in the Spotify app for a moment, then press Play here again.";
     expect(spotifyFailureMessage(new ApiError(message, 409))).toBe(message);
   });
 
@@ -206,5 +208,68 @@ describe("spotifyFailureMessage", () => {
     expect(spotifyFailureMessage(new TypeError("Failed to fetch"))).toBe(
       "FlowGraph's server could not be reached, so Spotify was not told.",
     );
+  });
+});
+
+describe("playOnSpotify", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The API answering a Play, whatever is asked of it. */
+  function answer(status: number, body: object) {
+    const reply = status < 400 ? { data: body } : { error: body };
+    return vi
+      .spyOn(api, "PUT")
+      .mockResolvedValue({ ...reply, response: new Response(null, { status }) } as never);
+  }
+
+  it("names a device only when one is chosen", async () => {
+    const put = answer(200, { spotifyId: "s1" });
+
+    await playOnSpotify("t1", 500);
+    await playOnSpotify("t1", 500, "abcdefghijklmnopqrstuv");
+
+    expect(put.mock.calls.map(([, init]) => (init as { body: unknown }).body)).toEqual([
+      { trackId: "t1", positionMs: 500 },
+      { trackId: "t1", positionMs: 500, deviceRef: "abcdefghijklmnopqrstuv" },
+    ]);
+  });
+
+  it("says which device problem it was, and what was open", async () => {
+    const devices = [
+      { ref: null, name: "Car", type: "Automobile", isActive: true, isControllable: false },
+    ];
+    answer(409, { message: "Not here.", code: "device-unusable", details: { devices } });
+
+    const failure = await playOnSpotify("t1", 0).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(SpotifyDeviceError);
+    // Still what everything that already handles a failed Play looks for.
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({
+      message: "Not here.",
+      status: 409,
+      problem: "device-unusable",
+      devices,
+    });
+  });
+
+  it("does not know the devices when the server could not read them", async () => {
+    answer(409, { message: "No active device.", code: "no-active-device" });
+
+    await expect(playOnSpotify("t1", 0)).rejects.toMatchObject({
+      problem: "no-active-device",
+      devices: null,
+    });
+  });
+
+  it("leaves a conflict that is not about a device as a plain failure", async () => {
+    answer(409, { message: "Spotify is not connected." });
+
+    const failure = await playOnSpotify("t1", 0).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).not.toBeInstanceOf(SpotifyDeviceError);
   });
 });
