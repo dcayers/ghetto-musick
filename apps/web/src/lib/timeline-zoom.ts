@@ -28,7 +28,7 @@ export const MAX_FIT = 5;
 /**
  * As close as it goes: far enough in to work on single beats, with 36px from
  * one to the next at 120 BPM, and never under 24px at any tempo a set is mixed
- * at (180 BPM). A laptop's window then has seven or eight bars in it, which is
+ * at (180 BPM). A laptop's window then has five to eight bars in it, which is
  * still enough to see where in a phrase they are.
  *
  * A second has room for its own label on the ruler, and half a second for a
