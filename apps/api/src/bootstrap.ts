@@ -25,6 +25,7 @@ import {
   SET_SERVICE,
   SET_VERSION_SERVICE,
   SET_EFFECT_SERVICE,
+  SET_EDIT_SERVICE,
   IMPORT_SERVICE,
   EXPORT_SERVICE,
   SPOTIFY_CONNECTION_SERVICE,
@@ -42,6 +43,8 @@ import { SetVersionRepository } from "./sets/set-version.repository.js";
 import { SetVersionService } from "./sets/set-version.service.js";
 import { SetEffectRepository } from "./sets/set-effect.repository.js";
 import { SetEffectService } from "./sets/set-effect.service.js";
+import { SetEditRepository } from "./sets/set-edit.repository.js";
+import { SetEditService } from "./sets/set-edit.service.js";
 import { ImportRepository } from "./imports/import.repository.js";
 import { ImportService } from "./imports/import.service.js";
 import { LocalSeratoSource } from "./imports/serato-source.js";
@@ -110,6 +113,7 @@ function registerProviders(prisma: PrismaClient, auth: Auth, env: Env): void {
     SET_EFFECT_SERVICE,
     new SetEffectService(new SetEffectRepository(prisma)),
   );
+  container.registerValue(SET_EDIT_SERVICE, new SetEditService(new SetEditRepository(prisma)));
   // The local reader is the only `SeratoSource` today. A desktop bridge
   // (ADR-0006) registers a different one here and nothing else changes.
   const seratoSource = new LocalSeratoSource(homedir(), env.SERATO_ROOTS);
