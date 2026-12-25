@@ -816,6 +816,9 @@ function TrimHandle({
  * Only for the clip being worked on, and only a hint: dashed and faint, under
  * every clip, and nothing to press. It is there so that pulling an edge back
  * out is pulling it towards something.
+ *
+ * `until` is where it ends at the latest, for a set that has nothing past its
+ * end to scroll to. Cut off there, it has no line at that side.
  */
 export function TrimmedAway({
   track,
@@ -823,30 +826,37 @@ export function TrimmedAway({
   box,
   lane,
   pxPerSecond,
+  until,
 }: {
   track: WorkspaceTrack;
   clip: TimelineClip;
   box: Box;
   lane: Lane;
   pxPerSecond: number;
+  until: number | null;
 }) {
   const before = Math.round(clip.inSeconds * pxPerSecond);
   // With the song's length not known, what is after the out point is not
   // either, and there may be nothing there.
   const whole = Math.round(clip.audioSeconds * pxPerSecond);
   const after = track.durationSeconds === null ? 0 : whole - before - box.width;
+  const end = box.x + box.width;
+  const room = until === null ? after : Math.min(after, until - end);
   const sides = [
-    { edge: "in", x: box.x - before, width: before, left: 0 },
-    { edge: "out", x: box.x + box.width, width: after, left: -before - box.width },
+    { edge: "in", x: box.x - before, width: before, left: 0, isCut: false },
+    { edge: "out", x: end, width: room, left: -before - box.width, isCut: room < after },
   ];
   return sides
     .filter(({ width }) => width > 1)
-    .map(({ edge, x, width, left }) => (
+    .map(({ edge, x, width, left, isCut }) => (
       <div
         key={edge}
         aria-hidden="true"
         data-trimmed-away={edge}
-        className="border-border-strong rounded-card pointer-events-none absolute overflow-clip border border-dashed opacity-45"
+        className={cx(
+          "border-border-strong rounded-card pointer-events-none absolute overflow-clip border border-dashed opacity-45",
+          isCut && "rounded-r-none border-r-0",
+        )}
         style={{ left: x, width, top: lane.top, height: lane.height }}
       >
         <span className="absolute inset-x-0 top-1/2 h-9 -translate-y-1/2">
