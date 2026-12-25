@@ -2727,3 +2727,487 @@ describe("how many requests a step is", () => {
     expect(failures()).toEqual([]);
   });
 });
+
+/** A small seeded generator (mulberry32), so that a run can be repeated. */
+function dice(seed: number) {
+  let a = seed;
+  const roll = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+  return { chance: (odds: number) => roll() < odds, below: (n: number) => Math.floor(roll() * n) };
+}
+
+/** What goes wrong in a run, and who else is there. */
+interface Trouble {
+  /** How many of all requests and reads fail: refused, or with nothing said of what was done. */
+  readonly faults?: number;
+  /** How many of those are never answered, or get there when they have been given up on. */
+  readonly silent?: number;
+  /** Whether the server is away for a while, from any request on. */
+  readonly isAway?: boolean;
+  /** Whether another window has the set open, and changes it too. */
+  readonly isShared?: boolean;
+  /** Whether another set is opened now and then, or the page loaded again. */
+  readonly isLeft?: boolean;
+}
+
+/**
+ * Runs of up to sixteen edits of every kind, a second or a minute apart, while the
+ * network does its worst. The set has one song in three parts, each with an
+ * effect, and two others.
+ *
+ * Each write is judged where it is made, on the server, against what was there
+ * just before. So nothing that is wrong for a moment only goes unseen, and what
+ * is wrong is known by the request that did it.
+ *
+ * A seed that fails here fails every time.
+ */
+describe("any run of edits", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  const pause = (milliseconds: number) =>
+    new Promise((resolve) => void setTimeout(resolve, milliseconds));
+
+  /** Effects are told apart by a setting that no edit here changes. */
+  const marked = (mark: number) => ({ ...DEFAULT_PARAMS.echo, feedback: mark });
+  const markOf = ({ params }: SetEffect) => (params as { feedback: number }).feedback;
+  const clipWith = (mark: number, over: Partial<SetEffect>) =>
+    clipOf({ ...over, params: marked(mark) } as Partial<SetEffect>);
+
+  /** All that the set says, for one string to compare with another. */
+  const everything = ({ songs, clips }: Pick<SetRow, "songs" | "clips">): string =>
+    JSON.stringify([
+      songs.map(({ trackId, notes, inSeconds, outSeconds }) => [trackId, notes, inSeconds, outSeconds]),
+      clips
+        .map((clip) => [
+          markOf(clip),
+          songs.findIndex(({ id }) => id === clip.setItemId),
+          clip.startSeconds,
+          clip.durationSeconds,
+        ])
+        .sort((a, b) => a[0]! - b[0]! || a[2]! - b[2]! || a[1]! - b[1]!),
+    ]);
+
+  /** How often each second of a song is in the set. */
+  const plays = ({ songs }: Pick<SetRow, "songs">, trackId: string): string => {
+    const count = Array.from({ length: 300 }, () => 0);
+    for (const song of songs) {
+      if (song.trackId !== trackId) continue;
+      const [from, to] = [song.inSeconds ?? 0, song.outSeconds ?? 300];
+      for (let at = Math.round(from); at < Math.round(to); at += 1) count[at]! += 1;
+    }
+    return count.join("");
+  };
+  const allNotes = ({ songs }: Pick<SetRow, "songs">): string =>
+    songs.flatMap(({ notes }) => notes?.split("\n") ?? []).sort().join();
+  /** Each second of an effect, and whether it is on the part of its song that plays it. */
+  const seconds = ({ songs, clips }: Pick<SetRow, "songs" | "clips">): Map<string, boolean> =>
+    new Map(
+      clips.flatMap((clip) => {
+        const { inSeconds, outSeconds } = songs.find(({ id }) => id === clip.setItemId)!;
+        return Array.from({ length: Math.round(clip.durationSeconds) }, (_, index) => {
+          const at = Math.round(clip.startSeconds) + index;
+          return [`${markOf(clip)}@${at}`, at >= (inSeconds ?? 0) && at < (outSeconds ?? 300)];
+        });
+      }),
+    );
+
+  /** Runs one, and gives what is wrong, with all that was done and said. */
+  async function wrongAfter(seed: number, trouble: Trouble): Promise<string[]> {
+    const { faults = 0, silent = 0, isAway = false, isShared = false, isLeft = false } = trouble;
+    const [hand, net] = [dice(seed * 7919 + 13), dice(seed * 104_729 + 7)];
+    const [wrong, did, said]: [Set<string>, string[], string[]] = [new Set(), [], []];
+
+    carry = null;
+    version = 1 + hand.below(50);
+    await openRows(
+      [
+        { ...wholeRow("a"), id: "part-1", notes: "one", outSeconds: 60 },
+        { ...wholeRow("a"), id: "part-2", notes: "two", inSeconds: 60, outSeconds: 120 },
+        { ...wholeRow("a"), id: "part-3", inSeconds: 120 },
+        { ...wholeRow("b"), notes: "three" },
+        wholeRow("c"),
+      ],
+      [
+        clipWith(0.31, { setItemId: "part-1", startSeconds: 55, durationSeconds: 5 }),
+        clipWith(0.32, { setItemId: "part-2", startSeconds: 60 }),
+        clipWith(0.33, { setItemId: "part-3", startSeconds: 150 }),
+        clipWith(0.34, { setItemId: "item-b", startSeconds: 20 }),
+      ],
+    );
+    useWorkspace.setState({ messages: [] });
+    /** What the steps back lead to. */
+    let opened = everything(onIt());
+    let newMark = 0.4;
+
+    /** The writes that are out, by when they are given up on. */
+    let out: number[] = [];
+    /** What the set was on screen when it was last looked at. */
+    let shown = opened;
+    const look = () => {
+      if (state().setId !== "s1" || effectsState().status !== "ready") return;
+      shown = everything({ songs: state().set.items as SongRow[], clips: effectsState().effects });
+    };
+
+    const stops = [
+      useSetEffects.subscribe(look),
+      useWorkspace.subscribe((now, before) => {
+        if (before.setId === "s1" && now.setId === "s2" && !isShared && silent === 0) {
+          if (shown !== everything(onIt())) wrong.add("something of the set that was left is lost");
+        }
+        look();
+        if (now.messages !== before.messages) {
+          const last = now.messages.at(-1);
+          const isNews = last !== undefined && !before.messages.some(({ id }) => id === last.id);
+          if (isNews && /^(Could|This|Your|There|Another|The server)|not undone/.test(last.message)) {
+            said.push(last.message);
+          }
+          const cards = failures().filter((message) => message.startsWith("Could not"));
+          if (new Set(cards).size < cards.length) wrong.add("a message stands there twice");
+        }
+        if (now.saveState !== "saved" || before.saveState === "saved" || now.setId !== "s1") return;
+        if (effectsState().status !== "ready") return;
+        if (out.some((until) => until > Date.now())) {
+          wrong.add("it is said to be saved while something is on its way");
+        }
+        if (!isShared && silent === 0 && shown !== everything(onIt())) {
+          wrong.add("it is said to be saved, and is not what the server has");
+        }
+      }),
+    ];
+
+    /* ------------------------------------------------ what the server sees -- */
+
+    /** What another window has done that has not been read here yet. */
+    /** The effects that the DJ has put where their part does not play. */
+    const misplaced = new Set<string>();
+    let theirs: { readonly at: number; readonly what: string; readonly isThere: () => boolean }[] = [];
+    const judge = (request: string, before: SetRow) => {
+      const now = onIt();
+      const were = seconds(before);
+      for (const [one, isHeard] of were) if (!isHeard) misplaced.add(one);
+      // A trim goes to a route that is not told what it expects: the last one stands.
+      if (request.startsWith("trimSetItem ")) {
+        theirs = theirs.filter(({ what }) => what !== `the trim of ${request.split(" ")[1]}`);
+      }
+      const [ops] = [request.split(" ")[1] ?? ""];
+      const isCut =
+        request.startsWith("applySetEdits") &&
+        ops.includes("updateItem") &&
+        /addItem|removeItem/.test(ops);
+      if (isCut) {
+        if (plays(now, "a") !== plays(before, "a")) wrong.add(`${request} plays some of the song twice, or not at all`);
+        if (allNotes(now) !== allNotes(before)) wrong.add(`${request} loses notes`);
+        const are = seconds(now);
+        for (const clip of before.clips) {
+          const one = `${markOf(clip)}@${Math.round(clip.startSeconds)}`;
+          if (!are.get(one) && !misplaced.has(one)) wrong.add(`${request} leaves the effect ${one} where it is not heard`);
+        }
+      }
+      theirs = theirs.filter(({ what, isThere }) => {
+        if (!isThere()) wrong.add(`${request} undoes ${what}, which was not known here`);
+        return isThere();
+      });
+    };
+    /** Something with all of the set in it has been read here. */
+    const seen = (answer: unknown) => {
+      const { set } = (answer ?? {}) as { set?: { version?: number } };
+      if (set?.version !== undefined) theirs = theirs.filter(({ at }) => at > set.version!);
+    };
+
+    const awayFrom = Date.now() + net.below(30_000);
+    const awayUntil = awayFrom + 500 + net.below(60_000);
+    let page = 0;
+    const network = async (request: Request | "getSet", work: () => unknown) => {
+      const until = Date.now() + WRITE_LIMIT_MS;
+      const isRead = request === "getSet" || request === "listSetEffects";
+      if (!isRead) out.push(until);
+      try {
+        return await travel(request, work);
+      } finally {
+        if (out.includes(until)) out = out.toSpliced(out.indexOf(until), 1);
+      }
+    };
+    const travel = async (request: string, work: () => unknown): Promise<unknown> => {
+      const [here, about] = [page, arrived.at(-1)!];
+      const isRead = request === "getSet" || request === "listSetEffects";
+      const run = () => {
+        if (isRead) return work();
+        const before = onIt();
+        const answer = work();
+        did.push(`    > ${about}`);
+        judge(about, before);
+        return answer;
+      };
+      /** Does it, or not, and nobody hears of either. */
+      const lose = () => {
+        try {
+          run();
+        } catch (error) {
+          did.push(`    > ${about}, unheard: ${(error as Error).message}`);
+        }
+      };
+      const never = () => new Promise<never>(() => {});
+      await pause(net.chance(0.1) ? net.below(3000) : net.below(120));
+      // The page was closed before it got there.
+      if (here !== page) return never();
+      if (isAway && Date.now() >= awayFrom && Date.now() < awayUntil) {
+        if (!isRead && net.chance(0.3)) lose();
+        throw NOBODY_KNOWS;
+      }
+      if (net.chance(faults)) {
+        if (isRead) throw NOBODY_KNOWS;
+        if (net.chance(silent)) {
+          if (net.chance(0.3)) lose();
+          else if (net.chance(0.3)) {
+            // It gets there when nobody waits for it any more.
+            await pause(WRITE_LIMIT_MS + net.below(30_000));
+            if (here === page) return run();
+          }
+          return never();
+        }
+        if (net.chance(0.4)) throw REFUSED;
+        if (net.chance(0.5)) lose();
+        throw NOBODY_KNOWS;
+      }
+      try {
+        const answer = run();
+        await pause(net.below(120));
+        seen(answer);
+        return answer;
+      } catch (error) {
+        did.push(`    > ${about}: ${(error as Error).message}`);
+        await pause(net.below(120));
+        seen({ set: (error as { current?: { set: object } }).current?.set });
+        throw error;
+      }
+    };
+
+    /* ------------------------------------------------------ what is done -- */
+
+    const changeElsewhere = () => {
+      const song = songs[hand.below(songs.length)];
+      if (song === undefined) return;
+      const { id } = song;
+      const has = (change: Partial<SongRow>) => () => {
+        const row = songs.find((one) => one.id === id);
+        return row !== undefined && Object.entries(change).every(([key, value]) => row[key as keyof SongRow] === value);
+      };
+      const [kind, at] = [hand.below(6), version + 1];
+      if (kind === 0) {
+        const mark = (newMark += 0.001);
+        elsewhere(() => (clips = [...clips, clipWith(mark, { setItemId: id, startSeconds: hand.below(280) })]));
+        theirs.push({ at, what: `an effect on ${id}`, isThere: () => clips.some((clip) => markOf(clip) === mark) });
+      } else if (kind === 1) {
+        const change = { notes: [song.notes, `theirs ${at}`].filter(Boolean).join("\n") };
+        elsewhere(() => changeSong(id, change));
+        theirs.push({ at, what: `the notes on ${id}`, isThere: () => songs.some(({ notes }) => notes?.includes(`theirs ${at}`)) });
+      } else if (kind === 2) {
+        const change = { outSeconds: (song.outSeconds ?? 300) - 1 };
+        if (change.outSeconds < (song.inSeconds ?? 0) + 2) return;
+        elsewhere(() => changeSong(id, change));
+        theirs.push({ at, what: `the trim of ${id}`, isThere: has(change) });
+      } else if (kind === 3) {
+        elsewhere(() => dropSong(id));
+        theirs.push({ at, what: `the removal of ${id}`, isThere: () => !songs.some((one) => one.id === id) });
+      } else if (kind === 4 && clips.length > 0) {
+        const clip = clips[hand.below(clips.length)]!;
+        elsewhere(() => (clips = clips.filter((one) => one !== clip)));
+        theirs.push({ at, what: `the removal of ${clip.id}`, isThere: () => !clips.some((one) => one.id === clip.id) });
+      } else {
+        const row = { ...wholeRow("e"), id: `theirs-${at}` };
+        elsewhere(() => (songs = songs.toSpliced(hand.below(songs.length + 1), 0, row)));
+        theirs.push({ at, what: `the song ${row.id}`, isThere: () => songs.some((one) => one.id === row.id) });
+      }
+      // It may have been its own that it took away.
+      theirs = theirs.filter(({ isThere }) => isThere());
+      did.push(`  another window: ${["effect", "notes", "trim", "removes", "removes effect", "adds"][kind]} ${id}`);
+    };
+
+    const someOf = () => effectsState().effects.filter(() => hand.chance(0.6));
+    const fresh = (setItemId: string, startSeconds: number): NewEffect =>
+      ({ ...echo(setItemId, startSeconds), params: marked((newMark += 0.001)) }) as NewEffect;
+
+    const doOne = (): string => {
+      const { items } = state().set;
+      const { effects } = effectsState();
+      const item = items[hand.below(items.length)];
+      const onto = items[hand.below(items.length)];
+      const effect = effects[hand.below(effects.length)];
+      const kind = hand.below(100);
+      if (item === undefined || onto === undefined || kind < 5) {
+        state().addTrackToSet("de"[hand.below(2)]!, hand.below(items.length + 1));
+        return "add";
+      }
+      const [from, to] = [item.inSeconds ?? 0, item.outSeconds ?? 300];
+      if (kind < 21) {
+        const pairs = partsThatMeet();
+        const pair = pairs[hand.below(pairs.length)];
+        if (pair) {
+          afterLastStep("join", () => state().joinSetItems(idNow(pair.first.id), idNow(pair.second.id)));
+        }
+        return "join";
+      }
+      if (kind < 32) {
+        const at = Math.round(from + (to - from) * (0.2 + hand.below(60) / 100));
+        afterLastStep("split", () => state().splitSetItem(idNow(item.id), at));
+        return "split";
+      }
+      if (kind < 50) return void state().undo(), "undo";
+      if (kind < 58) return void state().redo(), "redo";
+      if (kind < 63) return state().removeSetItem(item.id), "remove";
+      if (kind < 68) return state().reorderSet(items.indexOf(item), items.indexOf(onto)), "move";
+      if (kind < 74) {
+        const outSeconds = Math.round(from + (to - from) * (0.5 + hand.below(50) / 100));
+        if (outSeconds - from < 2) return "nothing";
+        state().trimSetItem(item.id, { inSeconds: item.inSeconds ?? null, outSeconds });
+        return "trim";
+      }
+      if (kind < 78) return effectsState().createAll([fresh(item.id, hand.below(280))], "Add"), "effect";
+      if (kind < 82) {
+        effectsState().createAll([0, 3, 9].map((by) => fresh(item.id, hand.below(200) + by)), "Paste");
+        return "paste";
+      }
+      if (kind < 88 && effect) {
+        const place = hand.chance(0.4) ? { setItemId: onto.id } : {};
+        effectsState().update(effect.id, { startSeconds: hand.below(280), ...place });
+        return "move an effect";
+      }
+      if (kind < 91 && effect) return effectsState().remove(effect.id), "remove an effect";
+      if (kind < 97) {
+        const place = hand.chance(0.3) ? { setItemId: onto.id } : {};
+        effectsState().updateAll(
+          someOf().map(({ id, startSeconds }) => ({ effectId: id, patch: { startSeconds: startSeconds + 1, ...place } })),
+        );
+        return "move a group";
+      }
+      effectsState().removeAll(someOf().map(({ id }) => id), "Cut");
+      return "cut a group";
+    };
+
+    const saveAll = async () => {
+      for (let turn = 0; turn < 400 && (hasOpenWork() || state().switchingSetId !== null); turn += 1) {
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      await flush();
+    };
+    carry = network as never;
+    const openAgain = async () => {
+      carry = null;
+      page += 1;
+      out = [];
+      useWorkspace.setState({ source: "demo", setId: null });
+      theirs = [];
+      // Until what was out is given up on: a new page has never heard of it.
+      await vi.advanceTimersByTimeAsync(2 * WRITE_LIMIT_MS);
+      await openRows(songs, clips);
+      opened = everything(onIt());
+      carry = network as never;
+    };
+
+    for (let turns = 4 + hand.below(13); turns > 0; turns -= 1) {
+      if (isShared && hand.chance(0.2)) changeElsewhere();
+      if (isLeft && hand.chance(0.12)) {
+        if (hand.chance(0.5)) {
+          did.push("the page is loaded again");
+          const leave = { preventDefault: vi.fn() };
+          warnBeforeLeaving(leave);
+          const isAsked = leave.preventDefault.mock.calls.length > 0;
+          if (!isShared && !isAsked && shown !== everything(onIt())) {
+            wrong.add("the page is left without a question, and something is lost");
+          }
+          await openAgain();
+        } else {
+          did.push("another set is opened");
+          void state().switchSet("s2");
+          await saveAll();
+          did.push(`  and that is ${state().setId}`);
+          if (state().setId === "s2") {
+            for (let tries = 0; tries < 50 && state().setId !== "s1"; tries += 1) {
+              void state().switchSet("s1");
+              await saveAll();
+            }
+            theirs = [];
+            opened = everything(onIt());
+          }
+        }
+      }
+      const what = doOne();
+      did.push(`${what}: ${onScreen()} | ${clipsOnScreen().join(" ")}`);
+      // A pile of these would leave no room for what is only told.
+      useWorkspace.setState(({ messages }) => ({
+        messages: messages.filter(({ message }) => !message.startsWith("There is nothing to")),
+      }));
+      const long = hand.below(10);
+      if (long < 5) await vi.advanceTimersByTimeAsync(hand.below(400));
+      else if (long < 7) await vi.advanceTimersByTimeAsync(20_000);
+      await flush();
+    }
+    await saveAll();
+    // Whatever is still to get there has by then.
+    await vi.advanceTimersByTimeAsync(200_000);
+    await saveAll();
+
+    /* ------------------------------------------------- how that has ended -- */
+
+    const agree = (when: string) => {
+      if (state().saveState !== "saved") wrong.add(`it is not saved ${when}`);
+      // Nobody has told this window what another did since it was last heard from.
+      if (!isShared && shown !== everything(onIt())) {
+        wrong.add(`the screen is not what the server has ${when}`);
+      }
+      if (state().set.items.some(({ id }) => id.startsWith("pending-"))) {
+        wrong.add(`a song has no row ${when}`);
+      }
+    };
+    agree("at the end");
+    const blamed = said.find((message) => /nother window|read again/.test(message));
+    // One that gets there too late is as good as another window.
+    if (!isShared && silent === 0 && blamed !== undefined) wrong.add(`another window is blamed: ${blamed}`);
+
+    // Every step that is offered is taken, or said why not, and none is in the way.
+    carry = isShared ? async (_request, work) => work() : null;
+    const isKnown = !said.some((message) => /no longer reaches|nother window|read again|no longer be/.test(message));
+    for (let steps = 2 * state().past.length; steps > 0 && state().past.length > 0; steps -= 1) {
+      const [count, cards] = [state().past.length, failures().length];
+      const label = labels().at(-1);
+      useWorkspace.setState({ messages: [] });
+      state().undo();
+      await saveAll();
+      did.push(`undo ${label}: ${onScreen()} | ${failures().join()}`);
+      if (state().past.length >= count && failures().length === 0) {
+        wrong.add(`${label} is not undone, and nothing is said (${cards})`);
+      }
+      if (!isShared && failures().length > 0) wrong.add(`${label} cannot be undone`);
+    }
+    if (state().past.length > 0) wrong.add(`${labels().at(-1)} is in the way of the others`);
+    agree("when all is undone");
+    if (!isShared && isKnown && everything(onIt()) !== opened) {
+      wrong.add(`undoing everything leads to ${everything(onIt())} and not ${opened}`);
+    }
+    for (const stop of stops) stop();
+    carry = null;
+    useWorkspace.setState({ source: "demo", setId: null, graphId: null });
+    return wrong.size === 0 ? [] : [`seed ${seed}`, ...wrong, "", ...did, "", ...said];
+  }
+
+  // And the rare ones that went wrong once.
+  it.each<[string, Trouble, number[]]>([
+    ["when all goes well", {}, []],
+    ["when another window is open", { isShared: true }, []],
+    ["when sets are switched and the page is loaded again", { isLeft: true }, []],
+    ["when the server is away for a while", { isAway: true, isLeft: true }, []],
+    ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, []],
+    ["when a lot of it fails", { faults: 0.35 }, []],
+    ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, []],
+    ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, []],
+  ])("ends as it was meant to: %s", async (_when, trouble, found) => {
+    for (const seed of [...Array.from({ length: 150 }, (_, index) => index + 1), ...found]) {
+      expect(await wrongAfter(seed, trouble), `seed ${seed}`).toEqual([]);
+    }
+  });
+});

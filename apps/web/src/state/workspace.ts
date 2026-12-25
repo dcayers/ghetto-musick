@@ -2757,7 +2757,7 @@ const idsOf = (rows: readonly { readonly id: string }[]): readonly string[] =>
  * That row may have gone since, or not be known where `ids` come from, and
  * then it is the nearest one before it that can be found.
  */
-function indexAfter(ids: readonly string[], order: readonly string[], id: string): number {
+export function indexAfter(ids: readonly string[], order: readonly string[], id: string): number {
   for (let index = order.indexOf(id) - 1; index >= 0; index -= 1) {
     const at = ids.indexOf(order[index]!);
     if (at !== -1) return at + 1;
@@ -3222,13 +3222,8 @@ export function handOver<Row>(
         Object.assign(from, { [name]: under.from[name] });
         delete rest[name];
       }
-      const isMoved = under.order !== null && change.order !== null;
-      left[index] = { ...under, from: rest, order: isMoved ? null : under.order };
-      return {
-        ...change,
-        from,
-        order: isMoved ? { ...change.order!, from: under.order!.from } : change.order,
-      };
+      left[index] = { ...under, from: rest };
+      return { ...change, from };
     }),
     left,
   };

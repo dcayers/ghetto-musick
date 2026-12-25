@@ -31,6 +31,7 @@ import { setSetEffects } from "./playback.js";
 import { difference, effectChange, newEffectId } from "./set-change.js";
 import { connectEffects, effectsAreRead } from "./set-saving.js";
 import {
+  announceOnce,
   editSet,
   idNow,
   inTime,
@@ -168,8 +169,8 @@ function open(setId: string | null): void {
   if (setId !== null) load(setId);
 }
 
-/** The read in progress, or the last one. Never rejects: see `status`. */
-let reading: Promise<void> = Promise.resolve();
+/** The read in progress, or the last one. Resolves to what went wrong, or null. */
+let reading: Promise<unknown> = Promise.resolve(null);
 
 /** Reads a set's effects. `isQuiet` leaves saying that it failed to the caller. */
 function load(setId: string, isQuiet = false): void {
@@ -177,24 +178,29 @@ function load(setId: string, isQuiet = false): void {
   reading = read(setId, isQuiet);
 }
 
-async function read(setId: string, isQuiet: boolean): Promise<void> {
+async function read(setId: string, isQuiet: boolean): Promise<unknown> {
   const isOpen = () => useSetEffects.getState().setId === setId;
   try {
     const items = await inTime(() => listSetEffects(setId));
-    if (!isOpen()) return;
+    if (!isOpen()) return null;
     useSetEffects.setState({ status: "ready" });
+    announceOnce("load this set's effects", null);
     // In the order they were made, which is the one they are stacked in.
     effectsAreRead(
       [...items].sort(
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       ),
     );
+    return null;
   } catch (error) {
-    if (!isOpen()) return;
+    if (!isOpen()) return null;
     useSetEffects.setState({ status: "failed" });
-    if (isQuiet) return;
-    const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
-    useWorkspace.getState().announceFailure(`Could not load this set's effects.${reason}`);
+    if (!isQuiet) {
+      const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
+      const text = `Could not load this set's effects.${reason}`;
+      announceOnce("load this set's effects", text);
+    }
+    return error;
   }
 }
 
@@ -411,9 +417,8 @@ connectEffects({
     if (status() === "failed" && setId !== null) {
       // Whoever asked says what comes of it when this fails as well.
       load(setId, true);
-      await reading;
     }
-    return status() === "ready";
+    return reading;
   },
 });
 

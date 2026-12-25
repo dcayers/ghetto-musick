@@ -18,6 +18,7 @@ import {
   applyRows,
   followedRows,
   idNow,
+  indexAfter,
   type EditChange,
   type HistoryEntry,
   type RowChange,
@@ -146,6 +147,39 @@ const turned = <Row>({ id, from, to, order }: RowChange<Row>): RowChange<Row> =>
   order: order && { from: order.to, to: order.from },
 });
 
+/** The songs that are not where they were on screen, now that a change to them is taken back. */
+export const straysOf = ({ items }: SetChange): readonly RowChange<WorkspaceSetItem>[] =>
+  items.filter(({ from, order }) => from !== null && order !== null);
+
+/**
+ * A change that was made while songs were gone, or somewhere else, that are where
+ * they were after all. They have their place in its orders again. Without that,
+ * taking back a move would put the song between the two parts of another one that
+ * were not joined.
+ */
+export function withPlacesFor(
+  strays: readonly RowChange<WorkspaceSetItem>[],
+  change: SetChange,
+): SetChange {
+  if (strays.length === 0) return change;
+  const withPlaces = (ids: readonly string[], itself: string | null): readonly string[] =>
+    strays.reduce((all, { id, to, order }) => {
+      if (id === itself || (to === null) === all.includes(id)) return all;
+      const others = all.filter((other) => other !== id);
+      return others.toSpliced(indexAfter(others, order!.from, id), 0, id);
+    }, ids);
+  const items = change.items.map((row) => {
+    if (row.order === null) return row;
+    // Where it was put is not to be changed, only where it came from.
+    const order = {
+      from: withPlaces(row.order.from, null),
+      to: withPlaces(row.order.to, row.id),
+    };
+    return { ...row, order };
+  });
+  return { ...change, items };
+}
+
 /** What takes a change back. */
 export const inverse = ({ items, effects }: SetChange): SetChange => ({
   items: items.map(turned),
@@ -198,33 +232,6 @@ export function holds(change: SetChange, { items, effects }: SetRows): boolean {
       return says(here, from);
     })
   );
-}
-
-/**
- * What was saved of an edit that was made in several goes, a key that was held,
- * when the last of them was refused. `there` is the set as it was saved before
- * that. Null when nothing was.
- */
-export function savedOf(change: SetChange, there: SetRows): SetChange | null {
-  const saved = <Row extends { readonly id: string }>(
-    changes: readonly RowChange<Row>[],
-    rows: readonly Row[],
-  ): readonly RowChange<Row>[] | null => {
-    const left: RowChange<Row>[] = [];
-    for (const { id, from, to, order } of changes) {
-      const here = rows.find((row) => row.id === id);
-      // Those are done in one go or not at all.
-      if (from === null || to === null || order !== null || here === undefined) return null;
-      if (says(here, from)) continue;
-      const names = Object.keys(from) as (keyof Row)[];
-      const got = Object.fromEntries(names.map((name) => [name, here[name]])) as Partial<Row>;
-      left.push({ id, from, to: got, order });
-    }
-    return left;
-  };
-  const [items, effects] = [saved(change.items, there.items), saved(change.effects, there.effects)];
-  if (items === null || effects === null || items.length + effects.length === 0) return null;
-  return { items, effects };
 }
 
 /** Two changes to the same fields as one: from before the first to after the last. */
