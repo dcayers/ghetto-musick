@@ -568,6 +568,7 @@ model Set {
   items     SetItem[]
   effects   SetItemEffect[]
   versions  SetVersion[]
+  editKeys  SetEditKey[]
 
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("sets")
@@ -654,6 +655,31 @@ model SetItemEffect {
   @@index([setId])
   @@index([setItemId])
   @@map("set_item_effects")
+}
+
+/// A list of edits that was applied to a set, under the key its client gave it
+/// — ADR-0020 §8. What tells a list that is sent again from a new one.
+///
+/// Written with the edits, in their transaction, and dropped a day later by the
+/// next list that has a key. A list that was refused leaves no row.
+model SetEditKey {
+  setId String @db.Uuid
+  /// The client's own. Told apart by it within one set and nowhere else, so
+  /// the same one in another set, or another workspace, is another row.
+  key   String @db.Uuid
+
+  /// What the answer said beside the set itself: the id each `ref` got, and
+  /// what the list took out of the set. `json` and not `jsonb`: a ref is any
+  /// text at all, and `jsonb` refuses some of it. It is never queried into.
+  answer Json @db.Json
+
+  createdAt DateTime @default(now())
+
+  set Set @relation(fields: [setId], references: [id], onDelete: Cascade)
+
+  @@id([setId, key])
+  @@index([createdAt])
+  @@map("set_edit_keys")
 }
 
 // --- Published set snapshots ------------------------------------------------

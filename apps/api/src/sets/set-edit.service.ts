@@ -6,8 +6,8 @@ import {
   type UnreadSetEdits,
 } from "@flowgraph/contracts";
 
-import { SetEditsRefusedError, planEdits, type EditPlan } from "./set-edit-plan.js";
-import type { SetEditRepository, StoredSet } from "./set-edit.repository.js";
+import { SetEditsRefusedError, planEdits } from "./set-edit-plan.js";
+import type { EditRecord, SetEditRepository, StoredSet } from "./set-edit.repository.js";
 import { toEffectDto } from "./set-effect.service.js";
 import { SetNotFoundError, toItemDto, toSetDto } from "./set.service.js";
 
@@ -44,6 +44,9 @@ export class SetEditService {
    * Refuses with `SetEditsRefusedError`, which has the reason that the single
    * route would give and the edit it is about. Where the set was read by then,
    * `current` on it is the set as it is.
+   *
+   * A list whose `key` was applied before is not looked at beyond its shape. A
+   * list that was applied was a valid one.
    */
   async applyEdits(
     workspaceId: string,
@@ -53,20 +56,28 @@ export class SetEditService {
     const edits = readEdits(request.edits);
     const trackIds = edits.flatMap((edit) => (edit.op === "addItem" ? [edit.item.trackId] : []));
 
-    let ids: EditPlan["ids"] = new Map();
-    const after = await this.repository.edit(workspaceId, setId, trackIds, (stored, tracks) => {
-      try {
-        const plan = planEdits(stored, tracks, edits, request.version);
-        ids = plan.ids;
-        return plan.writes;
-      } catch (error) {
-        if (error instanceof SetEditsRefusedError) error.current = toContents(stored);
-        throw error;
-      }
-    });
+    const { key } = request;
+    const edited = await this.repository.edit(
+      workspaceId,
+      setId,
+      { key, trackIds },
+      (stored, tracks) => {
+        try {
+          const { writes, ids, removed } = planEdits(stored, tracks, edits, request.version);
+          return {
+            writes,
+            record: { ids: Object.fromEntries(ids), removed: toRemoved(stored, removed) },
+          };
+        } catch (error) {
+          if (error instanceof SetEditsRefusedError) error.current = toContents(stored);
+          throw error;
+        }
+      },
+    );
 
-    if (!after) throw new SetEditsRefusedError(new SetNotFoundError(setId), null);
-    return { ...toContents(after), ids: Object.fromEntries(ids) };
+    if (!edited) throw new SetEditsRefusedError(new SetNotFoundError(setId), null);
+    const { after, record, repeated } = edited;
+    return { ...toContents(after), ...record, repeated };
   }
 }
 
@@ -88,6 +99,22 @@ function readEdits(edits: readonly unknown[]): SetEdit[] {
     }));
     throw new SetEditsRefusedError(new InvalidSetEditError(issues), index);
   });
+}
+
+/** Those of the set's rows, as they are before the list. */
+function toRemoved(
+  { items, effects }: StoredSet,
+  ids: ReadonlySet<string>,
+): EditRecord["removed"] {
+  return {
+    items: items
+      .filter(({ id }) => ids.has(id))
+      .map((item) => {
+        const { track: _track, ...own } = toItemDto(item);
+        return own;
+      }),
+    effects: effects.filter(({ id }) => ids.has(id)).map(toEffectDto),
+  };
 }
 
 function toContents({ set, items, effects }: StoredSet): SetContents {

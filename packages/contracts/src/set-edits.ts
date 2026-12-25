@@ -10,6 +10,7 @@ import {
   updateSetItemSchema,
 } from "./set.js";
 import {
+  MAX_EFFECTS_PER_SET,
   createSetEffectSchema,
   setEffectListSchema,
   setEffectParamsSchema,
@@ -33,12 +34,18 @@ import {
  * that was quietly dropped would take the protection with it.
  */
 
-/** Most edits in one request. A paste of a whole set's effects is several. */
-export const MAX_SET_EDITS = 200;
+/**
+ * Most edits in one request: enough to take every effect off a full set and put
+ * as many on.
+ *
+ * It has to be more than any step of the editor needs. One that does not fit
+ * cannot be done, and as an undo it stands in the way of every older one.
+ */
+export const MAX_SET_EDITS = 2 * MAX_EFFECTS_PER_SET;
 
 /**
  * The client's own name for a row that the request adds. It means nothing
- * outside the request, and is never stored.
+ * outside the request and its answer, and no row of the set has it.
  */
 export const setEditRefSchema = z.string().min(1).max(100);
 
@@ -55,6 +62,17 @@ export const setEditTargetSchema = z.union([
 
 /** Null is the front of the set. */
 const afterSchema = setEditTargetSchema.nullable();
+
+/**
+ * What the client saw right behind the place that `after` names, or null for
+ * the end of the set. If the two are not next to each other the edit is
+ * refused: another window has put something in between, or taken one away.
+ *
+ * Compared with the set before the first edit, as every `expect` is, and for a
+ * move without the item that is moved. So it is an id and never a `ref`, and
+ * says nothing about a place beside an item that the same list adds or moves.
+ */
+const beforeSchema = uuidSchema.nullable();
 
 // --- What the client last saw -----------------------------------------------
 
@@ -134,6 +152,7 @@ export const setEditSchema = z.discriminatedUnion("op", [
       ref: setEditRefSchema.optional(),
       item: addSetItemSchema,
       after: afterSchema.optional(),
+      before: beforeSchema.optional(),
     })
     .refine(({ item, after }) => item.position === undefined || after === undefined, {
       message: "Give a position or the item it comes after, not both",
@@ -156,6 +175,7 @@ export const setEditSchema = z.discriminatedUnion("op", [
       itemId: setEditTargetSchema,
       toIndex: reorderSetItemSchema.shape.toIndex.optional(),
       after: afterSchema.optional(),
+      before: beforeSchema.optional(),
       expect: setItemExpectSchema.optional(),
     })
     .refine(({ toIndex, after }) => (toIndex === undefined) !== (after === undefined), {
@@ -166,6 +186,8 @@ export const setEditSchema = z.discriminatedUnion("op", [
     op: z.literal("addEffect"),
     ref: setEditRefSchema.optional(),
     effect: newEffectSchema,
+    /** Of the item it goes on: that it still plays where the effect is laid. */
+    expect: setItemExpectSchema.optional(),
   }),
   z.strictObject({
     op: z.literal("updateEffect"),
@@ -182,6 +204,16 @@ export const setEditSchema = z.discriminatedUnion("op", [
 
 const listOf = <Edit extends z.ZodType>(edit: Edit) =>
   z.strictObject({
+    /**
+     * The client's own name for the whole list, made once and sent again with
+     * every repeat of it. If a list with this key was applied to this set
+     * before, this one is not, and the answer says `repeated`. That is looked at
+     * before `version` and any `expect`.
+     *
+     * Only the key is compared. Another list under a key that was applied is
+     * taken for a repeat of the first.
+     */
+    key: uuidSchema.optional(),
     /**
      * The set's `version` as the client last saw it. Any write to the set since
      * then refuses the request, also one that touched none of the same rows.
@@ -208,9 +240,30 @@ export const setContentsSchema = setDetailSchema.extend({
   effects: setEffectListSchema.shape.items,
 });
 
+/**
+ * What the set had before the list and does not have after it, as it was before
+ * the first edit. What undoing a removal has to put back, whatever the client
+ * last saw of it.
+ *
+ * An effect that went with its item is in it. One that was moved to another
+ * item is not.
+ */
+export const removedBySetEditsSchema = z.object({
+  /** In running order. `rank` says where each one was. */
+  items: z.array(setItemSchema.omit({ track: true })),
+  effects: setEffectListSchema.shape.items,
+});
+
 export const setEditsResultSchema = setContentsSchema.extend({
   /** The id each `ref` in the request got. */
   ids: z.record(z.string(), uuidSchema),
+  removed: removedBySetEditsSchema,
+  /**
+   * True when a list with this `key` was applied before, and nothing was
+   * applied now. The set is then as it is now, which can be after other writes,
+   * and `ids` and `removed` are what they were the first time.
+   */
+  repeated: z.boolean(),
 });
 
 /**
@@ -261,6 +314,7 @@ export type SetEdit = z.infer<typeof setEditSchema>;
 export type ApplySetEditsInput = z.infer<typeof applySetEditsSchema>;
 export type UnreadSetEdits = z.infer<typeof unreadSetEditsSchema>;
 export type SetContents = z.infer<typeof setContentsSchema>;
+export type RemovedBySetEdits = z.infer<typeof removedBySetEditsSchema>;
 export type SetEditsResult = z.infer<typeof setEditsResultSchema>;
 export type SetEditRefusalCode = (typeof setEditRefusalCodes)[number];
 export type SetEditsRefusal = z.infer<typeof setEditsRefusalSchema>;
