@@ -371,6 +371,29 @@ test.describe("several effects on the Timeline", () => {
     expect(sent).toEqual([]);
   });
 
+  test("a box counts what is there when it is let go, and not what an undo took away", async () => {
+    await openThree();
+    await selectBoth(effect("filter", 1), effect("echo", 1));
+    await press("ControlOrMeta+d");
+    const onFirst = itemAt(1).locator("[data-effect-body]");
+    await expect(onFirst).toHaveCount(4);
+
+    const from = await pointAt(26, lane("a"));
+    const to = await pointAt(1, lane("a"));
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await expect(box()).toBeVisible();
+    await expect(selected()).toHaveCount(4);
+    await press("ControlOrMeta+z");
+    await expect(onFirst).toHaveCount(2);
+    await page.mouse.up();
+    await expect(box()).toHaveCount(0);
+    await expect(selected()).toHaveCount(2);
+    await expect(heard()).toHaveText("2 effects selected.");
+    await expectEffects(...THREE);
+  });
+
   test("a press on a song, a mix or an effect never starts a box", async () => {
     await openThree();
     for (const target of [clip(1), effect("filter", 1)]) {
