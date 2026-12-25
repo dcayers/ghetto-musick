@@ -12,7 +12,7 @@ Every clip, library row, graph node and inspector shows a waveform, and all of t
 What shaped the answer:
 
 1. **The files are already served to the page.** `/v1/tracks/{trackId}/audio` sends a local file to its signed-in owner, from the same origin, because Play needs it.
-2. **Spotify's audio never reaches the browser**, and its policy forbids analysing its content (ADR-0014).
+2. **Spotify's audio never reaches the browser**, and its policy forbids analysing its content (ADR-0014). *(Since 2026-12-25 the DJ can send a tab's sound through live effects. It is not measured, and no waveform is made of it.)*
 3. **Decoding is the expensive part.** Browsers decode a file whole, into 32-bit samples: 21 MB for each minute of 44.1 kHz stereo, held twice while the browser hands the result to the page.
 4. **A library is thousands of tracks**, and a graph can show a thousand at once.
 

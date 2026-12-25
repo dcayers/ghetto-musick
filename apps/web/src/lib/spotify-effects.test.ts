@@ -150,6 +150,40 @@ describe("effects on the sound of the tab", () => {
     expect(echoes()).toBe(0);
   });
 
+  it("lets an echo go when a loop goes back, though Spotify has not yet", async () => {
+    const plan = planOf(ECHO);
+    place = { positionMs: 97_900, isPaused: false };
+    await at(plan, 98);
+    expect(echoes()).toBe(1);
+    nowMs = 300;
+    place = { positionMs: 98_200, isPaused: false };
+    await at(plan, 80);
+    expect(echoes()).toBe(0);
+    nowMs = 600;
+    place = { positionMs: 80_100, isPaused: false };
+    await at(plan, 80.3);
+    expect(echoes()).toBe(0);
+  });
+
+  it("goes back with Spotify in a loop so short that the two are never far apart", async () => {
+    const plan = planOf(ECHO);
+    place = { positionMs: 90_900, isPaused: false };
+    await at(plan, 91);
+    nowMs = 300;
+    place = { positionMs: 91_200, isPaused: false };
+    await at(plan, 89);
+    // What is heard is still the old place.
+    const [ringing] = context.reached(source, "delay");
+    expect(ringing).toBeDefined();
+    nowMs = 600;
+    place = { positionMs: 89_100, isPaused: false };
+    await at(plan, 89.3);
+    nowMs = 650;
+    await at(plan, 89.35);
+    // Another is there already, two seconds before it is due. The old one is gone.
+    expect(context.reached(source, "delay")).not.toContain(ringing);
+  });
+
   it("stays as it is through a pause, and is gone after a stop", async () => {
     const plan = planOf(SWEEP);
     await at(plan, 30);
