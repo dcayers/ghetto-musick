@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api.js";
 import { soundingAt } from "../lib/playback/plan.js";
 import * as setApi from "../lib/set-api.js";
+import { MAX_SET_EDITS, SetEditsError } from "../lib/set-api.js";
 import * as effectsApi from "../lib/set-effects-api.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
 import { DEFAULT_PARAMS } from "../lib/set-effects.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
 import {
+  MAX_CLIPS,
   contentsOf,
   editSetRow,
   nextMoment,
@@ -24,6 +26,7 @@ import {
   hasOpenWork,
   historySettled,
   idNow,
+  isStepOpen,
   setWritesSettled,
   useWorkspace,
   warnBeforeLeaving,
@@ -75,7 +78,9 @@ let clips: SetEffect[] = [];
 let version = 1;
 let setName = "Friday";
 
-const onIt = (): SetRow => ({ name: setName, version, songs, clips });
+let lacking: string[] = [];
+
+const onIt = (): SetRow => ({ name: setName, version, songs, clips, lacking });
 
 /** What another window does. The server counts that like any other write. */
 function elsewhere(change: () => void): void {
@@ -115,7 +120,7 @@ let carry: (<T>(request: Request | "getSet", work: () => T) => Promise<T>) | nul
 let arrived: string[] = [];
 
 /** An answer: nothing was done. A 5xx says no such thing, see `NOBODY_KNOWS`. */
-const REFUSED = new ApiError("The server said no.", 422);
+const REFUSED = new ApiError("The server said no.", 403); /** One that would be the same at any other time. */ const WRONG = new ApiError("The out point must be later", 422);
 /** From a gateway that lost the server, which may have done what was asked. */
 const NOBODY_KNOWS = new ApiError("Bad gateway.", 502);
 const missing = (what: string) => new ApiError(`${what} not found`, 404);
@@ -211,6 +216,7 @@ function serveEverything(): void {
     serve("addSetItem", input.trackId, () =>
       write(() => {
         const { trackId, notes = null } = input;
+        if (lacking.includes(trackId)) throw new ApiError("Track does not exist in this workspace", 400);
         const [inSeconds, outSeconds] = [stored(input.inSeconds), stored(input.outSeconds)];
         const row = { id: newRowId(), trackId, notes, inSeconds, outSeconds };
         songs = songs.toSpliced(input.position ?? songs.length, 0, row);
@@ -494,6 +500,7 @@ beforeEach(() => {
   carry = null;
   arrived = [];
   setName = "Friday";
+  lacking = [];
   serveEverything();
 });
 
@@ -1903,6 +1910,14 @@ describe("a song split in two", () => {
     useWorkspace.setState({ source: "demo" });
     split();
     expect(onScreen()).toBe("a[-60] a[60] b");
+    // And so does joining the two again, and every step over it.
+    join();
+    expect(onScreen()).toBe("a b");
+    state().undo();
+    expect(onScreen()).toBe("a[-60] a[60] b");
+    state().redo();
+    expect(onScreen()).toBe("a b");
+    state().undo();
     state().undo();
     expect(onScreen()).toBe("a b");
     expect(requests()).toEqual([]);
@@ -2276,6 +2291,131 @@ describe("a split, a join or an undo when another window has changed the set", (
   });
 });
 
+describe("a set that another window deletes while something waits for the last step", () => {
+  it.each<[string, () => unknown]>([
+    ["an undo", () => state().undo()],
+    ["two undos", () => (state().undo(), state().undo())],
+    ["a join", () => afterLastStep("join", vi.fn())],
+    ["a new name", () => state().renameSet("Late set")],
+  ])("is closed with nothing left of %s, and another one opens", async (_what, press) => {
+    await openParts();
+    trim("b", 5);
+    await settled();
+    const answer = hold("applySetEdits", missing("Set"));
+    vi.mocked(setApi.getSet).mockRejectedValueOnce(missing("Set"));
+    state().removeSetItem("part-1");
+    await flush();
+    const pressed = press();
+    await answer();
+
+    expect(state().setId).toBeNull();
+    expect(failures()).toHaveLength(1);
+    expect(isStepOpen()).toBe(false);
+    expect(hasOpenWork()).toBe(false);
+    expect(state().saveState).toBe("saved");
+    // It is told, and does not wait for an answer that never comes.
+    if (pressed instanceof Promise) expect(await pressed).toBe(false);
+    expect(await state().switchSet("s2")).toBe(true);
+    expect(onScreen()).toBe("");
+    expect(vi.mocked(setApi.renameSet)).not.toHaveBeenCalled();
+  });
+});
+
+describe("a step that the server will never take", () => {
+  /** Two steps: a trim, and then a song taken out with what is on it. */
+  const trimAndRemove = async (effects: SetEffect[]) => {
+    await openSet(["a", "b", "c"], effects);
+    trim("a", 5);
+    trim("b", 6);
+    state().removeSetItem("item-b");
+    await settled();
+    expect(labels()).toEqual(["Trim Song A", "Trim Song B", "Remove Song B from the set"]);
+  };
+
+  it("is dropped when the song has left the library, and Undo goes on with the one before", async () => {
+    await trimAndRemove([clipOf({ setItemId: "item-b" })]);
+    lacking = ["b"];
+    await undo();
+    expect(onScreen()).toBe("a[5] c");
+    expectAgreement();
+    expect(failures()).toEqual([
+      "Could not undo Remove Song B from the set: Song B is no longer in your library. It can no longer be undone. Undo cannot take back your earlier changes to that part.",
+    ]);
+    // What was done to the song before that has gone with it.
+    expect(labels()).toEqual(["Trim Song A"]);
+    await undo();
+    expect(onScreen()).toBe("a c");
+    expectAgreement();
+    expect(state().past).toEqual([]);
+    expect(state().saveState).toBe("saved");
+  });
+
+  it("is dropped when it is more than goes in one request", async () => {
+    const many = Array.from({ length: MAX_SET_EDITS }, (_, index) =>
+      clipOf({ setItemId: "item-b", startSeconds: index }),
+    );
+    await trimAndRemove(many);
+    arrived = [];
+    await undo();
+    expect(arrived).toEqual([]);
+    expect(onScreen()).toBe("a[5] c");
+    expect(failures()).toEqual([
+      `Could not undo Remove Song B from the set. No more than ${MAX_SET_EDITS} changes can be saved at once. It can no longer be undone. Undo cannot take back your earlier changes to that part.`,
+    ]);
+    await undo();
+    expect(onScreen()).toBe("a c");
+    expectAgreement();
+  });
+
+  it("is dropped when the server finds it wrong, and Redo goes on with the next", async () => {
+    await openSet(["a", "b"]);
+    trim("a", 5);
+    state().splitSetItem("item-b", 60);
+    await settled();
+    await undo();
+    await undo();
+    refuse("trimSetItem", WRONG);
+    await redo();
+    expect(failures()).toEqual([
+      "Could not redo Trim Song A. The out point must be later. It can no longer be redone.",
+    ]);
+    await redo();
+    expect(onScreen()).toBe("a b[-60] b[60]");
+    expectAgreement();
+  });
+
+  it("is not that when there is only no room for it now", async () => {
+    await openSet(["a", "b"], [clipOf({ setItemId: "item-a" })]);
+    state().removeSetItem("item-a");
+    await settled();
+    const theirs = Array.from({ length: MAX_CLIPS }, () => clipOf({ setItemId: "item-b" }));
+    elsewhere(() => void (clips = theirs));
+    // The first time, it is that the set is another one.
+    await undo();
+    await undo();
+    expect(failures()).toEqual([
+      `Could not undo Remove Song A from the set. A set can hold at most ${MAX_CLIPS} effects. Remove one to add another. Nothing changed; Undo will try it again.`,
+    ]);
+    elsewhere(() => void (clips = clips.slice(1)));
+    await undo();
+    await undo();
+    expect(onScreen()).toBe("a b");
+    expect(clips).toHaveLength(MAX_CLIPS);
+    expectAgreement();
+    expect(failures()).toEqual([]);
+  });
+
+  it("says no more than the reason of a song that cannot be added", async () => {
+    await openSet(["a"]);
+    lacking = ["d"];
+    state().addTrackToSet("d");
+    await settled();
+    expect(onScreen()).toBe("a");
+    expectAgreement();
+    expect(labels()).toEqual([]);
+  });
+});
+
 describe("a split, a join or an undo pressed while the last step is still being saved", () => {
   const wait = (name: "split" | "join") => {
     const done = vi.fn();
@@ -2468,6 +2608,38 @@ describe("a step that the server is lost in the middle of", () => {
     ["done", true],
     ["not done", false],
   ] as const;
+
+  it.each<[string, Error]>([
+    ["is cut short", new SyntaxError("Unexpected end of JSON input")],
+    ["is empty", new ApiError("Failed to change the set", 200)],
+    ["is a no without a reason", new ApiError("Failed to change the set", 0)],
+    ["breaks off", new TypeError("Failed to fetch")],
+  ])("is sent again when the answer %s, and is not taken back", async (_what, instead) => {
+    await openParts();
+    garble("applySetEdits", instead);
+    join();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onScreen()).toBe("a b");
+    expect(state().saveState).toBe("unsaved");
+    await allSaved();
+    expectJoined();
+    expect(labels()).toEqual(["Join Song A"]);
+    expect(failures()).toEqual([]);
+  });
+
+  it("is sent again when the server is busy, after a pause that grows", async () => {
+    await openParts();
+    const busy = new SetEditsError("Another write was made at the same moment.", 409, "busy", null, null, null);
+    for (let times = 0; times < 3; times += 1) refuse("applySetEdits", busy);
+    const at: number[] = [];
+    const started = Date.now();
+    fate = () => void at.push(Date.now() - started);
+    join();
+    await allSaved();
+    expect(at).toEqual([0, 1_000, 3_000, 7_000]);
+    expectJoined();
+    expect(failures()).toEqual([]);
+  });
 
   it.each(both)("1. cuts nothing off after another window has taken the second part out: %s", async (_what, isDone) => {
     await joinAndLose(isDone);
@@ -2712,6 +2884,8 @@ function dice(seed: number) {
 interface Trouble {
   /** How many of all requests and reads fail: refused, or with nothing said of what was done. */
   readonly faults?: number;
+  /** Whether what is refused would be at any other time, too. */
+  readonly isForGood?: boolean;
   /** How many of those are never answered, or get there when they have been given up on. */
   readonly silent?: number;
   /** Whether the server is away for a while, from any request on. */
@@ -2786,7 +2960,8 @@ describe("any run of edits", () => {
 
   /** Runs one, and gives what is wrong, with all that was done and said. */
   async function wrongAfter(seed: number, trouble: Trouble): Promise<string[]> {
-    const { faults = 0, silent = 0, isAway = false, isShared = false, isLeft = false } = trouble;
+    const { faults = 0, silent = 0 } = trouble;
+    const { isForGood = false, isAway = false, isShared = false, isLeft = false } = trouble;
     const [hand, net] = [dice(seed * 7919 + 13), dice(seed * 104_729 + 7)];
     const [wrong, did, said]: [Set<string>, string[], string[]] = [new Set(), [], []];
 
@@ -2954,7 +3129,7 @@ describe("any run of edits", () => {
           }
           return never();
         }
-        if (net.chance(0.4)) throw REFUSED;
+        if (net.chance(0.4)) throw isForGood ? WRONG : REFUSED;
         if (net.chance(0.5)) lose();
         throw NOBODY_KNOWS;
       }
@@ -3155,7 +3330,7 @@ describe("any run of edits", () => {
 
     // Every step that is offered is taken, or said why not, and none is in the way.
     carry = isShared ? async (_request, work) => work() : null;
-    const isOfOthers = /no longer reaches|nother window|read again|no longer be/;
+    const isOfOthers = /cannot take back|nother window|read again|no longer be/;
     const isKnown = !isLate && !said.some((message) => isOfOthers.test(message));
     for (let steps = 2 * state().past.length; steps > 0 && state().past.length > 0; steps -= 1) {
       const [count, cards] = [state().past.length, failures().length];
@@ -3188,6 +3363,7 @@ describe("any run of edits", () => {
     ["when the server is away for a while", { isAway: true, isLeft: true }, [14655, 15168]],
     ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, [10163]],
     ["when a lot of it fails", { faults: 0.35 }, [11501, 11619, 12192, 12712, 14686]],
+    ["when a lot of it is refused for good", { faults: 0.35, isForGood: true }, []],
     ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, [18233, 19974]],
     ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, [455, 857, 2423, 19482]],
   ])("ends as it was meant to: %s", async (_when, trouble, found) => {

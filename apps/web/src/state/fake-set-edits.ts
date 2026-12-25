@@ -22,7 +22,12 @@ export interface SetRow {
   readonly version: number;
   readonly songs: readonly SongRow[];
   readonly clips: readonly SetEffect[];
+  /** Tracks that have left the library, which no song can be put in the set of. */
+  readonly lacking?: readonly string[];
 }
+
+/** The most effects that a set can hold. */
+export const MAX_CLIPS = 500;
 
 /** Times are stored to the thousandth of a second. */
 export const stored = (seconds: number | null | undefined): number | null =>
@@ -125,6 +130,9 @@ export function editSetRow(
     switch (edit.op) {
       case "addItem": {
         const { trackId, notes = null, inSeconds, outSeconds, position } = edit.item;
+        if (set.lacking?.includes(trackId)) {
+          fail(404, "not-found", "Track does not exist in this workspace", index);
+        }
         const id = `row-${(made += 1)}`;
         const at = edit.after === undefined ? (position ?? songs.length) : after(edit.after);
         const song = { id, trackId, notes, inSeconds: stored(inSeconds), outSeconds: stored(outSeconds) };
@@ -157,6 +165,10 @@ export function editSetRow(
         const setItemId = songs[placeOf(edit.effect.setItemId)]!.id;
         const createdAt = nextMoment();
         const id = `clip-${made}`;
+        if (clips.length >= MAX_CLIPS) {
+          const most = `A set can hold at most ${MAX_CLIPS} effects. Remove one to add another.`;
+          fail(409, "effect-limit", most, index);
+        }
         clips.push({ ...edit.effect, setItemId, id, setId, createdAt, updatedAt: createdAt } as SetEffect);
         if (edit.ref !== undefined) ids[edit.ref] = id;
         return;
