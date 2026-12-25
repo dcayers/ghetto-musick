@@ -10,7 +10,6 @@ import {
   forgetSpotifyDevices,
   goWithShownDevice,
   heardItHasGone,
-  heardOfActive,
   heardOnDevice,
   learnSpotifyDevices,
   openDevices,
@@ -18,7 +17,12 @@ import {
   useSpotifyDevices,
   whereSpotifyPlays,
 } from "./spotify-devices.js";
-import { activateTabPlayer, closeTabPlayer, openTabPlayer } from "./spotify-tab.js";
+import {
+  activateTabPlayer,
+  closeTabPlayer,
+  openTabPlayer,
+  songTakenFor,
+} from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
 /**
@@ -201,7 +205,7 @@ describe("a tab that Spotify will not play in", () => {
     await opens("a");
     heardItHasGone("ref-a");
     await opens("b");
-    heardOfActive("ref-b");
+    songTakenFor("ref-b");
     heardItHasGone("ref-b");
     await opens("c");
     expect(refToPlayOn(state())).toBe("ref-c");

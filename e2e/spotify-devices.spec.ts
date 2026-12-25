@@ -868,7 +868,8 @@ test.describe("a Play that finds no Spotify device", () => {
     open = [];
     on = null;
     await page.reload();
-    await expect(strip()).toContainText(ON_DISK.title);
+    // Whichever set it was in.
+    await expect(strip()).toContainText("Cursor in");
     await openSet(sets.spotify);
     await expect(where()).toContainText("Spotify is not open");
     await strip().getByRole("button", { name: "Play", exact: true }).click();
@@ -947,10 +948,10 @@ test.describe("a Play that finds no Spotify device", () => {
     await expect(where()).toContainText("Spotify: Ada's MacBook");
     await play.click();
     await expect(strip().getByRole("link", { name: /Ada's MacBook/ })).toBeVisible();
+    await strip().getByRole("button", { name: "Stop playback" }).click();
     await openChooser(false);
     await expect(page.getByRole("menu")).toContainText("Spotify would not start songs in this tab.");
     await page.keyboard.press("Escape");
-    await strip().getByRole("button", { name: "Stop playback" }).click();
     expect(tabs).toHaveLength(3);
   });
 

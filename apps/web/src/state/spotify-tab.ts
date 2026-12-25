@@ -101,9 +101,11 @@ function refused(): void {
   openTabPlayer();
 }
 
-useSpotifyDevices.subscribe(({ tab, goneRef, activeRef }, before) => {
-  if (tab === null) return;
-  if (goneRef === tab.ref && before.goneRef !== goneRef) refused();
-  // Spotify itself has seen it play.
-  else if (activeRef === tab.ref && before.activeRef !== activeRef) refusals = 0;
+useSpotifyDevices.subscribe(({ tab, goneRef }, before) => {
+  if (tab !== null && goneRef === tab.ref && before.goneRef !== goneRef) refused();
 });
+
+/** Spotify has taken a song for this device. When that is the tab, the tab works. */
+export function songTakenFor(ref: string | null): void {
+  if (ref !== null && ref === useSpotifyDevices.getState().tab?.ref) refusals = 0;
+}

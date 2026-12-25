@@ -98,7 +98,7 @@ import {
   type ChosenDevice,
   type SpotifyDevicesState,
 } from "./spotify-devices.js";
-import { activateTabPlayer } from "./spotify-tab.js";
+import { activateTabPlayer, songTakenFor } from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
 /** How often the transport's clock is read while playing. */
@@ -325,6 +325,7 @@ const spotify = new SpotifyRemote({
           throw error;
         });
       start.spotifyId = started.spotifyId;
+      songTakenFor(started.device.ref);
       // The server has gone elsewhere with it, and not the DJ.
       if (started.device.ref != null && started.device.ref !== start.ref) start.ref = null;
       soundsOn(start, started.device, elapsedMs());

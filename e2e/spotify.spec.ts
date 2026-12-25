@@ -141,14 +141,17 @@ test.describe("importing from Spotify", () => {
     expect(params.get("redirect_uri")).toBe(CALLBACK);
     expect(params.get("code_challenge_method")).toBe("S256");
     expect(params.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    // Reading for the import, and the two that let Play use the Spotify app.
-    // Nothing that can change a playlist or the library.
+    // Reading for the import, the two that let Play use Spotify, and the three
+    // that let it play in this tab. Nothing that can change a playlist or the library.
     expect(params.get("scope")?.split(" ").sort()).toEqual([
       "playlist-read-collaborative",
       "playlist-read-private",
+      "streaming",
       "user-library-read",
       "user-modify-playback-state",
+      "user-read-email",
       "user-read-playback-state",
+      "user-read-private",
     ]);
     expect(params.has("client_secret")).toBe(false);
 
