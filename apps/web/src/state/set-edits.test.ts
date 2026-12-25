@@ -107,16 +107,12 @@ interface Waiting {
 }
 /** Lets every reply go, so that a test that failed halfway cannot hang the next. */
 let releases: (() => void)[] = [];
-/** What the next reads of the set wait for, when they have been done. */
-let slowReads: Promise<void>[] = [];
 /** Decides what becomes of a request nothing was arranged for. */
 let fate: ((request: Request) => void) | null = null;
 /** What every request and every read goes through while it is set, in place of all that. */
 let carry: (<T>(request: Request | "getSet", work: () => T) => Promise<T>) | null = null;
 /** Every request that arrived, in order. */
 let arrived: string[] = [];
-/** Edits that have arrived and not been answered. */
-let unanswered = 0;
 
 /** An answer: nothing was done. A 5xx says no such thing, see `NOBODY_KNOWS`. */
 const REFUSED = new ApiError("The server said no.", 422);
@@ -132,17 +128,6 @@ const missing = (what: string) => new ApiError(`${what} not found`, 404);
 function hold(request: Request, refusal: Error | null = null): () => Promise<void> {
   let release!: () => void;
   held.push({ request, refusal, reply: new Promise((resolve) => (release = resolve)) });
-  releases.push(release);
-  return async () => {
-    release();
-    await flush();
-  };
-}
-
-/** Keeps what the next read of the set has found back until the function is called. */
-function holdRead(): () => Promise<void> {
-  let release!: () => void;
-  slowReads.push(new Promise((resolve) => (release = resolve)));
   releases.push(release);
   return async () => {
     release();
@@ -166,29 +151,13 @@ function goAway(from = 0, error: Error = NOBODY_KNOWS): () => void {
   return () => (carry = null);
 }
 
-/** Lets the next request of this kind through, for when it is a later one that matters. */
-const pass = (request: Request) => void hold(request)();
-
 /** Has the next request of this kind done, and answered as if it might not have been. */
 const garble = (request: Request, instead: Error = NOBODY_KNOWS) =>
   void held.push({ request, refusal: null, reply: Promise.resolve(), instead });
 
-/** Keeps the next request of this kind from getting there until the function is called. */
-function delay(request: Request): () => Promise<void> {
-  const release = hold(request);
-  held.push({ ...held.pop()!, isOnItsWay: true });
-  return release;
-}
-
 async function serve<T>(request: Request, about: string, work: () => T): Promise<T> {
   arrived.push(`${request} ${about}`.trim());
-  if (request === "listSetEffects") return reply(request, work);
-  unanswered += 1;
-  try {
-    return await reply(request, work);
-  } finally {
-    unanswered -= 1;
-  }
+  return reply(request, work);
 }
 
 async function reply<T>(request: Request, work: () => T): Promise<T> {
@@ -283,9 +252,7 @@ function serveEverything(): void {
     const read = () =>
       contentsOf(id, id === "s1" ? onIt() : { name: "Saturday", version: 1, songs: [], clips: [] });
     if (carry !== null) return carry("getSet", read) as never;
-    const answer = read();
-    await slowReads.shift();
-    return answer as never;
+    return read() as never;
   });
 
   effects.listSetEffects.mockImplementation((id) =>
@@ -523,11 +490,9 @@ beforeEach(() => {
   vi.resetAllMocks();
   held = [];
   releases = [];
-  slowReads = [];
   fate = null;
   carry = null;
   arrived = [];
-  unanswered = 0;
   setName = "Friday";
   serveEverything();
 });
@@ -2979,7 +2944,8 @@ describe("any run of edits", () => {
       if (net.chance(faults)) {
         if (isRead) throw NOBODY_KNOWS;
         if (net.chance(silent)) {
-          if (net.chance(0.3)) lose();
+          const isDone = net.chance(0.3);
+          if (isDone) lose();
           else if (net.chance(0.3)) {
             // It gets there when nobody waits for it any more.
             await pause(WRITE_LIMIT_MS + net.below(30_000));
