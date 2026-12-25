@@ -1,6 +1,7 @@
 import { memo, type CSSProperties } from "react";
 
 import { cx } from "../primitives.js";
+import { KeptInZoom, useZooming } from "./as-it-was.js";
 import { usePartInView } from "./in-view.js";
 import type { TrimClip } from "./use-trim.js";
 import { cueLabel, isPlayed, type SongCue } from "../../lib/song-cues.js";
@@ -39,6 +40,7 @@ export const CueMarks = memo(function CueMarks({
 }) {
   const { x: from, width } = clipBox(clip, scale);
   const part = usePartInView(from, width);
+  const { isZooming } = useZooming();
   if (part === null) return null;
   const played = { inSeconds: clip.inSeconds, outSeconds: outOf(clip) };
   // Put together from all of them, so that which ones are drawn as one, and
@@ -53,6 +55,14 @@ export const CueMarks = memo(function CueMarks({
   ).filter(({ x }) => x >= part.from && x <= part.to);
   if (marks.length === 0) return null;
   const beats = beatsOf(clip);
+  // On whole pixels, but in a zoom by how far along the clip they are, so that
+  // they go with it as it gets wider or narrower. Then they are drawn again only
+  // when two become one, or one two, or a number comes or goes.
+  const left = (x: number, { seconds }: SongCue) =>
+    isZooming
+      ? `calc(${((seconds - clip.inSeconds) / clip.durationSeconds) * 100}% - ${REACH}px)`
+      : x - REACH;
+  const drawn = marks.map(({ cues, number }) => `${cues.map(({ id }) => id).join("+")} ${number}`);
   return (
     <span
       role="group"
@@ -64,49 +74,51 @@ export const CueMarks = memo(function CueMarks({
         width >= HEADER_CLIP ? "top-[37px]" : "top-11",
       )}
     >
-      {marks.map(({ x, cues, number }) => {
-        const [first] = cues;
-        const labels = cues.map((cue) => cueLabel(cue, beats));
-        const color = first!.color;
-        return (
-          <button
-            key={first!.id}
-            type="button"
-            tabIndex={-1}
-            aria-label={labels.join("; ")}
-            title={labels.join("\n")}
-            data-cue={cues.map(({ pad }) => pad).join(" ")}
-            onClick={() => onPress(clip, first!)}
-            className={cx(
-              "pointer-events-auto absolute inset-y-0 flex cursor-pointer items-start outline-none",
-              // Cased in the ground's own colour, so a tick is one over a
-              // waveform of any colour.
-              "before:bg-(--cue-line) before:absolute before:inset-y-0 before:left-1 before:w-0.5 before:shadow-[0_0_0_1px_var(--color-canvas)] before:content-['']",
-              "hover:before:w-[3px]",
-            )}
-            style={
-              {
-                left: x - REACH,
-                minWidth: REACH * 2 + 2,
-                "--cue-line": color === null ? "var(--color-ink)" : lineColor(color),
-              } as CSSProperties
-            }
-          >
-            {number !== null && (
-              <span
-                className={cx(
-                  "relative ml-1 block h-3 min-w-[11px] rounded-r-[2px] px-0.5 text-center font-mono text-meta leading-3 font-semibold",
-                  "shadow-[0_0_0_1px_var(--color-canvas)]",
-                  color === null || inkOn(color) === "dark" ? "text-black" : "text-white",
-                )}
-                style={{ background: color ?? "var(--color-ink)" }}
-              >
-                {number}
-              </span>
-            )}
-          </button>
-        );
-      })}
+      <KeptInZoom look={[clip, onPress, isZooming, drawn.join()]}>
+        {marks.map(({ x, cues, number }) => {
+          const [first] = cues;
+          const labels = cues.map((cue) => cueLabel(cue, beats));
+          const color = first!.color;
+          return (
+            <button
+              key={first!.id}
+              type="button"
+              tabIndex={-1}
+              aria-label={labels.join("; ")}
+              title={labels.join("\n")}
+              data-cue={cues.map(({ pad }) => pad).join(" ")}
+              onClick={() => onPress(clip, first!)}
+              className={cx(
+                "pointer-events-auto absolute inset-y-0 flex cursor-pointer items-start outline-none",
+                // Cased in the ground's own colour, so a tick is one over a
+                // waveform of any colour.
+                "before:bg-(--cue-line) before:absolute before:inset-y-0 before:left-1 before:w-0.5 before:shadow-[0_0_0_1px_var(--color-canvas)] before:content-['']",
+                "hover:before:w-[3px]",
+              )}
+              style={
+                {
+                  left: left(x, first!),
+                  minWidth: REACH * 2 + 2,
+                  "--cue-line": color === null ? "var(--color-ink)" : lineColor(color),
+                } as CSSProperties
+              }
+            >
+              {number !== null && (
+                <span
+                  className={cx(
+                    "relative ml-1 block h-3 min-w-[11px] rounded-r-[2px] px-0.5 text-center font-mono text-meta leading-3 font-semibold",
+                    "shadow-[0_0_0_1px_var(--color-canvas)]",
+                    color === null || inkOn(color) === "dark" ? "text-black" : "text-white",
+                  )}
+                  style={{ background: color ?? "var(--color-ink)" }}
+                >
+                  {number}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </KeptInZoom>
     </span>
   );
 });

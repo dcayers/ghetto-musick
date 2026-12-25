@@ -4,7 +4,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type ComponentProps,
@@ -20,7 +19,7 @@ import { CursorSnapGuide, SnapGuide, TimelinePlayhead } from "../playback-marks.
 import { cx } from "../primitives.js";
 import { TRACK_MIME, type Slot } from "../set-lane.js";
 import { letGoOfKeyboard } from "../transport-keys.js";
-import { AsItWas } from "./as-it-was.js";
+import { AsItWas, KeptInZoom, useZooming, ZoomingLanes } from "./as-it-was.js";
 import type { ClipActions } from "./clip-menu.js";
 import type { CuePress } from "./cue-marks.js";
 import { EffectClip } from "./effect-clip.js";
@@ -197,8 +196,6 @@ interface DropTarget {
   readonly at: number;
 }
 
-/** How long after the last turn of the wheel a zoom is taken to be over. */
-const ZOOM_RESTS_MS = 150;
 /**
  * For a song that is left as it was drawn: a box of no width at the start of
  * the lanes, which cuts off all of it. It takes no room there and is not seen,
@@ -256,7 +253,9 @@ export function TimelineEditor(props: ComponentProps<typeof Editor>) {
   const [inView] = useState(() => new WindowOnLanes(NOT_YET));
   return (
     <InView.Provider value={inView}>
-      <Editor {...props} />
+      <ZoomingLanes>
+        <Editor {...props} />
+      </ZoomingLanes>
     </InView.Provider>
   );
 }
@@ -600,41 +599,29 @@ function Editor({
     if (!fillWith(scroller, stretch) && loopHere !== null) fillWith(scroller, loopHere);
   }
 
-  /** While the wheel, a pinch or the overview is zooming, and for a moment after. */
-  const isZooming = useRef(false);
-  const zoomRests = useRef(0);
-  const [, drawAll] = useReducer((count: number) => count + 1, 0);
-  const goOnZooming = useCallback(() => {
-    isZooming.current = true;
-    window.clearTimeout(zoomRests.current);
-    zoomRests.current = window.setTimeout(() => {
-      isZooming.current = false;
-      drawAll();
-    }, ZOOM_RESTS_MS);
-  }, []);
-  useEffect(() => () => window.clearTimeout(zoomRests.current), []);
+  const { isZooming, goOnZooming } = useZooming();
 
   /**
    * Whether a song can be left as it was drawn until the zoom is over: not in
-   * the window at this scale, nor within a window's width of it. Where the
-   * window is going to be, that is, because it is scrolled after this.
+   * the window at this scale, nor within half a window's width of it. Where
+   * the window is going to be, that is, because it is scrolled after this.
    */
   function isPutAside(box: { readonly x: number; readonly width: number }): boolean {
-    if (!isZooming.current) return false;
+    if (!isZooming) return false;
     const at = anchor.current;
     const left = Math.min(
       at === null ? (scrollerRef.current?.scrollLeft ?? 0) : toContentX(at.seconds) - at.offset,
       width - viewport,
     );
     const start = GUTTER_WIDTH + LANE_PAD + box.x;
-    return start > left + scrollerWidth * 2 || start + box.width < left - scrollerWidth;
+    return start > left + scrollerWidth * 1.5 || start + box.width < left - scrollerWidth * 0.5;
   }
 
   // One listener each for the life of the view, reading the latest closures:
   // the wheel has to be bound outside React to be allowed to stop the browser
   // zooming the page, and the keys work wherever focus is.
-  const zoomRef = useRef({ about: zoomAbout, fit: fitSet });
-  zoomRef.current = { about: zoomAbout, fit: fitSet };
+  const zoomRef = useRef({ about: zoomAbout, fit: fitSet, toSelected: zoomToSelected });
+  zoomRef.current = { about: zoomAbout, fit: fitSet, toSelected: zoomToSelected };
 
   useEffect(() => {
     // All of the editor, its buttons too: a pinch that begins a little too high
@@ -1354,6 +1341,25 @@ function Editor({
     chooseTechnique(position, technique);
   };
 
+  /** What the toolbar is drawn from. The zoom itself is not: its buttons ask `zoomRef`. */
+  const toolbarLook = [
+    slots,
+    links,
+    effects,
+    order === null,
+    loopNow,
+    selectedTransitionId,
+    selectedEffectIds,
+    clips
+      .filter((clip) => isItemSelected(clip.itemId, clip.trackId))
+      .map((clip) => clip.itemId)
+      .join(),
+    pxPerSecond <= fit,
+    isWholeSetShown,
+    pxPerSecond < MAX_PX_PER_SECOND,
+    showsBeatsNext,
+  ];
+
   return (
     <div ref={editorRef} data-timeline-editor="" className="flex min-h-0 flex-1 flex-col">
       <div
@@ -1363,43 +1369,47 @@ function Editor({
         className="border-border-quiet flex shrink-0 flex-col gap-1 border-b px-3 py-1.5 md:flex-row md:items-start md:gap-2"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-x-4 md:flex-row md:flex-wrap">
-          <TechniquePalette
-            onPress={pressTechnique}
-            // Wherever the chip was let go, including somewhere that is not a mix.
-            onDragEnd={() => setTarget(null)}
-          />
-          {order !== null && (
-            <EffectPalette
-              onPress={fx.pressChip}
-              onDragStart={fx.startChip}
-              onDragEnd={fx.endChip}
+          <KeptInZoom look={toolbarLook}>
+            <TechniquePalette
+              onPress={pressTechnique}
+              // Wherever the chip was let go, including somewhere that is not a mix.
+              onDragEnd={() => setTarget(null)}
             />
-          )}
+            {order !== null && (
+              <EffectPalette
+                onPress={fx.pressChip}
+                onDragStart={fx.startChip}
+                onDragEnd={fx.endChip}
+              />
+            )}
+          </KeptInZoom>
         </div>
         <div className="flex shrink-0 items-start gap-2">
-          {order !== null && (
-            <>
-              <SelectedMenu target={selectedMenu()} />
-              <FollowToggle onPress={following.toggleFollow} />
-              <LoopMenu loop={loop} />
-            </>
-          )}
-          <SnapControl />
-          <ZoomControls
-            isFitted={pxPerSecond <= fit}
-            isWhole={isWholeSetShown}
-            canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
-            showsBeatsNext={showsBeatsNext}
-            canShowSelected={
-              selectedEffectId !== null ||
-              selectedTransitionId !== null ||
-              (order !== null && loopNow !== null) ||
-              clips.some((clip) => isItemSelected(clip.itemId, clip.trackId))
-            }
-            onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
-            onShowSelected={zoomToSelected}
-            onFit={fitSet}
-          />
+          <KeptInZoom look={toolbarLook}>
+            {order !== null && (
+              <>
+                <SelectedMenu target={selectedMenu()} />
+                <FollowToggle onPress={following.toggleFollow} />
+                <LoopMenu loop={loop} />
+              </>
+            )}
+            <SnapControl />
+            <ZoomControls
+              isFitted={pxPerSecond <= fit}
+              isWhole={isWholeSetShown}
+              canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
+              showsBeatsNext={showsBeatsNext}
+              canShowSelected={
+                selectedEffectId !== null ||
+                selectedTransitionId !== null ||
+                (order !== null && loopNow !== null) ||
+                clips.some((clip) => isItemSelected(clip.itemId, clip.trackId))
+              }
+              onZoom={(direction) => zoomRef.current.about(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
+              onShowSelected={() => zoomRef.current.toSelected()}
+              onFit={() => zoomRef.current.fit()}
+            />
+          </KeptInZoom>
         </div>
       </div>
 
@@ -1848,4 +1858,3 @@ function Editor({
     </div>
   );
 }
-
