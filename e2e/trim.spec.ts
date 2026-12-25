@@ -9,6 +9,7 @@ import {
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
 import { GONE, HEARD, levelsAt, listenIn } from "./listening.js";
+import { editsIn } from "./set-edits.js";
 import { zoomTo } from "./timeline-zoom.js";
 
 /**
@@ -34,7 +35,7 @@ const [LOW, HIGH] = AUDIO_TRACKS;
 /** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const TRANSITIONS = /^\/v1\/transitions$/;
 const TRANSITION = /^\/v1\/transitions\/[^/]+$/;
 
@@ -87,7 +88,7 @@ test.describe("trimming a clip", () => {
   const redo = () => page.keyboard.press("ControlOrMeta+Shift+z");
 
   const trimmed = () =>
-    page.waitForResponse((response) => isTo(response.request(), "PATCH", SET_ITEM) && response.ok());
+    page.waitForResponse((response) => isTo(response.request(), "POST", EDITS) && response.ok());
 
   const boxOf = async (target: Locator) => (await target.boundingBox())!;
   /** A place on the grip that nothing else is over. */
@@ -136,9 +137,7 @@ test.describe("trimming a clip", () => {
     });
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     page.on("request", (request) => {
-      if (request.method() !== "GET" && SET_ITEM.test(new URL(request.url()).pathname)) {
-        sent.push(request.method());
-      }
+      sent.push(...editsIn(request).map(({ op }) => op));
     });
     await page.addInitScript(listenIn);
     await page.addInitScript(watchAudio);
@@ -196,7 +195,7 @@ test.describe("trimming a clip", () => {
     await expect(clip(1)).toHaveAttribute("aria-current", "true");
     await expect(clip(1)).toBeFocused();
     await expect(said("Low Road goes out at 0:16 and plays 0:16.")).toBeAttached();
-    expect(sent).toEqual(["PATCH"]);
+    expect(sent).toEqual(["updateItem"]);
 
     // Drawn for as long as it plays, from where it was.
     const after = await boxOf(itemAt(1).locator("[data-clip-body]"));
@@ -233,7 +232,7 @@ test.describe("trimming a clip", () => {
     await expect(clip(2)).toHaveAccessibleName(/comes in at 0:14$/);
     await expect(clip(3)).toHaveAccessibleName(/comes in at 0:34$/);
     await expect(total()).toHaveText("3 tracks · 0:54");
-    expect(sent).toEqual(["PATCH"]);
+    expect(sent).toEqual(["updateItem"]);
   });
 
   test("Escape lets go without a change, and a press on the grip is not a trim", async () => {

@@ -22,7 +22,7 @@ const answer = (body: string, status: number) =>
     new Response(body, { status, headers: { "content-type": "application/json" } }),
   );
 const failure = () =>
-  applySetEdits("s1", [{ op: "removeItem", itemId: "i1" }], null).then(
+  applySetEdits("s1", "key-1", [{ op: "removeItem", itemId: "i1" }]).then(
     () => null,
     (error: unknown) => error,
   );

@@ -32,7 +32,7 @@ const AWAY_MS = 31_000;
 
 const GRAPH = /^\/v1\/graphs\/[^/]+$/;
 const TRACKS = /^\/v1\/tracks$/;
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const TRANSITION = /^\/v1\/transitions\/[^/]+$/;
 
 const isTo = (request: Request, method: string, path: RegExp) =>
@@ -92,7 +92,7 @@ test.describe("coming back to the tab", () => {
   };
 
   const trimFirstSong = async (choice: string) => {
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await order().getByRole("button", { name: `Actions for ${LOW.title}` }).click();
     await page.getByRole("menuitem", { name: choice }).click();
     await saved;
@@ -189,7 +189,7 @@ test.describe("coming back to the tab", () => {
     await undo();
     await mixBack;
     await expect(mix()).toHaveAccessibleName(/, 2 bars/);
-    const songBack = landed("PATCH", SET_ITEM);
+    const songBack = landed("POST", EDITS);
     await undo();
     await songBack;
     await expect(clip(1)).not.toHaveAccessibleName(/plays/);
@@ -229,7 +229,7 @@ test.describe("coming back to the tab", () => {
     await expect(mix()).toHaveAccessibleName(/, 8 bars/);
     await expect(clip(1)).toHaveAccessibleName(/from 0:00.5 to 0:20/);
 
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await undoButton().click();
     await saved;
     await expect(clip(1)).not.toHaveAccessibleName(/plays/);

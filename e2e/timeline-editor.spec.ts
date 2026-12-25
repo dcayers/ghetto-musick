@@ -35,8 +35,7 @@ const INNERBLOOM = "Innerbloom";
 
 const TRANSITION = /^\/v1\/transitions\/[^/]+$/;
 const TRANSITIONS = /^\/v1\/transitions$/;
-const REORDER = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
-const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const isTo = (request: Request, method: string, path: RegExp) =>
   request.method() === method && path.test(new URL(request.url()).pathname);
@@ -117,7 +116,7 @@ test.describe("the Timeline as an editor", () => {
   test("tracks dragged from the library go in where the mark says", async () => {
     // Into nothing, then past the last track.
     for (const [index, title] of [STROBE, INNERBLOOM].entries()) {
-      const added = landed(page, "POST", SET_ITEMS);
+      const added = landed(page, "POST", EDITS);
       await libraryRow(title).dragTo(
         index === 0 ? page.getByText("No tracks in this set") : page.getByTestId("timeline-scroller"),
         index === 0 ? {} : { targetPosition: { x: 600, y: 300 } },
@@ -134,7 +133,7 @@ test.describe("the Timeline as an editor", () => {
     await page.mouse.move(from.x + 20, from.y + 5, { steps: 3 });
     await carryTo(second.x + 20, second.y + 20);
     await expect(page.getByTestId("insertion-mark")).toHaveText("Position 2");
-    const added = landed(page, "POST", SET_ITEMS);
+    const added = landed(page, "POST", EDITS);
     await page.mouse.up();
     await added;
 
@@ -317,7 +316,7 @@ test.describe("the Timeline as an editor", () => {
     await expect(page.getByTestId("insertion-mark")).toHaveCount(0);
     await carryTo(first.x + 10, first.y + 50);
     await expect(page.getByTestId("insertion-mark")).toHaveText("Position 1");
-    const moved = landed(page, "PATCH", REORDER);
+    const moved = landed(page, "POST", EDITS);
     await page.mouse.up();
     await moved;
 
@@ -390,7 +389,7 @@ test.describe("the Timeline as an editor", () => {
   test("a mix Spotify plays says it plays as a cut, and is still edited", async () => {
     // Innerbloom to the end, which makes the pair from the last step neighbours.
     for (const position of [1, 2]) {
-      const moved = landed(page, "PATCH", REORDER);
+      const moved = landed(page, "POST", EDITS);
       await clip(position, INNERBLOOM).focus();
       await page.keyboard.press("Alt+ArrowRight");
       await moved;

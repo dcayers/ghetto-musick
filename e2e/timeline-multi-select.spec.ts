@@ -35,8 +35,6 @@ const [LOW, HIGH] = AUDIO_TRACKS;
 const STREAMED = "Innerbloom";
 const PX_PER_SECOND = 8;
 
-const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
-const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
 const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const ACTIVE_SET = "/src/lib/active-set.ts";
@@ -244,10 +242,7 @@ test.describe("several effects on the Timeline", () => {
     });
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     page.on("request", (request) => {
-      if (request.method() === "GET") return;
-      if ([EFFECTS, EFFECT, EDITS].some((path) => path.test(pathOf(request)))) {
-        sent.push(request.method());
-      }
+      if (request.method() === "POST" && EDITS.test(pathOf(request))) sent.push("POST");
     });
 
     await page.goto("/");

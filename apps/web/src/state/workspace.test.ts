@@ -9,6 +9,7 @@ import {
   TRACKS,
   TRANSITIONS,
 } from "../lib/workspace-data.js";
+import { editsRoute, rowOfSet } from "./fake-set-edits.js";
 import {
   HISTORY_LIMIT,
   MESSAGE_CAP,
@@ -37,9 +38,7 @@ vi.mock("../lib/graph-api.js", async (importOriginal) => ({
 }));
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
-  addSetItem: vi.fn(),
-  removeSetItem: vi.fn(),
-  reorderSetItem: vi.fn(),
+  applySetEdits: vi.fn(),
 }));
 
 /**
@@ -586,6 +585,9 @@ describe("undo and redo against the server", () => {
   const api = vi.mocked(graphApi);
   const sets = vi.mocked(setApi);
 
+  /** The set as the server has it. */
+  let server = { row: rowOfSet(ACTIVE_SET) };
+
   /** A promise the test resolves by hand, to hold a request open. */
   function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -620,7 +622,8 @@ describe("undo and redo against the server", () => {
     api.removeNode.mockResolvedValue(undefined);
     api.deleteTransition.mockResolvedValue(undefined);
     api.saveLayout.mockImplementation(async () => useWorkspace.getState().graphVersion + 1);
-    sets.reorderSetItem.mockResolvedValue({} as never);
+    server = { row: rowOfSet(useWorkspace.getState().set) };
+    sets.applySetEdits.mockImplementation((...sent) => editsRoute(server)(...sent));
     useWorkspace.setState({ source: "live", graphId: "g1", graphVersion: 1, setId: "s1" });
   });
 
@@ -770,7 +773,8 @@ describe("undo and redo against the server", () => {
     await historySettled();
 
     expect(useWorkspace.getState().set.items).toEqual(items);
-    expect(sets.reorderSetItem).toHaveBeenLastCalledWith("s1", items[0]!.id, 0);
+    expect(sets.applySetEdits).toHaveBeenCalledTimes(2);
+    expect(server.row.songs.map(({ id }) => id)).toEqual(items.map(({ id }) => id));
   });
 });
 

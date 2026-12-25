@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api.js";
 import * as setApi from "../lib/set-api.js";
 import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
-import { contentsOf, type SongRow } from "./fake-set-edits.js";
+import { editsRoute, rowOfSet } from "./fake-set-edits.js";
 import { historySettled, selectedSetItem, useWorkspace } from "./workspace.js";
 
 /*
@@ -12,10 +12,7 @@ import { historySettled, selectedSetItem, useWorkspace } from "./workspace.js";
  */
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
-  addSetItem: vi.fn(),
   applySetEdits: vi.fn(),
-  reorderSetItem: vi.fn(),
-  trimSetItem: vi.fn(),
 }));
 
 /**
@@ -29,7 +26,6 @@ vi.mock("../lib/set-api.js", async (importOriginal) => ({
 
 const api = vi.mocked(setApi);
 
-type ItemDto = Awaited<ReturnType<typeof setApi.trimSetItem>>;
 type Points = setApi.TrimPoints;
 
 const NONE: Points = { inSeconds: null, outSeconds: null };
@@ -46,19 +42,20 @@ const [FIRST, SECOND] = ACTIVE_SET.items as [
 const titleOf = (trackId: string) => TRACKS.find((track) => track.id === trackId)!.title;
 const TITLE = titleOf(FIRST.trackId);
 
-function saved(id: string, trackId: string, trim: Points): ItemDto {
-  return { id, trackId, position: 0, notes: null, ...trim } as unknown as ItemDto;
-}
+/** The set as the server has it, and the route that changes it. */
+let server = { row: rowOfSet(ACTIVE_SET) };
+const route: typeof setApi.applySetEdits = (...sent) => editsRoute(server)(...sent);
 
-/** A promise the test resolves by hand, to hold a request open. */
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
+/** Holds the next request until it is answered, or turned down. */
+function hold(): { readonly answer: () => void; readonly refuse: (error: Error) => void } {
+  let settleIt!: (refusal: Error | null) => void;
+  const isSettled = new Promise<Error | null>((resolve) => (settleIt = resolve));
+  api.applySetEdits.mockImplementationOnce(async (...sent) => {
+    const refusal = await isSettled;
+    if (refusal !== null) throw refusal;
+    return route(...sent);
   });
-  return { promise, resolve, reject };
+  return { answer: () => settleIt(null), refuse: settleIt };
 }
 
 /** Lets every settled promise run its continuations. */
@@ -77,7 +74,11 @@ const failures = () =>
     .getState()
     .messages.filter((message) => message.tone === "failure")
     .map((message) => message.message);
-const sent = () => api.trimSetItem.mock.calls.map(([, itemId, to]) => [itemId, to]);
+/** What each request trimmed, or what else it did. */
+const sent = () =>
+  api.applySetEdits.mock.calls.flatMap(([, , edits]) =>
+    edits.map((edit) => (edit.op === "updateItem" ? [edit.itemId, edit.changes] : [edit.op])),
+  );
 
 function reset(source: "demo" | "live"): void {
   vi.resetAllMocks();
@@ -101,17 +102,8 @@ function reset(source: "demo" | "live"): void {
     past: [],
     future: [],
   });
-  const items = () => useWorkspace.getState().set.items;
-  api.trimSetItem.mockImplementation(async (_setId, itemId, to) =>
-    saved(itemId, items().find((item) => item.id === itemId)!.trackId, to),
-  );
-  // Every list is done, so the set is as it is on screen.
-  api.applySetEdits.mockImplementation(async (id) => {
-    const songs = items().map(
-      (item) => ({ ...NONE, ...item, notes: item.notes ?? null }) as SongRow,
-    );
-    return { ...contentsOf(id, { name: ACTIVE_SET.name, version: 1, songs, clips: [] }), ids: {} };
-  });
+  server = { row: rowOfSet(ACTIVE_SET) };
+  api.applySetEdits.mockImplementation(route);
 }
 
 describe("trimming in the demo", () => {
@@ -122,7 +114,7 @@ describe("trimming in the demo", () => {
 
     expect(trimAt(0)).toEqual(points(32, 200));
     expect(trimAt(1)).toEqual(NONE);
-    expect(api.trimSetItem).not.toHaveBeenCalled();
+    expect(api.applySetEdits).not.toHaveBeenCalled();
     expect(useWorkspace.getState().saveState).toBe("unsaved");
   });
 
@@ -185,46 +177,46 @@ describe("a held key", () => {
 describe("trimming against the server", () => {
   beforeEach(() => reset("live"));
 
-  it("is on screen before the server has answered, and is sent whole", async () => {
-    const answer = deferred<ItemDto>();
-    api.trimSetItem.mockReturnValueOnce(answer.promise);
+  it("is on screen before the server has answered, and says what it was made to", async () => {
+    const { answer } = hold();
 
     trim(FIRST.id, points(32.25));
     expect(trimAt(0)).toEqual(points(32.25));
     expect(useWorkspace.getState().saveState).toBe("saving");
     await settle();
-    // Both points, always: one left out is a point left as it was.
-    expect(api.trimSetItem).toHaveBeenCalledExactlyOnceWith("s1", FIRST.id, points(32.25));
+    // Both points, though one is changed: the other may be another by now.
+    expect(api.applySetEdits).toHaveBeenCalledExactlyOnceWith("s1", expect.any(String), [
+      { op: "updateItem", itemId: FIRST.id, changes: { inSeconds: 32.25 }, expect: NONE },
+    ]);
 
-    answer.resolve(saved(FIRST.id, FIRST.trackId, points(32.25)));
+    answer();
     await settle();
     expect(useWorkspace.getState().saveState).toBe("saved");
     expect(failures()).toEqual([]);
   });
 
   it("leaves the server with the last of a burst, one request at a time", async () => {
-    const answer = deferred<ItemDto>();
-    api.trimSetItem.mockReturnValueOnce(answer.promise);
+    const { answer } = hold();
 
     trim(FIRST.id, points(1));
     await settle();
     trim(FIRST.id, points(2));
     trim(FIRST.id, points(3));
     await settle();
-    expect(sent()).toEqual([[FIRST.id, points(1)]]);
+    expect(sent()).toEqual([[FIRST.id, { inSeconds: 1 }]]);
 
     // The answer to the first is out of date by the time it comes.
-    answer.resolve(saved(FIRST.id, FIRST.trackId, points(1)));
+    answer();
     await settle();
     expect(sent()).toEqual([
-      [FIRST.id, points(1)],
-      [FIRST.id, points(3)],
+      [FIRST.id, { inSeconds: 1 }],
+      [FIRST.id, { inSeconds: 3 }],
     ]);
     expect(trimAt(0)).toEqual(points(3));
   });
 
   it("goes back and says so plainly when the server refuses", async () => {
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("The out point must be later", 400));
+    api.applySetEdits.mockRejectedValueOnce(new ApiError("The out point must be later", 400));
 
     trim(FIRST.id, points(32));
     await settle();
@@ -241,7 +233,7 @@ describe("trimming against the server", () => {
   it("goes back to what the server last took, not to the start", async () => {
     trim(FIRST.id, points(8));
     await settle();
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("The out point must be later", 422));
+    api.applySetEdits.mockRejectedValueOnce(new ApiError("The out point must be later", 422));
     trim(FIRST.id, points(8, 100));
     await settle();
 
@@ -251,13 +243,12 @@ describe("trimming against the server", () => {
   });
 
   it("does not say how a song plays that has left the set since", async () => {
-    const answer = deferred<ItemDto>();
-    api.trimSetItem.mockReturnValueOnce(answer.promise);
+    const { refuse } = hold();
 
     trim(FIRST.id, points(32));
     await settle();
     useWorkspace.getState().removeSetItem(FIRST.id);
-    answer.reject(new ApiError("The out point must be later", 422));
+    refuse(new ApiError("The out point must be later", 422));
     await settle();
 
     expect(failures()).toEqual([`Could not trim ${TITLE}. The out point must be later.`]);
@@ -278,12 +269,13 @@ describe("trimming against the server", () => {
       [FIRST.id, NONE],
       [FIRST.id, points(32, 200)],
     ]);
+    expect(server.row.songs[0]).toMatchObject(points(32, 200));
   });
 
   it("keeps the trim and the step when the server refuses the undo", async () => {
     trim(FIRST.id, points(32));
     await settle();
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("The server said no", 403));
+    api.applySetEdits.mockRejectedValueOnce(new ApiError("The server said no", 403));
     useWorkspace.getState().undo();
     await historySettled();
     await settle();
@@ -297,7 +289,6 @@ describe("trimming against the server", () => {
     trim(FIRST.id, points(32, 200));
     await settle();
     useWorkspace.getState().selectSetItem(FIRST.id);
-    api.addSetItem.mockResolvedValue(saved("item-new", FIRST.trackId, points(32, 200)) as never);
 
     useWorkspace.getState().removeSetItem(FIRST.id);
     await settle();
@@ -305,28 +296,28 @@ describe("trimming against the server", () => {
     useWorkspace.getState().undo();
     await historySettled();
 
-    expect(api.addSetItem).toHaveBeenCalledWith(
-      "s1",
-      expect.objectContaining({ trackId: FIRST.trackId, inSeconds: 32, outSeconds: 200 }),
-    );
+    const [song] = server.row.songs;
+    expect(song).toMatchObject({ trackId: FIRST.trackId, inSeconds: 32, outSeconds: 200 });
+    expect(song!.id).not.toBe(FIRST.id);
     expect(trimAt(0)).toEqual(points(32, 200));
-    expect(selectedSetItem(useWorkspace.getState())?.id).toBe("item-new");
+    expect(selectedSetItem(useWorkspace.getState())?.id).toBe(song!.id);
   });
 
   it("waits for a song that is still being added, and is sent once it has a row", async () => {
-    const answer = deferred<ItemDto>();
-    api.addSetItem.mockReturnValue(answer.promise as never);
+    const { answer } = hold();
     useWorkspace.getState().addTrackToSet(FIRST.trackId);
     const last = ACTIVE_SET.items.length;
 
     expect(trim(itemAt(last).id, points(4))).toBe(true);
     expect(trimAt(last)).toEqual(points(4));
     await settle();
-    expect(api.trimSetItem).not.toHaveBeenCalled();
+    expect(sent()).toEqual([["addItem"]]);
 
-    answer.resolve(saved("item-new", FIRST.trackId, NONE));
-    await vi.waitFor(() => expect(sent()).toEqual([["item-new", points(4)]]));
-    expect(itemAt(last).id).toBe("item-new");
+    answer();
+    await settle();
+    const { id } = server.row.songs.at(-1)!;
+    expect(sent()).toEqual([["addItem"], [id, { inSeconds: 4 }]]);
+    expect(itemAt(last).id).toBe(id);
     expect(trimAt(last)).toEqual(points(4));
     expect(failures()).toEqual([]);
   });

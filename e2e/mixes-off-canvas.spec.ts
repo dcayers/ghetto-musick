@@ -30,7 +30,7 @@ const OPUS = "Opus";
 
 const NODES = /^\/v1\/graphs\/[^/]+\/nodes\/batch$/;
 const NODES_OFF = /^\/v1\/graphs\/[^/]+\/nodes\/batch-remove$/;
-const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const TRANSITIONS = /^\/v1\/transitions$/;
 const TRANSITION = /^\/v1\/transitions\/[^/]+$/;
 
@@ -165,7 +165,7 @@ test.describe("a mix between songs that are not on the canvas", () => {
   });
 
   test("a mix into a song from the library puts that song on the canvas, and says so", async () => {
-    const added = landed("POST", SET_ITEMS);
+    const added = landed("POST", EDITS);
     await libraryRow(OPUS).dragTo(page.getByTestId("timeline-scroller"), {
       targetPosition: { x: 600, y: 300 },
     });
