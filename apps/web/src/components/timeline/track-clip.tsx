@@ -26,13 +26,12 @@ import { openSetTempoFrom } from "../tempo/set-tempo.js";
 import { clockText } from "../../lib/set-clock.js";
 import { clockTenths } from "../../lib/set-effect-text.js";
 import {
-  ENERGY_CLIP,
   GRIP_WIDTH,
   LENGTH_CLIP,
-  WHOLE_LENGTH_CLIP,
+  bottomRow,
   clipFace,
   clipGrips,
-  sourceMark,
+  type BottomRow,
   type ClipFace,
   type Grip,
   type Room,
@@ -198,7 +197,11 @@ export function TrackClip({
     () => ({ x: box.x, width: box.width, pxPerSecond }),
     [box.x, box.width, pxPerSecond],
   );
-  /** What the words and the buttons on it are drawn from: of the width, only what it has room for. */
+  // Of the width, only what there is room for, and no width by itself is given
+  // to what is kept in a zoom: that could be some steps old.
+  const row = bottomRow(box.width, spotify?.isSkipped ?? null);
+  const tempoText = tempoButtonText(box.width);
+  /** What the words and the buttons on it are drawn from. */
   const look = [
     slot,
     clip,
@@ -216,9 +219,12 @@ export function TrackClip({
     face.hasReadings,
     face.hasMenu,
     face.hasButtons,
-    box.width >= ENERGY_CLIP,
-    box.width >= LENGTH_CLIP,
-    box.width >= WHOLE_LENGTH_CLIP,
+    spotify,
+    row.mark,
+    row.hasEnergy,
+    row.hasLength,
+    row.hasWholeLength,
+    tempoText,
   ];
   const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     // The menus that open from the clip are inside it to React, wherever they
@@ -319,12 +325,12 @@ export function TrackClip({
                     number={index + 1}
                     clip={clip}
                     face={face}
-                    width={box.width}
+                    row={row}
                     played={played}
                     isTrimmed={isTrimmed}
                     isSelected={isSelected}
                     hasButtons={editing !== null}
-                    hasTempoButton={canSetTempo}
+                    tempoButton={canSetTempo ? tempoText : null}
                     stickyLeft={stickyLeft}
                     spotify={spotify}
                   />
@@ -366,7 +372,7 @@ export function TrackClip({
                 className="group/corner pointer-events-auto sticky z-[11] flex h-6 items-center outline-none"
                 style={{ left: stickyLeft }}
               >
-                <span className={cx(TEMPO_BUTTON, CORNER_HOVER)}>{tempoButtonText(box.width)}</span>
+                <span className={cx(TEMPO_BUTTON, CORNER_HOVER)}>{tempoText}</span>
               </Button>
             </span>
           )}
@@ -471,12 +477,12 @@ function Across({
   number,
   clip,
   face,
-  width,
+  row,
   played,
   isTrimmed,
   isSelected,
   hasButtons,
-  hasTempoButton,
+  tempoButton,
   stickyLeft,
   spotify,
 }: {
@@ -484,23 +490,19 @@ function Across({
   number: number;
   clip: TrimClip;
   face: ClipFace;
-  /** Only for what there is room for: in a zoom it can be some steps old. */
-  width: number;
+  row: BottomRow;
   /** Null when the length is not known. */
   played: number | null;
   isTrimmed: boolean;
   isSelected: boolean;
   /** False where there is nothing in the corner to keep clear of. */
   hasButtons: boolean;
-  /** True when the button that sets the tempo is drawn over where that would be. */
-  hasTempoButton: boolean;
+  /** What is on the button that is drawn over where the tempo would be, if it is. */
+  tempoButton: string | null;
   stickyLeft: number;
   spotify: SpotifyNote | null;
 }) {
   const isHeader = face.title === "header";
-  // The energy and the length give way to the mark: see `sourceMark`.
-  const mark = spotify === null ? null : sourceMark(width, spotify.isSkipped);
-  const taken = mark?.room ?? 0;
   const position = <Position number={number} isSelected={isSelected} />;
   return (
     <>
@@ -514,7 +516,7 @@ function Across({
         style={{ left: stickyLeft }}
         data-clip-title=""
       >
-        {spotify !== null && mark?.form === "beside" ? (
+        {spotify !== null && row.mark === "beside" ? (
           <span className="flex items-center gap-1">
             {position}
             <SpotifyMark note={spotify} form="glyph" isNamed />
@@ -536,10 +538,10 @@ function Across({
         className="sticky flex w-fit max-w-full min-w-0 items-center gap-x-2"
         style={{ left: stickyLeft }}
       >
-        {hasTempoButton ? (
+        {tempoButton !== null ? (
           // Its room in the line. The button itself cannot be inside this one.
           <span aria-hidden="true" className={cx(TEMPO_BUTTON, "invisible")}>
-            {tempoButtonText(width)}
+            {tempoButton}
           </span>
         ) : (
           <ByHand track={track} field="bpm">
@@ -549,19 +551,17 @@ function Across({
         <ByHand track={track} field="keySignature">
           <CamelotKey value={track.keySignature} />
         </ByHand>
-        {width >= ENERGY_CLIP + taken && <EnergyDots value={track.energy} size="5px" />}
-        {width >= LENGTH_CLIP + taken && (
+        {row.hasEnergy && <EnergyDots value={track.energy} size="5px" />}
+        {row.hasLength && (
           <span className="text-ink-subtle font-mono text-meta tabular-nums">
             {formatDuration(played)}
-            {isTrimmed &&
-              track.durationSeconds !== null &&
-              width >= WHOLE_LENGTH_CLIP + taken && (
-                <span className="font-sans"> of {formatDuration(track.durationSeconds)}</span>
-              )}
+            {isTrimmed && track.durationSeconds !== null && row.hasWholeLength && (
+              <span className="font-sans"> of {formatDuration(track.durationSeconds)}</span>
+            )}
           </span>
         )}
-        {spotify !== null && mark !== null && mark.form !== "beside" && (
-          <SpotifyMark note={spotify} form={mark.form} isNamed />
+        {spotify !== null && row.mark !== null && row.mark !== "beside" && (
+          <SpotifyMark note={spotify} form={row.mark} isNamed />
         )}
       </span>
     </>
@@ -816,6 +816,9 @@ function TrimHandle({
  * Only for the clip being worked on, and only a hint: dashed and faint, under
  * every clip, and nothing to press. It is there so that pulling an edge back
  * out is pulling it towards something.
+ *
+ * `until` is where it ends at the latest, for a set that has nothing past its
+ * end to scroll to. Cut off there, it has no line at that side.
  */
 export function TrimmedAway({
   track,
@@ -823,30 +826,37 @@ export function TrimmedAway({
   box,
   lane,
   pxPerSecond,
+  until,
 }: {
   track: WorkspaceTrack;
   clip: TimelineClip;
   box: Box;
   lane: Lane;
   pxPerSecond: number;
+  until: number | null;
 }) {
   const before = Math.round(clip.inSeconds * pxPerSecond);
   // With the song's length not known, what is after the out point is not
   // either, and there may be nothing there.
   const whole = Math.round(clip.audioSeconds * pxPerSecond);
   const after = track.durationSeconds === null ? 0 : whole - before - box.width;
+  const end = box.x + box.width;
+  const room = until === null ? after : Math.min(after, until - end);
   const sides = [
-    { edge: "in", x: box.x - before, width: before, left: 0 },
-    { edge: "out", x: box.x + box.width, width: after, left: -before - box.width },
+    { edge: "in", x: box.x - before, width: before, left: 0, isCut: false },
+    { edge: "out", x: end, width: room, left: -before - box.width, isCut: room < after },
   ];
   return sides
     .filter(({ width }) => width > 1)
-    .map(({ edge, x, width, left }) => (
+    .map(({ edge, x, width, left, isCut }) => (
       <div
         key={edge}
         aria-hidden="true"
         data-trimmed-away={edge}
-        className="border-border-strong rounded-card pointer-events-none absolute overflow-clip border border-dashed opacity-45"
+        className={cx(
+          "border-border-strong rounded-card pointer-events-none absolute overflow-clip border border-dashed opacity-45",
+          isCut && "rounded-r-none border-r-0",
+        )}
         style={{ left: x, width, top: lane.top, height: lane.height }}
       >
         <span className="absolute inset-x-0 top-1/2 h-9 -translate-y-1/2">

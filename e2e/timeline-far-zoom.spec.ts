@@ -12,6 +12,7 @@ import {
   READINGS_CLIP,
   WHOLE_LENGTH_CLIP,
   WRAPPED_CLIP,
+  bottomRow,
 } from "../apps/web/src/lib/timeline-clip-face.js";
 
 /**
@@ -62,13 +63,20 @@ const WIDTHS = [
   WRAPPED_CLIP,
   READINGS_CLIP,
 ];
+/** The same for a song on Spotify, whose mark takes some of the bottom row. */
+const rowAt = (width: number) => JSON.stringify(bottomRow(width, true));
+const SPOTIFY_WIDTHS = Array.from({ length: 400 }, (_, at) => at + 1).filter(
+  (width) => rowAt(width) !== rowAt(width - 1),
+);
 /**
  * Where to look on the way out: a pixel under each of those widths, of the long
  * songs and of the short ones. A look in between could miss that one thing went
- * late, because the next that goes has all of the clip drawn again.
+ * late, because the next that goes has all of the clip drawn again. The one on
+ * Spotify is drawn as long as the long ones are.
  */
 const LOOKS = [MARKED.seconds, PLAIN.seconds]
   .flatMap((seconds) => WIDTHS.map((width) => (width - 1) / seconds))
+  .concat(SPOTIFY_WIDTHS.map((width) => (width - 1) / MARKED.seconds))
   .concat(6.5, 5.3, 4.4)
   // It goes no further out than a little less than this.
   .filter((scale) => scale > 0.5)
@@ -268,6 +276,8 @@ test.describe("zooming a long set far out", () => {
   };
 
   test("what is seen on the way out is what is drawn when it is over", async () => {
+    // Some thirty zooms, each looked at twice: a slow machine needs its time.
+    test.slow();
     // One song is selected, and looks it.
     await zoomTo(page, NEAR);
     const scroller = page.getByTestId("timeline-scroller");

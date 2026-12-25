@@ -83,6 +83,35 @@ export function sourceMark(width: number, isSkipped: boolean): SourceMark {
     : { form: "tag", room: SOURCE_TAG_ROOM };
 }
 
+/** What there is on a clip's bottom row beside the tempo and the key. */
+export interface BottomRow {
+  /** Null for a song that is not on Spotify. */
+  readonly mark: SourceMark["form"] | null;
+  readonly hasEnergy: boolean;
+  readonly hasLength: boolean;
+  /** How much of the song that is, as well, when it is trimmed. */
+  readonly hasWholeLength: boolean;
+}
+
+/**
+ * The bottom row of a clip this wide. `isSkipped` is what Play will do with a
+ * song on Spotify, or null for any other.
+ *
+ * All that the row goes by is decided here, because the clip needs to know it
+ * twice: to draw the row, and to tell in the middle of a zoom that it is
+ * another one by now.
+ */
+export function bottomRow(width: number, isSkipped: boolean | null): BottomRow {
+  const mark = isSkipped === null ? null : sourceMark(width, isSkipped);
+  const taken = mark?.room ?? 0;
+  return {
+    mark: mark?.form ?? null,
+    hasEnergy: width >= ENERGY_CLIP + taken,
+    hasLength: width >= LENGTH_CLIP + taken,
+    hasWholeLength: width >= WHOLE_LENGTH_CLIP + taken,
+  };
+}
+
 export interface ClipFace {
   /**
    * How the title is written: beside the number, on a line of its own, over

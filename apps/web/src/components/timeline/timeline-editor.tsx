@@ -1598,6 +1598,13 @@ function Editor({
                     box={clipBox(selectedClip, scale)}
                     lane={deckLane(stack, selectedClip.deck)}
                     pxPerSecond={pxPerSecond}
+                    // With the whole set in the window there is nothing to
+                    // scroll to, and what was cut off its end would be.
+                    until={
+                      isWholeSetShown && pxPerSecond <= fit && !isEdgeHeld
+                        ? viewport - LANE_PAD
+                        : null
+                    }
                   />
                 )}
 
