@@ -9,6 +9,7 @@ import { GraphController } from "./graphs/graph.controller.js";
 import { SetController } from "./sets/set.controller.js";
 import { SetVersionController } from "./sets/set-version.controller.js";
 import { SetEffectController } from "./sets/set-effect.controller.js";
+import { SetEditController } from "./sets/set-edit.controller.js";
 import { ImportController } from "./imports/import.controller.js";
 import { ExportController } from "./exports/export.controller.js";
 import { SpotifyController } from "./integrations/spotify/spotify.controller.js";
@@ -49,6 +50,7 @@ export const API_CONTROLLERS = [
   SetController,
   SetVersionController,
   SetEffectController,
+  SetEditController,
   ImportController,
   SpotifyImportController,
   ExportController,
