@@ -19,9 +19,12 @@ import {
 } from "./spotify-devices.js";
 import {
   activateTabPlayer,
+  askForTabPlayer,
   closeTabPlayer,
+  hearAnswerForTab,
+  heardFrom,
+  offerTabPlayer,
   openTabPlayer,
-  songTakenFor,
 } from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
@@ -30,15 +33,36 @@ import { useWorkspace } from "./workspace.js";
  * that Spotify will not play in.
  */
 
-const world = vi.hoisted(() => ({ sdk: null as unknown as FakeSpotifySdk, lists: 0 }));
+const world = vi.hoisted(() => ({
+  sdk: null as unknown as FakeSpotifySdk,
+  lists: 0,
+  /** The browser decodes protected sound. */
+  canPlay: true,
+  /** What the page asked for: Spotify's script, a key. */
+  asked: [] as string[],
+  scopes: [] as string[],
+}));
 
 vi.mock("../lib/spotify-tab-player.js", async (original) => ({
   ...(await original<typeof TabPlayer>()),
-  loadSpotifySdk: async () => world.sdk,
+  canPlaySpotify: async () => world.canPlay,
+  loadSpotifySdk: async () => {
+    world.asked.push("script");
+    return world.sdk;
+  },
 }));
 vi.mock("../lib/spotify-api.js", async (original) => ({
   ...(await original<typeof SpotifyApi>()),
-  getSpotifyTabToken: async () => "a-key",
+  getSpotifyTabToken: async () => {
+    world.asked.push("key");
+    return "a-key";
+  },
+  beginSpotifyAuthorization: async () => "https://accounts.spotify.test/authorize",
+  getSpotifyConnection: async () => ({
+    connected: true,
+    needsReconnect: false,
+    scopes: world.scopes,
+  }),
   openSpotifyTab: async (deviceId: string) => `ref-${deviceId}`,
   listSpotifyDevices: async () => {
     world.lists += 1;
@@ -76,11 +100,15 @@ beforeEach(() => {
   vi.useFakeTimers();
   world.sdk = new FakeSpotifySdk();
   world.lists = 0;
+  world.canPlay = true;
+  world.asked = [];
+  world.scopes = ["streaming"];
   forgetSpotifyDevices();
   useWorkspace.setState({ messages: [] });
 });
 afterEach(() => {
   closeTabPlayer();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -106,8 +134,23 @@ describe("a tab that is a Spotify player", () => {
 
     learnSpotifyDevices(listOf("mac", MAC));
     expect(names()).toEqual(["FlowGraph tab", "The mac"]);
-    learnSpotifyDevices(listOf("mac", MAC, device("ref-a", { name: "FlowGraph tab" })));
+    learnSpotifyDevices(listOf("mac", MAC, device("ref-a", { name: "FlowGraph tab", type: "Tab" })));
     expect(names()).toEqual(["The mac", "FlowGraph tab"]);
+  });
+
+  it("is the only one of its kind that can be chosen", async () => {
+    const tab = { name: "FlowGraph tab", type: "Tab" };
+    learnSpotifyDevices(listOf(null, device("ref-other", tab)));
+    expect(whereSpotifyPlays(state())).toBe("Spotify is not open");
+    openTabPlayer();
+    await opens("a");
+    learnSpotifyDevices(listOf(null, device("ref-other", tab), device("ref-a", tab)));
+
+    expect(openDevices(state()).map(({ isControllable }) => isControllable)).toEqual([false, true]);
+    chooseSpotifyDevice("ref-other");
+    expect(state().chosen).toBeNull();
+    chooseSpotifyDevice("ref-a");
+    expect(state().chosen?.ref).toBe("ref-a");
   });
 
   it("gives way to the device the DJ chooses, and comes back when it is chosen", async () => {
@@ -205,7 +248,7 @@ describe("a tab that Spotify will not play in", () => {
     await opens("a");
     heardItHasGone("ref-a");
     await opens("b");
-    songTakenFor("ref-b");
+    heardFrom("ref-b");
     heardItHasGone("ref-b");
     await opens("c");
     expect(refToPlayOn(state())).toBe("ref-c");
@@ -219,5 +262,89 @@ describe("a tab that Spotify will not play in", () => {
 
     expect(said()).toEqual([`${TAB_TROUBLE.account} Songs play in the Spotify app instead.`]);
     expect(refToPlayOn(state())).toBe("mac");
+  });
+});
+
+describe("a browser that cannot play Spotify", () => {
+  it("is asked before anything else, and gets no script, no key and no message", async () => {
+    world.canPlay = false;
+    learnSpotifyDevices(listOf("mac", MAC));
+    openTabPlayer();
+    await settle();
+
+    expect(world.asked).toEqual([]);
+    expect(world.sdk.players).toEqual([]);
+    expect(said()).toEqual([]);
+    // In the choice of devices, for who looks for it there.
+    expect(state().tabTrouble).toBe(TAB_TROUBLE.browser);
+    expect(refToPlayOn(state())).toBe("mac");
+  });
+
+  it("does not offer to ask Spotify for it", async () => {
+    world.canPlay = false;
+    await offerTabPlayer(() => true);
+    expect(state().mayAskForTab).toBe(false);
+    world.canPlay = true;
+    await offerTabPlayer(() => false);
+    expect(state().mayAskForTab).toBe(false);
+    await offerTabPlayer(() => true);
+    expect(state().mayAskForTab).toBe(true);
+  });
+});
+
+describe("coming back from Spotify, which was asked for the tab", () => {
+  /** A page at this address, with what the browser has kept for this tab. */
+  function load(search: string, kept = new Map<string, string>()) {
+    const location = { pathname: "/", search, hash: "", assign: vi.fn() };
+    const history = {
+      state: null,
+      replaceState: vi.fn((_state: unknown, _title: string, address: string) => {
+        location.search = new URL(address, "http://localhost").search;
+      }),
+    };
+    const sessionStorage = {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => void kept.set(key, value),
+      removeItem: (key: string) => void kept.delete(key),
+    };
+    vi.stubGlobal("window", { location, history, sessionStorage });
+    return { location, kept };
+  }
+  /** The DJ has gone to Spotify for it, and this is the page after that. */
+  async function returned(search: string) {
+    const { location, kept } = load("");
+    askForTabPlayer();
+    await settle();
+    expect(location.assign).toHaveBeenCalledWith("https://accounts.spotify.test/authorize");
+    const page = load(search, kept);
+    hearAnswerForTab();
+    await settle();
+    return page;
+  }
+
+  it("says that it can play, and leaves nothing for the import to open", async () => {
+    const { location, kept } = await returned("?set=1&spotify=connected");
+    expect(location.search).toBe("?set=1");
+    expect(said()).toEqual(["Spotify can play in this tab now. Press Play."]);
+    expect(kept.size).toBe(0);
+  });
+
+  it("does not take the address's word for it", async () => {
+    world.scopes = [];
+    await returned("?spotify=connected");
+    expect(said()).toEqual(["Spotify could not be connected. Try again."]);
+  });
+
+  it("says so when the answer was no", async () => {
+    await returned("?spotify=denied");
+    expect(said()).toEqual(["Spotify was not connected — access was declined."]);
+  });
+
+  it("leaves the answer to the import when that is what asked", async () => {
+    const { location } = load("?spotify=connected");
+    hearAnswerForTab();
+    await settle();
+    expect(location.search).toBe("?spotify=connected");
+    expect(said()).toEqual([]);
   });
 });

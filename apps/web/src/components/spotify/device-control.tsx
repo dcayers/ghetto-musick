@@ -12,12 +12,13 @@ import {
 import { Check, ChevronDown, MonitorSpeaker } from "lucide-react";
 
 import { SPOTIFY_APP_URL, SPOTIFY_WEB_PLAYER_URL } from "../../lib/open-spotify.js";
-import { askForTabPlayer, TAB_NAME } from "../../state/spotify-tab.js";
+import { askForTabPlayer } from "../../state/spotify-tab.js";
 import {
   chooseSpotifyDevice,
   openDevices,
   playsOn,
   refreshSpotifyDevices,
+  TAB,
   usableDevices,
   useSpotifyDevices,
   whereSpotifyPlays,
@@ -159,15 +160,15 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
   );
 }
 
-/** Why it cannot be pressed, or which tab it is. */
+/** Why it cannot be pressed, or that it is this tab. */
 function noteOn(
-  { ref, name }: SpotifyOpenDevice,
+  device: SpotifyOpenDevice,
   canPlay: boolean,
   tabRef: string | undefined,
 ): string | null {
-  if (!canPlay) return "Other apps cannot control it.";
-  if (ref === tabRef) return "This tab. Closing it stops the music.";
-  return name === TAB_NAME ? "Another tab, or one that has been closed." : null;
+  if (device.ref === tabRef) return "This tab. Closing it stops the music.";
+  if (device.type === TAB) return "Another tab, or one that was closed. Press Play in it to play there.";
+  return canPlay ? null : "Other apps cannot control it.";
 }
 
 function DeviceItem({

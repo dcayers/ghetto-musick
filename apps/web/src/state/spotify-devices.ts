@@ -82,7 +82,7 @@ export interface SpotifyDevicesState {
   readonly tab: ChosenDevice | null;
   /** Why it is not, when it was tried. In a sentence for the DJ. */
   readonly tabTrouble: string | null;
-  /** True when it would be, had the account been asked for it. Connecting again asks. */
+  /** True when it could be, had the account been asked for it. Connecting again asks. */
   readonly mayAskForTab: boolean;
   /** The account's own name for itself, when Spotify gave one. */
   readonly accountName: string | null;
@@ -116,14 +116,24 @@ export function usableDevices(
   return (list?.devices ?? []).filter((device) => device.isControllable && device.ref !== null);
 }
 
-/** What there is to choose from: the list, and this tab if Spotify has left it out. */
+/** The server's word for a FlowGraph tab, this one or another. */
+export const TAB = "Tab";
+
+/**
+ * What there is to choose from: the list, and this tab if Spotify has left it out.
+ *
+ * Not the other tabs that FlowGraph is open in, or was. A song that is pressed for
+ * in this one is not to be heard from another.
+ */
 export function openDevices({
   list,
   tab,
 }: Pick<SpotifyDevicesState, "list" | "tab">): readonly SpotifyOpenDevice[] {
-  const devices = list?.devices ?? [];
+  const devices = (list?.devices ?? []).map((device) =>
+    device.type === TAB && device.ref !== tab?.ref ? { ...device, isControllable: false } : device,
+  );
   if (tab === null || devices.some((device) => device.ref === tab.ref)) return devices;
-  return [{ ...tab, type: "Computer", isActive: false, isControllable: true }, ...devices];
+  return [{ ...tab, type: TAB, isActive: false, isControllable: true }, ...devices];
 }
 
 /** What says where Play goes. */
@@ -151,6 +161,7 @@ function problemWith(
   if (ref === goneRef) return "gone";
   // Its own player says that it is there, and says so when it is not.
   if (ref === tab?.ref) return null;
+  if (tabRefs.has(ref)) return "gone";
   const device = list?.devices.find((each) => each.ref === ref);
   if (device !== undefined) return device.isControllable ? null : "restricted";
   return list === null ? null : "unlisted";
@@ -182,8 +193,8 @@ export function whereSpotifyPlays(state: Known & Pick<SpotifyDevicesState, "isRe
   if (state.list === null) {
     return state.isReading ? "Spotify: looking for a device" : "Spotify: device not known";
   }
-  if (state.list.devices.length === 0) return "Spotify is not open";
-  return usableDevices(state.list).length === 0
+  if (state.list.devices.every((each) => each.type === TAB)) return "Spotify is not open";
+  return usableDevices({ devices: openDevices(state) }).length === 0
     ? "Spotify: no usable device"
     : "Spotify: no device chosen";
 }
@@ -326,9 +337,20 @@ export function forgetPlayedOn(): void {
 const tabRefs = new Set<string>();
 const isTab = (device: ChosenDevice | null) => device !== null && tabRefs.has(device.ref);
 
-/** The same device, by what it is called now. */
-export function asItIsNow(device: ChosenDevice): ChosenDevice {
-  return (isTab(device) ? useSpotifyDevices.getState().tab : null) ?? device;
+/** FlowGraph is open in another tab, and this is Spotify's player in that. */
+export function isAnotherTab({ ref, type }: Pick<SpotifyOpenDevice, "ref" | "type">): boolean {
+  return type === TAB && ref !== null && !tabRefs.has(ref);
+}
+
+/**
+ * Where a song goes that was going to this device, or to none that is known: to
+ * this tab when it can play, by what it is called now. To none in particular when
+ * it was going to this tab and that is given up.
+ */
+export function goesTo(known: ChosenDevice | null): ChosenDevice | null {
+  const { tab, tabTrouble } = useSpotifyDevices.getState();
+  if (known !== null && !isTab(known)) return known;
+  return tab ?? (tabTrouble === null ? known : null);
 }
 
 /**

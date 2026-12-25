@@ -177,7 +177,7 @@ export const spotifyPlayerDeviceSchema = z.object({
   /** The same device in the device list. Null when Spotify gave no id for it. */
   ref: z.string().nullable(),
   name: z.string(),
-  /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
+  /** Spotify's own label: "Computer", "Smartphone", "Speaker". Or "Tab", for a FlowGraph tab. */
   type: z.string().nullable(),
   isActive: z.boolean(),
 });
@@ -225,7 +225,7 @@ export const spotifyOpenDeviceSchema = z.object({
   /** What to send with Play to choose it. Null when it cannot be chosen. */
   ref: z.string().nullable(),
   name: z.string(),
-  /** Spotify's own label: "Computer", "Smartphone", "Speaker". */
+  /** Spotify's own label: "Computer", "Smartphone", "Speaker". Or "Tab", for a FlowGraph tab. */
   type: z.string().nullable(),
   isActive: z.boolean(),
   /** False when Spotify takes no commands for it from other apps. */
@@ -243,7 +243,8 @@ export const spotifyDeviceListSchema = z.object({
   devices: z.array(spotifyOpenDeviceSchema),
   /**
    * Where a press of Play goes when no device is chosen: the active one, or a
-   * computer. Null when there is neither, and the DJ has to say.
+   * computer. Never a FlowGraph tab: only the tab itself knows that it is the one.
+   * Null when there is neither, and the DJ has to say.
    */
   defaultRef: z.string().nullable(),
 });

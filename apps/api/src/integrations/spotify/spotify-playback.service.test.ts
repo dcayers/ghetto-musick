@@ -1090,10 +1090,36 @@ describe("the browser tab", () => {
     expect(ref).toBe(deviceRef(WORKSPACE, "tab-id"));
     const { device: on } = await playOn("tab-id");
 
-    expect(on).toEqual({ ref, name: "FlowGraph tab", type: "Computer", isActive: true });
+    expect(on).toEqual({ ref, name: "FlowGraph tab", type: "Tab", isActive: true });
     expect(spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@0→tab-id`]);
     await service.devices(WORKSPACE);
     expect(spotify.playerCalls.at(-1)).toBe("devices");
+  });
+
+  it("is played in only when it is named, however active it is", async () => {
+    const { spotify, service, play } = setup();
+    const tab = device("tab-id", { name: "FlowGraph tab", isActive: true });
+    spotify.devices = [tab];
+
+    // Pressed in another window, which does not name it.
+    expect(await service.devices(WORKSPACE)).toEqual({
+      devices: [
+        {
+          ref: deviceRef(WORKSPACE, "tab-id"),
+          name: "FlowGraph tab",
+          type: "Tab",
+          isActive: true,
+          isControllable: true,
+        },
+      ],
+      defaultRef: null,
+    });
+    await expect(play()).rejects.toMatchObject({ code: "no-device" });
+    spotify.devices = [tab, device("mac")];
+    expect((await play()).device.name).toBe("Device mac");
+    expect(spotify.playerCalls.filter((call) => call.startsWith("play"))).toEqual([
+      `play:${SPOTIFY_ID}@0→mac`,
+    ]);
   });
 
   it("is a device like the others when it has been closed", async () => {
@@ -1661,6 +1687,13 @@ describe("pickUnasked", () => {
     expect(pickUnasked([device("mac"), { ...phone, isActive: true }])).toBeNull();
     const car = device("car", { type: "Automobile", isActive: true, isRestricted: true });
     expect(pickUnasked([device("mac"), car])).toBeNull();
+  });
+
+  it("takes no browser tab for a computer, and none away from one that is active", () => {
+    const tab = device("tab", { name: "FlowGraph tab" });
+    expect(pickUnasked([tab])).toBeNull();
+    expect(pickUnasked([tab, device("mac")])?.id).toBe("mac");
+    expect(pickUnasked([{ ...tab, isActive: true }, device("mac")])).toBeNull();
   });
 
   it("takes nothing that is not a computer, or that takes no commands", () => {

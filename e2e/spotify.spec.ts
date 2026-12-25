@@ -130,6 +130,26 @@ test.describe("importing from Spotify", () => {
     await expect(dialog().getByRole("button", { name: "Connect Spotify" })).toBeVisible();
   });
 
+  test("no page from elsewhere can read a key for Spotify, or the reason there is none", async () => {
+    const path = "/v1/integrations/spotify/player/tab/token";
+    // Spotify is not connected here, and that much is only said to the session.
+    const own = await page.request.post(path);
+    expect(own.status()).toBe(409);
+    for (const origin of ["https://example.com", "http://localhost:9999", "null"]) {
+      // By way of the web server, which the session's cookie is for, and to the API itself.
+      for (const address of [path, new URL(path, CALLBACK).toString()]) {
+        const answer = await page.request.post(address, { headers: { origin } });
+        // A browser shows a page an answer that was asked for with cookies only with this.
+        expect(answer.headers()["access-control-allow-credentials"]).toBeUndefined();
+      }
+      const direct = await page.request.post(new URL(path, CALLBACK).toString(), {
+        headers: { origin },
+      });
+      expect(direct.status()).toBe(401);
+      expect(direct.headers()["access-control-allow-origin"]).toBeUndefined();
+    }
+  });
+
   test("connecting leaves for Spotify with a PKCE challenge and no secret", async () => {
     await dialog().getByRole("button", { name: "Connect Spotify" }).click();
     await page.waitForURL(/^https:\/\/accounts\.spotify\.com\/authorize\?/);

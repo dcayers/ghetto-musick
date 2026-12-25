@@ -48,6 +48,33 @@ declare global {
 /** Spotify serves it from here and from nowhere else, and asks that it is not copied. */
 const SDK_URL = "https://sdk.scdn.co/spotify-player.js";
 
+/** Those that decode protected sound: in Chrome and Firefox, in Safari, in Edge. */
+const KEY_SYSTEMS = ["com.widevine.alpha", "com.apple.fps", "com.microsoft.playready"];
+const PROTECTED_SOUND: MediaKeySystemConfiguration[] = [
+  {
+    initDataTypes: ["cenc", "sinf"],
+    audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }],
+  },
+];
+
+/**
+ * Whether this browser can play what Spotify sends, which is protected. Asked of
+ * the browser and of nobody else: one that cannot has no use for Spotify's script,
+ * a key, or a device on the account.
+ */
+export async function canPlaySpotify(): Promise<boolean> {
+  if (typeof navigator.requestMediaKeySystemAccess !== "function") return false;
+  for (const system of KEY_SYSTEMS) {
+    try {
+      await navigator.requestMediaKeySystemAccess(system, PROTECTED_SOUND);
+      return true;
+    } catch {
+      // Not this one.
+    }
+  }
+  return false;
+}
+
 let loading: Promise<SpotifySdk> | null = null;
 
 /** Spotify's script, asked for once. After a failure the next call asks again. */
@@ -73,12 +100,12 @@ export function loadSpotifySdk(): Promise<SpotifySdk> {
 export const TAB_TROUBLE = {
   script:
     "Spotify's player could not be loaded into this tab. An ad blocker or the network may be " +
-    "in the way.",
+    "in the way. Reload the page to try again.",
   browser: "This browser cannot play Spotify in a tab. Chrome can.",
   key: "Spotify did not accept this tab as a player. Connect Spotify again to put that right.",
   account: "Spotify plays in a browser tab only for Premium accounts.",
-  closed: "Spotify's player did not open in this tab.",
-  refused: "Spotify would not start songs in this tab.",
+  closed: "Spotify's player did not open in this tab. Reload the page to try again.",
+  refused: "Spotify would not play in this tab. Reload the page to try again.",
 } as const;
 
 /** The songs of the set that fail go on failing in the tab, and it is still there. */
@@ -95,6 +122,8 @@ export interface SpotifyTabPlayerDeps {
   readonly register: (deviceId: string) => Promise<string>;
   /** Why asking for either of them again comes to nothing, for the DJ. Null when it may not. */
   readonly whyNoUse: (error: unknown) => string | null;
+  /** For how long it asked to be left alone. Null when it did not. */
+  readonly retryAfterMs: (error: unknown) => number | null;
   /** The tab is a device now, and this is what a Play calls it. */
   readonly onReady: (ref: string) => void;
   /** It is not one any more, and may be again in a moment. */
@@ -105,13 +134,17 @@ export interface SpotifyTabPlayerDeps {
   readonly onSay: (what: string) => void;
 }
 
-/** When to ask FlowGraph's server again, in ms, after it did not answer. Then it is given up. */
-const ASK_AGAIN_MS = [1_000, 4_000, 15_000] as const;
+/**
+ * When to ask FlowGraph's server again, in ms, after it did not answer. The last
+ * one from then on: a song that plays goes on without it for a while.
+ */
+const ASK_AGAIN_MS = [1_000, 4_000, 15_000, 60_000] as const;
 
 export class SpotifyTabPlayer {
   private player: SpotifySdkPlayer | null = null;
   /** What Spotify calls the tab, for as long as it is a device. */
   private deviceId: string | null = null;
+  private isPressed = false;
   private isActivated = false;
   private isClosed = false;
 
@@ -133,6 +166,7 @@ export class SpotifyTabPlayer {
       getOAuthToken: (give) => void this.ask(this.deps.token).then((key) => key !== null && give(key)),
     });
     this.player = player;
+    if (this.isPressed) this.activate();
     const heard = (action: () => void) => () => {
       if (!this.isClosed) action();
     };
@@ -158,9 +192,11 @@ export class SpotifyTabPlayer {
   /**
    * To be called while a press is being handled. A browser lets sound start only
    * where somebody has pressed something, and the song itself starts a moment
-   * later, by way of the server.
+   * later, by way of the server. A press counts for a player that is still being
+   * loaded as well.
    */
   activate(): void {
+    this.isPressed = true;
     if (this.player === null || this.isActivated) return;
     this.isActivated = true;
     this.player.activateElement().catch(() => {
@@ -188,20 +224,21 @@ export class SpotifyTabPlayer {
 
   /** Asks FlowGraph's server, which may be away for a moment. Null when nothing comes of it. */
   private async ask<T>(question: () => Promise<T>): Promise<T | null> {
-    for (const wait of [0, ...ASK_AGAIN_MS]) {
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      if (this.isClosed) return null;
+    for (let tries = 0; !this.isClosed; tries += 1) {
       try {
         const answer = await question();
         return this.isClosed ? null : answer;
       } catch (error) {
         const why = this.deps.whyNoUse(error);
-        if (why === null) continue;
-        this.fail(why);
-        return null;
+        if (why !== null) {
+          this.fail(why);
+          return null;
+        }
+        const gap = ASK_AGAIN_MS[Math.min(tries, ASK_AGAIN_MS.length - 1)]!;
+        const wait = Math.max(gap, this.deps.retryAfterMs(error) ?? 0);
+        await new Promise((resolve) => setTimeout(resolve, wait));
       }
     }
-    this.fail(TAB_TROUBLE.closed);
     return null;
   }
 }

@@ -788,7 +788,7 @@ The SDK makes the page one more device of the account. A Play still goes from th
 
 - **The sound is still not FlowGraph's.** The SDK plays in a frame of its own, protected, and gives the page no audio. Files and Spotify are not mixed, faded into each other or overlapped, and no effect touches a Spotify song. ADR-0016 and ADR-0017 stand.
 - **Play goes to the tab when the DJ has not said otherwise.** That goes before the active device and before "a computer". A device that is chosen here, or that the song is moved to in Spotify, counts over it as before.
-- **The screen names the tab from the moment that Spotify says it is ready**, a second or two after the page has loaded. A Play before that goes where it went without the tab. Nothing waits for it.
+- **The screen names the tab from the moment that Spotify says it is ready**, a second or two after the page has loaded. A Play before that goes where it went without the tab. When that is nowhere, the song waits as it does for any device, and starts in the tab once it is ready.
 - **Without it everything is as it was**: for a connection that was never asked, a browser that cannot, and an account that may not.
 
 ### The key
@@ -796,30 +796,43 @@ The SDK makes the page one more device of the account. A Play still goes from th
 This replaces "no Spotify token reaches the browser" in Decision 1 and "never returned by any endpoint" in ADR-0013, for the access token and for this purpose.
 
 - `POST /player/tab/token` answers with the access token, `Cache-Control: no-store`. The page hands it to the SDK and keeps it nowhere: not in a store, not in local storage, not in a log.
-- **Only the user who connected Spotify gets it**, and only when the connection was granted `streaming`. Somebody else in the same workspace does not.
+- **Only the user who connected Spotify gets it**, and only when the connection was granted `streaming`. Somebody else in the same workspace does not. The key is that of the connection the question was asked of: when another takes its place while Spotify is renewing the key, the old one is neither stored nor given out, and the question is asked again.
+- **No other site can read it.** The API sends no CORS headers, the session cookie is `SameSite=Lax`, and the route is a POST. In development Vite allows other pages on this computer to read what needs no cookie, and does not allow credentials. A browser test holds this for the route.
+- **It leaves the server only for a browser that is going to play.** The page first asks the browser whether it can decode protected sound (`canPlaySpotify`). One that cannot, such as the Claude app's own, loads no script, asks for no key and adds no device. It shows no message either. The choice of devices says why the tab is not in it. In one that can, the key is asked for when a set with a song for Spotify opens, and not at the first Play: opening the player takes a second or two, and Play is not to wait for that.
 - The refresh token, which makes new ones, stays on the server, encrypted. The access token is good for an hour at most. The SDK asks for another when it needs one.
-- **What it can do in that hour is everything the connection may do**: read the playlists and the saved songs, read and control playback, and read the account's email and subscription. Spotify has no way to hand out a smaller one. It cannot change the library or the playlists, and it cannot make another key.
-- Who could take it: anything that runs as script in the page. That is FlowGraph's own code, its packages, and Spotify's script, which comes from `sdk.scdn.co` and cannot be pinned to a version. The script is loaded only for a set with a song for Spotify on a connection that allows it.
+- **What it can do in that hour is everything the connection may do**: read the playlists and the saved songs, read and control playback, play in a browser, and read the account's email and subscription. It is the connection's ordinary key, not one for playing alone. It cannot change the library or the playlists, and it cannot make another key. One that was handed out stays good until its hour is over, also after Spotify is disconnected here.
+- **A smaller key would take a second grant**: another trip to Spotify that asks for `streaming` alone, another stored refresh token, and its own expiry and reconnecting. Spotify does not say whether a second grant to the same app leaves the first as it is. Left for later, and worth it before anybody but the owner uses this.
+- Who could take it: anything that runs as script in the page. That is FlowGraph's own code, its packages, and Spotify's script, which comes from `sdk.scdn.co` and cannot be pinned to a version. The script is loaded only for a set with a song for Spotify, on a connection that allows it, in a browser that can play it.
 
 ### Three more scopes
 
 A new connection asks for `streaming`, `user-read-email` and `user-read-private`. The last two are in Spotify's instructions for the SDK. Its list of scopes names only `streaming`, and it does not say what happens without the others. FlowGraph reads neither the email nor the subscription, and stores neither. If the trial shows that they are not needed, they should go.
 
-A connection from before keeps what it has and goes on playing in Spotify's apps. The choice of devices has **Play in this tab**, and so has the message of a Play that found no device. Both run the same authorization as connecting.
+A connection from before keeps what it has and goes on playing in Spotify's apps. The choice of devices has **Play in this tab**, and so has the message of a Play that found no device. Both run the same authorization as connecting, and come back to the set. Such a connection is not marked as one that has to be made again.
 
 ### The device
 
 - `POST /player/tab` takes the id that Spotify gave the tab and answers with a `ref` for it, as in the device list. This is the one device id that starts in the browser. The server remembers it like any other, so a Play finds the tab before Spotify's list has it, or when the list leaves it out.
-- It is called "FlowGraph tab", also in Spotify's apps.
-- **When Spotify refuses to play in the tab**, it is opened again, once: after the computer has been asleep Spotify may have forgotten it. The song that was pressed for then starts by itself, as on any device that comes back. When the next Play is refused as well, the tab is given up until the page is loaded again, and songs go to the other devices.
-- Loading the page again makes a new device. The old one can stay in Spotify's list for a while, and the choice says "Another tab, or one that has been closed."
+- It is called "FlowGraph tab", also in Spotify's apps. By that name the server knows any such tab in Spotify's list, and gives it the type "Tab".
+- **When a song is not played in the tab**, it is opened again: after the computer has been asleep Spotify may have forgotten it. That is so when Spotify refuses the song, and when it takes it and is then active nowhere. A song that was refused then starts by itself, as on any device that comes back. When the next song is not heard from the tab either, the tab is given up until the page is loaded again, and songs go to the other devices, the one that waits too. That Spotify took a song does not count as hearing it. That it says that the song is playing there does.
+- **When Spotify's player says itself that it has lost the connection**, Play goes to the other devices, and the next press opens the tab again. If there is no other device, the song that was pressed for waits for the tab.
+- When FlowGraph's server is away while the player wants a new key, it is asked again for as long as the tab is open. A song that is on does not stop because of that.
+- Loading the page again makes a new device. The old one can stay in Spotify's list for a while.
 - Closing the tab stops the song, which it did not do when an app played it.
 - A browser lets sound start only after a press on the page. The SDK is told of each press of Play (`activateElement`), because the song itself starts a moment later, by way of the server.
+
+### FlowGraph in two windows
+
+Each window that can play is a device of its own, and Spotify plays on one at a time.
+
+- **A Play is heard from the window it was pressed in**, or from the app when that window cannot play. Without a device that is named, the server never picks a FlowGraph tab, not even the active one. The choice of devices shows the other tab and does not let it be chosen: "Another tab, or one that was closed. Press Play in it to play there."
+- **The other window lets go.** When a set plays in one and Play is pressed in the other, the first says that Spotify is playing in another FlowGraph tab, and pauses there. It sends Spotify nothing, also when both have the same song on, which it would otherwise take for its own and follow.
+- One way is left. When Spotify's list is empty or cannot be read, a Play goes to whatever device Spotify has active, as before this amendment. That can be another tab.
 
 ### Read on 2026-12-25, and not tried
 
 - Spotify's pages for Personal access list the Web Playback SDK and say that everything in them works with it. Finding 4 said that nothing was published on this.
-- The SDK needs Premium, and a browser with protected media. Chrome, Firefox, Safari and Edge are named. The Claude app's built-in browser is not one, so there it says "This browser cannot play Spotify in a tab."
+- The SDK needs Premium, and a browser with protected media. Chrome, Firefox, Safari and Edge are named. The Claude app's built-in browser is not one.
 - Spotify does not say in so many words that a Play may name the tab's id as its device. It is what the id is for, and it is what the trial has to show first.
 - How long a song takes to start in the tab, and whether the cuts of Decision 4 are early enough for it.
 - What is left of a song in the tab when the computer goes to sleep.

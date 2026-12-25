@@ -28,6 +28,7 @@ import {
 import {
   deviceRef,
   isControllable,
+  isTab,
   pickDevice,
   pickUnasked,
   toOpenDevice,
@@ -335,7 +336,8 @@ export class SpotifyPlaybackService {
       }
     }
     if (devices === null) throw this.problem(start, "device-not-chosen", null);
-    if (isEmpty) throw this.problem(start, "no-device", devices);
+    // A FlowGraph tab that wants the song in it says so.
+    if (devices.every(isTab)) throw this.problem(start, "no-device", devices);
     if (!devices.some(isControllable)) throw this.problem(start, "device-unusable", devices);
     const device = isPressed ? pickDevice(devices) : pickUnasked(devices);
     if (device === null) throw this.problem(start, "device-not-chosen", devices);

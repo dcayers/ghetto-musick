@@ -9,8 +9,17 @@ import type { SpotifyDevice } from "./spotify-api.js";
  * on devices.
  */
 
-/** What the FlowGraph tab is called among the account's devices, here and in Spotify. */
+/** What a FlowGraph tab is called among the account's devices, here and in Spotify. */
 export const TAB_NAME = "FlowGraph tab";
+/** Its type here. Spotify calls it a computer, like the app on one. */
+const TAB_TYPE = "Tab";
+
+/**
+ * Any of the browser tabs that FlowGraph is open in. Play goes to one of them when
+ * it is named, and is never sent there because nothing else is open: it would be
+ * pressed in one window and heard from another.
+ */
+export const isTab = (device: SpotifyDevice) => device.name === TAB_NAME;
 
 /** A device a command can be aimed at. */
 export type TargetDevice = SpotifyDevice & { readonly id: string };
@@ -45,13 +54,14 @@ export function toOpenDevice(workspaceId: string, device: SpotifyDevice): Spotif
   return {
     ref: device.id === null ? null : deviceRef(workspaceId, device.id),
     name: device.name,
-    type: device.type,
+    type: isTab(device) ? TAB_TYPE : device.type,
     isActive: device.isActive,
     isControllable: isControllable(device),
   };
 }
 
-const isComputer = (device: SpotifyDevice) => device.type?.toLowerCase() === "computer";
+const isComputer = (device: SpotifyDevice) =>
+  device.type?.toLowerCase() === "computer" && !isTab(device);
 
 /**
  * Where a press of Play goes when the DJ has not said.
@@ -61,7 +71,7 @@ const isComputer = (device: SpotifyDevice) => device.type?.toLowerCase() === "co
  * about.
  */
 export function pickDevice(devices: readonly SpotifyDevice[]): TargetDevice | null {
-  const targets = devices.filter(isControllable);
+  const targets = devices.filter(isControllable).filter((device) => !isTab(device));
 
   return targets.find((device) => device.isActive) ?? targets.find(isComputer) ?? null;
 }

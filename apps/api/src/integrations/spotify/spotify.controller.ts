@@ -107,9 +107,11 @@ export class SpotifyController {
     summary: "Start connecting Spotify",
     description:
       "Returns the Spotify URL to send the browser to. Authorization Code " +
-      "with PKCE. Asks to read the user's playlists and saved tracks, and to " +
-      "control and read playback on their Spotify. Nothing that can change " +
-      "their library. The attempt is good for ten minutes.",
+      "with PKCE. Asks to read the user's playlists and saved tracks, to " +
+      "control and read playback on their Spotify, and to play in the browser, " +
+      "for which Spotify also wants their email and subscription to be " +
+      "readable. Nothing that can change their library. The attempt is good " +
+      "for ten minutes.",
   })
   @ApiOkResponse({ description: "Where to send the browser.", schema: spotifyAuthorizationSchema })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })

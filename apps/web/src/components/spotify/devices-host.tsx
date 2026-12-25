@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -15,7 +15,12 @@ import {
   setMayAskForTab,
   setSpotifyAccountName,
 } from "../../state/spotify-devices.js";
-import { closeTabPlayer, openTabPlayer } from "../../state/spotify-tab.js";
+import {
+  closeTabPlayer,
+  hearAnswerForTab,
+  offerTabPlayer,
+  openTabPlayer,
+} from "../../state/spotify-tab.js";
 import { useWorkspace } from "../../state/workspace.js";
 
 /**
@@ -53,7 +58,15 @@ export function SpotifyDevicesHost() {
 
   const canPlay = data?.connected === true && !data.needsReconnect && grantsSpotifyPlayback(data);
   const isTabAllowed = canPlay && grantsSpotifyTab(data);
-  useEffect(() => setMayAskForTab(canPlay && !isTabAllowed), [canPlay, isTabAllowed]);
+  useEffect(() => {
+    if (!isNeeded || !canPlay || isTabAllowed) return;
+    let isCurrent = true;
+    void offerTabPlayer(() => isCurrent);
+    return () => {
+      isCurrent = false;
+      setMayAskForTab(false);
+    };
+  }, [isNeeded, canPlay, isTabAllowed]);
 
   const known = useRef(account);
   useEffect(() => {
@@ -62,6 +75,9 @@ export function SpotifyDevicesHost() {
     // Another connection has other devices.
     forgetSpotifyDevices();
   }, [account]);
+
+  // Layout effects come first, and the import reads the address in the other kind.
+  useLayoutEffect(hearAnswerForTab, []);
 
   // Not closed when the last song for Spotify leaves the set: it may be playing.
   useEffect(() => closeTabPlayer, [account]);

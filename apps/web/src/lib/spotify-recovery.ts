@@ -109,8 +109,11 @@ export interface SpotifyRecoveryDeps {
   readonly look: () => Promise<unknown>;
   /** The device the DJ has chosen, as of now. */
   readonly chosen: () => { readonly ref: string; readonly name: string } | null;
-  /** A device by what it is called now: the browser tab is another one once it is opened again. */
-  readonly asItIsNow: (device: NamedDevice) => NamedDevice;
+  /**
+   * Where a song goes that was going to this device, or to none that is known: this
+   * browser tab when it can play, by what it is called now.
+   */
+  readonly goesTo: (known: NamedDevice | null) => NamedDevice | null;
   /** What Spotify is playing, on any device. */
   readonly player: () => Promise<Playing>;
   /** For the turn to start something nobody pressed. Null when another tab has it. */
@@ -244,7 +247,7 @@ export class SpotifyRecovery {
 
   /** The device the song waits for, if there is one. */
   private get wanted(): NamedDevice | null {
-    return this.deps.chosen() ?? (this.known && this.deps.asItIsNow(this.known));
+    return this.deps.chosen() ?? this.deps.goesTo(this.known);
   }
 
   /**

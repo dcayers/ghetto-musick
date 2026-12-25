@@ -2,8 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "./api.js";
 import { FakeSpotifySdk } from "./fake-spotify-sdk.js";
-import { whySpotifyIsNoUse } from "./spotify-api.js";
-import { loadSpotifySdk, SpotifyTabPlayer, TAB_TROUBLE } from "./spotify-tab-player.js";
+import { SpotifyLimitError, spotifyRetryAfterMs, whySpotifyIsNoUse } from "./spotify-api.js";
+import {
+  canPlaySpotify,
+  loadSpotifySdk,
+  SpotifyTabPlayer,
+  TAB_TROUBLE,
+} from "./spotify-tab-player.js";
 
 /**
  * Opening Spotify's player in the tab, against a stand-in for its script. What
@@ -33,6 +38,7 @@ function setup() {
     token: () => answer(() => server.keys.shift() ?? "no more"),
     register: async (deviceId) => `ref-of-${deviceId}`,
     whyNoUse: whySpotifyIsNoUse,
+    retryAfterMs: spotifyRetryAfterMs,
     onReady: (ref) => said.push(`ready ${ref}`),
     onLost: () => said.push("lost"),
     onTrouble: (why) => said.push(`trouble: ${why}`),
@@ -102,15 +108,31 @@ describe("Spotify's player in the tab", () => {
     expect(said).toEqual([]);
   });
 
-  it("gives up on a server that stays away, and says so", async () => {
+  it("stays open while the server is away for long, and has its key once that is back", async () => {
     const { sdk, said, server, open, pass } = setup();
-    server.failures = Array.from({ length: 9 }, () => new TypeError("Failed to fetch"));
     await open();
-    await pass(60);
+    sdk.newest.says("ready", { device_id: "a" });
+    await pass(0);
 
-    expect(server.asked).toBe(4);
-    expect(said).toEqual([`trouble: ${TAB_TROUBLE.closed}`]);
-    expect(sdk.newest.isConnected).toBe(false);
+    // An hour later, with a song on.
+    server.asked = 0;
+    server.failures = Array.from({ length: 6 }, () => new TypeError("Failed to fetch"));
+    sdk.newest.askForKey();
+    await pass(10 * 60);
+    expect(server.asked).toBe(7);
+    expect(sdk.newest.keys).toEqual(["key-1", "key-2"]);
+    expect(sdk.newest.isConnected).toBe(true);
+    expect(said).toEqual(["ready ref-of-a"]);
+  });
+
+  it("leaves the server alone for as long as it says", async () => {
+    const { sdk, server, open, pass } = setup();
+    server.failures = [new SpotifyLimitError("Spotify is limiting requests.", 503, 90)];
+    await open();
+    await pass(89);
+    expect(server.asked).toBe(1);
+    await pass(2);
+    expect(sdk.newest.keys).toEqual(["key-1"]);
   });
 
   it("does not ask again for a key that it may not have, and says why", async () => {
@@ -176,6 +198,35 @@ describe("Spotify's player in the tab", () => {
     await pass(0);
     expect(sdk.newest.keys).toEqual(["key-1"]);
     expect(said).toEqual([]);
+  });
+});
+
+describe("whether the browser can play it", () => {
+  const withKeySystems = (...known: string[]) => {
+    const asked: string[] = [];
+    vi.stubGlobal("navigator", {
+      requestMediaKeySystemAccess: async (system: string) => {
+        asked.push(system);
+        if (!known.includes(system)) throw new DOMException("Unsupported", "NotSupportedError");
+        return {};
+      },
+    });
+    return asked;
+  };
+
+  it("is so in one that decodes protected sound, by whichever system it has", async () => {
+    withKeySystems("com.widevine.alpha");
+    expect(await canPlaySpotify()).toBe(true);
+    withKeySystems("com.apple.fps");
+    expect(await canPlaySpotify()).toBe(true);
+  });
+
+  it("is not in one without, or in a page that may not ask", async () => {
+    // Every browser has this one, and Spotify does not use it.
+    expect(withKeySystems("org.w3.clearkey")).toEqual([]);
+    expect(await canPlaySpotify()).toBe(false);
+    vi.stubGlobal("navigator", {});
+    expect(await canPlaySpotify()).toBe(false);
   });
 });
 
