@@ -451,6 +451,38 @@ describe("SpotifyRemote: an edit while our song is on", () => {
     expect(h.calls).toEqual(["play t1 0"]);
   });
 
+  it("does not hold back the next song, which has gone on since the last tick", async () => {
+    const h = harness();
+    h.remote.sync(TWO, 90, true, 0, "press");
+    await h.answer("play");
+    h.remote.sync(TWO, 99.5, true, 9, "press");
+    h.remote.sync(TWO, 100, true, 9.5);
+    // Something further on in the set is trimmed, between two ticks of the clock.
+    h.remote.sync(TWO, 100.04, true, 9.54, "edit");
+    await h.answer("play");
+    expect(h.commands()).toEqual(["play t0 90000", "play t0 99500", "play t1 40"]);
+  });
+
+  it("asks when a loop goes back to its start because of it", async () => {
+    const h = harness();
+    const looped = (endSeconds: number) =>
+      loopedPlan(planOf(entry(0, 0, endSeconds)), { startSeconds: 10, endSeconds });
+    h.remote.sync(looped(90), 50, true, 0, "press");
+    await h.answer("play");
+    h.remote.sync(looped(90), 54, true, 4);
+    h.state.seen = playing({ progressSeconds: 54 });
+    await h.answer("look");
+    h.calls.splice(0);
+    h.remote.sync(looped(52), 10, true, 4.03, "edit");
+    expect(h.commands()).toEqual([]);
+    for (let now = 4.05; now < 5.2; now += 0.05) h.remote.sync(looped(52), 6 + now, true, now);
+    expect(h.calls).toEqual(["look"]);
+    h.state.seen = playing({ progressSeconds: 0 }, { spotifyId: "own" });
+    await h.answer("look");
+    expect(h.commands()).toEqual([]);
+    expect(h.interruptions).toEqual(["replaced"]);
+  });
+
   it("asks at once before a pause that an edit makes due", async () => {
     const h = await on();
     h.remote.sync(TO_FILE, 20, true, 20, "edit");
@@ -605,15 +637,16 @@ describe("SpotifyRemote: an edit while our song is on", () => {
     it("says that the song is over in Spotify, when that comes first", async () => {
       const h = await edits((edit) => long(edit === 7 ? 0 : edit * 54), 400);
       expect(h.behind).toEqual([
-        "Spotify is told to play 6 times a minute at the most. The song is over in Spotify in " +
-          "about 26 seconds, and the set waits there. Pause and press Play to hear this edit now.",
+        "Spotify is told to play 6 times a minute at the most. The set is paused in about 25 " +
+          "seconds, before the song is over in Spotify. Pause and press Play to hear this edit now.",
       ]);
       expect(h.failures).toEqual([]);
       // Held before it is over, so that Spotify does not go on to another song.
       await h.go(80);
       expect(h.failures).toEqual([
-        "The set is paused, because the song is over where it was before your edit, and Spotify " +
-          "is told to play 6 times a minute at the most. Press Play to go on from here.",
+        "The set is paused, because the song had about 1 second left where it was before your " +
+          "edit, and Spotify is told to play 6 times a minute at the most. Press Play to go on " +
+          "from here.",
       ]);
       expect(h.commands()).toHaveLength(6);
     });
@@ -1229,6 +1262,31 @@ describe("SpotifyRemote: looking at what Spotify is doing", () => {
     await h.answer("look");
 
     expect(h.commands()).toEqual(["play t0 0", "play t0 12000"]);
+  });
+
+  it("does not in the last ten seconds of the set, where it would only be heard again", async () => {
+    const h = harness();
+    await h.started(ONE);
+    h.at(ONE, 80);
+    h.state.seen = playing({ progressSeconds: 80 });
+    await h.answer("look");
+    h.at(ONE, 90.5);
+    h.state.seen = playing({ progressSeconds: 82 });
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 0"]);
+    expect(h.interruptions).toEqual([]);
+  });
+
+  it("does before the next song of it, as anywhere else", async () => {
+    const h = harness();
+    await h.started(TWO);
+    h.at(TWO, 80);
+    h.state.seen = playing({ progressSeconds: 80 });
+    await h.answer("look");
+    h.at(TWO, 90.5);
+    h.state.seen = playing({ progressSeconds: 82 });
+    await h.answer("look");
+    expect(h.commands()).toEqual(["play t0 0", "play t0 90500"]);
   });
 
   it("leaves a small difference alone: that is only the command's own delay", async () => {
@@ -1913,7 +1971,8 @@ describe("SpotifyRemote: round and round", () => {
 
   it("is not taken for too short because of what the DJ does in it", async () => {
     const h = await inLoop();
-    // Eight loops put behind the playhead in twenty seconds. Each is a play.
+    // Eight loops put behind the playhead in twenty seconds. Each is a play, until
+    // the six of the minute are used up. That is no fault of the loop.
     for (let loop = 1; loop <= 8; loop += 1) {
       const now = 2.4 + loop * 2.5;
       h.sync(now, 45 - (loop % 2) * 5, true, "set");
@@ -1923,7 +1982,7 @@ describe("SpotifyRemote: round and round", () => {
         await h.answer(h.unanswered()[0]!);
       }
     }
-    expect(h.commands()).toHaveLength(9);
+    expect(h.commands()).toHaveLength(7);
     expect(h.remote.isTooSoon).toBe(false);
   });
 

@@ -84,6 +84,12 @@ function trim(id: string, inSeconds: number): void {
   put();
 }
 
+/** Trims the end of a song. */
+function cut(id: string, outSeconds: number): void {
+  trims = { ...trims, [id]: { ...trims[id], outSeconds } };
+  put();
+}
+
 const state = () => usePlayback.getState();
 const plays = () => world.spotify.commands.filter((command) => command.startsWith("play"));
 
@@ -241,6 +247,25 @@ describe("a song that is over where it was before an edit", () => {
     expect(world.spotify.heard).toBeNull();
     expect(announceFailure.mock.calls).toEqual([
       [
+        // Held before it is over, so that Spotify does not go on to another song.
+        "The set is paused, because the song had about 1 second left where it was before your " +
+          `edit, and ${AT_MOST}. Press Play to go on from here.`,
+      ],
+    ]);
+  });
+
+  it("says that the song is over when it is", async () => {
+    open([onSpotify("a"), file("f")], { a: 40 });
+    state().playFrom(33);
+    await listen(3);
+    await useUpTheMinute("a", 40);
+    // The song has been stopped for the file, which is about to come.
+    while (state().positionSeconds < 47.9) await listen(0.05);
+    trim("a", 0);
+    await listen(5);
+    expect(state().status).toBe("paused");
+    expect(announceFailure.mock.calls).toEqual([
+      [
         "The set is paused, because the song is over where it was before your edit, and " +
           `${AT_MOST}. Press Play to go on from here.`,
       ],
@@ -280,6 +305,128 @@ describe("a song that an edit brings under the playhead", () => {
     state().play();
     await listen(1);
     expect(world.spotify.heard).toBe("sp-a");
+  });
+});
+
+describe("a loop in a song on Spotify", () => {
+  /** When each play was sent, in seconds. */
+  let sentAt: number[] = [];
+
+  /** Listens on, and keeps when Spotify is told to play. */
+  async function count(seconds: number): Promise<void> {
+    for (let step = 0; step < Math.round(seconds * 20); step += 1) {
+      const { length } = plays();
+      await listen(0.05);
+      for (let sent = length; sent < plays().length; sent += 1) {
+        sentAt.push(performance.now() / 1000);
+      }
+    }
+  }
+  const mostInAMinute = () =>
+    Math.max(...sentAt.map((from) => sentAt.filter((at) => at >= from && at < from + 59.9).length));
+
+  /**
+   * Six edits that Spotify is told of, and then ten seconds of a song of 200 in
+   * a loop. The song is about 22 seconds further on by then.
+   */
+  async function loopWithoutRoom(startSeconds: number) {
+    world.spotify.lengths.set("sp-a", 200);
+    open([track("a", { ...onSpotify("a"), durationSeconds: 200 })]);
+    state().playFrom(startSeconds + 1);
+    await count(3);
+    sentAt = [];
+    for (let press = 1; press <= 6; press += 1) {
+      trim("a", press * 2);
+      await count(1.2);
+    }
+    expect(sentAt).toHaveLength(6);
+    // The clock is at the start of its last second.
+    const endSeconds = state().positionSeconds + 1;
+    expect(state().setLoop({ startSeconds: endSeconds - 10.5, endSeconds })).toBeNull();
+  }
+
+  beforeEach(() => {
+    sentAt = [];
+  });
+
+  it("is asked about when its end is trimmed to before the playhead", async () => {
+    open([onSpotify("a")]);
+    state().setLoop({ startSeconds: 10, endSeconds: 90 });
+    state().playFrom(50);
+    await listen(4);
+    world.spotify.listenerPlays("own-choice");
+    cut("a", 50);
+    await listen(3);
+    expect(world.spotify.commands).toEqual(["play a 50"]);
+    expect(world.spotify.heard).toBe("own-choice");
+    expect(state().status).toBe("paused");
+  });
+
+  it("waits for its turn when edits have used up the minute, and says so once", async () => {
+    await loopWithoutRoom(30);
+    await count(150);
+    expect(mostInAMinute()).toBe(6);
+    expect(state().status).toBe("playing");
+    expect(world.spotify.heard).toBe("sp-a");
+    expect(silence).toBeLessThan(0.7);
+    expect(announceFailure).not.toHaveBeenCalled();
+    const said = announce.mock.calls.flat().filter((message) => String(message).includes(AT_MOST));
+    expect(said).toEqual([
+      expect.stringMatching(
+        /^Spotify is told to play 6 times a minute at the most\. The loop goes on in about \d+ seconds, or at once when you pause and press Play\.$/,
+      ),
+    ]);
+  });
+
+  it("goes on at once with Pause and Play while it waits", async () => {
+    await loopWithoutRoom(30);
+    await count(4);
+    const { length } = plays();
+    const at = state().positionSeconds;
+    state().pause();
+    await listen(1);
+    state().play();
+    await listen(2);
+    expect(plays()).toHaveLength(length + 1);
+    expect(state().positionSeconds).toBeCloseTo(at + 2, 0);
+    expect(world.spotify.heard).toBe("sp-a");
+  });
+
+  it("is held when the song is over in Spotify before there is room", async () => {
+    await loopWithoutRoom(150);
+    await listen(60);
+    expect(plays()).toHaveLength(7);
+    expect(state().status).toBe("paused");
+    expect(world.spotify.heard).toBeNull();
+    expect(silence).toBeLessThan(0.7);
+    expect(announceFailure.mock.calls).toEqual([
+      [`The loop is paused, because ${AT_MOST}. Press Play to go on from here.`],
+    ]);
+  });
+
+  it("plays on without a play when it is turned off while it waits", async () => {
+    await loopWithoutRoom(30);
+    await listen(4);
+    const { length } = plays();
+    state().clearLoop();
+    await listen(1);
+    expect(state().status).toBe("playing");
+    expect(plays()).toHaveLength(length);
+    expect(world.spotify.heard).toBe("sp-a");
+    expect(silence).toBeLessThan(0.7);
+    expect(announceFailure).not.toHaveBeenCalled();
+  });
+
+  it("comes past the end of a song that it starts just before, however slow Spotify is", async () => {
+    open([onSpotify("a"), onSpotify("b")]);
+    cut("a", 58.69);
+    world.spotify.answersMs = 1500;
+    state().setLoop({ startSeconds: 58.63, endSeconds: 88.63 });
+    state().playFrom(80);
+    await count(100);
+    expect(mostInAMinute()).toBeLessThanOrEqual(6);
+    expect(state().status).toBe("playing");
+    expect(plays().slice(1, 5)).toEqual(["play a 59", "play b 0", "play a 59", "play b 0"]);
   });
 });
 
@@ -365,6 +512,40 @@ describe("many presses in a row", () => {
     await listen(5);
     expect(state().status).toBe("playing");
     expect(world.spotify.heard).toBe("sp-a");
+  });
+
+  it.each([300, 1500, 3000])(
+    "start the last song that was pressed for at its start, with answers of %i ms",
+    async (answersMs) => {
+      open([onSpotify("a"), onSpotify("b"), onSpotify("c")]);
+      state().playFrom(20);
+      await listen(5);
+      world.spotify.answersMs = answersMs;
+      state().seek(100);
+      await listen(0.3);
+      state().seek(200);
+      await untilHeard("c");
+      expect(plays()).toEqual(["play a 20", "play b 0", "play c 0"]);
+      await listen(3);
+      expect(state().positionSeconds).toBeLessThan(203.3);
+      expect(announceFailure).not.toHaveBeenCalled();
+    },
+  );
+
+  it("do not wait for Spotify for ever, and say so", async () => {
+    open([onSpotify("a"), onSpotify("b"), onSpotify("c")]);
+    state().playFrom(20);
+    await listen(5);
+    world.spotify.answersMs = 15_000;
+    state().seek(100);
+    await listen(0.3);
+    state().seek(200);
+    await listen(9);
+    expect(state().status).toBe("paused");
+    expect(state().positionSeconds).toBe(200);
+    expect(announceFailure.mock.calls).toEqual([
+      ["The set is paused, because Spotify has not answered. Press Play to go on from here."],
+    ]);
   });
 
   it("are taken back by a Pause, which is sent at once", async () => {
