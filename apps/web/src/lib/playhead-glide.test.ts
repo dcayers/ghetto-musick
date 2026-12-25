@@ -194,6 +194,20 @@ describe("the playhead between two ticks", () => {
     }
   });
 
+  it("is no more than a tick ahead when the clock stops with nothing to tell of it", () => {
+    // Spotify is asked in the middle of a song too, when that song was edited.
+    const { transport, engine, run, said } = harness(planOf(entry(0, 0, 100, "spotify")));
+    transport.play();
+    run(3.02);
+    engine.waitsFrom = 0;
+    const places = run(1);
+    const held = said().positionSeconds;
+    const ahead = places.filter(({ seconds }) => seconds > held);
+    expect(Math.max(...places.map(({ seconds }) => seconds))).toBeLessThanOrEqual(held + 0.05);
+    expect(ahead.length).toBeLessThanOrEqual(3);
+    expect(places.at(-1)!.seconds).toBe(held);
+  });
+
   it("does not run on into a song that is passed over", () => {
     const { transport, run } = harness(
       planOf(entry(0, 0, 10), entry(1, 10, 20, null), entry(2, 20, 30)),
