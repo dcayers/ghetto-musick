@@ -71,7 +71,7 @@ The set clock is the same for all of them. A technique changes how the overlap s
 
 ### 4. Spotify is left exactly as it was
 
-A song Spotify plays gets no effects, and a mix with one on either side is still a cut at the middle whatever its technique (ADR-0014). Nothing new is sent to Spotify. A set that only Spotify plays does not create an `AudioContext`.
+A song Spotify plays gets no effects, and a mix with one on either side is still a cut at the middle whatever its technique (ADR-0014). Nothing new is sent to Spotify. A set that only Spotify plays does not create an `AudioContext`. *(Since 2026-12-25 effects can be heard on a song that Spotify plays in the FlowGraph tab, once the DJ has turned that on: ADR-0014, last amendment. The cut stays.)*
 
 ### 5. Without Web Audio the set still plays
 
