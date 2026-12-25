@@ -524,12 +524,15 @@ export class SpotifyRemote {
 
   /**
    * True while what is due has to wait, and the clock with it: a file for
-   * Spotify to fall silent, a loop for word that the music is still ours, or a
-   * song for word of what is on.
+   * Spotify to fall silent, a loop for word that the music is still ours, a song
+   * for word of what is on, or for its turn after another press.
    */
   get blocking(): boolean {
     return (
-      this.isFileWaiting || (this.due !== null && this.due.offset !== null) || this.isEntering
+      this.isFileWaiting ||
+      (this.due !== null && this.due.offset !== null) ||
+      this.isEntering ||
+      this.isStartWaiting
     );
   }
 
@@ -541,6 +544,12 @@ export class SpotifyRemote {
   /** The clock is at a song that may not be sent for before Spotify has been asked. */
   private get isEntering(): boolean {
     return this.entrance !== null && this.entrance.offset !== null;
+  }
+
+  /** The song that was pressed for is not on, and is not sent for yet (`isTooFast`). */
+  private get isStartWaiting(): boolean {
+    const { held, want } = this;
+    return want !== null && this.isTooFast() && !(this.isOn && held?.key === want.key);
   }
 
   /** A song of ours is on, or on its way. */

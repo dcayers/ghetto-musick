@@ -349,6 +349,24 @@ describe("many presses in a row", () => {
     expect(plays()).toHaveLength(length);
   });
 
+  it("start a song at its first beat, also soon after a Play that failed", async () => {
+    open([onSpotify("a")]);
+    world.spotify.refuses = { play: "Spotify is not open anywhere." };
+    world.spotify.answersMs = 50;
+    state().play();
+    await listen(0.1);
+    expect(state().status).toBe("paused");
+    world.spotify.refuses = {};
+    state().play();
+    const from = plays().length;
+    for (let step = 0; step < 20 && plays().length === from; step += 1) await listen(0.05);
+    expect(plays().length).toBe(from + 1);
+    expect(state().positionSeconds).toBeLessThan(0.06);
+    await listen(5);
+    expect(state().status).toBe("playing");
+    expect(world.spotify.heard).toBe("sp-a");
+  });
+
   it("are taken back by a Pause, which is sent at once", async () => {
     open([onSpotify("a"), onSpotify("b")]);
     world.spotify.answersMs = 100;

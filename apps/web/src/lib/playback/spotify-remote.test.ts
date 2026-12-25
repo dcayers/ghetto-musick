@@ -712,6 +712,29 @@ describe("SpotifyRemote: a press near where the song is", () => {
     expect(h.commands()).toEqual(["play t0 0", "play t0 10000"]);
   });
 
+  it("has the clock wait only when the song it is for is not on", async () => {
+    const h = harness();
+    await h.started(TWO);
+    h.remote.sync(TWO, 0, false, 0.1, "press");
+    await h.answer("pause");
+    h.remote.sync(TWO, 0, true, 0.2, "press");
+    // Nothing is heard, and nothing of the song is to be left out.
+    expect(h.remote.blocking).toBe(true);
+    expect(h.commands()).toEqual(["play t0 0", "pause"]);
+    h.remote.sync(TWO, 0, true, 0.5);
+    expect(h.commands()).toEqual(["play t0 0", "pause", "play t0 0"]);
+    expect(h.remote.blocking).toBe(false);
+    await h.answer("play");
+
+    h.remote.sync(TWO, 30, true, 0.6, "press");
+    expect(h.remote.blocking).toBe(false);
+    h.remote.sync(TWO, 100, true, 0.7, "press");
+    expect(h.remote.blocking).toBe(true);
+    h.remote.sync(TWO, 100, true, 1);
+    expect(h.commands().slice(3)).toEqual(["play t1 0"]);
+    expect(h.remote.blocking).toBe(false);
+  });
+
   it("does not have the next song of the set wait", async () => {
     const h = harness();
     h.remote.sync(TWO, 90, true, 0, "press");
