@@ -9,7 +9,7 @@ import {
   TableHeader,
   type Selection,
 } from "react-aria-components";
-import { AlertTriangle, CircleSlash, Cloud, Plus, X } from "lucide-react";
+import { AlertTriangle, CircleSlash, Cloud, CloudOff, Plus, X } from "lucide-react";
 
 import {
   Bpm,
@@ -23,6 +23,7 @@ import {
 } from "./primitives.js";
 import { HearMixButton } from "./hear-mix-button.js";
 import { EffectsCell, PlayingMark } from "./set-list-effects.js";
+import { usePlanSounds } from "./timeline/use-plan-sounds.js";
 import { usePlannedOnly } from "./timeline/use-planned-only.js";
 import { IconButton, Pill, type PillTone } from "./ui.js";
 import { EFFECT_LABEL } from "../lib/set-effects.js";
@@ -120,7 +121,11 @@ export function SetList() {
   const compact = useLayoutMode() === "compact";
   const hintId = useId();
 
-  const rows = useMemo(() => setListRows(set, tracks, transitions), [set, tracks, transitions]);
+  const sounds = usePlanSounds();
+  const rows = useMemo(
+    () => setListRows(set, tracks, transitions, sounds),
+    [set, tracks, transitions, sounds],
+  );
   const clock = useMemo(() => setClock(set, tracks, transitions), [set, tracks, transitions]);
 
   /**
@@ -629,7 +634,10 @@ function Warnings({ warnings }: { warnings: readonly SetListWarning[] }) {
   return (
     <span className="flex flex-wrap gap-1">
       {warnings.map((warning) => {
-        const Icon = SEVERITY_ICON[warning.severity];
+        // Struck through where Play will pass the song over: the same cloud
+        // for both would leave that to four more letters.
+        const Icon =
+          warning.code === "spotify-skipped" ? CloudOff : SEVERITY_ICON[warning.severity];
         return (
           <Pill key={warning.code} tone={SEVERITY_TONE[warning.severity]} title={warning.message}>
             <Icon size={10} aria-hidden="true" />

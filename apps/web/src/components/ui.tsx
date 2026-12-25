@@ -11,8 +11,9 @@ import {
   Tooltip,
   TooltipTrigger,
 } from "react-aria-components";
-import { ChevronDown, Star, X } from "lucide-react";
+import { ChevronDown, Cloud, CloudOff, Star, X } from "lucide-react";
 import { cx, energyColor, PeakBars, Waveform, waveformTint } from "./primitives.js";
+import { spotifyWord, type SpotifyNote } from "../lib/track-source.js";
 import { useWaveform } from "../lib/waveform-hook.js";
 import { useWorkspace } from "../state/workspace.js";
 import {
@@ -643,6 +644,70 @@ export function Pill({
       )}
     >
       {children}
+    </span>
+  );
+}
+
+/**
+ * Says a song's only audio is on Spotify, and whether Play will pass it over.
+ *
+ * The ring that used to say "streaming" was seven pixels of outline, and said
+ * neither which service nor what Play would do. This is the word, with the
+ * cloud the set's views already use for a song with no file here. A song Play
+ * will skip has the cloud struck through and says so: the shape and the words
+ * change, never the hue alone (§17), and the hue stays neutral because the
+ * plan is fine and this is about hearing it here.
+ *
+ * The word and not Spotify's own mark: a logo this small is outside what its
+ * guidelines allow, and nothing here is endorsed by Spotify.
+ *
+ * `form="tag"` is the same mark where there is no room for the word: the
+ * cloud in the pill's outline, so it still reads as a mark on the song and
+ * not as a stray glyph. `form="glyph"` is the cloud alone, for the few places
+ * narrower than that.
+ */
+export function SpotifyMark({
+  note,
+  form = "word",
+  isNamed = false,
+}: {
+  note: SpotifyNote;
+  form?: "word" | "tag" | "glyph";
+  /** True where what holds the mark already says the note in its own name. */
+  isNamed?: boolean;
+}) {
+  const Icon = note.isSkipped ? CloudOff : Cloud;
+  const word = spotifyWord(note);
+  if (form !== "word") {
+    return (
+      <span
+        {...(isNamed
+          ? { "aria-hidden": true }
+          : { role: "img", "aria-label": `${word}. ${note.sentence}` })}
+        title={`${word}. ${note.sentence}`}
+        data-spotify-mark={note.isSkipped ? "skipped" : "plays"}
+        className={cx(
+          "text-ink-muted inline-flex shrink-0 items-center",
+          form === "tag" && "border-border-quiet rounded-full border px-1 py-px",
+        )}
+      >
+        <Icon size={11} aria-hidden="true" />
+      </span>
+    );
+  }
+  return (
+    <span
+      {...(isNamed ? { "aria-hidden": true } : {})}
+      data-spotify-mark={note.isSkipped ? "skipped" : "plays"}
+      className="inline-flex shrink-0"
+    >
+      <Pill title={note.sentence}>
+        <Icon size={10} aria-hidden="true" />
+        <span aria-hidden="true">{word}</span>
+        <span className="sr-only">
+          {word}. {note.sentence}
+        </span>
+      </Pill>
     </span>
   );
 }

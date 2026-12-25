@@ -11,6 +11,7 @@ import { Button, Tooltip, TooltipTrigger } from "react-aria-components";
 import { MoreHorizontal, Plus, X } from "lucide-react";
 
 import { Bpm, CamelotKey, EnergyDots, cx } from "../primitives.js";
+import { SpotifyMark } from "../ui.js";
 import { KeptInZoom } from "./as-it-was.js";
 import { ClipMenu, type ClipActions } from "./clip-menu.js";
 import { CueMarks, type CuePress } from "./cue-marks.js";
@@ -31,6 +32,7 @@ import {
   WHOLE_LENGTH_CLIP,
   clipFace,
   clipGrips,
+  sourceMark,
   type ClipFace,
   type Grip,
   type Room,
@@ -44,6 +46,7 @@ import {
 } from "../../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../../lib/timeline-layout.js";
 import type { TrimEdge } from "../../lib/timeline-trim.js";
+import { spotifyClause, type SpotifyNote } from "../../lib/track-source.js";
 import {
   byHandClause,
   formatDuration,
@@ -117,6 +120,7 @@ export function TrackClip({
   scale,
   lane,
   total,
+  spotify,
   hintId,
   isSelected,
   isCurrent,
@@ -135,6 +139,8 @@ export function TrackClip({
   scale: TimeScale;
   lane: Lane;
   total: number;
+  /** Set when the song's only audio is on Spotify, with what Play will do. */
+  spotify: SpotifyNote | null;
   /** The one shared description of the clip's keys; absent when they do nothing. */
   hintId: string | undefined;
   isSelected: boolean;
@@ -165,6 +171,7 @@ export function TrackClip({
       : []),
     `${lane.label}`,
     `comes in at ${clockText(clip.startSeconds, layout)}`,
+    ...(spotify === null ? [] : [spotifyClause(spotify)]),
     ...(isSetByHand(track, "bpm") ? ["tempo set by hand"] : []),
     ...(isSetByHand(track, "keySignature") ? ["key set by hand"] : []),
   ];
@@ -319,15 +326,23 @@ export function TrackClip({
                     hasButtons={editing !== null}
                     hasTempoButton={canSetTempo}
                     stickyLeft={stickyLeft}
+                    spotify={spotify}
                   />
                 ) : (
-                  <Narrow track={track} number={index + 1} face={face} isSelected={isSelected} />
+                  <Narrow
+                    track={track}
+                    number={index + 1}
+                    face={face}
+                    isSelected={isSelected}
+                    spotify={spotify}
+                  />
                 )}
               </Button>
               <ClipTooltip
                 track={track}
                 clip={clip}
                 layout={layout}
+                spotify={spotify}
                 isTrimmed={isTrimmed}
                 isEditable={editing !== null}
                 pxPerSecond={isAcross ? scale.pxPerSecond : null}
@@ -463,6 +478,7 @@ function Across({
   hasButtons,
   hasTempoButton,
   stickyLeft,
+  spotify,
 }: {
   track: WorkspaceTrack;
   number: number;
@@ -479,8 +495,13 @@ function Across({
   /** True when the button that sets the tempo is drawn over where that would be. */
   hasTempoButton: boolean;
   stickyLeft: number;
+  spotify: SpotifyNote | null;
 }) {
   const isHeader = face.title === "header";
+  // The energy and the length give way to the mark: see `sourceMark`.
+  const mark = spotify === null ? null : sourceMark(width, spotify.isSkipped);
+  const taken = mark?.room ?? 0;
+  const position = <Position number={number} isSelected={isSelected} />;
   return (
     <>
       <span
@@ -493,7 +514,14 @@ function Across({
         style={{ left: stickyLeft }}
         data-clip-title=""
       >
-        <Position number={number} isSelected={isSelected} />
+        {spotify !== null && mark?.form === "beside" ? (
+          <span className="flex items-center gap-1">
+            {position}
+            <SpotifyMark note={spotify} form="glyph" isNamed />
+          </span>
+        ) : (
+          position
+        )}
         <span className="max-w-full min-w-0">
           <span className="text-ink block truncate text-label font-medium">{track.title}</span>
           {isHeader && (
@@ -521,14 +549,19 @@ function Across({
         <ByHand track={track} field="keySignature">
           <CamelotKey value={track.keySignature} />
         </ByHand>
-        {width >= ENERGY_CLIP && <EnergyDots value={track.energy} size="5px" />}
-        {width >= LENGTH_CLIP && (
+        {width >= ENERGY_CLIP + taken && <EnergyDots value={track.energy} size="5px" />}
+        {width >= LENGTH_CLIP + taken && (
           <span className="text-ink-subtle font-mono text-meta tabular-nums">
             {formatDuration(played)}
-            {isTrimmed && track.durationSeconds !== null && width >= WHOLE_LENGTH_CLIP && (
-              <span className="font-sans"> of {formatDuration(track.durationSeconds)}</span>
-            )}
+            {isTrimmed &&
+              track.durationSeconds !== null &&
+              width >= WHOLE_LENGTH_CLIP + taken && (
+                <span className="font-sans"> of {formatDuration(track.durationSeconds)}</span>
+              )}
           </span>
+        )}
+        {spotify !== null && mark !== null && mark.form !== "beside" && (
+          <SpotifyMark note={spotify} form={mark.form} isNamed />
         )}
       </span>
     </>
@@ -596,17 +629,25 @@ function Narrow({
   number,
   face,
   isSelected,
+  spotify,
 }: {
   track: WorkspaceTrack;
   number: number;
   face: ClipFace;
   isSelected: boolean;
+  spotify: SpotifyNote | null;
 }) {
   if (face.title === "none") return null;
+  // The cloud beside the number, or under it on a spine: a set seen whole is
+  // a row of these, and that is when which of them need Spotify is asked.
+  const cloud = spotify === null ? null : <SpotifyMark note={spotify} form="glyph" isNamed />;
   if (face.title === "wrapped") {
     return (
       <span className="flex min-h-0 flex-1 flex-col items-start gap-0.5" data-clip-title="">
-        <Position number={number} isSelected={isSelected} />
+        <span className="flex items-center gap-1">
+          <Position number={number} isSelected={isSelected} />
+          {cloud}
+        </span>
         {/* A word longer than the line is broken rather than cut short: more of
             it can be read. */}
         <span className="text-ink line-clamp-3 text-label font-medium [overflow-wrap:anywhere] hyphens-auto">
@@ -621,6 +662,7 @@ function Narrow({
   return (
     <span className="flex min-h-0 flex-1 flex-col items-center gap-1" data-clip-title="">
       <Position number={number} isSelected={isSelected} />
+      {cloud}
       {/* A column in this writing mode runs from right to left. */}
       <span className="flex min-h-0 flex-1 flex-col justify-center [writing-mode:vertical-rl]">
         <span className="text-ink max-h-full truncate text-label font-medium">{track.title}</span>
@@ -649,12 +691,14 @@ function ClipTooltip({
   isEditable,
   pxPerSecond,
   placement,
+  spotify,
 }: {
   track: WorkspaceTrack;
   clip: TrimClip;
   layout: TimelineLayout;
   isTrimmed: boolean;
   isEditable: boolean;
+  spotify: SpotifyNote | null;
   /** Null for a clip too narrow to have its waveform, and the lines behind it. */
   pxPerSecond: number | null;
   placement: "top" | "bottom";
@@ -687,6 +731,7 @@ function ClipTooltip({
         </span>
         <span className="text-ink-muted">in at {clockText(clip.startSeconds, layout)}</span>
       </span>
+      {spotify !== null && <span className="text-ink-muted mt-1 block">{spotify.sentence}</span>}
       {lines.length > 0 && <span className="text-ink-muted mt-1 block">{lines.join(". ")}</span>}
       {isEditable && (
         <span className="text-ink-subtle mt-1 block text-meta">

@@ -49,7 +49,7 @@ import {
   Truncate,
   cx,
 } from "../primitives.js";
-import { Hint, IconButton, Waveform } from "../ui.js";
+import { Hint, IconButton, SpotifyMark, Waveform } from "../ui.js";
 import { EMPTY_FILTERS, useWorkspace, type LibraryFilters } from "../../state/workspace.js";
 import { placeTrack, placeTracks } from "../../state/place-tracks.js";
 import { MAX_NODES_PER_BATCH } from "../../lib/graph-api.js";
@@ -62,6 +62,7 @@ import {
   pruneSelection,
   selectedTracks,
 } from "../../lib/library-selection.js";
+import { spotifyClause, spotifyNote } from "../../lib/track-source.js";
 import { byHandClause, peaksAreInvented } from "../../lib/workspace-data.js";
 import { MAX_LIBRARY_TRACKS } from "../../lib/track-paging.js";
 import type { WorkspaceTrack } from "../../lib/workspace-data.js";
@@ -171,7 +172,10 @@ function rowLabel(track: WorkspaceTrack): string {
   // file is the unremarkable case, and naming it on every row is noise — but
   // the missing case is otherwise carried by a dimmed row, which is nothing a
   // screen reader can perceive.
-  if (track.source === "streaming") parts.push("streaming only");
+  // The service by name where it is known: it is what Play will need.
+  const spotify = spotifyNote(track);
+  if (spotify !== null) parts.push(spotifyClause(spotify));
+  else if (track.source === "streaming") parts.push("streaming only");
   if (track.source === "missing") parts.push("file missing");
   return parts.join(", ");
 }
@@ -326,6 +330,9 @@ function LibraryRow({
   const { rowProps, gridCellProps, isSelected } = useGridListItem({ node }, state, ref);
   const track = node.value!;
   const isMissing = track.source === "missing";
+  // No plan to read in the library: the mark says where the song is, and
+  // leaves whether Play will skip it to the set.
+  const spotify = spotifyNote(track);
 
   return (
     <div
@@ -424,7 +431,13 @@ function LibraryRow({
           </span>
           <span className="flex items-center gap-1.5">
             <EnergyDots value={track.energy} size="5px" />
-            <SourceDot source={track.source} />
+            {/* The cloud where the ring was. The ring said "streaming" in
+                seven pixels; the row's name says "on Spotify" in words. */}
+            {spotify === null ? (
+              <SourceDot source={track.source} />
+            ) : (
+              <SpotifyMark note={spotify} form="tag" isNamed />
+            )}
           </span>
         </span>
 

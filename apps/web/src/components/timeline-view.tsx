@@ -17,6 +17,7 @@ import { SetChecks } from "./timeline/set-checks.js";
 import { GUTTER_WIDTH, TimelineEditor, type MixDraft } from "./timeline/timeline-editor.js";
 import { EMPTY_SET } from "./timeline/use-clip-removal.js";
 import { useMediums } from "./timeline/use-mediums.js";
+import { usePlanSounds } from "./timeline/use-plan-sounds.js";
 import { usePairFocus } from "./timeline/use-pair-focus.js";
 import type { TrimDraft } from "./timeline/use-trim.js";
 import { KEY_REST_MS, useSay } from "./timeline/use-say.js";
@@ -24,6 +25,7 @@ import type { TransitionTechnique } from "../lib/graph-api.js";
 import { clockText, pairSet, setClock } from "../lib/set-clock.js";
 import { cutReason, mixLengthText, stepBars, type MixSpan } from "../lib/timeline-mix.js";
 import { outsideSetReason } from "../lib/timeline-pair.js";
+import { isOnSpotify, spotifyNote } from "../lib/track-source.js";
 import {
   TECHNIQUES,
   barCount,
@@ -191,11 +193,30 @@ export function TimelineView() {
     [setSlots, set.items, transitions],
   );
 
+  // What Play needs Spotify for, clip by clip. A pair that is not in the set
+  // has no plan to read, so its clips say the song is on Spotify and nothing
+  // of whether Play will skip it.
+  const sounds = usePlanSounds();
+  const spotify = useMemo(
+    () => slots.map((slot) => spotifyNote(slot.track, sounds.get(slot.itemId) ?? null)),
+    [slots, sounds],
+  );
+  const onSpotify = useMemo(
+    () =>
+      setSlots.flatMap((slot) => {
+        const note = spotifyNote(slot.track, sounds.get(slot.itemId) ?? null);
+        return note === null ? [] : [{ title: slot.track.title, note }];
+      }),
+    [setSlots, sounds],
+  );
+
   // Not a validation issue, so it is counted apart from them: see
-  // `StreamingOnlyChip`.
+  // `StreamingOnlyChip`. The songs on Spotify are counted by name beside it.
   const streamingOnly = useMemo(
     () =>
-      setSlots.filter((slot) => slot.track.source === "streaming").map((slot) => slot.track.title),
+      setSlots
+        .filter((slot) => slot.track.source === "streaming" && !isOnSpotify(slot.track))
+        .map((slot) => slot.track.title),
     [setSlots],
   );
 
@@ -364,6 +385,7 @@ export function TimelineView() {
         ) : (
           <SetChecks
             issues={validation.issues}
+            onSpotify={onSpotify}
             streamingOnly={streamingOnly}
             cuts={cuts.filter((cut): cut is string => cut !== null)}
             layout={setLayout}
@@ -405,6 +427,7 @@ export function TimelineView() {
               links={planned.links}
               layout={layout}
               cuts={cuts}
+              spotify={spotify}
               total={isPair ? slots.length : set.items.length}
               order={isPair ? null : { move: editing.move, remove: editing.remove, insert }}
               draft={draft}

@@ -20,7 +20,7 @@ import {
   Waveform,
   cx,
 } from "./primitives.js";
-import { IconButton, Pill } from "./ui.js";
+import { IconButton, Pill, SpotifyMark } from "./ui.js";
 import { SetPublishControls } from "./set-versions.js";
 import { MetricCurve, OverlayMetricSelect, curveLabel } from "./metric-curve.js";
 import {
@@ -46,6 +46,8 @@ import {
 } from "../lib/workspace-data.js";
 import { assumedLengthNote, clockText, setClock } from "../lib/set-clock.js";
 import type { TimelineSlot } from "../lib/timeline-layout.js";
+import { spotifyClause, spotifyNote, type SpotifyNote } from "../lib/track-source.js";
+import { usePlanSounds } from "./timeline/use-plan-sounds.js";
 import { useLayoutMode } from "../state/use-layout-mode.js";
 import {
   PANEL_LIMITS,
@@ -139,6 +141,7 @@ export function SetTimeline() {
   const setPanelSize = useWorkspace((state) => state.setPanelSize);
   const panelHeight = useWorkspace((state) => state.panels.timeline.size);
   const announce = useWorkspace((state) => state.announce);
+  const sounds = usePlanSounds();
 
   // Read from JS rather than a Tailwind variant: the curve's SVG `width` is an
   // attribute, so the two layouts have to be one value both the row and the
@@ -301,6 +304,7 @@ export function SetTimeline() {
                         isSelected={isItemSelected(slot.itemId, slot.track.id)}
                         isCurrent={isItemCurrent(slot.itemId, slot.track.id)}
                         slotTimes={clock.slots[position]!}
+                        spotify={spotifyNote(slot.track, sounds.get(slot.itemId) ?? null)}
                         isDropTarget={editing.isDropTarget(slot)}
                         isDragging={editing.isDragging(slot)}
                         transition={
@@ -373,6 +377,7 @@ function TrackSlotWithLink({
   isSelected,
   isCurrent,
   slotTimes,
+  spotify,
   isDropTarget,
   isDragging,
   transition,
@@ -396,6 +401,8 @@ function TrackSlotWithLink({
   isCurrent: boolean;
   /** When it plays and how much of it, on the set's clock. */
   slotTimes: TimelineSlot;
+  /** Set when the song's only audio is on Spotify, with what Play will do. */
+  spotify: SpotifyNote | null;
   isDropTarget: boolean;
   isDragging: boolean;
   transition: WorkspaceTransition | null;
@@ -444,7 +451,10 @@ function TrackSlotWithLink({
         <CardProgress index={index} />
         <Button
           onPress={() => onSelect(slot.itemId)}
-          aria-label={cardLabel(track, index + 1, total, isShorter ? [`plays ${plays}`] : [])}
+          aria-label={cardLabel(track, index + 1, total, [
+            ...(isShorter ? [`plays ${plays}`] : []),
+            ...(spotify === null ? [] : [spotifyClause(spotify)]),
+          ])}
           aria-describedby={shortcutHintId}
           // `aria-current` rather than `aria-pressed`: the card is not a toggle,
           // it is the one item of the set currently in focus elsewhere.
@@ -505,6 +515,9 @@ function TrackSlotWithLink({
             <Bpm value={track.bpm} />
             <CamelotKey value={track.keySignature} />
             <EnergyDots value={track.energy} size="4px" />
+            {/* The cloud in its tag: a card has no room for the word beside
+                its length. The card's name says it, and the List above it does. */}
+            {spotify !== null && <SpotifyMark note={spotify} form="tag" isNamed />}
             {geo.showCardDuration && (
               <span className="text-ink-subtle ml-auto font-mono text-meta tabular-nums">
                 {plays}

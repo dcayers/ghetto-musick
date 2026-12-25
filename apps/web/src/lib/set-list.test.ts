@@ -254,6 +254,47 @@ describe("setListRows", () => {
       ]);
     });
 
+    it("names Spotify on a song whose only audio is there, in place of streaming only", () => {
+      const onSpotify = track("a", { source: "streaming", streamingProvider: "spotify" });
+      const rows = setListRows(set("a"), [onSpotify], []);
+      expect(rows[0]?.warnings).toEqual([
+        {
+          code: "spotify",
+          severity: "notice",
+          label: "Spotify",
+          message:
+            "a: on Spotify, with no file here. Play needs Spotify to sound it, and a Serato export leaves it out.",
+        },
+      ]);
+    });
+
+    it("says which of those Play will skip, from what Play's plan says of each item", () => {
+      const tracks = [
+        track("a", { source: "streaming", streamingProvider: "spotify" }),
+        track("b", { source: "streaming", streamingProvider: "spotify" }),
+        track("c"),
+      ];
+      const sounds = new Map([
+        ["item-0", { medium: "spotify", silentBecause: null } as const],
+        ["item-1", { medium: null, silentBecause: "Spotify is not connected" } as const],
+        ["item-2", { medium: "file", silentBecause: null } as const],
+      ]);
+      const rows = setListRows(set("a", "b", "c"), tracks, [], sounds);
+      expect(rows.map((row) => row.warnings.map((warning) => [warning.code, warning.label]))).toEqual([
+        [["spotify", "Spotify"]],
+        [["spotify-skipped", "Spotify · skipped"]],
+        [],
+      ]);
+      expect(rows[1]?.warnings[0]?.message).toBe(
+        "b: on Spotify, with no file here. Play will skip it: Spotify is not connected.",
+      );
+    });
+
+    it("does not name Spotify on a song with a file here, which is what Play uses", () => {
+      const both = track("a", { source: "local", streamingProvider: "spotify" });
+      expect(codes(setListRows(set("a"), [both], [])[0])).toEqual([]);
+    });
+
     it("puts a tempo jump and a key clash on the outgoing row", () => {
       const tracks = [track("a", { bpm: 100, keySignature: "8A" }), track("b", { bpm: 128, keySignature: "2B" })];
       const rows = setListRows(set("a", "b"), tracks, [tx("a", "b")]);

@@ -1032,7 +1032,10 @@ test.describe("planning a set from a Serato library", () => {
     await expect(rows.nth(0).getByRole("rowheader")).toHaveText(STREAMING_TRACK.title);
     await expect(start(0)).toHaveText("0:00");
     await expect(rows.nth(0)).toContainText("End of set");
-    await expect(rows.nth(0)).toContainText("Streaming only");
+    // The fixture's streamed songs are listed by their Spotify ids, and no
+    // Spotify account is connected here, so the row names the service and
+    // says what Play will do about it.
+    await expect(rows.nth(0)).toContainText("Spotify · skipped");
 
     // A second track, through the same keyboard-reachable control as the set
     // step, so there is an order to change.
@@ -1151,6 +1154,13 @@ test.describe("planning a set from a Serato library", () => {
     await expect(card(2, LOCAL_TRACK.title)).toBeVisible();
     // Each card says when it comes in; the first at the top of the set.
     await expect(card(1, STREAMING_TRACK.title)).toHaveAccessibleName(/comes in at 0:00/);
+    // And that Play will pass it over: it is on Spotify, and none is connected.
+    await expect(card(1, STREAMING_TRACK.title)).toHaveAccessibleName(
+      /on Spotify, which Play will skip/,
+    );
+    await expect(
+      card(1, STREAMING_TRACK.title).locator('[data-spotify-mark="skipped"]'),
+    ).toBeVisible();
     await expect(
       order.getByRole("button", {
         name: `No transition from ${STREAMING_TRACK.title} to ${LOCAL_TRACK.title}`,
