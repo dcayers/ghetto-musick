@@ -507,6 +507,7 @@ describe("deleteSet", () => {
 describe.each<[string, Error | null]>([
   ["a gateway's error", new ApiError("Bad gateway", 502)],
   ["a dropped connection", new TypeError("Failed to fetch")],
+  ["half an answer", new SyntaxError("Unexpected end of JSON input")],
   ["no answer", null],
 ])("a set that is asked for something and answers with %s", (_what, error) => {
   /** The next of these requests is answered like that. */

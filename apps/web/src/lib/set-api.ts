@@ -53,11 +53,12 @@ export class SetEditsError extends ApiError {
 }
 
 function fail(status: number, fallback: string, error: unknown): never {
-  const message =
-    typeof error === "object" && error && "message" in error
-      ? String((error as { message: unknown }).message)
-      : fallback;
-  throw new ApiError(message, status);
+  if (typeof error === "object" && error && "message" in error) {
+    throw new ApiError(String((error as { message: unknown }).message), status);
+  }
+  // The server says why it turns something down. A 4xx that does not is somebody
+  // else's, on the way there, and says nothing of what became of the request.
+  throw new ApiError(fallback, status >= 400 && status < 500 ? 0 : status);
 }
 
 export async function listSets(): Promise<SetSummary[]> {

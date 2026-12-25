@@ -283,7 +283,7 @@ describe("trimming against the server", () => {
   it("keeps the trim and the step when the server refuses the undo", async () => {
     trim(FIRST.id, points(32));
     await settle();
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("The server said no", 422));
+    api.trimSetItem.mockRejectedValueOnce(new ApiError("The server said no", 403));
     useWorkspace.getState().undo();
     await historySettled();
     await settle();

@@ -31,7 +31,7 @@ import {
   type SetDetail,
   type TrimPoints,
 } from "../lib/set-api.js";
-import { ApiError, api, isUnreachable, updateTrackEnergy } from "../lib/api.js";
+import { ApiError, api, updateTrackEnergy } from "../lib/api.js";
 import { rememberActiveSet } from "../lib/active-set.js";
 import { mixPlacements } from "../lib/placement-layout.js";
 import { joinedItem } from "../lib/timeline-join.js";
@@ -1097,14 +1097,18 @@ export class NoAnswerError extends Error {
   }
 }
 
+/** Turned down here, so the server was never asked. */
+export class NotAskedError extends Error {}
+
 /**
  * Whether a request that failed can have been carried out for all that is
- * known. It was not answered in time, or the connection broke, or the answer is
- * a gateway's, or the server came to grief over it: a 5xx can come after the
- * write. Any other answer is a refusal, and nothing has been done.
+ * known. Only a 4xx is a refusal, and then nothing has been done. Anything else
+ * can come after the write: no answer in time, a connection that broke, a 5xx,
+ * and a 200 that was cut short or is empty.
  */
 export const mayBeDone = (error: unknown): boolean =>
-  error instanceof NoAnswerError || isUnreachable(error);
+  !(error instanceof NotAskedError) &&
+  !(error instanceof ApiError && error.status >= 400 && error.status < 500);
 
 export const isNotFound = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 404;
@@ -3297,8 +3301,11 @@ const titlesOf = (state: WorkspaceState, trackIds: readonly string[]): string =>
   trackIds.map((trackId) => titleOf(state, trackId)).join(" and ");
 
 /** What an error has to say, as a sentence with a space before it, or nothing. */
-export const reasonOf = (error: unknown): string =>
-  error instanceof Error && error.message ? ` ${error.message.replace(/\.$/, "")}.` : "";
+export function reasonOf(error: unknown): string {
+  // What it says is where in the answer the reading of it stopped.
+  if (error instanceof SyntaxError) return " The server's answer could not be read.";
+  return error instanceof Error && error.message ? ` ${error.message.replace(/\.$/, "")}.` : "";
+}
 
 /** The failure that is on screen about each thing that was tried. */
 const cards = new Map<string, number>();
@@ -3600,7 +3607,7 @@ function nameNewRows(
 
 function requireGraphId(): string {
   const graphId = useWorkspace.getState().graphId;
-  if (graphId === null) throw new Error("This workspace has no graph to write to.");
+  if (graphId === null) throw new NotAskedError("This workspace has no graph to write to.");
   return graphId;
 }
 
@@ -4324,7 +4331,7 @@ async function readyToLeave(): Promise<void> {
     clearTimeout(timer);
     if (!isSetStuck()) continue;
     const { name } = useWorkspace.getState().set;
-    throw new Error(
+    throw new NotAskedError(
       `Your last changes to ${name} are not saved yet: the server does not answer. ${name} stays open until they are, so that they are not lost.`,
     );
   }
@@ -5866,8 +5873,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 // nobody hears of a song whose effects are not on it yet: Play would stop an echo
 // that is ringing, and what is selected would be let go of.
 useWorkspace.subscribe((state, previous) => {
-  if (state.setId !== previous.setId || state.source !== previous.source) startOver();
-  else if (state.set.items !== previous.set.items) showEffectsOnSongs();
+  if (state.setId !== previous.setId || state.source !== previous.source) {
+    // Whatever waits was pressed for the set that was open.
+    queued.length = 0;
+    startOver();
+  } else if (state.set.items !== previous.set.items) showEffectsOnSongs();
 });
 
 // Another workspace has opened, or this one has closed. No row of the last one
