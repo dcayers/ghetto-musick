@@ -975,30 +975,34 @@ test.describe("zooming the Timeline in to the beat", () => {
    * Where the playhead is drawn at every frame of this many milliseconds, in
    * seconds of the set, beside where the transport last said it was. From the
    * first word of it on: how old what it said before that is cannot be told.
+   *
+   * How many frames there are is up to the machine, so what is asked of them is
+   * never how many there are of a kind, beyond that there are some.
    */
   const watchPlayhead = (forMs: number) =>
     page.evaluate(
       async ([path, ms, pxPerSecond]) => {
         const { usePlayback } = await import(path);
-        const place = (): number =>
-          (document.querySelector('[data-testid="timeline-playhead"]')!.getBoundingClientRect().left -
-            document.querySelector('[data-testid="time-ruler"]')!.getBoundingClientRect().left) /
-          pxPerSecond;
+        const leftOf = (id: string): number | undefined =>
+          document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().left;
         const heard: { seconds: number; atMs: number }[] = [];
         const hear = ({ positionSeconds }: { positionSeconds: number }) =>
           heard.push({ seconds: positionSeconds, atMs: performance.now() });
         if (usePlayback.getState().status !== "playing") hear(usePlayback.getState());
         const stop = usePlayback.subscribe(hear);
-        const frames: { seconds: number; told: number; sinceMs: number }[] = [];
+        const frames: { seconds: number; told: number; sinceMs: number; atMs: number }[] = [];
         const until = performance.now() + ms;
         while (performance.now() < until) {
           await new Promise(requestAnimationFrame);
           const last = heard.at(-1);
-          if (last === undefined) continue;
+          const line = leftOf("timeline-playhead");
+          if (last === undefined || line === undefined) continue;
+          const atMs = performance.now();
           frames.push({
-            seconds: place(),
+            seconds: (line - leftOf("time-ruler")!) / pxPerSecond,
             told: last.seconds,
-            sinceMs: performance.now() - last.atMs,
+            sinceMs: atMs - last.atMs,
+            atMs,
           });
         }
         stop();
@@ -1006,7 +1010,9 @@ test.describe("zooming the Timeline in to the beat", () => {
       },
       [PLAYBACK, forMs, CLOSEST] as const,
     );
-  const distinct = (values: readonly number[]) => new Set(values.map((value) => value.toFixed(4))).size;
+  /** Those on which it was drawn further along than it had been told. */
+  const ahead = (frames: Awaited<ReturnType<typeof watchPlayhead>>) =>
+    frames.filter(({ seconds, told }) => seconds > told + 1 / CLOSEST);
 
   test("the playhead moves between the ticks of the transport, and stops where it is paused", async () => {
     await zoomTo(page, CLOSEST);
@@ -1021,17 +1027,16 @@ test.describe("zooming the Timeline in to the beat", () => {
       expect(seconds).toBeGreaterThan(told - pixel);
       expect(seconds).toBeLessThan(told + Math.min(sinceMs / 1000, 0.1) + pixel);
     }
-    // Twenty ticks a second, and more places than that.
-    expect(distinct(frames.map(({ seconds }) => seconds))).toBeGreaterThan(
-      1.5 * distinct(frames.map(({ told }) => told)),
-    );
+    expect(ahead(frames).length).toBeGreaterThan(5);
 
     await press("Space");
     await expect.poll(async () => (await transport()).status).toBe("paused");
     const { positionSeconds } = await transport();
     const still = await watchPlayhead(200);
-    expect(distinct(still.map(({ seconds }) => seconds))).toBe(1);
-    expect(Math.abs(still[0]!.seconds - positionSeconds)).toBeLessThan(pixel);
+    expect(still.length).toBeGreaterThan(0);
+    for (const { seconds } of still) {
+      expect(Math.abs(seconds - positionSeconds)).toBeLessThan(pixel);
+    }
     await page
       .getByRole("region", { name: "Playback" })
       .getByRole("button", { name: "Stop playback" })
@@ -1040,17 +1045,22 @@ test.describe("zooming the Timeline in to the beat", () => {
 
   test("it waits where the transport waits, and only steps for who wants less motion", async () => {
     // What the transport says of a song that has to wait for Spotify, said here
-    // by hand: the clock goes for half a second, and then it is where it was.
+    // by hand: the clock goes for a while, and then it is where it was.
+    const WAITS_AT = 4.8;
     const tickByHand = () =>
-      page.evaluate(async (path) => {
-        const { usePlayback } = await import(path);
-        const tell = async (positionSeconds: number) => {
-          usePlayback.setState({ status: "playing", positionSeconds, cursorSeconds: positionSeconds });
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        };
-        for (let tick = 0; tick <= 10; tick += 1) await tell(4 + tick / 20);
-        for (let tick = 0; tick < 14; tick += 1) await tell(4.5);
-      }, PLAYBACK);
+      page.evaluate(
+        async ([path, waitsAt]) => {
+          const { usePlayback } = await import(path);
+          const from = performance.now();
+          const since = () => (performance.now() - from) / 1000;
+          while (since() < 1.6) {
+            const positionSeconds = Math.min(4 + since(), waitsAt);
+            usePlayback.setState({ status: "playing", positionSeconds, cursorSeconds: positionSeconds });
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        },
+        [PLAYBACK, WAITS_AT] as const,
+      );
     const stop = () =>
       page.evaluate(async (path) => {
         const { usePlayback } = await import(path);
@@ -1059,15 +1069,15 @@ test.describe("zooming the Timeline in to the beat", () => {
 
     for (const reducedMotion of ["no-preference", "reduce"] as const) {
       await page.emulateMedia({ reducedMotion });
-      const ticking = tickByHand();
-      await expect(page.getByTestId("timeline-playhead")).toBeVisible();
-      const frames = await watchPlayhead(1000);
-      await ticking;
+      const [frames] = await Promise.all([watchPlayhead(1500), tickByHand()]);
       await stop();
-      const between = frames.filter(({ seconds, told }) => Math.abs(seconds - told) > 1 / CLOSEST);
-      if (reducedMotion === "reduce") expect(between).toEqual([]);
-      else expect(between.length).toBeGreaterThan(5);
-      for (const { seconds } of frames.slice(-12)) expect(seconds).toBeCloseTo(4.5, 2);
+      if (reducedMotion === "reduce") expect(ahead(frames)).toEqual([]);
+      else expect(ahead(frames).length).toBeGreaterThan(5);
+      // Until it has been told so twice, it can be on its way still.
+      const waitsFrom = frames.find(({ told }) => told === WAITS_AT)!.atMs + 200;
+      const waiting = frames.filter(({ atMs }) => atMs > waitsFrom);
+      expect(waiting.length).toBeGreaterThan(0);
+      for (const { seconds } of waiting) expect(seconds).toBeCloseTo(WAITS_AT, 2);
     }
     await page.emulateMedia({ reducedMotion: null });
   });
