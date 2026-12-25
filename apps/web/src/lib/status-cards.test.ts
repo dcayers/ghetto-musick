@@ -42,6 +42,12 @@ function region() {
       push(message, "failure");
       draw();
     },
+    correct: (message: string, instead: string) => {
+      messages = messages.map((held) =>
+        held.message === message ? { ...held, message: instead } : held,
+      );
+      draw();
+    },
     shown: () => state.cards.map(({ message, times }) => (times === 1 ? message : `${message} ×${times}`)),
     keys: () => state.cards.map(({ key }) => key),
     held: () => messages.length,
@@ -55,6 +61,18 @@ describe("the cards of the status region", () => {
     expect(status.shown()).toEqual([`${CLOSED} ×4`]);
     // One message is left standing, so the copies cannot push another out.
     expect(status.held()).toBe(1);
+  });
+
+  it("says a message in other words on the same card once it is corrected", () => {
+    const status = region();
+    status.fail("Could not make 2 of your changes: trim Opus and split Strobe.", CLOSED);
+    const keys = status.keys();
+    status.correct(
+      "Could not make 2 of your changes: trim Opus and split Strobe.",
+      "Could not split Strobe.",
+    );
+    expect(status.shown()).toEqual(["Could not split Strobe.", CLOSED]);
+    expect(status.keys()).toEqual(keys);
   });
 
   it("keeps the card and its place when it is refreshed", () => {

@@ -3,7 +3,7 @@ import { Headphones, ListPlus } from "lucide-react";
 
 import { IconButton } from "./ui.js";
 import { formatDuration, type WorkspaceTrack } from "../lib/workspace-data.js";
-import { useWorkspace } from "../state/workspace.js";
+import { idNow, useWorkspace } from "../state/workspace.js";
 
 /**
  * What every view of the set's running order shares.
@@ -46,6 +46,17 @@ export function useSetSlots(): Slot[] {
     });
   }, [items, tracks]);
 }
+
+/**
+ * The song that is being dragged, where it is by now.
+ *
+ * What is held on to is its id. The order can change under a drag, when an undo
+ * that waited is carried out or an answer brings another window's songs, and then
+ * the place it was picked up from is another song's. Null when none is dragged, and
+ * when it has gone from the set since.
+ */
+export const slotOf = (slots: readonly Slot[], draggedId: string | null): Slot | null =>
+  (draggedId !== null && slots.find(({ itemId }) => itemId === idNow(draggedId))) || null;
 
 /**
  * A card's accessible name.
@@ -127,7 +138,8 @@ export function useSetLaneEditing(slots: readonly Slot[]): SetLaneEditing {
   const removeSetItem = useWorkspace((state) => state.removeSetItem);
   const announce = useWorkspace((state) => state.announce);
 
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const dragged = slotOf(slots, draggedId);
   const [dragOver, setDragOver] = useState<number | null>(null);
   /**
    * Where a track dragged from the library would land.
@@ -154,8 +166,9 @@ export function useSetLaneEditing(slots: readonly Slot[]): SetLaneEditing {
     move,
     remove,
     isAdding: addAt !== null,
-    isDragging: (slot) => dragFrom === slot.index,
-    isDropTarget: (slot) => dragOver === slot.index && dragFrom !== slot.index,
+    isDragging: (slot) => dragged?.itemId === slot.itemId,
+    isDropTarget: (slot) =>
+      dragOver === slot.index && dragged !== null && dragged.itemId !== slot.itemId,
     laneDropProps: {
       onDragOver: (event) => {
         // Only the library's payload. Without preventDefault the browser
@@ -191,14 +204,14 @@ export function useSetLaneEditing(slots: readonly Slot[]): SetLaneEditing {
     cardDragProps: (slot) => ({
       draggable: true,
       onDragStart: (event) => {
-        event.dataTransfer.setData("text/plain", String(slot.index));
+        event.dataTransfer.setData("text/plain", slot.track.title);
         event.dataTransfer.effectAllowed = "move";
-        setDragFrom(slot.index);
+        setDraggedId(slot.itemId);
       },
       onDragOver: (event) => {
         // A library track lands *before* this card; one of the lane's own
         // cards is a reorder. Two gestures, two effects.
-        if (dragFrom === null) {
+        if (dragged === null) {
           if (!isTrackDrag(event)) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = "copy";
@@ -211,16 +224,15 @@ export function useSetLaneEditing(slots: readonly Slot[]): SetLaneEditing {
       },
       onDrop: (event) => {
         // A library drop bubbles on to the lane, which owns `addAt`.
-        if (dragFrom === null) return;
+        if (dragged === null) return;
         event.preventDefault();
         event.stopPropagation();
-        const from = Number.parseInt(event.dataTransfer.getData("text/plain"), 10);
-        setDragFrom(null);
+        setDraggedId(null);
         setDragOver(null);
-        if (Number.isInteger(from)) move(from, slot.index, slot.track.title);
+        move(dragged.index, slot.index, dragged.track.title);
       },
       onDragEnd: () => {
-        setDragFrom(null);
+        setDraggedId(null);
         setDragOver(null);
       },
     }),

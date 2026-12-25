@@ -123,7 +123,9 @@ describe("saying what was undone", () => {
     await historySettled();
     await settle();
     expect(said).toEqual([`Undid: trim ${titleOf(SECOND.trackId)}`]);
-    expect(failed).toHaveLength(1);
+    expect(useWorkspace.getState().messages.map(({ message }) => message)).toEqual([
+      `Could not undo Trim ${titleOf(SECOND.trackId)}. No. Nothing changed; Undo will try it again.`,
+    ]);
 
     // And what was waiting is forgotten: the next step is named as itself.
     stepPlan("undo");

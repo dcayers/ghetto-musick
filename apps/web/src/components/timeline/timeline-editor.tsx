@@ -17,7 +17,7 @@ import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
 import { CHART_PAD, MetricCurve, curveLabel } from "../metric-curve.js";
 import { CursorSnapGuide, SnapGuide, TimelinePlayhead } from "../playback-marks.js";
 import { cx } from "../primitives.js";
-import { TRACK_MIME, type Slot } from "../set-lane.js";
+import { TRACK_MIME, slotOf, type Slot } from "../set-lane.js";
 import { letGoOfKeyboard } from "../transport-keys.js";
 import { AsItWas, KeptInZoom, useZooming, ZoomingLanes } from "./as-it-was.js";
 import type { ClipActions } from "./clip-menu.js";
@@ -944,8 +944,9 @@ function Editor({
 
   /* --------------------------------------------------------------- drops -- */
 
-  /** The set index of the clip being dragged, or null when it is not one of ours. */
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  /** The clip being dragged, or null when it is not one of ours. */
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const dragged = slotOf(slots, draggedId);
   const [target, setTarget] = useState<DropTarget | null>(null);
 
   /** What the drag under the pointer would do here, or null when it can do nothing. */
@@ -961,7 +962,7 @@ function Editor({
     if (order === null) return null;
     // Only the library's payload and our own clips: accepting anything else
     // would make a dragged text selection look droppable.
-    if (dragFrom === null && !types.includes(TRACK_MIME)) return null;
+    if (dragged === null && !types.includes(TRACK_MIME)) return null;
     return { kind: "insert", at: insertionGap(layout, seconds) };
   }
 
@@ -980,7 +981,7 @@ function Editor({
     if (next === null) return;
     // Without this the browser refuses the drop outright.
     event.preventDefault();
-    event.dataTransfer.dropEffect = next.kind === "insert" && dragFrom !== null ? "move" : "copy";
+    event.dataTransfer.dropEffect = next.kind === "insert" && dragged !== null ? "move" : "copy";
   }
 
   function onDrop(event: DragEvent<HTMLElement>) {
@@ -999,11 +1000,10 @@ function Editor({
       return;
     }
     if (order === null) return;
-    if (dragFrom !== null) {
-      const moving = slots.find((slot) => slot.index === dragFrom);
-      const to = reorderTarget(slots, dragFrom, over.at, total);
-      setDragFrom(null);
-      if (moving && to !== null) order.move(dragFrom, to, moving.track.title);
+    if (dragged !== null) {
+      const to = reorderTarget(slots, dragged.index, over.at, total);
+      setDraggedId(null);
+      if (to !== null) order.move(dragged.index, to, dragged.track.title);
       return;
     }
     const trackId = event.dataTransfer.getData(TRACK_MIME);
@@ -1014,9 +1014,9 @@ function Editor({
   const insertion = (() => {
     if (target?.kind !== "insert") return null;
     const index =
-      dragFrom === null
+      dragged === null
         ? setIndexForGap(slots, target.at, total)
-        : reorderTarget(slots, dragFrom, target.at, total);
+        : reorderTarget(slots, dragged.index, target.at, total);
     return index === null
       ? null
       : { x: scale.toX(gapSeconds(layout, target.at)), place: index + 1 };
@@ -1166,7 +1166,7 @@ function Editor({
     fx.isChipDragged ||
     loop.isHeld ||
     overview.held !== null ||
-    dragFrom !== null ||
+    dragged !== null ||
     target !== null;
 
   // Only for a set that does not fit the window. It takes its room from the
@@ -1642,7 +1642,7 @@ function Editor({
                             actions === null
                               ? null
                               : {
-                                  isDragging: dragFrom === slot.index,
+                                  isDragging: dragged?.itemId === slot.itemId,
                                   actions,
                                   onOpenMenu: (at) => openMenuAt("clip", slot.itemId, at),
                                   trim: {
@@ -1670,10 +1670,10 @@ function Editor({
                                       const title =
                                         event.currentTarget.querySelector("[data-clip-title]");
                                       if (title) event.dataTransfer.setDragImage(title, 8, 8);
-                                      setDragFrom(slot.index);
+                                      setDraggedId(slot.itemId);
                                     },
                                     onDragEnd: () => {
-                                      setDragFrom(null);
+                                      setDraggedId(null);
                                       setTarget(null);
                                     },
                                   },

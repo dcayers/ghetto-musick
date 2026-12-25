@@ -3,13 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api.js";
 import { soundingAt } from "../lib/playback/plan.js";
 import * as setApi from "../lib/set-api.js";
-import { SetEditsError, type SetEdit } from "../lib/set-api.js";
+import { MAX_EFFECTS_PER_SET, SetEditsError, type SetEdit } from "../lib/set-api.js";
 import * as effectsApi from "../lib/set-effects-api.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
 import { DEFAULT_PARAMS } from "../lib/set-effects.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
 import {
-  MAX_CLIPS,
   contentsOf,
   editSetRow,
   nextMoment,
@@ -20,12 +19,14 @@ import {
 import { usePlayback } from "./playback.js";
 import { useSetEffects, type NewEffect } from "./set-effects.js";
 import {
+  HISTORY_LIMIT,
   WRITE_LIMIT_MS,
   afterLastStep,
   hasOpenWork,
   historySettled,
   idNow,
   isStepOpen,
+  onHistoryStep,
   setWritesSettled,
   useWorkspace,
   warnBeforeLeaving,
@@ -575,7 +576,7 @@ describe("a song the server has not answered for yet", () => {
     expectAgreement();
     // One thing went wrong, so one thing is said.
     expect(failures()).toEqual([
-      "Could not add Song C to the set. The server said no. The 3 things you have done to it since are taken back as well.",
+      "Could not add Song C to the set. The server said no. The 3 things you have done to it since are taken back as well: trim Song C, add the echo to Song C and move Song C in the set.",
     ]);
     expect(labels()).toEqual(["Trim Song B"]);
   });
@@ -1117,7 +1118,7 @@ describe("an effect whose move off a song is refused when that has been taken ou
     expect(clipsOnServer()).toEqual(["a@10"]);
     expectAgreement();
     expect(failures()).toEqual([
-      "Could not move the echo on Song B. The server said no. What you have done to it since is taken back as well.",
+      "Could not move the echo on Song B. The server said no. What you have done to it since is taken back as well: remove Song A from the set.",
     ]);
   });
 });
@@ -1703,7 +1704,9 @@ describe("several effects changed as one", () => {
     expect(clipsOnScreen()).toEqual(START);
     expectAgreement();
     expect(labels()).toEqual([]);
-    expect(failures()).toHaveLength(2);
+    expect(failures()).toEqual([
+      "Could not make 2 of your changes: move 3 effects and move the echo on Song A. The server said no.",
+    ]);
   });
 
   it("goes back to where the first of a held key's moves left it", async () => {
@@ -1759,7 +1762,7 @@ describe("several effects changed as one", () => {
     expectAgreement();
     expect(labels()).toEqual([]);
     expect(failures()).toEqual([
-      "Could not add Song D to the set. The server said no. What you have done to it since is taken back as well.",
+      "Could not add Song D to the set. The server said no. What you have done to it since is taken back as well: move 2 effects.",
     ]);
   });
 
@@ -1906,7 +1909,7 @@ describe("a song split in two", () => {
     expectAgreement();
     expect(labels()).toEqual([]);
     expect(failures()).toEqual([
-      "Could not add Song A to the set. The server said no. The 4 things you have done to it since are taken back as well.",
+      "Could not add Song A to the set. The server said no. The 4 things you have done to it since are taken back as well: add the echo to Song A, move the echo on Song A, split Song A and trim Song A.",
     ]);
     expect(state().saveState).toBe("saved");
   });
@@ -1970,7 +1973,7 @@ describe("a song split in two", () => {
     expectAgreement();
     expect(labels()).toEqual(["Trim Song B"]);
     expect(failures()).toEqual([
-      "Could not split Song A, so it is one clip again. The server said no. The 2 things you have done to it since are taken back as well. Press S again to split.",
+      "Could not split Song A, so it is one clip again. The server said no. The 2 things you have done to it since are taken back as well: trim Song A and add the echo to Song A. Press S again to split.",
     ]);
   });
 
@@ -2588,16 +2591,16 @@ describe("a step that the server will never take", () => {
     await openSet(["a", "b"], [clipOf({ setItemId: "item-a" })]);
     state().removeSetItem("item-a");
     await settled();
-    const theirs = Array.from({ length: MAX_CLIPS }, () => clipOf({ setItemId: "item-b" }));
+    const theirs = Array.from({ length: MAX_EFFECTS_PER_SET }, () => clipOf({ setItemId: "item-b" }));
     elsewhere(() => void (clips = theirs));
     await undo();
     expect(failures()).toEqual([
-      `Could not undo Remove Song A from the set. A set can hold at most ${MAX_CLIPS} effects. Remove one to add another. The set is shown as it is there now. Undo will try it again.`,
+      "Could not undo Remove Song A from the set: there is no room for another effect on Song A, because a set can hold at most 500. The set is shown as it is there now. Take an effect off another song to make room, and Undo will try it again.",
     ]);
     elsewhere(() => void (clips = clips.slice(1)));
     await undo();
     expect(onScreen()).toBe("a b");
-    expect(clips).toHaveLength(MAX_CLIPS);
+    expect(clips).toHaveLength(MAX_EFFECTS_PER_SET);
     expectAgreement();
     expect(failures()).toEqual([]);
   });
@@ -2610,6 +2613,322 @@ describe("a step that the server will never take", () => {
     expect(onScreen()).toBe("a");
     expectAgreement();
     expect(labels()).toEqual([]);
+  });
+});
+
+describe("a set that is full of effects", () => {
+  /** Song B with as many effects as there is room for beside these, all of another window. */
+  const fill = (others: readonly SetEffect[] = clips, short = 0) =>
+    elsewhere(() => {
+      const count = MAX_EFFECTS_PER_SET - others.length - short;
+      clips = [...others, ...Array.from({ length: count }, () => clipOf({ setItemId: "item-b" }))];
+    });
+  const onB = (count: number) =>
+    effectsState().effects.filter(({ setItemId }) => setItemId === "item-b").slice(0, count);
+
+  it("has room made for what is to be undone, and Undo goes on with that and with the rest", async () => {
+    await openSet(["a", "b", "c"], [clipOf(), clipOf({ startSeconds: 50 })]);
+    trim("c", 7);
+    await settled();
+    state().removeSetItem("item-a");
+    await settled();
+    fill();
+    await undo();
+    expect(failures()).toEqual([
+      "Could not undo Remove Song A from the set: there is no room for 2 more effects on Song A, because a set can hold at most 500. The set is shown as it is there now. Take 2 effects off other songs to make room, and Undo will try it again.",
+    ]);
+    expect(labels()).toEqual(["Trim Song C", "Remove Song A from the set"]);
+
+    // One by one, and it is what Undo offers all the while.
+    for (const { id } of onB(2)) effectsState().remove(id);
+    await settled();
+    expect(labels()).toEqual([
+      "Trim Song C",
+      "Remove Echo from Song B",
+      "Remove Echo from Song B",
+      "Remove Song A from the set",
+    ]);
+    await undo();
+    expect(onScreen()).toBe("a b c[7]");
+    expectAgreement();
+    expect(failures()).toEqual([]);
+
+    // The set is full again now, and the same goes for the next one.
+    await undo();
+    expect(failures()).toEqual([
+      "Could not undo Remove Echo from Song B: there is no room for another effect on Song B, because a set can hold at most 500. Take an effect off another song to make room, and Undo will try it again.",
+    ]);
+    effectsState().remove(onB(1)[0]!.id);
+    await settled();
+    await undo();
+    expect(failures()).toEqual([]);
+    expect(clips).toHaveLength(MAX_EFFECTS_PER_SET);
+    expectAgreement();
+  });
+
+  it("is told of an undo pressed while the room for it is still being made", async () => {
+    await openSet(["a", "b"], [clipOf()]);
+    state().removeSetItem("item-a");
+    await settled();
+    fill();
+    await undo();
+    const made = hold("removeEffect");
+    effectsState().remove(onB(1)[0]!.id);
+    await flush();
+    state().undo();
+    await made();
+    await settled();
+    expect(onScreen()).toBe("a b");
+    expectAgreement();
+    expect(failures()).toEqual([]);
+    expect(labels()).toEqual(["Remove Echo from Song B"]);
+  });
+
+  it("takes the steps in the order they were made in when something else is done first", async () => {
+    await openSet(["a", "b"], [clipOf()]);
+    state().removeSetItem("item-a");
+    await settled();
+    fill();
+    await undo();
+    trim("b", 3);
+    effectsState().remove(onB(1)[0]!.id);
+    await settled();
+    expect(labels()).toEqual([
+      "Remove Song A from the set",
+      "Trim Song B",
+      "Remove Echo from Song B",
+    ]);
+  });
+
+  it("says that there is to be room before a song can be split", async () => {
+    await openSet(["a", "b"], [clipOf({ startSeconds: 58, durationSeconds: 8 })]);
+    fill();
+    trim("b", 1);
+    await settled();
+    state().splitSetItem("item-a", 60);
+    await settled();
+    expect(onScreen()).toBe("a b[1]");
+    expect(failures()).toEqual([
+      "Could not split Song A: there is no room for another effect on Song A, because a set can hold at most 500. Take an effect off to make room, then press S again to split.",
+    ]);
+    effectsState().remove(onB(1)[0]!.id);
+    await settled();
+    state().splitSetItem("item-a", 60);
+    await settled();
+    expect(onScreen()).toBe("a[-60] a[60] b[1]");
+    expectAgreement();
+    expect(failures()).toEqual([]);
+  });
+
+  it("says so of effects that are added, and of a step forward, which taking one off leaves nothing of", async () => {
+    await openSet(["a", "b"]);
+    effectsState().createAll([echo("item-a", 1), echo("item-a", 30), echo("item-b", 60)], "Paste");
+    await settled();
+    await undo();
+    fill([], 1);
+    await redo();
+    expect(failures()).toEqual([
+      "Could not redo Paste 3 effects: there is no room for 3 more effects on Song A and Song B, because a set can hold at most 500. The set is shown as it is there now. Take 2 effects off to make room, then do it again by hand: a new edit leaves nothing to redo.",
+    ]);
+    effectsState().createAll([echo("item-a", 1), echo("item-a", 30)], "Paste");
+    await settled();
+    expect(failures()).toContain(
+      "Could not paste 2 effects on Song A: there is no room for 2 more effects on Song A, because a set can hold at most 500. Take an effect off to make room, then do it again.",
+    );
+  });
+});
+
+describe("the cards of the edits that are taken back", () => {
+  const news = () => state().messages.map(({ message }) => message);
+  const fillWithFailures = () => {
+    for (const what of ["One", "Two", "Three"]) state().announceFailure(`${what} failed.`);
+  };
+  const SIGNED_OUT = new ApiError("Authentication required", 401);
+  const TRIM_B =
+    "Could not trim Song B: another window has changed the set too, so it no longer fits. The set is shown as it is there now. Do it again if you still want that.";
+
+  it("name an edit that waited, and no longer fits the answer to the one before it", async () => {
+    await openSet(["a", "b"]);
+    fillWithFailures();
+    elsewhere(() => changeSong("item-b", { inSeconds: 9 }));
+    trim("a", 5);
+    trim("b", 7);
+    state().announce("Song B starts at 0:07.");
+    await settled();
+    expect(onScreen()).toBe("a[5] b[9]");
+    expectAgreement();
+    expect(arrived).toEqual(["listSetEffects", "updateItem item-a"]);
+    expect(news()).toEqual(["Two failed.", "Three failed.", TRIM_B]);
+    // It stays, whatever else there is to say.
+    fillWithFailures();
+    expect(news()).toEqual([TRIM_B, "Two failed.", "Three failed."]);
+  });
+
+  it("name all of those that an answer leaves no place for", async () => {
+    await openSet(["a", "b", "c"], [clipOf({ setItemId: "item-b" })]);
+    elsewhere(() => dropSong("item-b"));
+    trim("a", 5);
+    trim("b", 7);
+    state().splitSetItem("item-b", 60);
+    trim("c", 9);
+    trim("b", 8);
+    await settled();
+    expect(onScreen()).toBe("a[5] c[9]");
+    expectAgreement();
+    expect(labels()).toEqual(["Trim Song A", "Trim Song C"]);
+    expect(news()).toEqual([
+      "Could not make 3 of your changes: trim Song B twice and split Song B. Another window has changed the set too, so they no longer fit. The set is shown as it is there now.",
+    ]);
+  });
+
+  it("name them when the set was only read again", async () => {
+    vi.useFakeTimers();
+    await openSet(["a", "b"]);
+    const isBack = goAway();
+    trim("a", 5);
+    trim("b", 7);
+    await flush();
+    elsewhere(() => dropSong("item-b"));
+    isBack();
+    await allSaved();
+    expect(onScreen()).toBe("a[5]");
+    expect(news()).toEqual([
+      "Could not trim Song B: another window has changed the set too, so it no longer fits. The set is shown as it is there now.",
+    ]);
+  });
+
+  it("are one for all that waited when the DJ was signed out, and none of the rest is sent", async () => {
+    await openSet(["a", "b", "c"]);
+    fillWithFailures();
+    refuse("updateItem", SIGNED_OUT);
+    trim("a", 5);
+    trim("b", 7);
+    state().addTrackToSet("d");
+    state().removeSetItem("item-c");
+    trim("a", 6);
+    trim("d", 8);
+    await settled();
+    expect(onScreen()).toBe("a b c");
+    expectAgreement();
+    expect(labels()).toEqual([]);
+    expect(arrived).toEqual(["listSetEffects", "updateItem item-a"]);
+    expect(news()).toEqual([
+      "Two failed.",
+      "Three failed.",
+      "Could not make 6 of your changes: trim Song A twice, trim Song B, add Song D to the set, trim Song D and remove Song C from the set. You are signed out. Sign in again to go on.",
+    ]);
+  });
+
+  it("are one for all that is refused for the same reason", async () => {
+    await openSet(["a", "b", "c"]);
+    fate = (request) => {
+      if (request === "updateItem") throw REFUSED;
+    };
+    for (const id of ["a", "b", "c"]) {
+      trim(id, 5);
+      await settled();
+    }
+    expect(news()).toEqual([
+      "Could not make 3 of your changes: trim Song A, trim Song B and trim Song C. The server said no.",
+    ]);
+    // The same again is no other edit.
+    trim("b", 5);
+    await settled();
+    expect(news()).toEqual([
+      "Could not make 3 of your changes: trim Song A, trim Song C and trim Song B. The server said no.",
+    ]);
+    const [{ id }] = state().messages as unknown as [{ id: number }];
+
+    // What works after all is left out, and that is not read aloud as a failure.
+    fate = null;
+    trim("a", 5);
+    await settled();
+    expect(state().messages).toEqual([
+      expect.objectContaining({
+        id,
+        message: "Could not make 2 of your changes: trim Song C and trim Song B. The server said no.",
+      }),
+    ]);
+    trim("c", 5);
+    await settled();
+    expect(news()).toEqual(["Could not trim Song B. The server said no."]);
+    trim("b", 5);
+    await settled();
+    expect(news()).toEqual([]);
+  });
+
+  it("say each why while there are two, and are one card as soon as there is a third", async () => {
+    await openSet(["a", "b", "c", "d"]);
+    elsewhere(() => {
+      changeSong("item-a", { outSeconds: 90 });
+      changeSong("item-b", { outSeconds: 90 });
+    });
+    refuse("updateItem", new SetEditsError("Changed", 409, "changed", 0, "outSeconds", null));
+    trim("a", 5);
+    await settled();
+    refuse("updateItem", new SetEditsError("Changed", 409, "changed", 0, "notes", null));
+    trim("b", 5);
+    await settled();
+    const two = [
+      "Could not trim Song A: another window has trimmed Song A since. Do it again if you still want that.",
+      "Could not trim Song B: another window has changed the notes on Song B since. Do it again if you still want that.",
+    ];
+    expect(news()).toEqual(two);
+    state().announceFailure("Something else failed.");
+    expect(news()).toEqual([...two, "Something else failed."]);
+
+    refuse("updateItem");
+    trim("c", 5);
+    await settled();
+    expect(news()).toEqual([
+      "Something else failed.",
+      "Could not make 3 of your changes: trim Song A, trim Song B and trim Song C. The set is shown as it is there now.",
+    ]);
+  });
+
+  it("stay when another edit of the same name is saved", async () => {
+    await openRows([wholeRow("a"), wholeRow("b"), { ...wholeRow("a"), id: "item-a2" }]);
+    // Two songs added at once, and the first of them refused.
+    refuse("addItem");
+    state().addTrackToSet("d");
+    state().addTrackToSet("d");
+    await settled();
+    expect(onScreen()).toBe("a b a d");
+    expectAgreement();
+    expect(news()).toEqual(["Could not add Song D to the set. The server said no."]);
+    state().dismissMessage(state().messages[0]!.id);
+
+    // And one song that is in the set twice.
+    refuse("updateItem");
+    state().trimSetItem("item-a", { inSeconds: 5, outSeconds: null });
+    await settled();
+    state().trimSetItem("item-a2", { inSeconds: 5, outSeconds: null });
+    await settled();
+    expect(onScreen()).toBe("a b a[5] d");
+    expect(news()).toEqual([
+      "Could not trim Song A, so it plays as it did before. The server said no.",
+    ]);
+    // The one that waited says the same thing of the same song again.
+    refuse("updateItem");
+    state().trimSetItem("item-a", { inSeconds: 6, outSeconds: null });
+    state().trimSetItem("item-a", { inSeconds: 7, outSeconds: null });
+    await settled();
+    expect(onScreen()).toBe("a[7] b a[5] d");
+    expect(news()).toEqual([]);
+  });
+
+  it("start afresh once they have been dismissed", async () => {
+    await openSet(["a", "b"]);
+    refuse("updateItem");
+    trim("a", 5);
+    await settled();
+    state().dismissMessage(state().messages[0]!.id);
+    refuse("updateItem");
+    trim("b", 5);
+    await settled();
+    expect(news()).toEqual([
+      "Could not trim Song B, so it plays as it did before. The server said no.",
+    ]);
   });
 });
 
@@ -2926,13 +3245,13 @@ describe("a step that the server is lost in the middle of", () => {
   });
 
   it.each([
-    [401, "Sign in to continue."],
-    [403, "This set is not yours to change."],
-    [409, "The set is locked."],
-    [422, "The server said no."],
-  ])("5. asks once and says why when it is refused with %i", async (status, reason) => {
+    [401, "Authentication required", "You are signed out. Sign in again to go on."],
+    [403, "This set is not yours to change.", "This set is not yours to change."],
+    [409, "The set is locked.", "The set is locked."],
+    [422, "The server said no.", "The server said no."],
+  ])("5. asks once and says why when it is refused with %i", async (status, answer, reason) => {
     await openParts();
-    vi.mocked(setApi.applySetEdits).mockRejectedValue(new ApiError(reason, status));
+    vi.mocked(setApi.applySetEdits).mockRejectedValue(new ApiError(answer, status));
     join();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(vi.mocked(setApi.applySetEdits)).toHaveBeenCalledOnce();
@@ -3002,7 +3321,7 @@ describe("a step that the server is lost in the middle of", () => {
       expect(failures()).toEqual(
         isRefused
           ? [
-              "Could not join Song A: another window has changed the notes on the second part of Song A since. The set is shown as it is there now. What you have done to it since is taken back as well. Press J again to join.",
+              "Could not join Song A: another window has changed the notes on the second part of Song A since. The set is shown as it is there now. What you have done to it since is taken back as well: remove Song A from the set. Press J again to join.",
             ]
           : [],
       );
@@ -3066,7 +3385,7 @@ describe("how many requests a step is", () => {
   });
 
   it("is one for as many effects as a set can hold", async () => {
-    const all = Array.from({ length: MAX_CLIPS }, (_, index) => clipOf({ startSeconds: index / 2, durationSeconds: 0.5 }),
+    const all = Array.from({ length: MAX_EFFECTS_PER_SET }, (_, index) => clipOf({ startSeconds: index / 2, durationSeconds: 0.5 }),
     );
     await openSet(["a", "b"], all);
     const everyOne = (patch: Partial<SetEffect>) => () =>
@@ -3239,6 +3558,9 @@ describe("any run of edits", () => {
           said.push(...news.map(({ message }) => message).filter((text) => isOfSet.test(text)));
           const cards = failures().filter((message) => message.startsWith("Could not"));
           if (new Set(cards).size < cards.length) wrong.add("a message stands there twice");
+          if (now.messages.filter(({ isKept }) => isKept).length > 2) {
+            wrong.add("there is no place for another failure");
+          }
         }
         if (now.saveState !== "saved" || before.saveState === "saved" || now.setId !== "s1") return;
         if (effectsState().status !== "ready") return;
@@ -3250,6 +3572,33 @@ describe("any run of edits", () => {
         }
       }),
     ];
+
+    /** The edits there are to undo, and those that were undone. */
+    let kept = new Map<number, string>();
+    const undone = new Set<number>();
+    stops.push(
+      onHistoryStep((direction, { id }) => {
+        if (direction === "undo") undone.add(id);
+        else undone.delete(id);
+      }),
+    );
+    /** "Move Echo to Song A" and "move the echo on Song A" are one. */
+    const plain = (text: string) => text.toLowerCase().replaceAll("the ", "").replaceAll(" to ", " on ");
+    const isTold = (label: string) => {
+      const name = plain(label).replace(/ effects .*/, " effects");
+      const isDropped = /cannot take back|no longer (reach|be undone)/;
+      return said.some((text) => plain(text).includes(name) || isDropped.test(text));
+    };
+    const checkKept = () => {
+      const { past } = state();
+      const isLeft = state().setId !== "s1" || past.length === HISTORY_LIMIT;
+      for (const [id, label] of kept) {
+        if (isLeft || undone.has(id) || past.some((entry) => entry.id === id)) continue;
+        if (!isTold(label)) wrong.add(`${label} is gone, and nothing has been said of it`);
+      }
+      kept = new Map(past.map(({ id, label }) => [id, label]));
+      for (const { id } of past) undone.delete(id);
+    };
 
     /* ------------------------------------------------ what the server sees -- */
 
@@ -3519,6 +3868,7 @@ describe("any run of edits", () => {
       await vi.advanceTimersByTimeAsync(2 * WRITE_LIMIT_MS);
       await openRows(songs, clips);
       opened = everything(onIt());
+      kept.clear();
       carry = network as never;
     };
 
@@ -3546,10 +3896,13 @@ describe("any run of edits", () => {
             }
             theirs = [];
             opened = everything(onIt());
+            kept.clear();
           }
         }
       }
       const what = doOne();
+      // Two moves of one effect in a row are one step, by the name of the last.
+      for (const { id, label } of state().past) if (kept.has(id)) kept.set(id, label);
       did.push(`${what}: ${onScreen()} | ${clipsOnScreen().join(" ")}`);
       // A pile of these would leave no room for what is only told.
       useWorkspace.setState(({ messages }) => ({
@@ -3559,8 +3912,10 @@ describe("any run of edits", () => {
       if (long < 5) await vi.advanceTimersByTimeAsync(hand.below(400));
       else if (long < 7) await vi.advanceTimersByTimeAsync(20_000);
       await flush();
+      checkKept();
     }
     await saveAll();
+    checkKept();
     // Whatever is still to get there has by then.
     await vi.advanceTimersByTimeAsync(200_000);
     await saveAll();
