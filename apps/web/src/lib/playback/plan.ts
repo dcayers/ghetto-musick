@@ -18,7 +18,9 @@
  *
  * ## Effects and techniques
  *
- * Both are heard on tracks played from a file and nowhere else (ADR-0016).
+ * Both are heard on tracks played from a file (ADR-0016). Effects are also heard
+ * on a track that Spotify plays in this tab, once the DJ has turned that on
+ * (ADR-0014, amendment on effects). A technique never is.
  * The plan carries them: each entry has the effect clips laid over it, and the
  * technique of the mix out of it where that technique has a sound of its own
  * (`transition-styles.ts`). `soundAt` puts the two together. Between two files
@@ -173,7 +175,7 @@ export interface PlaybackEntry {
   readonly beatSeconds: number;
   /**
    * The effects laid over it, and those of its other half that ring into it.
-   * Always empty unless it plays from a file.
+   * Empty where they are not heard.
    */
   readonly effects: readonly PlaybackEffect[];
   /** Null where the mix out of it is a plain crossfade, or there is none. */
@@ -199,6 +201,8 @@ export interface PlaybackPlan {
    * on its own. Files in it are looped on the audio clock.
    */
   readonly isRegion?: true;
+  /** Effects are heard on the songs that Spotify plays, too. */
+  readonly hasSpotifyEffects?: true;
 }
 
 export const EMPTY_PLAN: PlaybackPlan = { entries: [], totalSeconds: 0 };
@@ -257,6 +261,7 @@ export function buildPlan(
   unplayable: ReadonlyMap<string, string> = new Map(),
   spotify: SpotifyAccess = "unconfigured",
   effects: readonly PlaybackEffect[] = [],
+  hasSpotifyEffects = false,
 ): PlaybackPlan {
   const resolved = resolvedSetItems(set, tracks);
   const { slots } = setClock(set, tracks, transitions);
@@ -306,6 +311,7 @@ export function buildPlan(
     // The fades are the plan's whether or not the other side of the mix can
     // be heard, so a file beside a silent track still fades alone.
     const fades = medium === "file";
+    const takesEffects = fades || (medium === "spotify" && hasSpotifyEffects);
     return {
       index,
       setItemId,
@@ -323,7 +329,7 @@ export function buildPlan(
       fadeInSeconds: fades && !cutIn ? overlapIn : 0,
       fadeOutSeconds: fades && !cutOut && !ringsOut ? overlapOut : 0,
       beatSeconds: secondsPerBeat(track.bpm),
-      effects: fades ? effects.filter((effect) => effect.setItemId === setItemId) : [],
+      effects: takesEffects ? effects.filter((effect) => effect.setItemId === setItemId) : [],
       mixOut,
       silentBecause,
     };
@@ -332,6 +338,7 @@ export function buildPlan(
   return ringingThrough({
     entries,
     totalSeconds: entries.reduce((end, entry) => Math.max(end, entry.endSeconds), 0),
+    ...(hasSpotifyEffects ? { hasSpotifyEffects } : {}),
   });
 }
 
@@ -682,9 +689,12 @@ export interface SoundingNow {
 
 export const NOTHING_SOUNDING: SoundingNow = { effectIds: [], transitionId: null, names: [] };
 
-/** True for an effect that takes Web Audio: all but a change of level. */
-function takesGraph(effect: PlaybackEffect): boolean {
-  return effect.kind !== "gain";
+/**
+ * True for an effect that takes the Web Audio of this page: all but a change of
+ * level. What Spotify plays has that of another window, or it is not in the plan.
+ */
+function takesGraph(effect: PlaybackEffect, entry: PlaybackEntry): boolean {
+  return effect.kind !== "gain" && entry.medium !== "spotify";
 }
 
 /**
@@ -705,7 +715,7 @@ export function soundingNow(
     const mix = entry.mixOut;
     const { offsetSeconds } = soundAt(entry, positionSeconds);
     for (const effect of entry.effects) {
-      if (!clipSounds(effect, offsetSeconds) || (takesGraph(effect) && !processed)) continue;
+      if (!clipSounds(effect, offsetSeconds) || (takesGraph(effect, entry) && !processed)) continue;
       effectIds.push(effect.id);
       names.push(effectName(effect));
     }
@@ -730,7 +740,9 @@ export function soundingNow(
 /** True when some of the set can only be heard through Web Audio. */
 export function needsProcessing(plan: PlaybackPlan): boolean {
   return plan.entries.some(
-    (entry) => entry.effects.some(takesGraph) || entry.mixOut?.style.needsGraph === true,
+    (entry) =>
+      entry.effects.some((effect) => takesGraph(effect, entry)) ||
+      entry.mixOut?.style.needsGraph === true,
   );
 }
 
