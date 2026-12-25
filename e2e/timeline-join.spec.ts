@@ -167,6 +167,10 @@ test.describe("joining a split song on the Timeline", () => {
     await expect(clips()).toHaveCount(parts.length);
     await expect.poll(partsOnServer).toEqual(parts);
     await expect.poll(effectsOnServer).toEqual(effects);
+    // The page can still wait to hear of it, and the next step for the page.
+    await expect(
+      page.getByRole("status").getByText("Saved", { exact: true }),
+    ).toBeVisible();
   };
 
   /** Where the clips on screen come in and go out, by their place in the set. */
