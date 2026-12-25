@@ -49,14 +49,14 @@ describe("a list of edits while the set is being changed", () => {
     ).id;
   const items = async () => (await sets.getSetDetail(workspaceId, setId)).items;
 
-  function send(edits: SetEdit[], over: { edits?: object } = {}) {
+  function send(edits: SetEdit[], over: { edits?: object; key?: string; to?: string } = {}) {
     const controller = new SetEditController();
     Object.assign(controller, {
       workspaces: { resolve: async () => ({ workspaceId }) },
       edits: over.edits ?? new SetEditService(new SetEditRepository(db())),
     });
     const request = { headers: {} } as unknown as Parameters<SetEditController["applyEdits"]>[2];
-    return controller.applyEdits({ setId }, { edits }, request);
+    return controller.applyEdits({ setId: over.to ?? setId }, { edits, key: over.key }, request);
   }
 
   /** What the caller sees: "ok", or the status and the code. Anything unmapped is a 500. */
@@ -246,6 +246,77 @@ describe("a list of edits while the set is being changed", () => {
     expect(await listed).toBe("ok");
     expect(await Promise.all(removed)).toEqual(["ok", "ok"]);
     expect(await items()).toEqual([]);
+  });
+
+  it("does a list once when it and its repeats arrive together", async () => {
+    const song = await add(120);
+    const effect = await lay(song);
+    const key = newId();
+    const list: SetEdit[] = [...split(song, 60, effect), { op: "addItem", ref: "more", item: { trackId } }];
+
+    // All three are made to wait for the set, so each has been sent before any is done.
+    const { sent } = await db().$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "sets" WHERE "id" = ${setId}::uuid FOR UPDATE`;
+      const sending = [1, 2, 3].map(() => send(list, { key }));
+      for (const call of sending) call.catch(() => null);
+      await waitingForALock(3);
+      return { sent: sending };
+    });
+    const answers = await Promise.all(sent);
+
+    expect(answers.map(({ repeated }) => repeated).sort()).toEqual([false, true, true]);
+    for (const { repeated: _repeated, ...answer } of answers) {
+      const { repeated: _first, ...first } = answers[0]!;
+      expect(answer).toEqual(first);
+    }
+    expect(await items()).toHaveLength(3);
+  });
+
+  it("does not wait for another set to be done with a key that is a day old", async () => {
+    const song = await add(120);
+    const other = (await sets.createSet(workspaceId, { name: "Saturday" })).id;
+    const long = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const answer = { ids: {}, removed: { items: [], effects: [] } };
+    const [held, free] = [newId(), newId()];
+    await db().setEditKey.createMany({
+      data: [held, free].map((key) => ({ setId: other, key, answer, createdAt: long })),
+    });
+    const trim = (outSeconds: number) =>
+      answerTo(send([{ op: "updateItem", itemId: song, changes: { outSeconds } }], { key: newId() }));
+    const old = async () =>
+      (await db().setEditKey.findMany({ where: { setId: other } })).map(({ key }) => key);
+
+    await db().$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "set_edit_keys" WHERE "key" = ${held}::uuid FOR UPDATE`;
+      expect(await trim(100)).toBe("ok");
+      expect(await old()).toEqual([held]);
+    });
+    expect(await trim(90)).toBe("ok");
+    expect(await old()).toEqual([]);
+  });
+
+  it("does not deadlock with other sets that drop the same old keys, or are deleted", async () => {
+    const long = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const answer = { ids: {}, removed: { items: [], effects: [] } };
+    for (let round = 0; round < 10; round += 1) {
+      const some = await Promise.all(
+        [1, 2, 3, 4].map(async (n) => (await sets.createSet(workspaceId, { name: `Set ${n}` })).id),
+      );
+      await db().setEditKey.createMany({
+        data: Array.from({ length: 200 }, (_, n) => ({
+          setId: some[n % 4]!,
+          key: newId(),
+          answer,
+          createdAt: long,
+        })),
+      });
+      const adding: SetEdit[] = [{ op: "addItem", item: { trackId } }];
+      const answers = await Promise.all([
+        ...some.slice(0, 3).map((to) => answerTo(send(adding, { to, key: newId() }))),
+        answerTo(sets.deleteSet(workspaceId, some[3]!)),
+      ]);
+      expect(answers).toEqual(["ok", "ok", "ok", "ok"]);
+    }
   });
 
   it("answers a conflict in the database with a 409 to send again", async () => {

@@ -76,8 +76,8 @@ export function editSetRow(
   if (edits.length > 200) fail(422, "invalid-edit", "Too many edits.", null);
   edits.forEach((edit, index) => {
     if (!("expect" in edit) || edit.expect === undefined) return;
-    const isSong = "itemId" in edit;
-    const id = isSong ? edit.itemId : edit.effectId;
+    const isSong = !("effectId" in edit);
+    const id = "effect" in edit ? edit.effect.setItemId : isSong ? edit.itemId : edit.effectId;
     if (typeof id !== "string") fail(422, "invalid-edit", "Nothing to expect of a new row.", index);
     const at = set.songs.findIndex((song) => song.id === id);
     const row = isSong ? set.songs[at] : set.clips.find((clip) => clip.id === id);
