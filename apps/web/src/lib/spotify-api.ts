@@ -83,6 +83,9 @@ export async function getSpotifyConnection(): Promise<SpotifyConnection> {
   return data;
 }
 
+/** Kept by the browser for this tab, while it is at Spotify to be allowed to play in it. */
+export const ASKED_FOR_TAB = "flowgraph-spotify-tab-asked";
+
 /**
  * Starts a connect attempt and returns where to send the browser.
  *
@@ -90,6 +93,8 @@ export async function getSpotifyConnection(): Promise<SpotifyConnection> {
  * it records the secret half of the PKCE pair that the callback will need.
  */
 export async function beginSpotifyAuthorization(): Promise<string> {
+  // Whoever begins one for something else than the import says so after this.
+  globalThis.sessionStorage?.removeItem(ASKED_FOR_TAB);
   const { data, error, response } = await api.POST("/v1/integrations/spotify/authorize", {});
   if (error || !data) fail(response.status, "Could not start connecting to Spotify", error);
   return data.authorizeUrl;

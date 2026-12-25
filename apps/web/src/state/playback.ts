@@ -89,7 +89,9 @@ import {
   heardOnDevice,
   isAnotherTab,
   isListed,
+  isThisTab,
   learnSpotifyDevices,
+  notOtherTabs,
   onSpotifyDevices,
   openDevices,
   readSpotifyDevices,
@@ -355,12 +357,10 @@ const spotify = new SpotifyRemote({
         start === lastStart &&
         start.spotifyId !== null &&
         start.spotifyId === seen.item?.spotifyId;
-      isInAnotherTab =
-        seen.device !== null &&
-        isAnotherTab(seen.device) &&
-        // The device from before this start, which Spotify may still name.
-        !(isLateFor(start, askedAt) && start.before.includes(seen.device.ref));
-      if (isOurs && seen.device !== null && !isInAnotherTab) {
+      const isThere = seen.device !== null && isAnotherTab(seen.device);
+      // Right after a start Spotify may still name the device from before it.
+      isInAnotherTab = isThere && !isLateFor(start, askedAt);
+      if (isOurs && seen.device !== null && !isThere) {
         soundsOn(start, seen.device, askedAt);
         if (seen.isPlaying) heardFrom(seen.device.ref);
       }
@@ -752,9 +752,9 @@ let listedRef: string | null = null;
  * so first.
  */
 function giveUpWhatHasLeft(): void {
-  const { chosen, playedOn, list, tab } = useSpotifyDevices.getState();
+  const { chosen, playedOn, list } = useSpotifyDevices.getState();
   // This tab says for itself whether it is there.
-  if (playedOn === null || list === null || playedOn.ref === tab?.ref) return;
+  if (playedOn === null || list === null || isThisTab(playedOn)) return;
   const { ref } = playedOn;
   if (isListed(list, ref)) listedRef = ref;
   else if (chosen === null && listedRef === ref && controller.snapshot().status !== "playing") {
@@ -762,17 +762,21 @@ function giveUpWhatHasLeft(): void {
   }
 }
 
-onSpotifyDevices((list) => {
+/** Where a set was that began before this tab could play is no reason to go there again. */
+function goBackToTab(): void {
   const { playedOn, tab } = useSpotifyDevices.getState();
+  if (tab === null || playedOn === null || playedOn.ref === tab.ref) return;
+  if (playedOn.isMovedTo !== true && controller.snapshot().status === "stopped") forgetPlayedOn();
+}
+
+onSpotifyDevices((list) => {
+  const { playedOn } = useSpotifyDevices.getState();
   const active = usableDevices(list).find((device) => device.isActive);
   const { status } = controller.snapshot();
   const isElsewhere = active !== undefined && active.ref !== playedOn?.ref;
-  // Where a set was that began before this tab could play is no reason to go there again.
-  const isBeforeTab = tab !== null && tab.ref !== playedOn?.ref && playedOn?.isMovedTo !== true;
   // While the set plays it stays where it is, whatever else is used meanwhile.
-  if ((isElsewhere && status !== "playing") || (isBeforeTab && status === "stopped")) {
-    forgetPlayedOn();
-  }
+  if (isElsewhere && status !== "playing") forgetPlayedOn();
+  goBackToTab();
   giveUpWhatHasLeft();
   recovery.sawDevices({ ...list, devices: [...openDevices(useSpotifyDevices.getState())] });
 });
@@ -813,11 +817,18 @@ function notStarted(message: string, start: FailedStart): void {
   const state = useSpotifyDevices.getState();
   const said = whyNowhere(message, problem, start.startedBy, state.accountName);
   // First, for the message to say what is waited for once that is known.
-  if (problem === "device-gone" || problem === "no-device") heardItHasGone(start.deviceRef);
+  if (
+    problem === "device-gone" ||
+    problem === "no-device" ||
+    // Listed and asleep, which an app wakes up from and a tab does not.
+    (problem === "no-active-device" && isThisTab({ ref: start.deviceRef }))
+  ) {
+    heardItHasGone(start.deviceRef);
+  }
   recovery.failed(
     said,
     () => holdAtStart(said, start),
-    { devices, problem, triedRef: start.deviceRef },
+    { devices: devices && notOtherTabs(devices), problem, triedRef: start.deviceRef },
     goingTo(state),
   );
 
@@ -914,6 +925,7 @@ const controller: TransportController = new TransportController({
     if (snapshot.loop?.isOn !== true) files.forgetLoop();
     heldFor.transportChanged();
     if (snapshot.status === "playing") sayWhatCannotBeHeard(snapshot);
+    goBackToTab();
     giveUpWhatHasLeft();
     recovery.transportChanged();
   },

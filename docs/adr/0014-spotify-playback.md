@@ -818,8 +818,8 @@ A connection from before keeps what it has and goes on playing in Spotify's apps
 
 - `POST /player/tab` takes the id that Spotify gave the tab and answers with a `ref` for it, as in the device list. This is the one device id that starts in the browser. The server remembers it like any other, so a Play finds the tab before Spotify's list has it, or when the list leaves it out.
 - It is called "FlowGraph tab", also in Spotify's apps. By that name the server knows any such tab in Spotify's list, and gives it the type "Tab".
-- **When a song is not played in the tab**, it is opened again: after the computer has been asleep Spotify may have forgotten it. That is so when Spotify refuses the song, and when it takes it and is then active nowhere. A song that was refused then starts by itself, as on any device that comes back. When the next song is not heard from the tab either, the tab is given up until the page is loaded again, and songs go to the other devices, the one that waits too. That Spotify took a song does not count as hearing it. That it says that the song is playing there does.
-- **When Spotify's player says itself that it has lost the connection**, Play goes to the other devices, and the next press opens the tab again. If there is no other device, the song that was pressed for waits for the tab.
+- **When a song is not played in the tab**, it is opened again: after the computer has been asleep Spotify may have forgotten it. That is so when Spotify does not know the tab, when it lists the tab and says that nothing is active, and when it takes the song and is then active nowhere. A song that was refused then starts by itself, as on any device that comes back. When the next song is not heard from the tab either, the tab is given up until the page is loaded again, and songs go to the other devices, the one that waits too. That Spotify took a song does not count as hearing it. That it says that the song is playing there does.
+- **When Spotify's player says itself that it has lost the connection**, Play goes to the other devices, and the next press opens the tab again. If there is no other device, the song that was pressed for waits for the tab. A set that went to the app because of this, or because the tab was not ready, stays there until it is stopped. The next one goes to the tab.
 - When FlowGraph's server is away while the player wants a new key, it is asked again for as long as the tab is open. A song that is on does not stop because of that.
 - Loading the page again makes a new device. The old one can stay in Spotify's list for a while.
 - Closing the tab stops the song, which it did not do when an app played it.
@@ -830,8 +830,12 @@ A connection from before keeps what it has and goes on playing in Spotify's apps
 Each window that can play is a device of its own, and Spotify plays on one at a time.
 
 - **A Play is heard from the window it was pressed in**, or from the app when that window cannot play. Without a device that is named, the server never picks a FlowGraph tab, not even the active one. The choice of devices shows the other tab and does not let it be chosen: "Another tab, or one that was closed. Press Play in it to play there."
-- **The other window lets go.** When a set plays in one and Play is pressed in the other, the first says that Spotify is playing in another FlowGraph tab, and pauses there. It sends Spotify nothing, also when both have the same song on, which it would otherwise take for its own and follow.
-- One way is left. When Spotify's list is empty or cannot be read, a Play goes to whatever device Spotify has active, as before this amendment. That can be another tab.
+- **The other window lets go.** When a set plays in one and Play is pressed in the other, the first says that Spotify is playing in another FlowGraph tab, and pauses there. From when it has seen that, it sends Spotify nothing, also when both have the same song on, which it would otherwise take for its own and follow.
+- **It sees that at its next look, which can be five seconds later**, as with the listener's own music. When the first set comes to its next song in that time, the song starts in the first window and is taken from the second. When it comes to a file, or the window is closed, its pause stops the second one. Pressing Play again puts it right.
+- **It does not see it when the second window plays the same song in the app**, because it was chosen there or the window cannot play. That looks like a song that the DJ moved to the app in Spotify, so the first window follows, and the two may each put the song in their own place. Two windows that both play in the app did that before this amendment.
+- When Spotify's list is empty or cannot be read, a Play that names no device goes to whatever Spotify has active, as before this amendment. That can be another tab.
+
+The windows could tell each other when Play is pressed. That would close the first two within one browser, and not between two. Left until it is missed.
 
 ### Read on 2026-12-25, and not tried
 

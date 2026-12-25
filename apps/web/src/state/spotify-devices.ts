@@ -120,18 +120,24 @@ export function usableDevices(
 export const TAB = "Tab";
 
 /**
- * What there is to choose from: the list, and this tab if Spotify has left it out.
- *
- * Not the other tabs that FlowGraph is open in, or was. A song that is pressed for
- * in this one is not to be heard from another.
+ * These devices, without a way to play on the other tabs that FlowGraph is open in,
+ * or was. A song that is pressed for in this one is not to be heard from another.
  */
+export function notOtherTabs(
+  devices: readonly SpotifyOpenDevice[],
+  { tab }: Pick<SpotifyDevicesState, "tab"> = useSpotifyDevices.getState(),
+): SpotifyOpenDevice[] {
+  return devices.map((device) =>
+    device.type === TAB && device.ref !== tab?.ref ? { ...device, isControllable: false } : device,
+  );
+}
+
+/** What there is to choose from: the list, and this tab if Spotify has left it out. */
 export function openDevices({
   list,
   tab,
 }: Pick<SpotifyDevicesState, "list" | "tab">): readonly SpotifyOpenDevice[] {
-  const devices = (list?.devices ?? []).map((device) =>
-    device.type === TAB && device.ref !== tab?.ref ? { ...device, isControllable: false } : device,
-  );
+  const devices = notOtherTabs(list?.devices ?? [], { tab });
   if (tab === null || devices.some((device) => device.ref === tab.ref)) return devices;
   return [{ ...tab, type: TAB, isActive: false, isControllable: true }, ...devices];
 }
@@ -335,7 +341,10 @@ export function forgetPlayedOn(): void {
 
 /** What this tab has been called. It is another device each time its player opens. */
 const tabRefs = new Set<string>();
-const isTab = (device: ChosenDevice | null) => device !== null && tabRefs.has(device.ref);
+/** It is this tab, or was when that was last opened. */
+export function isThisTab(device: { readonly ref: string | null } | null): boolean {
+  return device?.ref != null && tabRefs.has(device.ref);
+}
 
 /** FlowGraph is open in another tab, and this is Spotify's player in that. */
 export function isAnotherTab({ ref, type }: Pick<SpotifyOpenDevice, "ref" | "type">): boolean {
@@ -349,7 +358,7 @@ export function isAnotherTab({ ref, type }: Pick<SpotifyOpenDevice, "ref" | "typ
  */
 export function goesTo(known: ChosenDevice | null): ChosenDevice | null {
   const { tab, tabTrouble } = useSpotifyDevices.getState();
-  if (known !== null && !isTab(known)) return known;
+  if (known !== null && !isThisTab(known)) return known;
   return tab ?? (tabTrouble === null ? known : null);
 }
 
@@ -362,8 +371,8 @@ export function tabOpened(tab: ChosenDevice): void {
   useSpotifyDevices.setState({
     tab,
     tabTrouble: null,
-    chosen: isTab(chosen) ? { ...chosen, ...tab } : chosen,
-    playedOn: isTab(playedOn) ? { ...playedOn, ...tab } : playedOn,
+    chosen: isThisTab(chosen) ? { ...chosen, ...tab } : chosen,
+    playedOn: isThisTab(playedOn) ? { ...playedOn, ...tab } : playedOn,
     goneRef: goneUnless(tab.ref),
   });
   tabRefs.add(tab.ref);
@@ -376,8 +385,8 @@ export function tabClosed(tabTrouble: string | null = null): void {
   useSpotifyDevices.setState({
     tab: null,
     tabTrouble,
-    chosen: isOver && isTab(chosen) ? null : chosen,
-    playedOn: isOver && isTab(playedOn) ? null : playedOn,
+    chosen: isOver && isThisTab(chosen) ? null : chosen,
+    playedOn: isOver && isThisTab(playedOn) ? null : playedOn,
   });
 }
 

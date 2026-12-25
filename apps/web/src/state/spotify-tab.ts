@@ -9,6 +9,7 @@
  */
 
 import {
+  ASKED_FOR_TAB,
   beginSpotifyAuthorization,
   getSpotifyConnection,
   getSpotifyTabToken,
@@ -88,7 +89,7 @@ export function closeTabPlayer(): void {
  * To be called while a press is being handled: the browser then lets Spotify be
  * heard here. A player that Spotify has lost, as after a night with the lid
  * closed, is opened again. The song that is pressed for goes to it if it finds
- * nothing else, and the next one does in any case.
+ * nothing else, and so does the next one that is pressed for after a stop.
  */
 export function activateTabPlayer(): void {
   if (playerRef !== null && useSpotifyDevices.getState().tab === null) reopen();
@@ -100,9 +101,6 @@ export function heardFrom(ref: string | null): void {
   if (ref !== null && ref === playerRef) refusals = 0;
 }
 
-/** Kept by the browser for this tab, while it is at Spotify. */
-const ASKED = "flowgraph-spotify-tab-asked";
-
 /**
  * For an account that was never asked whether a tab may play. It is Spotify that
  * asks, on a page of its own, and then comes back here (`hearAnswerForTab`). The
@@ -111,7 +109,7 @@ const ASKED = "flowgraph-spotify-tab-asked";
 export function askForTabPlayer(): void {
   beginSpotifyAuthorization().then(
     (url) => {
-      window.sessionStorage.setItem(ASKED, "yes");
+      window.sessionStorage.setItem(ASKED_FOR_TAB, "yes");
       window.location.assign(url);
     },
     (error: unknown) => useWorkspace.getState().announceFailure(spotifyFailureMessage(error)),
@@ -127,8 +125,8 @@ export function askForTabPlayer(): void {
  * server is asked.
  */
 export function hearAnswerForTab(): void {
-  const wasAsked = window.sessionStorage.getItem(ASKED) !== null;
-  window.sessionStorage.removeItem(ASKED);
+  const wasAsked = window.sessionStorage.getItem(ASKED_FOR_TAB) !== null;
+  window.sessionStorage.removeItem(ASKED_FOR_TAB);
   const { outcome, rest } = readSpotifyOutcome(window.location.search);
   if (!wasAsked || outcome === null) return;
   const { pathname, hash } = window.location;
