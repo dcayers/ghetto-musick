@@ -327,7 +327,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     const saved = edited();
     await page.mouse.up();
     await saved;
-    expect(sent).toEqual([{ inSeconds: 61.05, outSeconds: null }]);
+    expect(sent).toEqual([{ inSeconds: 61.05 }]);
     // The two cues before it are in what was cut away, and it is at the edge.
     await expect(marks(1)).toHaveCount(2);
     const start = (await boxOf(body(1))).x;
@@ -459,7 +459,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     const saved = edited();
     await page.mouse.up();
     await saved;
-    expect(sent).toEqual([{ inSeconds: 10, outSeconds: null }]);
+    expect(sent).toEqual([{ inSeconds: 10 }]);
     await clip(2).focus();
     await page.keyboard.press("ArrowRight");
     await expect(clip(2)).toHaveAccessibleName(/plays 0:49.5, from 0:10.5 to 1:00/);

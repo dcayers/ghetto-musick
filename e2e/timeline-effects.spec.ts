@@ -248,7 +248,8 @@ test.describe("effects on the Timeline", () => {
     await page.mouse.up();
     await saved;
     await expect(effect("Filter: High-pass closing, on High Road at 0:04, 4 bars")).toBeFocused();
-    expect(sent).toEqual(["updateEffect"]);
+    // The song that it goes to is named too, with how it was last seen.
+    expect(sent).toEqual(["updateItem", "updateEffect"]);
 
     const back = landed(page, "POST", EDITS);
     await undo();

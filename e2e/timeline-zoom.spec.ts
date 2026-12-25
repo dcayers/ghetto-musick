@@ -658,8 +658,9 @@ test.describe("zooming the Timeline in to the beat", () => {
     await expect(readout).toContainText("at cue 4");
     saved = landed("POST", EDITS);
     await page.mouse.up();
-    const { durationSeconds } = (await (await saved).json()) as { durationSeconds: number };
-    expect(33.8 + durationSeconds).toBeCloseTo(61.05, 3);
+    const { effects } = (await (await saved).json()) as { effects: { durationSeconds: number }[] };
+    expect(effects).toHaveLength(1);
+    expect(33.8 + effects[0]!.durationSeconds).toBeCloseTo(61.05, 3);
     await undoOf("POST", EDITS);
     await undoOf("POST", EDITS);
 
