@@ -36,6 +36,53 @@ export const LENGTH_CLIP = 164;
 /** Room for how much of the song that is, as well. */
 export const WHOLE_LENGTH_CLIP = 220;
 
+/**
+ * What the mark of a song on Spotify takes from the bottom row, which the
+ * energy and the length then need on top of their own widths.
+ *
+ * Measured: the tempo and the key are 58px at their widest ("128 11B"), and
+ * the whole row with five dots and "10:05" is 136px, in a clip that keeps
+ * 14px for its padding and border. The mark is 71px with its gap as
+ * "Spotify", 119px as "Spotify · skipped", and 29px as the cloud in its tag.
+ */
+const SOURCE_WORD_ROOM = 60;
+const SOURCE_SKIPPED_ROOM = 108;
+const SOURCE_TAG_ROOM = 16;
+/** From this the longer word fits after the tempo and the key. */
+const SKIPPED_WORD_CLIP = 192;
+
+/** How a clip marks that its song is on Spotify, and what that takes from its bottom row. */
+export interface SourceMark {
+  /**
+   * In the bottom row: the cloud and the word, or the cloud in a tag where
+   * the word has no room. `beside` is the cloud alone next to the clip's
+   * number, on a clip too narrow to have that row to itself.
+   */
+  readonly form: "word" | "tag" | "beside";
+  /**
+   * How much wider the clip has to be for the energy and the length, which
+   * give way to the mark: which songs Play needs Spotify for is asked of
+   * every clip before Play is pressed, and both of those are in its tooltip.
+   */
+  readonly room: number;
+}
+
+/**
+ * The mark on a clip this wide.
+ *
+ * The word wherever the title is beside the number, because the cloud alone
+ * says "streamed" and the question is which service. Narrower than that the
+ * bottom row is the tempo and the key and nothing else, so the cloud goes
+ * with the number, which every face down to a spine has.
+ */
+export function sourceMark(width: number, isSkipped: boolean): SourceMark {
+  if (width < HEADER_CLIP) return { form: "beside", room: 0 };
+  if (!isSkipped) return { form: "word", room: SOURCE_WORD_ROOM };
+  return width >= SKIPPED_WORD_CLIP
+    ? { form: "word", room: SOURCE_SKIPPED_ROOM }
+    : { form: "tag", room: SOURCE_TAG_ROOM };
+}
+
 export interface ClipFace {
   /**
    * How the title is written: beside the number, on a line of its own, over

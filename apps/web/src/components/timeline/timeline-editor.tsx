@@ -108,6 +108,7 @@ import {
   type Snapped,
 } from "../../lib/timeline-snap.js";
 import { trimReadout } from "../../lib/timeline-trim.js";
+import type { SpotifyNote } from "../../lib/track-source.js";
 import {
   MAX_PX_PER_SECOND,
   ZOOM_STEP,
@@ -267,6 +268,7 @@ function Editor({
   links,
   layout,
   cuts,
+  spotify,
   total,
   order,
   draft,
@@ -286,6 +288,8 @@ function Editor({
   layout: TimelineLayout;
   /** Why each mix plays as a cut, or null where it does not. */
   cuts: readonly (string | null)[];
+  /** For each slot whose only audio is on Spotify, what Play will do with it. */
+  spotify: readonly (SpotifyNote | null)[];
   /** Items in the running order, loaded or not. */
   total: number;
   /** Null for a lone pair, which has no order to change. */
@@ -1623,6 +1627,7 @@ function Editor({
                           scale={scale}
                           lane={deckLane(stack, clip.deck)}
                           total={total}
+                          spotify={spotify[position] ?? null}
                           hintId={order === null ? undefined : describedBy.clip}
                           isSelected={isItemSelected(slot.itemId, slot.track.id)}
                           isCurrent={isItemCurrent(slot.itemId, slot.track.id)}

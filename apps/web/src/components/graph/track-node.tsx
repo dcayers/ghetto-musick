@@ -5,6 +5,7 @@ import { useIsTrackPlaying } from "../../state/playing-now.js";
 import { useTrackById, useWorkspace } from "../../state/workspace.js";
 import { NODE } from "../../lib/placement-layout.js";
 import { effectsSentence, type SongEffect } from "../../lib/song-effects.js";
+import { spotifyNote } from "../../lib/track-source.js";
 import { peaksAreInvented } from "../../lib/workspace-data.js";
 import {
   Artwork,
@@ -16,7 +17,7 @@ import {
   Waveform,
   cx,
 } from "../primitives.js";
-import { Pill } from "../ui.js";
+import { Pill, SpotifyMark } from "../ui.js";
 import { EffectCount, NodeEffects } from "./node-effects.js";
 
 /**
@@ -151,6 +152,9 @@ export const TrackNode = memo(function TrackNode({
   }
 
   const missing = track.source === "missing";
+  // The graph has no set to ask Play's plan about: the mark names the
+  // service, and whether Play will skip the song is said where the set is.
+  const spotify = spotifyNote(track);
 
   if (data.simplified) {
     /*
@@ -311,7 +315,11 @@ export const TrackNode = memo(function TrackNode({
               #{data.setPosition}
             </Pill>
           )}
-          {track.source !== "local" && <SourceDot source={track.source} />}
+          {spotify !== null ? (
+            <SpotifyMark note={spotify} />
+          ) : (
+            track.source !== "local" && <SourceDot source={track.source} />
+          )}
           {missing && (
             <span title="Local file missing" className="text-danger inline-flex">
               <TriangleAlert size={11} aria-hidden="true" />

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Button, Dialog, DialogTrigger, Heading, Popover } from "react-aria-components";
-import { AlertTriangle, Check, Clock, Cloud, Scissors } from "lucide-react";
+import { AlertTriangle, Check, Clock, Cloud, CloudOff, Scissors } from "lucide-react";
 import type { SetValidationIssue } from "@flowgraph/domain";
 
 import { cx } from "../primitives.js";
@@ -8,6 +8,7 @@ import { Pill } from "../ui.js";
 import { clockText } from "../../lib/set-clock.js";
 import { streamingOnlyMessage } from "../../lib/set-list.js";
 import type { TimelineLayout } from "../../lib/timeline-layout.js";
+import { spotifyMessage, type SpotifyNote } from "../../lib/track-source.js";
 
 /**
  * The set's checks, as chips: BPM, key, duration, and the issue count.
@@ -20,6 +21,7 @@ import type { TimelineLayout } from "../../lib/timeline-layout.js";
  */
 export function SetChecks({
   issues,
+  onSpotify,
   streamingOnly,
   cuts,
   layout,
@@ -27,7 +29,9 @@ export function SetChecks({
   isEmpty,
 }: {
   issues: readonly SetValidationIssue[];
-  /** Titles of the entries with no local file, one per entry. */
+  /** The entries whose only audio is on Spotify, one per entry. */
+  onSpotify: readonly SpotifySong[];
+  /** Titles of the other entries with no local file, one per entry. */
   streamingOnly: readonly string[];
   /** Why each mix that Play makes a cut of is one. */
   cuts: readonly string[];
@@ -74,9 +78,46 @@ export function SetChecks({
         <span className="font-mono tabular-nums">{clockText(layout.totalSeconds, layout)}</span>
       </Pill>
       <IssuesChip issues={issues} errors={errors} />
+      {onSpotify.length > 0 && <SpotifyChip songs={onSpotify} />}
       {streamingOnly.length > 0 && <StreamingOnlyChip titles={streamingOnly} />}
       {cuts.length > 0 && <CutsChip reasons={cuts} />}
     </div>
+  );
+}
+
+/** One entry of the set that Play needs Spotify for. */
+export interface SpotifySong {
+  readonly title: string;
+  readonly note: SpotifyNote;
+}
+
+/**
+ * The entries Play needs Spotify for, counted, and how many of them it will
+ * pass over as things stand.
+ *
+ * The clips say it one by one. This is the answer to the question asked of
+ * the whole set before Play is pressed: how much of it rests on Spotify, and
+ * is Spotify ready. Neutral for the reason the cuts are: the plan is fine,
+ * and this is about hearing it here.
+ */
+function SpotifyChip({ songs }: { songs: readonly SpotifySong[] }) {
+  const skipped = songs.filter((song) => song.note.isSkipped).length;
+  const messages = songs.map((song) => spotifyMessage(song.title, song.note));
+  const Icon = skipped > 0 ? CloudOff : Cloud;
+  return (
+    <Pill title={messages.join("\n")}>
+      <Icon size={10} aria-hidden="true" />
+      <span aria-hidden="true">
+        <span className="font-mono tabular-nums">{songs.length}</span> on Spotify
+        {skipped > 0 && (
+          <>
+            {" · "}
+            <span className="font-mono tabular-nums">{skipped}</span> skipped
+          </>
+        )}
+      </span>
+      <span className="sr-only">{messages.join(" ")}</span>
+    </Pill>
   );
 }
 

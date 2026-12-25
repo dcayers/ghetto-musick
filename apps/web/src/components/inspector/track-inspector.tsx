@@ -14,9 +14,12 @@ import {
   MiniToggle,
   Pill,
   Section,
+  SpotifyMark,
   StarRating,
   type WaveformCue,
 } from "../ui.js";
+import { usePlanSounds } from "../timeline/use-plan-sounds.js";
+import { spotifyNote } from "../../lib/track-source.js";
 import {
   CUE_MARK_COLOR,
   formatDuration,
@@ -482,6 +485,13 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
   const waveform = useWaveformState(track.id);
   /** The place in the set this track was picked at, when it was picked in the set. */
   const item = useWorkspace(selectedSetItem);
+  // What Play's plan says of it there. Picked anywhere else, the mark says
+  // where the song is and no more.
+  const sounds = usePlanSounds();
+  const spotify = spotifyNote(
+    track,
+    item !== null && item.trackId === track.id ? (sounds.get(item.id) ?? null) : null,
+  );
 
   const [position, setPosition] = useState(0);
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
@@ -612,10 +622,14 @@ function InspectorBody({ track }: { track: WorkspaceTrack }) {
               </ByHand>
               <span className="sr-only">{byHandClause(track, "keySignature")}</span>
             </span>
-            <span className="text-ink-subtle flex items-center gap-1 text-meta">
-              <SourceDot source={track.source} />
-              {track.source === null ? "No file record" : SOURCE_SHORT[track.source]}
-            </span>
+            {spotify === null ? (
+              <span className="text-ink-subtle flex items-center gap-1 text-meta">
+                <SourceDot source={track.source} />
+                {track.source === null ? "No file record" : SOURCE_SHORT[track.source]}
+              </span>
+            ) : (
+              <SpotifyMark note={spotify} />
+            )}
           </div>
         </div>
         {/* Disabled rather than removed: favourites are a real Serato field,

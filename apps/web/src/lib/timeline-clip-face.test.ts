@@ -12,9 +12,39 @@ import {
   clipGrips,
   gripsBeside,
   roomBeside,
+  sourceMark,
 } from "./timeline-clip-face.js";
 
 const ROOMY = { before: 400, after: 400 };
+
+describe("how a clip marks a song on Spotify", () => {
+  it("has the word wherever the title is beside the number", () => {
+    expect(sourceMark(HEADER_CLIP, false).form).toBe("word");
+    expect(sourceMark(600, false).form).toBe("word");
+  });
+
+  it("has the cloud beside the number on every narrower clip, down to a spine", () => {
+    for (const width of [HEADER_CLIP - 1, ACROSS_CLIP, WRAPPED_CLIP, SPINE_CLIP]) {
+      expect(sourceMark(width, false)).toEqual({ form: "beside", room: 0 });
+      expect(sourceMark(width, true)).toEqual({ form: "beside", room: 0 });
+    }
+  });
+
+  it("keeps the longer word for a clip with room for it, and tags the cloud before that", () => {
+    expect(sourceMark(HEADER_CLIP, true).form).toBe("tag");
+    expect(sourceMark(191, true).form).toBe("tag");
+    expect(sourceMark(192, true).form).toBe("word");
+  });
+
+  it("takes more of the row for the word than for the tag, and most where it says skipped", () => {
+    const tag = sourceMark(HEADER_CLIP, true).room;
+    const word = sourceMark(HEADER_CLIP, false).room;
+    const skipped = sourceMark(300, true).room;
+    expect(tag).toBeGreaterThan(0);
+    expect(word).toBeGreaterThan(tag);
+    expect(skipped).toBeGreaterThan(word);
+  });
+});
 
 describe("what a clip shows at its width", () => {
   it("writes the title across, over lines, down the clip, and then not at all", () => {

@@ -117,9 +117,16 @@ export type MovedBy = "press" | "edit" | "set" | "clock";
 /** The value of a track's `streamingProvider` for a Spotify track. */
 const SPOTIFY = "spotify";
 
+/**
+ * Why a Spotify track is silent for the moment it takes to read the
+ * connection. Named because it is the one reason that is not yet an answer:
+ * what marks a song as skipped (`track-source.ts`) waits for a real one.
+ */
+export const SPOTIFY_CHECKING = "FlowGraph is still checking the Spotify connection";
+
 /** Why a Spotify track is silent, by what is wrong with the connection. */
 const SPOTIFY_BLOCKED: Readonly<Record<Exclude<SpotifyAccess, "ready" | "unconfigured">, string>> = {
-  checking: "FlowGraph is still checking the Spotify connection",
+  checking: SPOTIFY_CHECKING,
   disconnected: "Spotify is not connected",
   reconnect: "Spotify has to be connected again",
   permission: "Spotify has to be connected again to allow playback",

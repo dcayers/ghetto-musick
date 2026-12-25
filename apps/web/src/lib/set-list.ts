@@ -19,6 +19,7 @@ import { isApproximate, setClock } from "./set-clock.js";
 import { clockTenths } from "./set-effect-text.js";
 import type { TimelineSlot } from "./timeline-layout.js";
 import { playsText } from "./timeline-trim.js";
+import { spotifyMessage, spotifyNote, spotifyWord, type PlannedSound } from "./track-source.js";
 import {
   transitionBetween,
   type WorkspaceSet,
@@ -45,7 +46,9 @@ export type SetListTransition =
  */
 export type SetListWarningCode =
   | Exclude<SetValidationCode, "missing-transition">
-  | "streaming-only";
+  | "streaming-only"
+  | "spotify"
+  | "spotify-skipped";
 
 /**
  * `notice` is information that changes what the DJ can do with the track
@@ -94,6 +97,8 @@ export interface SetListRow {
 const WARNING_LABEL: Readonly<Record<SetListWarningCode, string>> = {
   "missing-file": "File missing",
   "streaming-only": "Streaming only",
+  spotify: "Spotify",
+  "spotify-skipped": "Spotify · skipped",
   "duplicate-track": "Repeat",
   "tempo-jump": "Tempo jump",
   "key-clash": "Key clash",
@@ -109,6 +114,8 @@ const WARNING_LABEL: Readonly<Record<SetListWarningCode, string>> = {
 export function streamingOnlyMessage(track: Pick<WorkspaceTrack, "title">): string {
   return `${track.title}: streaming only — no local file, so a Serato export leaves it out`;
 }
+
+const NO_SOUNDS: ReadonlyMap<string, PlannedSound> = new Map();
 
 /** Errors first, then warnings, then notices: the row is read left to right. */
 const SEVERITY_ORDER: Readonly<Record<SetListWarningSeverity, number>> = {
@@ -138,6 +145,12 @@ export function setListRows(
   set: WorkspaceSet,
   tracks: readonly WorkspaceTrack[],
   transitions: readonly WorkspaceTransition[],
+  /**
+   * What Play's plan says of each song, by set item. Without it a song on
+   * Spotify is still named as one, and nothing is said of whether Play will
+   * skip it.
+   */
+  sounds: ReadonlyMap<string, PlannedSound> = NO_SOUNDS,
 ): SetListRow[] {
   // Resolved first, like the timeline's slots: an item whose track the store
   // does not hold has nothing to show, and its neighbours become adjacent.
@@ -190,6 +203,18 @@ export function setListRows(
   }
 
   resolved.forEach((entry, index) => {
+    // The service by name where it is known: "streaming only" left the DJ to
+    // work out which songs Play needs Spotify for.
+    const note = spotifyNote(entry.track, sounds.get(entry.itemId) ?? null);
+    if (note !== null) {
+      warnings[index]?.push({
+        code: note.isSkipped ? "spotify-skipped" : "spotify",
+        severity: "notice",
+        label: spotifyWord(note),
+        message: spotifyMessage(entry.track.title, note),
+      });
+      return;
+    }
     if (entry.track.source !== "streaming") return;
     warnings[index]?.push({
       code: "streaming-only",
