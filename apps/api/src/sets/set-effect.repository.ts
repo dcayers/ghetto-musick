@@ -40,13 +40,53 @@ export type UpdateEffectResult =
   | { readonly kind: "item-not-found"; readonly itemId: string }
   | { readonly kind: "updated"; readonly effect: SetItemEffect };
 
+/** A set's effects in running order, then by where they start in the track. */
+export function findEffects(
+  client: Prisma.TransactionClient,
+  workspaceId: string,
+  setId: string,
+): Promise<SetItemEffect[]> {
+  return client.setItemEffect.findMany({
+    where: { setId, workspaceId },
+    // The id last, so two clips that start together keep one order.
+    orderBy: [{ setItem: { rank: "asc" } }, { startSeconds: "asc" }, { id: "asc" }],
+  });
+}
+
+/** The row of a new effect. */
+export function newEffectRow(
+  workspaceId: string,
+  setId: string,
+  effect: NewSetEffect & { readonly id: string },
+) {
+  return {
+    id: effect.id,
+    workspaceId,
+    setId,
+    setItemId: effect.setItemId,
+    kind: effect.kind,
+    startSeconds: effect.startSeconds,
+    durationSeconds: effect.durationSeconds,
+    params: effect.params,
+  };
+}
+
+/** The columns to write for a change. */
+export function changedEffectColumns(patch: SetEffectPatch) {
+  return {
+    ...(patch.setItemId !== undefined ? { setItemId: patch.setItemId } : {}),
+    ...(patch.startSeconds !== undefined ? { startSeconds: patch.startSeconds } : {}),
+    ...(patch.durationSeconds !== undefined ? { durationSeconds: patch.durationSeconds } : {}),
+    ...(patch.params !== undefined ? { params: patch.params } : {}),
+  };
+}
+
 export class SetEffectRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
   /**
-   * The set's effects in running order, then by where they start in the track;
-   * or null when the set is not in this workspace, so the caller can 404
-   * rather than report a set it cannot see as having none.
+   * The set's effects, or null when the set is not in this workspace, so the
+   * caller can 404 rather than report a set it cannot see as having none.
    */
   async listEffects(workspaceId: string, setId: string): Promise<SetItemEffect[] | null> {
     const set = await this.prisma.set.findFirst({
@@ -55,11 +95,7 @@ export class SetEffectRepository {
     });
     if (!set) return null;
 
-    return this.prisma.setItemEffect.findMany({
-      where: { setId, workspaceId },
-      // The id last, so two clips that start together keep one order.
-      orderBy: [{ setItem: { rank: "asc" } }, { startSeconds: "asc" }, { id: "asc" }],
-    });
+    return findEffects(this.prisma, workspaceId, setId);
   }
 
   async findEffect(
@@ -96,16 +132,7 @@ export class SetEffectRepository {
       }
 
       const effect = await tx.setItemEffect.create({
-        data: {
-          id: newId(),
-          workspaceId,
-          setId,
-          setItemId: input.setItemId,
-          kind: input.kind,
-          startSeconds: input.startSeconds,
-          durationSeconds: input.durationSeconds,
-          params: input.params,
-        },
+        data: newEffectRow(workspaceId, setId, { ...input, id: newId() }),
       });
 
       await tx.set.update({ where: { id: setId }, data: { version: { increment: 1 } } });
@@ -133,14 +160,7 @@ export class SetEffectRepository {
       // read — its item removed, say — is not found rather than an error.
       const [effect] = await tx.setItemEffect.updateManyAndReturn({
         where: { id: effectId, setId, workspaceId },
-        data: {
-          ...(patch.setItemId !== undefined ? { setItemId: patch.setItemId } : {}),
-          ...(patch.startSeconds !== undefined ? { startSeconds: patch.startSeconds } : {}),
-          ...(patch.durationSeconds !== undefined
-            ? { durationSeconds: patch.durationSeconds }
-            : {}),
-          ...(patch.params !== undefined ? { params: patch.params } : {}),
-        },
+        data: changedEffectColumns(patch),
       });
       if (!effect) return { kind: "effect-not-found" } as const;
 
