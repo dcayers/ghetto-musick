@@ -109,6 +109,13 @@ export interface SpotifyRecoveryDeps {
   readonly look: () => Promise<unknown>;
   /** The device the DJ has chosen, as of now. */
   readonly chosen: () => { readonly ref: string; readonly name: string } | null;
+  /**
+   * Where a song goes that was going to this device, or to none that is known: this
+   * browser tab when it can play, by what it is called now.
+   */
+  readonly goesTo: (known: NamedDevice | null) => NamedDevice | null;
+  /** It does not play again, however long it is waited for. */
+  readonly isGivenUp: (device: NamedDevice) => boolean;
   /** What Spotify is playing, on any device. */
   readonly player: () => Promise<Playing>;
   /** For the turn to start something nobody pressed. Null when another tab has it. */
@@ -242,7 +249,7 @@ export class SpotifyRecovery {
 
   /** The device the song waits for, if there is one. */
   private get wanted(): NamedDevice | null {
-    return this.deps.chosen() ?? this.known;
+    return this.deps.chosen() ?? this.deps.goesTo(this.known);
   }
 
   /**
@@ -472,7 +479,10 @@ export class SpotifyRecovery {
 
   private waitingNote(offer: SpotifyTrouble["offer"] = null): string {
     const { wanted } = this;
-    if (!mayStartByItself(wanted?.ref ?? null, this.devices ?? [], offer?.ref ?? null)) {
+    if (
+      (wanted !== null && this.deps.isGivenUp(wanted)) ||
+      !mayStartByItself(wanted?.ref ?? null, this.devices ?? [], offer?.ref ?? null)
+    ) {
       return "Waiting for Spotify. The song starts on the device you choose.";
     }
     if (wanted !== null) {

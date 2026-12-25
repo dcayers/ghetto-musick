@@ -119,6 +119,9 @@ describe("Spotify playback integration", () => {
       ...READ_ONLY_SCOPES,
       "user-modify-playback-state",
       "user-read-playback-state",
+      "streaming",
+      "user-read-email",
+      "user-read-private",
     ]);
 
     await connect();
@@ -127,6 +130,9 @@ describe("Spotify playback integration", () => {
       ...READ_ONLY_SCOPES,
       "user-modify-playback-state",
       "user-read-playback-state",
+      "streaming",
+      "user-read-email",
+      "user-read-private",
     ]);
   });
 

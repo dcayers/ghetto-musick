@@ -60,7 +60,8 @@ describe("PKCE", () => {
       state: "state-value",
       scope:
         "playlist-read-private playlist-read-collaborative user-library-read " +
-        "user-modify-playback-state user-read-playback-state",
+        "user-modify-playback-state user-read-playback-state " +
+        "streaming user-read-email user-read-private",
       code_challenge_method: "S256",
       code_challenge: challenge,
     });
@@ -68,14 +69,13 @@ describe("PKCE", () => {
 
   it("requests playback control and nothing that can change the user's library", () => {
     // Plan §13.1: no modification scope until a feature needs one. Playing a
-    // set needs exactly these two (ADR-0014).
+    // set needs exactly this one (ADR-0014).
     expect(SPOTIFY_SCOPES.filter((scope) => /modify|write/.test(scope))).toEqual([
       "user-modify-playback-state",
     ]);
     for (const scope of SPOTIFY_SCOPES) {
-      // No playlist or library edits, no follows, no uploads, and no
-      // `streaming`: the browser is never handed Spotify's audio.
-      expect(scope).not.toMatch(/playlist-modify|library-modify|follow|ugc|streaming/);
+      // No playlist or library edits, no follows, no uploads.
+      expect(scope).not.toMatch(/playlist-modify|library-modify|follow|ugc/);
     }
   });
 });

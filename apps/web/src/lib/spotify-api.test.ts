@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, api } from "./api.js";
 import {
+  ASKED_FOR_TAB,
   SPOTIFY_OUTCOME_MESSAGE,
   SpotifyDeviceError,
+  beginSpotifyAuthorization,
   describeSpotifyImport,
   grantsSpotifyPlayback,
   isSpotifyConnectionProblem,
@@ -49,6 +51,22 @@ function result(over: {
     unavailable: over.unavailable ?? 0,
   } as SpotifyImportResult;
 }
+
+describe("beginSpotifyAuthorization", () => {
+  it("is for the import, whatever Spotify was asked before without an answer", async () => {
+    const kept = new Map([[ASKED_FOR_TAB, "yes"]]);
+    vi.stubGlobal("sessionStorage", { removeItem: (key: string) => kept.delete(key) });
+    vi.spyOn(api, "POST").mockResolvedValue({
+      data: { authorizeUrl: "https://accounts.spotify.test/authorize" },
+      response: new Response(),
+    } as never);
+
+    expect(await beginSpotifyAuthorization()).toBe("https://accounts.spotify.test/authorize");
+    expect(kept.size).toBe(0);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+});
 
 describe("describeSpotifyImport", () => {
   it("summarises a first import", () => {

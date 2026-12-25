@@ -1,5 +1,6 @@
 import {
   SPOTIFY_PROVIDER,
+  grantsSpotifyTab,
   type SpotifyAuthorizationDto,
   type SpotifyCallbackOutcome,
   type SpotifyCallbackQuery,
@@ -8,7 +9,11 @@ import {
 import type { ConnectedAccount } from "@flowgraph/db";
 
 import type { SpotifySettings } from "../../config/env.js";
-import type { ConnectedAccountRepository } from "../connected-account.repository.js";
+import type {
+  ConnectedAccountRepository,
+  Connection,
+  RefreshedWith,
+} from "../connected-account.repository.js";
 import { TokenDecryptError, type TokenCipher } from "../token-cipher.js";
 import type { PendingAuthorizationStore } from "./pending-authorizations.js";
 import { buildAuthorizeUrl, codeChallengeFor, createCodeVerifier, createState } from "./pkce.js";
@@ -26,7 +31,7 @@ import {
  * flow), keeping it usable (refresh), and giving it up (disconnect). Nothing
  * outside this class reads a stored token; callers ask for work to be done
  * *with* one through `withAccessToken`, and the token is decrypted for the
- * length of that call.
+ * length of that call. The exception is `tokenForTab`.
  *
  * Plain class, plain interfaces, no framework types — ADR-0002 rule 3.
  */
@@ -41,7 +46,7 @@ export class SpotifyNotConfiguredError extends Error {
 
 export class SpotifyNotConnectedError extends Error {
   constructor() {
-    super("Spotify is not connected");
+    super("Spotify is not connected.");
     this.name = "SpotifyNotConnectedError";
   }
 }
@@ -54,6 +59,19 @@ export class SpotifyReconnectRequiredError extends Error {
   }
 }
 
+/** This connection, or this user of it, may not play in the browser. */
+export class SpotifyTabPermissionError extends Error {
+  constructor(isAnotherUser: boolean) {
+    super(
+      isAnotherUser
+        ? "Only the person who connected Spotify can play it in this tab."
+        : "Spotify has not given FlowGraph permission to play in this tab. " +
+            "Connect Spotify again to allow it.",
+    );
+    this.name = "SpotifyTabPermissionError";
+  }
+}
+
 /** How long the user has to get through Spotify's consent screen. */
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
@@ -62,6 +80,9 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
  * is still good by the time a slow request has used it.
  */
 const EXPIRY_MARGIN_MS = 60 * 1000;
+
+/** The same for one that is given away, to a player that goes on using it. */
+const TAB_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
 /**
  * Spotify retires a refresh token 180 days after the user authorized, and
@@ -77,12 +98,12 @@ export interface CallbackResult {
 
 export class SpotifyConnectionService {
   /**
-   * Refreshes in flight, by workspace. Two requests that both find the token
+   * Refreshes in flight, by connection. Two requests that both find the token
    * stale must not both redeem the refresh token: Spotify may rotate it, and
    * the loser would then be holding one that no longer works. §13.3 asks for
    * a distributed lock; with one process, sharing the promise is that lock.
    */
-  private readonly refreshing = new Map<string, Promise<string>>();
+  private readonly refreshing = new Map<string, Promise<string | null>>();
 
   constructor(
     private readonly accounts: ConnectedAccountRepository,
@@ -254,7 +275,7 @@ export class SpotifyConnectionService {
     workspaceId: string,
     call: (accessToken: string) => Promise<T>,
   ): Promise<T> {
-    const token = await this.accessToken(workspaceId, false);
+    const { token } = await this.accessToken(workspaceId, false);
     try {
       return await call(token);
     } catch (error) {
@@ -263,23 +284,78 @@ export class SpotifyConnectionService {
 
     const fresh = await this.accessToken(workspaceId, true);
     try {
-      return await call(fresh);
+      return await call(fresh.token);
     } catch (error) {
       if (!(error instanceof SpotifyUnauthorizedError)) throw error;
-      await this.accounts.markReauthorizationRequired(workspaceId, SPOTIFY_PROVIDER, this.now());
+      // Whatever its refresh token is by now: one was just redeemed.
+      const { connectedAt } = fresh.account;
+      await this.markEnded(workspaceId, { connectedAt });
       throw new SpotifyReconnectRequiredError();
     }
   }
 
-  private async accessToken(workspaceId: string, forceRefresh: boolean): Promise<string> {
-    const clientId = this.requireClientId();
+  /**
+   * An access token to give away, for Spotify's player in the user's browser —
+   * ADR-0014, amendment on the tab.
+   *
+   * Only to whoever connected the account: it reads their playlists and controls
+   * their Spotify, and being in the same workspace is no reason to hold that. And
+   * only when they were asked for playing in the browser. It runs out within the
+   * hour, and what makes new ones never leaves this class.
+   *
+   * The token is that of the connection these questions were asked of, also when
+   * another takes its place meanwhile. Then they are asked again.
+   *
+   * `isFresh` for a new one whatever is left of the last, which Spotify refused.
+   */
+  async tokenForTab(workspaceId: string, userId: string, isFresh = false): Promise<string> {
+    const account = await this.usableInTab(workspaceId, userId);
+    const isNew = isFresh || this.leftOf(account) <= TAB_EXPIRY_MARGIN_MS;
+    // Null when it has another by now, and that is a new one as well.
+    return (await this.tokenOf(account, isNew)) ?? this.tokenForTab(workspaceId, userId);
+  }
 
+  /** Rejects as `tokenForTab` does when this user may not play in the browser. */
+  async requireTab(workspaceId: string, userId: string): Promise<void> {
+    await this.usableInTab(workspaceId, userId);
+  }
+
+  private async usableInTab(workspaceId: string, userId: string): Promise<ConnectedAccount> {
+    const account = await this.usable(workspaceId);
+    if (account.userId !== userId) throw new SpotifyTabPermissionError(true);
+    if (!grantsSpotifyTab(account.scopes)) throw new SpotifyTabPermissionError(false);
+    return account;
+  }
+
+  private async accessToken(
+    workspaceId: string,
+    forceRefresh: boolean,
+  ): Promise<{ token: string; account: ConnectedAccount }> {
+    const account = await this.usable(workspaceId);
+    const token = await this.tokenOf(account, forceRefresh);
+    return token === null ? this.accessToken(workspaceId, false) : { token, account };
+  }
+
+  /** The connection there is now, when it is one that works. */
+  private async usable(workspaceId: string): Promise<ConnectedAccount> {
+    this.requireClientId();
     const account = await this.accounts.find(workspaceId, SPOTIFY_PROVIDER);
     if (account === null) throw new SpotifyNotConnectedError();
     if (this.isDead(account)) throw new SpotifyReconnectRequiredError();
+    return account;
+  }
 
-    const fresh =
-      account.accessTokenExpiresAt.getTime() - this.now().getTime() > EXPIRY_MARGIN_MS;
+  /** For how long its access token is good yet, in ms. */
+  private leftOf({ accessTokenExpiresAt }: ConnectedAccount): number {
+    return accessTokenExpiresAt.getTime() - this.now().getTime();
+  }
+
+  /**
+   * Null when this is not how the connection is any more: it was replaced or
+   * removed, or another request has renewed it. Then it has to be read again.
+   */
+  private async tokenOf(account: ConnectedAccount, forceRefresh: boolean): Promise<string | null> {
+    const fresh = this.leftOf(account) > EXPIRY_MARGIN_MS;
     if (fresh && !forceRefresh) {
       try {
         return this.cipher.decrypt(account.accessTokenCiphertext);
@@ -290,21 +366,18 @@ export class SpotifyConnectionService {
       }
     }
 
-    const inFlight = this.refreshing.get(workspaceId);
+    const connection = `${account.workspaceId} ${account.connectedAt.getTime()}`;
+    const inFlight = this.refreshing.get(connection);
     if (inFlight !== undefined) return inFlight;
 
-    const refresh = this.refresh(workspaceId, clientId, account).finally(() => {
-      this.refreshing.delete(workspaceId);
+    const refresh = this.refresh(account).finally(() => {
+      this.refreshing.delete(connection);
     });
-    this.refreshing.set(workspaceId, refresh);
+    this.refreshing.set(connection, refresh);
     return refresh;
   }
 
-  private async refresh(
-    workspaceId: string,
-    clientId: string,
-    account: ConnectedAccount,
-  ): Promise<string> {
+  private async refresh(account: ConnectedAccount): Promise<string | null> {
     let refreshToken: string;
     try {
       refreshToken = this.cipher.decrypt(account.refreshTokenCiphertext);
@@ -312,30 +385,59 @@ export class SpotifyConnectionService {
       if (!(error instanceof TokenDecryptError)) throw error;
       // The key changed underneath the row (a new AUTH_SECRET). The token is
       // gone as surely as if Spotify had revoked it.
-      await this.accounts.markReauthorizationRequired(workspaceId, SPOTIFY_PROVIDER, this.now());
-      throw new SpotifyReconnectRequiredError();
+      return this.hasEnded(account);
     }
 
     try {
-      const grant = await this.api.refresh({ clientId, refreshToken });
+      const grant = await this.api.refresh({ clientId: this.requireClientId(), refreshToken });
 
-      await this.accounts.saveRefreshedTokens(workspaceId, SPOTIFY_PROVIDER, {
-        accessTokenCiphertext: this.cipher.encrypt(grant.accessToken),
-        // Stored before the new access token is used for anything: when
-        // Spotify rotates the refresh token the old one is already dead.
-        refreshTokenCiphertext:
-          grant.refreshToken === null ? null : this.cipher.encrypt(grant.refreshToken),
-        accessTokenExpiresAt: new Date(this.now().getTime() + grant.expiresInSeconds * 1000),
-      });
+      const isSaved = await this.accounts.saveRefreshedTokens(
+        account.workspaceId,
+        SPOTIFY_PROVIDER,
+        account,
+        {
+          accessTokenCiphertext: this.cipher.encrypt(grant.accessToken),
+          // Stored before the new access token is used for anything: when
+          // Spotify rotates the refresh token the old one is already dead.
+          refreshTokenCiphertext:
+            grant.refreshToken === null ? null : this.cipher.encrypt(grant.refreshToken),
+          accessTokenExpiresAt: new Date(this.now().getTime() + grant.expiresInSeconds * 1000),
+        },
+      );
 
-      return grant.accessToken;
+      return isSaved ? grant.accessToken : null;
     } catch (error) {
       // Only a refused grant ends the connection. A timeout, a 429 or a 5xx
       // says nothing about the token, and Spotify's guidance is to keep it.
       if (!(error instanceof SpotifyGrantRejectedError)) throw error;
-      await this.accounts.markReauthorizationRequired(workspaceId, SPOTIFY_PROVIDER, this.now());
+      return this.hasEnded(account);
+    }
+  }
+
+  /**
+   * Its refresh token is not taken any more. When that is still the one it has,
+   * the connection is over. When another request has stored a newer one since this
+   * was read, nothing is wrong with it, and the answer is null: read it again.
+   */
+  private async hasEnded(account: ConnectedAccount): Promise<null> {
+    const { workspaceId, connectedAt, refreshTokenCiphertext } = account;
+    if (await this.markEnded(workspaceId, { connectedAt, refreshTokenCiphertext })) {
       throw new SpotifyReconnectRequiredError();
     }
+    return null;
+  }
+
+  /** Marked, so that it is not tried on every request. False when it is another by now. */
+  private markEnded(
+    workspaceId: string,
+    connection: Connection & Partial<RefreshedWith>,
+  ): Promise<boolean> {
+    return this.accounts.markReauthorizationRequired(
+      workspaceId,
+      SPOTIFY_PROVIDER,
+      connection,
+      this.now(),
+    );
   }
 
   private isDead(account: ConnectedAccount): boolean {

@@ -9,7 +9,8 @@
  *
  * Two things carry out the plan, side by side: `PlaybackEngine` for tracks
  * played from a file here, and `SpotifyRemote` for tracks the listener's own
- * Spotify app plays (ADR-0014). The transport drives both as one engine.
+ * Spotify plays, in its app or in this tab (ADR-0014). The transport drives both
+ * as one engine.
  *
  * Effects reach Play through `setSetEffects`, and what is sounding is
  * published as `soundingNow` (ADR-0016).
@@ -81,14 +82,20 @@ import { learnLength } from "./learned-lengths.js";
 import {
   chooseOfferedDevice,
   forgetPlayedOn,
+  goesTo,
   goWithDevice,
   goWithShownDevice,
   heardItHasGone,
   heardOfActive,
   heardOnDevice,
+  isAnotherTab,
   isListed,
+  isGivenUp,
+  isThisTab,
   learnSpotifyDevices,
+  notOtherTabs,
   onSpotifyDevices,
+  openDevices,
   readSpotifyDevices,
   refToPlayOn,
   refreshSpotifyDevices,
@@ -97,6 +104,7 @@ import {
   type ChosenDevice,
   type SpotifyDevicesState,
 } from "./spotify-devices.js";
+import { activateTabPlayer, heardFrom, isTabWell } from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
 /** How often the transport's clock is read while playing. */
@@ -276,6 +284,14 @@ const INTERRUPTED: Readonly<Record<Exclude<SpotifyInterruption, "closed">, strin
   paused: "Paused in Spotify.",
   replaced: "Spotify is playing something else, so the set is paused here.",
 };
+const IN_ANOTHER_TAB = "Spotify is playing in another FlowGraph tab, so the set is paused here.";
+const CLOSED = "Spotify is no longer active on any device. Open it, then press Play.";
+const CLOSED_HERE = "Spotify is not playing in this tab any more. Press Play to go on.";
+const GIVEN_UP =
+  "Spotify does not play in this tab any more. Choose another device, or reload the page to try " +
+  "this tab again.";
+/** By the last look, a song is in another tab that FlowGraph is open in. */
+let isInAnotherTab = false;
 
 const spotify = new SpotifyRemote({
   commands: {
@@ -300,6 +316,8 @@ const spotify = new SpotifyRemote({
       hasGoneBack = false;
       const start: SentStart = {
         go,
+        positionMs,
+        sentAt: elapsedMs(),
         before: [activeRef, isLateFor(lastStart, elapsedMs()) ? lastStart.ref : null],
         isOver: false,
         spotifyId: null,
@@ -307,13 +325,16 @@ const spotify = new SpotifyRemote({
         ref: isOn?.ref ?? null,
         seenAt: isOn?.seenAt ?? elapsedMs(),
         takenAt: null,
+        isHeard: isOn?.isHeard ?? false,
       };
       lastStart = start;
       const started = await songClocks
         .playing(
           trackId,
           forSpotify(
-            playOnSpotify(trackId, positionMs, deviceRef, startedBy, mayGoElsewhere),
+            isGivenUp({ ref: deviceRef })
+              ? Promise.reject(notHereAnyMore())
+              : playOnSpotify(trackId, positionMs, deviceRef, startedBy, mayGoElsewhere),
             true,
           ),
         )
@@ -348,7 +369,20 @@ const spotify = new SpotifyRemote({
         start === lastStart &&
         start.spotifyId !== null &&
         start.spotifyId === seen.item?.spotifyId;
-      if (isOurs && seen.device !== null) soundsOn(start, seen.device, askedAt);
+      if (start !== null && start === lastStart && isTooEarly(start, seen, askedAt)) {
+        // Which is a look that says nothing. The next one may.
+        throw new Error("Spotify has not said yet what is on in the tab");
+      }
+      const isThere = seen.device !== null && isAnotherTab(seen.device);
+      // Right after a start Spotify may still name the device from before it.
+      isInAnotherTab = isThere && !isLateFor(start, askedAt);
+      if (isOurs && seen.device !== null && !isThere) {
+        soundsOn(start, seen.device, askedAt);
+        if (seen.isPlaying) {
+          start.isHeard = true;
+          heardFrom(seen.device.ref);
+        }
+      }
       return {
         deviceName: seen.device?.name ?? null,
         isPlaying: seen.isPlaying,
@@ -357,7 +391,8 @@ const spotify = new SpotifyRemote({
           seen.item === null
             ? null
             : {
-                spotifyId: seen.item.spotifyId,
+                // The same song, played from there by a press there, is not this set's.
+                spotifyId: isInAnotherTab ? `another-tab:${seen.item.spotifyId}` : seen.item.spotifyId,
                 title: seen.item.title,
                 artist: seen.item.artist,
                 album: seen.item.album,
@@ -384,13 +419,16 @@ const spotify = new SpotifyRemote({
   },
   onInterrupted: (why) => {
     if (why === "closed") {
-      heardItHasGone(useSpotifyDevices.getState().playedOn?.ref ?? null);
+      const { playedOn } = useSpotifyDevices.getState();
+      heardItHasGone(playedOn?.ref ?? null);
       learnSpotifyDevices({ devices: [], defaultRef: null }, false);
       // None that plays. There may be others.
       refreshSpotifyDevices(true);
-      hold("Spotify is no longer active on any device. Open it, then press Play.");
+      hold(isThisTab(playedOn) ? CLOSED_HERE : CLOSED);
     } else {
-      controller.interrupted(INTERRUPTED[why]);
+      controller.interrupted(
+        why === "replaced" && isInAnotherTab ? IN_ANOTHER_TAB : INTERRUPTED[why],
+      );
     }
   },
   onEnded: (untilSeconds) => controller.songEnded(untilSeconds),
@@ -439,6 +477,7 @@ const isPressWaiting = () => pressedFor !== null && performance.now() - pressedF
  * nothing had been pressed.
  */
 function press<T>(action: () => T, isPress: () => boolean = () => true): T {
+  activateTabPlayer();
   const outer = isPressing;
   const before = { start: lastStart, pressedFor };
   const isNew = controller.snapshot().status === "stopped";
@@ -498,9 +537,13 @@ function goingTo({ chosen, playedOn }: SpotifyDevicesState): ChosenDevice | null
 interface SentStart {
   /** Which song it is, and which time it is that the set plays it (`goOf`). */
   readonly go: string | null;
+  /** From where in the song. */
+  readonly positionMs: number;
+  /** When that was, on the clock of `elapsedMs`. */
+  readonly sentAt: number;
   /** Where Spotify was last seen, and where a song was sent that it may not have named yet. */
   readonly before: readonly (string | null)[];
-  /** Spotify was told to pause since. */
+  /** Spotify was told to pause since, or another set is open. */
   isOver: boolean;
   /** Spotify's id for it. Null until there is an answer. */
   spotifyId: string | null;
@@ -512,6 +555,8 @@ interface SentStart {
   seenAt: number;
   /** When Spotify took it for a device that is known. Null when it did not say for which. */
   takenAt: number | null;
+  /** Spotify has said since that it is playing. */
+  isHeard: boolean;
 }
 
 /**
@@ -525,6 +570,41 @@ let lastStart: SentStart | null = null;
 /** An answer from then need not know of that start yet. */
 function isLateFor(start: SentStart | null, askedAt: number): start is SentStart {
   return start !== null && start.takenAt !== null && askedAt - start.takenAt < LATE_MS;
+}
+
+/**
+ * For how long after Spotify took a song for this tab the player may still say that
+ * nothing is on. Spotify's app is open already when it is told to play. The player
+ * in the tab may have to begin with this song. A guess: nothing is published, and
+ * the looks at two and at seven seconds are within it.
+ */
+const TAB_STARTS_MS = 10_000;
+/** Closer than this to where it was to start, a song has not begun. */
+const NOT_BEGUN_MS = 1_000;
+
+/**
+ * This answer is from before the song has begun in the tab, and says nothing about
+ * whether it will. That is so while the player in the tab says that all is well, and
+ * the answer is that nothing is on, or what was on elsewhere before.
+ */
+function isTooEarly(start: SentStart, seen: SpotifyPlayerState, askedAt: number): boolean {
+  const { ref, before, sentAt, takenAt, isHeard, isOver } = start;
+  if (takenAt === null || isHeard || isOver || askedAt - takenAt >= TAB_STARTS_MS) return false;
+  if (!isTabWell(ref, sentAt)) return false;
+  const { device, item, isPlaying, progressMs } = seen;
+  if (device === null) return true;
+  if (device.ref !== ref) {
+    return device.ref != null && before.includes(device.ref) && !isAnotherTab(device);
+  }
+  if (isPlaying) return false;
+  const isOurs = item?.spotifyId === start.spotifyId;
+  return !isOurs || Math.abs((progressMs ?? start.positionMs) - start.positionMs) < NOT_BEGUN_MS;
+}
+
+/** What the server says of a device that has gone, for this tab when it is given up. */
+function notHereAnyMore(): SpotifyDeviceError {
+  const { list } = useSpotifyDevices.getState();
+  return new SpotifyDeviceError(GIVEN_UP, 409, "device-gone", list?.devices ?? null);
 }
 
 /** What Spotify is playing. Every look at that also says which device is the active one. */
@@ -705,6 +785,8 @@ const recovery: SpotifyRecovery = new SpotifyRecovery({
   },
   look: readSpotifyDevices,
   chosen: () => useSpotifyDevices.getState().chosen,
+  goesTo,
+  isGivenUp,
   player: lookAtPlayer,
   askForTurn,
   transport: heldAt,
@@ -733,7 +815,8 @@ let listedRef: string | null = null;
  */
 function giveUpWhatHasLeft(): void {
   const { chosen, playedOn, list } = useSpotifyDevices.getState();
-  if (playedOn === null || list === null) return;
+  // This tab says for itself whether it is there.
+  if (playedOn === null || list === null || isThisTab(playedOn)) return;
   const { ref } = playedOn;
   if (isListed(list, ref)) listedRef = ref;
   else if (chosen === null && listedRef === ref && controller.snapshot().status !== "playing") {
@@ -741,19 +824,23 @@ function giveUpWhatHasLeft(): void {
   }
 }
 
+/** Where a set was that began before this tab could play is no reason to go there again. */
+function goBackToTab(): void {
+  const { playedOn, tab } = useSpotifyDevices.getState();
+  if (tab === null || playedOn === null || playedOn.ref === tab.ref) return;
+  if (playedOn.isMovedTo !== true && controller.snapshot().status === "stopped") forgetPlayedOn();
+}
+
 onSpotifyDevices((list) => {
   const { playedOn } = useSpotifyDevices.getState();
   const active = usableDevices(list).find((device) => device.isActive);
+  const { status } = controller.snapshot();
+  const isElsewhere = active !== undefined && active.ref !== playedOn?.ref;
   // While the set plays it stays where it is, whatever else is used meanwhile.
-  if (
-    active !== undefined &&
-    active.ref !== playedOn?.ref &&
-    controller.snapshot().status !== "playing"
-  ) {
-    forgetPlayedOn();
-  }
+  if (isElsewhere && status !== "playing") forgetPlayedOn();
+  goBackToTab();
   giveUpWhatHasLeft();
-  recovery.sawDevices(list);
+  recovery.sawDevices({ ...list, devices: [...openDevices(useSpotifyDevices.getState())] });
 });
 
 /** The transport's last word, which a failure can make untrue. */
@@ -791,14 +878,22 @@ function notStarted(message: string, start: FailedStart): void {
   }
   const state = useSpotifyDevices.getState();
   const said = whyNowhere(message, problem, start.startedBy, state.accountName);
+  // First, for the message to say what is waited for once that is known.
+  if (
+    problem === "device-gone" ||
+    problem === "no-device" ||
+    // Listed and asleep, which an app wakes up from and a tab does not.
+    (problem === "no-active-device" && isThisTab({ ref: start.deviceRef }))
+  ) {
+    heardItHasGone(start.deviceRef);
+  }
   recovery.failed(
     said,
     () => holdAtStart(said, start),
-    { devices, problem, triedRef: start.deviceRef },
+    { devices: devices && notOtherTabs(devices), problem, triedRef: start.deviceRef },
     goingTo(state),
   );
 
-  if (problem === "device-gone" || problem === "no-device") heardItHasGone(start.deviceRef);
   // Nothing to play on is all there is to know. With something there, only
   // the server can say which of it Play would use.
   const nowhere = devices !== null && usableDevices({ devices }).length === 0;
@@ -892,6 +987,7 @@ const controller: TransportController = new TransportController({
     if (snapshot.loop?.isOn !== true) files.forgetLoop();
     heldFor.transportChanged();
     if (snapshot.status === "playing") sayWhatCannotBeHeard(snapshot);
+    goBackToTab();
     giveUpWhatHasLeft();
     recovery.transportChanged();
   },
@@ -1155,6 +1251,8 @@ useWorkspace.subscribe(() => {
   if (state.setId !== previous.setId || state.source !== previous.source) {
     // Another set is a different thing to play, not this one edited.
     controller.abandon();
+    // The same song in that one goes where that one goes.
+    if (lastStart !== null) lastStart.isOver = true;
     if (previous.setId !== null) {
       const { cursorSeconds, loop } = controller.snapshot();
       cursors.set(previous.setId, cursorSeconds);
@@ -1173,8 +1271,9 @@ useWorkspace.subscribe(() => {
 });
 
 /*
- * Closing the tab stops a file by taking its audio element away. Spotify is
- * another program and would play on, so it is told. `keepalive` is what lets
+ * Closing the tab stops a file by taking its audio element away, and Spotify when
+ * it plays in the tab. Spotify's app is another program and would play on, so it
+ * is told. `keepalive` is what lets
  * the request outlive the page; the generated client has no way to ask for it.
  */
 if (typeof window !== "undefined") {

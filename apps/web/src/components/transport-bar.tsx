@@ -308,8 +308,8 @@ function Transport() {
  *
  * Shown at every width, with the title beside it: Spotify's policy asks for
  * the attribution and the link whenever its audio is on, not only when there
- * is room. It is also the answer to "why is the browser silent" —
- * the sound is coming from the Spotify app, on the device named here.
+ * is room. It also says where the sound comes from: Spotify's player in this
+ * tab, or a Spotify app on the device named here.
  */
 function SpotifyCredit({ title, now }: { title: string; now: SpotifyNowPlaying | null }) {
   // The server answers "Spotify" when Spotify would not name the device, and

@@ -2,9 +2,9 @@
  * The Spotify side of Play: one remote control, kept in step with the plan.
  *
  * FlowGraph does not play Spotify's audio. A track the library knows by its
- * Spotify id is played by the listener's own Spotify app, and this module is
- * what tells it to: play this track from here, pause. The commands go to
- * FlowGraph's API, which holds the access token and passes them on (ADR-0014).
+ * Spotify id is played by the listener's own Spotify, in its app or in this
+ * browser tab, and this module is what tells it to: play this track from here,
+ * pause. The commands go to FlowGraph's API, which passes them on (ADR-0014).
  *
  * It is driven exactly as `engine.ts` is — told where the transport's clock is
  * and whether it is running — and the two sit side by side: that one owns the

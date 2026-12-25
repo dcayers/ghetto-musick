@@ -30,6 +30,16 @@ export interface RefreshedTokens {
   readonly accessTokenExpiresAt: Date;
 }
 
+/**
+ * One connection, from being made until it is replaced or removed. Another user
+ * or another account can take its place while a provider is being asked about it,
+ * and what the provider then says is not about the new one.
+ */
+export type Connection = Pick<ConnectedAccount, "connectedAt">;
+
+/** A connection as it was with this refresh token, which is another after each that is rotated. */
+export type RefreshedWith = Connection & Pick<ConnectedAccount, "refreshTokenCiphertext">;
+
 export class ConnectedAccountRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -64,13 +74,15 @@ export class ConnectedAccountRepository {
     });
   }
 
+  /** Stores nothing, and answers with false, when the connection is not there any more. */
   async saveRefreshedTokens(
     workspaceId: string,
     provider: string,
+    { connectedAt }: Connection,
     tokens: RefreshedTokens,
-  ): Promise<void> {
-    await this.prisma.connectedAccount.updateMany({
-      where: { workspaceId, provider },
+  ): Promise<boolean> {
+    const { count } = await this.prisma.connectedAccount.updateMany({
+      where: { workspaceId, provider, connectedAt },
       data: {
         accessTokenCiphertext: tokens.accessTokenCiphertext,
         accessTokenExpiresAt: tokens.accessTokenExpiresAt,
@@ -79,17 +91,29 @@ export class ConnectedAccountRepository {
           : { refreshTokenCiphertext: tokens.refreshTokenCiphertext }),
       },
     });
+    return count > 0;
   }
 
+  /**
+   * Changes nothing, and answers with false, when the connection is not there any
+   * more, or not with the refresh token that was refused.
+   */
   async markReauthorizationRequired(
     workspaceId: string,
     provider: string,
+    { connectedAt, refreshTokenCiphertext }: Connection & Partial<RefreshedWith>,
     at: Date,
-  ): Promise<void> {
-    await this.prisma.connectedAccount.updateMany({
-      where: { workspaceId, provider },
+  ): Promise<boolean> {
+    const { count } = await this.prisma.connectedAccount.updateMany({
+      where: {
+        workspaceId,
+        provider,
+        connectedAt,
+        ...(refreshTokenCiphertext === undefined ? {} : { refreshTokenCiphertext }),
+      },
       data: { reauthorizationRequiredAt: at },
     });
+    return count > 0;
   }
 
   /** Removes the account and its tokens. Imported tracks are not touched. */

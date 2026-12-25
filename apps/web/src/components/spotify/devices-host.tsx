@@ -1,14 +1,26 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { getSpotifyConnection, spotifyConnectionQueryKey } from "../../lib/spotify-api.js";
+import {
+  getSpotifyConnection,
+  grantsSpotifyPlayback,
+  grantsSpotifyTab,
+  spotifyConnectionQueryKey,
+} from "../../lib/spotify-api.js";
 import { hasSpotifySongs, usePlayback } from "../../state/playback.js";
 import {
   forgetSpotifyDevices,
   refreshSpotifyDevices,
   refreshSpotifyDevicesOnFocus,
+  setMayAskForTab,
   setSpotifyAccountName,
 } from "../../state/spotify-devices.js";
+import {
+  closeTabPlayer,
+  hearAnswerForTab,
+  offerTabPlayer,
+  openTabPlayer,
+} from "../../state/spotify-tab.js";
 import { useWorkspace } from "../../state/workspace.js";
 
 /**
@@ -20,6 +32,9 @@ import { useWorkspace } from "../../state/workspace.js";
  * and back is what changes the answer. Never on a timer, never for a set that
  * is played from files alone, and not for a window that is only gone back and
  * forth to (`refreshSpotifyDevicesOnFocus`).
+ *
+ * It is also what makes this tab one of those devices, when the connection allows it.
+ * Spotify's script is not loaded for one that does not.
  */
 export function SpotifyDevicesHost() {
   const isLive = useWorkspace((state) => state.source === "live");
@@ -41,6 +56,18 @@ export function SpotifyDevicesHost() {
 
   useEffect(() => setSpotifyAccountName(accountName), [accountName]);
 
+  const canPlay = data?.connected === true && !data.needsReconnect && grantsSpotifyPlayback(data);
+  const isTabAllowed = canPlay && grantsSpotifyTab(data);
+  useEffect(() => {
+    if (!isNeeded || !canPlay || isTabAllowed) return;
+    let isCurrent = true;
+    void offerTabPlayer(() => isCurrent);
+    return () => {
+      isCurrent = false;
+      setMayAskForTab(false);
+    };
+  }, [isNeeded, canPlay, isTabAllowed]);
+
   const known = useRef(account);
   useEffect(() => {
     if (known.current === account) return;
@@ -48,6 +75,15 @@ export function SpotifyDevicesHost() {
     // Another connection has other devices.
     forgetSpotifyDevices();
   }, [account]);
+
+  // Layout effects come first, and the import reads the address in the other kind.
+  useLayoutEffect(hearAnswerForTab, []);
+
+  // Not closed when the last song for Spotify leaves the set: it may be playing.
+  useEffect(() => closeTabPlayer, [account]);
+  useEffect(() => {
+    if (isNeeded && isTabAllowed) openTabPlayer();
+  }, [isNeeded, isTabAllowed, account]);
 
   useEffect(() => {
     if (!isNeeded) return;

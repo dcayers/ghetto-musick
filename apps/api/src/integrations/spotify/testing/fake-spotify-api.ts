@@ -1,4 +1,4 @@
-import { SPOTIFY_PLAYBACK_SCOPES } from "@flowgraph/contracts";
+import { SPOTIFY_PLAYBACK_SCOPES, SPOTIFY_TAB_SCOPES } from "@flowgraph/contracts";
 
 import {
   SpotifyForbiddenError,
@@ -39,6 +39,9 @@ export const READ_ONLY_SCOPES = [
   "user-library-read",
 ] as const;
 
+/** What it grants one made before the tab could play. */
+export const APP_ONLY_SCOPES = [...READ_ONLY_SCOPES, ...SPOTIFY_PLAYBACK_SCOPES] as const;
+
 /**
  * Spotify, in memory.
  *
@@ -66,7 +69,11 @@ export class FakeSpotifyApi implements SpotifyApi {
   /** Set to make the next call of any kind fail with this, once. */
   failNextWith: Error | null = null;
   /** The scopes the next authorization is granted. */
-  grantedScopes: string[] = [...READ_ONLY_SCOPES, ...SPOTIFY_PLAYBACK_SCOPES];
+  grantedScopes: string[] = [
+    ...READ_ONLY_SCOPES,
+    ...SPOTIFY_PLAYBACK_SCOPES,
+    ...SPOTIFY_TAB_SCOPES,
+  ];
 
   /** Where the account has Spotify open. Empty: nowhere. */
   devices: SpotifyDevice[] = [];

@@ -10,7 +10,8 @@ import type { SpotifyAccess } from "./playback/plan.js";
  * `graph-api.ts` explains.
  *
  * Nothing here talks to Spotify. The browser only ever calls FlowGraph's own
- * API; the tokens live on the server and never reach this code.
+ * API, and the tokens live on the server. One comes through here, the short-lived
+ * key that Spotify's own player in this tab asks for (`getSpotifyTabToken`).
  */
 
 export type SpotifyConnection =
@@ -82,6 +83,9 @@ export async function getSpotifyConnection(): Promise<SpotifyConnection> {
   return data;
 }
 
+/** Kept by the browser for this tab, while it is at Spotify to be allowed to play in it. */
+export const ASKED_FOR_TAB = "flowgraph-spotify-tab-asked";
+
 /**
  * Starts a connect attempt and returns where to send the browser.
  *
@@ -89,6 +93,8 @@ export async function getSpotifyConnection(): Promise<SpotifyConnection> {
  * it records the secret half of the PKCE pair that the callback will need.
  */
 export async function beginSpotifyAuthorization(): Promise<string> {
+  // Whoever begins one for something else than the import says so after this.
+  globalThis.sessionStorage?.removeItem(ASKED_FOR_TAB);
   const { data, error, response } = await api.POST("/v1/integrations/spotify/authorize", {});
   if (error || !data) fail(response.status, "Could not start connecting to Spotify", error);
   return data.authorizeUrl;
@@ -144,6 +150,14 @@ export function grantsSpotifyPlayback(connection: Pick<SpotifyConnection, "scope
 }
 
 /**
+ * True when the tab itself may be a Spotify player. A connection from before it
+ * could was not asked for this, and goes on playing in Spotify's apps.
+ */
+export function grantsSpotifyTab(connection: Pick<SpotifyConnection, "scopes">): boolean {
+  return connection.scopes.includes("streaming");
+}
+
+/**
  * Whether Play can use Spotify, from the connection's status.
  *
  * `undefined` is "not read yet". A status that could not be read at all is
@@ -179,6 +193,27 @@ export async function listSpotifyDevices(isFresh = false): Promise<SpotifyDevice
   });
   if (error || !data) fail(response.status, "Could not ask Spotify where it is open", error);
   return data;
+}
+
+/**
+ * A key for Spotify's player in this tab. For Spotify's script, and not to be
+ * kept. A new one, when Spotify has refused the last (`isFresh`).
+ */
+export async function getSpotifyTabToken(isFresh = false): Promise<string> {
+  const { data, error, response } = await api.POST("/v1/integrations/spotify/player/tab/token", {
+    params: { query: isFresh ? { fresh: true } : {} },
+  });
+  if (error || !data) fail(response.status, "Could not open Spotify in this tab", error);
+  return data.accessToken;
+}
+
+/** What to call this tab in a Play, from the id that Spotify gave it. */
+export async function openSpotifyTab(deviceId: string): Promise<string> {
+  const { data, error, response } = await api.POST("/v1/integrations/spotify/player/tab", {
+    body: { deviceId },
+  });
+  if (error || !data) fail(response.status, "Could not open Spotify in this tab", error);
+  return data.ref;
 }
 
 /** A Play that was sent to no device: the server's sentence, with what it is about. */

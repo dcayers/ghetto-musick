@@ -8,7 +8,10 @@ import {
 
 import { NoWorkspaceError, UnauthenticatedError } from "../../auth/workspace-context.js";
 import { SpotifyNoDeviceError, SpotifyRateLimitedError } from "./spotify-api.js";
-import { SpotifyNotConnectedError } from "./spotify-connection.service.js";
+import {
+  SpotifyNotConnectedError,
+  SpotifyTabPermissionError,
+} from "./spotify-connection.service.js";
 import {
   PlaybackTrackNotFoundError,
   SpotifyDeviceProblemError,
@@ -28,6 +31,7 @@ import { SpotifyPlayerController } from "./spotify-player.controller.js";
  */
 
 type Request = Parameters<SpotifyPlayerController["state"]>[0];
+type Reply = Parameters<SpotifyPlayerController["tabToken"]>[2];
 
 const TRACK = "0190a0a0-0000-7000-8000-000000000001";
 const DEVICE_REF = "abcdefghijklmnopqrstuv";
@@ -61,6 +65,16 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
       calls.push(`pause:${workspaceId}`);
       if (failure) throw failure;
     },
+    openTab: async (workspaceId: string, userId: string, deviceId: string) => {
+      calls.push(`tab:${workspaceId}:${userId}:${deviceId}`);
+      if (failure) throw failure;
+      return { ref: DEVICE_REF };
+    },
+    tabToken: async (workspaceId: string, userId: string, isFresh: boolean) => {
+      calls.push(`token:${workspaceId}:${userId}${isFresh ? ":fresh" : ""}`);
+      if (failure) throw failure;
+      return { accessToken: "a-key" };
+    },
   };
 
   const workspaces = {
@@ -75,16 +89,32 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
   Object.assign(controller, { playback, workspaces });
 
   const request = { headers: {} } as unknown as Request;
+  /** What was sent, and with which headers. */
+  const answer: { headers: Record<string, string>; body: unknown } = { headers: {}, body: null };
+  const reply = {
+    header(name: string, value: string) {
+      answer.headers[name] = value;
+      return reply;
+    },
+    send(body: unknown) {
+      answer.body = body;
+      return reply;
+    },
+  } as unknown as Reply;
   const every = [
     () => controller.state(request),
     () => controller.devices({ fresh: false }, request),
     () => controller.play({ trackId: TRACK, positionMs: 0 }, request),
     () => controller.pause(request),
+    () => controller.openTab({ deviceId: "tab-id" }, request),
+    () => controller.tabToken({ fresh: false }, request, reply),
   ];
 
   return {
     controller,
     request,
+    reply,
+    answer,
     calls,
     every,
     failWith: (error: Error) => {
@@ -148,6 +178,7 @@ describe("Spotify player routes", () => {
     ["a track that is not in the workspace", new PlaybackTrackNotFoundError(), 404],
     ["no Spotify connection", new SpotifyNotConnectedError(), 409],
     ["no permission to control playback", new SpotifyPlaybackPermissionError(), 409],
+    ["no permission to play in the browser", new SpotifyTabPermissionError(false), 409],
     ["no Spotify open", new SpotifyDeviceProblemError("no-device", [], false), 409],
     ["a read with no device", new SpotifyNoDeviceError(), 409],
     ["a rate limit", new SpotifyRateLimitedError(30, false), 503],
@@ -160,6 +191,19 @@ describe("Spotify player routes", () => {
       .catch((thrown: unknown) => thrown);
 
     expect(sent(failure).status).toBe(status);
+  });
+
+  it("gives the key to the session's user, and to no cache", async () => {
+    const { controller, request, reply, answer, calls } = setup();
+
+    await controller.tabToken({ fresh: false }, request, reply);
+    await controller.tabToken({ fresh: true }, request, reply);
+
+    expect(calls).toEqual(["token:workspace-1:user-1", "token:workspace-1:user-1:fresh"]);
+    expect(answer).toEqual({
+      headers: { "cache-control": "no-store" },
+      body: { accessToken: "a-key" },
+    });
   });
 
   it("sends the reason and the devices beside the sentence, as the contract has them", async () => {
