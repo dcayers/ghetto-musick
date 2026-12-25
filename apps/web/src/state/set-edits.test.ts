@@ -19,12 +19,14 @@ import {
 import { usePlayback } from "./playback.js";
 import { useSetEffects, type NewEffect } from "./set-effects.js";
 import {
+  HISTORY_LIMIT,
   WRITE_LIMIT_MS,
   afterLastStep,
   hasOpenWork,
   historySettled,
   idNow,
   isStepOpen,
+  onHistoryStep,
   setWritesSettled,
   useWorkspace,
   warnBeforeLeaving,
@@ -3243,13 +3245,13 @@ describe("a step that the server is lost in the middle of", () => {
   });
 
   it.each([
-    [401, "Sign in to continue."],
-    [403, "This set is not yours to change."],
-    [409, "The set is locked."],
-    [422, "The server said no."],
-  ])("5. asks once and says why when it is refused with %i", async (status, reason) => {
+    [401, "Authentication required", "You are signed out. Sign in again to go on."],
+    [403, "This set is not yours to change.", "This set is not yours to change."],
+    [409, "The set is locked.", "The set is locked."],
+    [422, "The server said no.", "The server said no."],
+  ])("5. asks once and says why when it is refused with %i", async (status, answer, reason) => {
     await openParts();
-    vi.mocked(setApi.applySetEdits).mockRejectedValue(new ApiError(reason, status));
+    vi.mocked(setApi.applySetEdits).mockRejectedValue(new ApiError(answer, status));
     join();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(vi.mocked(setApi.applySetEdits)).toHaveBeenCalledOnce();
@@ -3556,6 +3558,9 @@ describe("any run of edits", () => {
           said.push(...news.map(({ message }) => message).filter((text) => isOfSet.test(text)));
           const cards = failures().filter((message) => message.startsWith("Could not"));
           if (new Set(cards).size < cards.length) wrong.add("a message stands there twice");
+          if (now.messages.filter(({ isKept }) => isKept).length > 2) {
+            wrong.add("there is no place for another failure");
+          }
         }
         if (now.saveState !== "saved" || before.saveState === "saved" || now.setId !== "s1") return;
         if (effectsState().status !== "ready") return;
@@ -3567,6 +3572,33 @@ describe("any run of edits", () => {
         }
       }),
     ];
+
+    /** The edits there are to undo, and those that were undone. */
+    let kept = new Map<number, string>();
+    const undone = new Set<number>();
+    stops.push(
+      onHistoryStep((direction, { id }) => {
+        if (direction === "undo") undone.add(id);
+        else undone.delete(id);
+      }),
+    );
+    /** "Move Echo to Song A" and "move the echo on Song A" are one. */
+    const plain = (text: string) => text.toLowerCase().replaceAll("the ", "").replaceAll(" to ", " on ");
+    const isTold = (label: string) => {
+      const name = plain(label).replace(/ effects .*/, " effects");
+      const isDropped = /cannot take back|no longer (reach|be undone)/;
+      return said.some((text) => plain(text).includes(name) || isDropped.test(text));
+    };
+    const checkKept = () => {
+      const { past } = state();
+      const isLeft = state().setId !== "s1" || past.length === HISTORY_LIMIT;
+      for (const [id, label] of kept) {
+        if (isLeft || undone.has(id) || past.some((entry) => entry.id === id)) continue;
+        if (!isTold(label)) wrong.add(`${label} is gone, and nothing has been said of it`);
+      }
+      kept = new Map(past.map(({ id, label }) => [id, label]));
+      for (const { id } of past) undone.delete(id);
+    };
 
     /* ------------------------------------------------ what the server sees -- */
 
@@ -3836,6 +3868,7 @@ describe("any run of edits", () => {
       await vi.advanceTimersByTimeAsync(2 * WRITE_LIMIT_MS);
       await openRows(songs, clips);
       opened = everything(onIt());
+      kept.clear();
       carry = network as never;
     };
 
@@ -3863,10 +3896,13 @@ describe("any run of edits", () => {
             }
             theirs = [];
             opened = everything(onIt());
+            kept.clear();
           }
         }
       }
       const what = doOne();
+      // Two moves of one effect in a row are one step, by the name of the last.
+      for (const { id, label } of state().past) if (kept.has(id)) kept.set(id, label);
       did.push(`${what}: ${onScreen()} | ${clipsOnScreen().join(" ")}`);
       // A pile of these would leave no room for what is only told.
       useWorkspace.setState(({ messages }) => ({
@@ -3876,8 +3912,10 @@ describe("any run of edits", () => {
       if (long < 5) await vi.advanceTimersByTimeAsync(hand.below(400));
       else if (long < 7) await vi.advanceTimersByTimeAsync(20_000);
       await flush();
+      checkKept();
     }
     await saveAll();
+    checkKept();
     // Whatever is still to get there has by then.
     await vi.advanceTimersByTimeAsync(200_000);
     await saveAll();
