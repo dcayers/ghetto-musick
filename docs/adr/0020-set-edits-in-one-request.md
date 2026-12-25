@@ -89,6 +89,7 @@ A client that does not know whether its request arrived either reads the set, or
 ## Consequences
 
 - A step of the editor can be one request, and its undo another. What the web app has for putting half a step right can go once it sends them.
+- A step of more than 200 edits does not fit in one request, such as putting back a song with 200 effects. Sent as two it is two steps, and the second can be refused after the first is in.
 - 200 edits are about 215 statements, and one to two tenths of a second locally with the request around them. The set is read twice whatever the length of the list, so a single dragged clip is still better sent to its own route.
 - A new column on an item or effect is added in one place for both ways of writing it. A new rule in a service has to be a function that the plan can call too. The test that compares the two finds one that is not.
 - Every answer carries the whole set. For a long one with hundreds of effects that is some hundred kilobytes, and it replaces two reads.
