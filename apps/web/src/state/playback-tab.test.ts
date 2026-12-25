@@ -475,6 +475,28 @@ describe("a song in the tab that could not be stopped", () => {
       "Spotify may still be playing Title s, and could not be asked. Reload the page to stop it.",
     );
   });
+
+  it.each([
+    ["the tab", "Reload the page to stop it."],
+    ["their phone", "You can pause it there."],
+  ])("goes by where Spotify plays on after the set, which is %s", async (where, how) => {
+    world.spotify.autoplay = "sp-other";
+    openTabPlayer();
+    await opens("a");
+    transport().playFrom(60);
+    while (transport().positionSeconds < 94) await pass(0.05);
+    // The last answer comes after the end.
+    world.spotify.answersMs = 8000;
+    while (transport().status === "playing") await pass(0.05);
+    if (where === "their phone") {
+      world.soundsOn = { ...MAC, ref: "phone", name: "Ada's phone", type: "Smartphone" };
+    }
+    await pass(20);
+    expect(world.spotify.heard).toBe("sp-other");
+    expect(messages()).toContain(
+      `Spotify is still playing something that FlowGraph did not start, so it is left on. ${how}`,
+    );
+  });
 });
 
 describe("a tab that is given up", () => {

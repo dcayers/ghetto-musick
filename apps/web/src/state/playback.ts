@@ -446,13 +446,19 @@ const spotify = new SpotifyRemote({
 });
 
 /**
- * The remote says to pause a song of ours in Spotify when it could not do that
- * itself. In this tab there is nothing of Spotify to press. Loading the page again
+ * The remote says to pause it in Spotify when music plays on that it could not stop,
+ * or may not. In this tab there is nothing of Spotify to press. Loading the page again
  * takes its player away, and works without FlowGraph's server too.
+ *
+ * That is so where Spotify plays, which the last look has said. Before a song of ours
+ * was heard for the first time it is where that was sent.
  */
 function howToStop(message: string): string {
-  const isHere = lastStart !== null && isThisTab({ ref: lastStart.ref ?? lastStart.sentTo });
-  return isHere ? message.replace("Pause it there", "Reload the page to stop it") : message;
+  if (lastStart === null) return message;
+  const { isHeard, ref, sentTo } = lastStart;
+  const playsOn = isHeard ? useSpotifyDevices.getState().activeRef : (ref ?? sentTo);
+  if (!isThisTab({ ref: playsOn })) return message;
+  return message.replace(/You can pause it there|Pause it there/, "Reload the page to stop it");
 }
 
 /** What the set is held for. */
