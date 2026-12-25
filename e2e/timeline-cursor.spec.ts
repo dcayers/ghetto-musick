@@ -34,8 +34,7 @@ const [LOW, HIGH] = AUDIO_TRACKS;
 /** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
-const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
-const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const PLAYBACK = "/src/state/playback.ts";
 
@@ -357,7 +356,7 @@ test.describe("the Timeline's cursor", () => {
     await place(5.25, true);
     await expect(cursor()).toHaveText("0:05.3");
     await song(LOW.title).click();
-    let added = landed("POST", EFFECTS);
+    let added = landed("POST", EDITS);
     await chip("Echo").click();
     await added;
     await expect(order().locator("[data-effect]")).toHaveCount(1);
@@ -366,7 +365,7 @@ test.describe("the Timeline's cursor", () => {
     await undoUntilNone();
 
     // The cursor is not over this one, so it goes where the song comes in.
-    added = landed("POST", EFFECTS);
+    added = landed("POST", EDITS);
     await song(HIGH.title).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Add an effect" }).click();
     await page.getByRole("menuitem", { name: "Filter" }).click();
@@ -378,7 +377,7 @@ test.describe("the Timeline's cursor", () => {
   test("an effect's edge snaps to the cursor and to the start of the mix, and Alt lets go", async () => {
     await place(2, false);
     await song(LOW.title).click();
-    let saved = landed("POST", EFFECTS);
+    let saved = landed("POST", EDITS);
     await chip("Filter").click();
     await saved;
     // Between two beats, where only the cursor can hold it.
@@ -408,7 +407,7 @@ test.describe("the Timeline's cursor", () => {
 
     await carryTo(16.2);
     await expect(guide()).toHaveCount(1);
-    saved = landed("PATCH", EFFECT);
+    saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     await expect(guide()).toHaveCount(0);
@@ -449,7 +448,7 @@ test.describe("the Timeline's cursor", () => {
     const at = await centreOf(mix());
     await carryChip("Filter", at);
     await expect(readout()).toContainText("over the mix");
-    let added = landed("POST", EFFECTS);
+    let added = landed("POST", EDITS);
     await page.mouse.up();
     await added;
     // Four seconds, up to where Low Road goes out.
@@ -459,7 +458,7 @@ test.describe("the Timeline's cursor", () => {
     await undoUntilNone();
 
     await carryChip("Filter", at, true);
-    added = landed("POST", EFFECTS);
+    added = landed("POST", EDITS);
     await page.mouse.up();
     await page.keyboard.up("Shift");
     await added;
@@ -480,7 +479,7 @@ test.describe("the Timeline's cursor", () => {
     const reverb = page.getByRole("menuitem", { name: "Reverb", exact: true });
     await expect(reverb).toBeVisible();
     await reverb.focus();
-    const added = landed("POST", EFFECTS);
+    const added = landed("POST", EDITS);
     await page.keyboard.press("Enter");
     await added;
     await expect(
@@ -557,7 +556,7 @@ test.describe("the Timeline's cursor", () => {
     await page.mouse.down();
     await page.mouse.move(from.x + 2 * PX_PER_SECOND, from.y, { steps: 6 });
     await expect(page.getByTestId("trim-readout")).toHaveText("in 0:02 · plays 0:18");
-    const saved = landed("PATCH", /^\/v1\/sets\/[^/]+\/items\/[^/]+$/);
+    const saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     await expect.poll(async () => (await transport()).cursorSeconds).toBe(inSight - 2);

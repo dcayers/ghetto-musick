@@ -40,6 +40,7 @@ const ACCOUNT = {
 const EXPECTED_CONSOLE_NOISE = [/401 \(Unauthorized\)/];
 
 const PLAYBACK = "/src/state/playback.ts";
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 test.describe.configure({ mode: "serial" });
 
@@ -286,7 +287,7 @@ test.describe("effects and playing, outside the Timeline", () => {
     }).toPass();
 
     const removed = page.waitForResponse(
-      (response) => response.request().method() === "DELETE" && /\/effects\//.test(response.url()),
+      (response) => EDITS.test(new URL(response.url()).pathname),
     );
     await page.keyboard.press("Delete");
     expect((await removed).ok()).toBe(true);
@@ -294,7 +295,7 @@ test.describe("effects and playing, outside the Timeline", () => {
     await expect(row(LOW.title)).toBeFocused();
 
     const restored = page.waitForResponse(
-      (response) => response.request().method() === "POST" && /\/effects$/.test(response.url()),
+      (response) => EDITS.test(new URL(response.url()).pathname),
     );
     await page.keyboard.press("ControlOrMeta+z");
     expect((await restored).ok()).toBe(true);

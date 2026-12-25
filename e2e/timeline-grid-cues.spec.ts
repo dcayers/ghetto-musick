@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { CUED_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { editsIn } from "./set-edits.js";
 import { zoomTo } from "./timeline-zoom.js";
 
 /**
@@ -32,8 +33,7 @@ const [MARKED, PLAIN] = CUED_TRACKS;
 /** What these steps zoom to, where a bar of these songs is 16 pixels. */
 const PX_PER_SECOND = 8;
 
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
-const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const ANALYSIS = /^\/v1\/tracks\/([^/]+)\/analysis$/;
 
 const PLAYBACK = "/src/state/playback.ts";
@@ -82,12 +82,9 @@ test.describe("beat grids and hot cues on the timeline", () => {
     await page.mouse.down();
     await page.mouse.move(from.x + seconds * PX_PER_SECOND, from.y, { steps: 8 });
   };
-  const patched = (path: RegExp) =>
+  const edited = () =>
     page.waitForResponse(
-      (response) =>
-        response.request().method() === "PATCH" &&
-        path.test(pathOf(response.request())) &&
-        response.ok(),
+      (response) => EDITS.test(pathOf(response.request())) && response.ok(),
     );
 
   const cursorSeconds = () =>
@@ -140,7 +137,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     page.on("request", (request) => {
       const path = pathOf(request);
-      if (request.method() !== "GET" && SET_ITEM.test(path)) sent.push(request.postDataJSON());
+      sent.push(...editsIn(request).map(({ changes }) => changes));
       const [, trackId] = ANALYSIS.exec(path) ?? [];
       if (trackId !== undefined) asked.push(trackId);
     });
@@ -327,7 +324,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     await page.mouse.move(grip.x + 61.25 * PX_PER_SECOND, grip.y);
     await expect(trimmingAt()).toContainText("at cue 4");
 
-    const saved = patched(SET_ITEM);
+    const saved = edited();
     await page.mouse.up();
     await saved;
     expect(sent).toEqual([{ inSeconds: 61.05, outSeconds: null }]);
@@ -343,7 +340,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     await expect(marks(3)).toHaveCount(4);
     await scrollTo(0);
 
-    const undone = patched(SET_ITEM);
+    const undone = edited();
     await undo();
     await undone;
     await expect(marks(1)).toHaveCount(4);
@@ -358,7 +355,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     };
 
     await choose("Come in at a cue");
-    let saved = patched(SET_ITEM);
+    let saved = edited();
     await page.getByRole("menuitem", { name: "Come in at cue 2, Drop" }).click();
     await saved;
     expect(await trimOf(1)).toMatchObject({ inSeconds: 32.3, outSeconds: null });
@@ -371,7 +368,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     await expect(at("Go out at cue 1")).toContainText("it comes in after this · 0:00.3");
     await expect(at("Go out at cue 2, Drop")).toBeDisabled();
     await expect(at("Go out at cue 4")).toBeEnabled();
-    saved = patched(SET_ITEM);
+    saved = edited();
     await at("Go out at cue 5, Way out").click();
     await saved;
     expect(await trimOf(1)).toMatchObject({ inSeconds: 32.3, outSeconds: 90.3 });
@@ -413,7 +410,7 @@ test.describe("beat grids and hot cues on the timeline", () => {
     await expect(clip(2)).toBeFocused();
 
     for (const inSeconds of [32.3, null]) {
-      const undone = patched(SET_ITEM);
+      const undone = edited();
       await undo();
       await undone;
       expect(await trimOf(1)).toMatchObject({ inSeconds, outSeconds: null });
@@ -448,26 +445,18 @@ test.describe("beat grids and hot cues on the timeline", () => {
     // On a beat of the grid too, and it is the cue that is named.
     await expect(page.getByTestId("effect-readout")).toContainText("bar 17 beat 1");
     await expect(page.getByTestId("effect-readout")).toContainText("at cue 2");
-    const saved = patched(EFFECT);
+    const saved = edited();
     await page.mouse.up();
-    const moved = (await (await saved).json()) as { startSeconds?: number };
-    expect(moved.startSeconds ?? (await effectStart())).toBeCloseTo(32.3, 3);
+    const { effects } = (await (await saved).json()) as { effects: { startSeconds: number }[] };
+    expect(effects[0]!.startSeconds).toBeCloseTo(32.3, 3);
   });
-
-  async function effectStart(): Promise<number> {
-    const { effects } = await call<{ effects: { startSeconds: number }[] }>(
-      "get",
-      `/v1/sets/${setId}`,
-    );
-    return effects[0]!.startSeconds;
-  }
 
   test("a song without analysis is trimmed on beats counted from its start, as before", async () => {
     await clip(2).scrollIntoViewIfNeeded();
     // A tenth of a second past ten: to the beat, which is at a whole half second.
     await pull(await centreOf(edge(2, "in")), 10.1);
     await expect(trimmingAt()).toHaveText("in 0:10 · plays 0:50");
-    const saved = patched(SET_ITEM);
+    const saved = edited();
     await page.mouse.up();
     await saved;
     expect(sent).toEqual([{ inSeconds: 10, outSeconds: null }]);

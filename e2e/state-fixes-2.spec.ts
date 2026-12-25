@@ -24,9 +24,7 @@ const ACCOUNT = {
 
 const [LOW, HIGH] = AUDIO_TRACKS;
 
-const SET_ITEMS = /\/v1\/sets\/[^/]+\/items$/;
 const EDITS = /\/v1\/sets\/[^/]+\/edits$/;
-const SET_ITEM = /\/v1\/sets\/[^/]+\/items\/[^/]+$/;
 const TRANSITION = /\/v1\/transitions\/[^/]+$/;
 
 const isTo = (request: Request, method: string, path: RegExp) =>
@@ -63,14 +61,13 @@ test.describe("the plan and the server", () => {
   }
 
   /**
-   * Lets the page's PATCHes of set items get to the server, and keeps the
+   * Lets the page's edits of the set get to the server, and keeps the
    * answers from the page until the returned function is called.
    */
-  const holdSetItemAnswers = async (): Promise<() => Promise<void>> => {
+  const holdEditAnswers = async (): Promise<() => Promise<void>> => {
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
-    await page.route(SET_ITEM, async (route) => {
-      if (route.request().method() !== "PATCH") return route.fallback();
+    await page.route(EDITS, async (route) => {
       const response = await route.fetch();
       await released;
       await route.fulfill({ response });
@@ -141,7 +138,7 @@ test.describe("the plan and the server", () => {
     await expect(publish()).toHaveAccessibleName("Publish Friday as version 1");
     await expect(publish()).toBeEnabled();
 
-    const release = await holdSetItemAnswers();
+    const release = await holdEditAnswers();
     await comeInLater(LOW.title);
     await expect(clip(1)).toHaveAccessibleName(/from 0:00.5 to 0:20/);
     await expect(publish()).toBeDisabled();
@@ -185,7 +182,7 @@ test.describe("the plan and the server", () => {
       void dialog.dismiss();
     });
 
-    const release = await holdSetItemAnswers();
+    const release = await holdEditAnswers();
     await comeInLater(LOW.title);
     await expect(bar("Saving…")).toBeVisible();
     await page.evaluate(() => setTimeout(() => window.location.reload()));
@@ -207,7 +204,7 @@ test.describe("the plan and the server", () => {
       [2, HIGH.title, "0:00.5"],
       [1, LOW.title, "0:02"],
     ] as const) {
-      const saved = landed("PATCH", SET_ITEM);
+      const saved = landed("POST", EDITS);
       await comeInLater(title);
       await expect(clip(position)).toHaveAccessibleName(new RegExp(`from ${start} to 0:20`));
       await saved;
@@ -217,7 +214,7 @@ test.describe("the plan and the server", () => {
       await expect(clip(2)).toHaveAccessibleName(/from 0:00.5 to 0:20/);
     };
 
-    const release = await holdSetItemAnswers();
+    const release = await holdEditAnswers();
     await page.keyboard.down("ControlOrMeta");
     // The first is the press, and the rest are the key being held.
     for (let press = 0; press < 12; press += 1) await page.keyboard.down("z");
@@ -253,7 +250,7 @@ test.describe("the plan and the server", () => {
     await expect(order().locator("[aria-current]")).toHaveCount(0);
 
     // It is still the one that was picked when it comes back.
-    const back = landed("POST", SET_ITEMS);
+    const back = landed("POST", EDITS);
     await page.keyboard.press("ControlOrMeta+z");
     await back;
     await expect(clip(3)).toHaveAttribute("aria-current", "true");

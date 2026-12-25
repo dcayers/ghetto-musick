@@ -26,7 +26,7 @@ const ACCOUNT = {
 
 const [LOW, HIGH] = AUDIO_TRACKS;
 
-const REORDER = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const PREVIEW = /^\/v1\/exports\/serato-crate\/preview$/;
 const WRITE = /^\/v1\/exports\/serato-crate$/;
 /** Served by Vite, so this is the very module the page runs. */
@@ -67,7 +67,7 @@ test.describe("exporting the live set while a change to it is unsaved", () => {
   const holdReorder = async (): Promise<() => Promise<void>> => {
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
-    const matches = (url: URL) => REORDER.test(url.pathname);
+    const matches = (url: URL) => EDITS.test(url.pathname);
     await page.route(matches, async (route) => {
       await released;
       await route.continue();

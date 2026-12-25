@@ -3466,15 +3466,15 @@ describe("any run of edits", () => {
   // And the rare ones that went wrong once.
   it.each<[string, Trouble, number[]]>([
     ["when all goes well", {}, []],
-    ["when another window is open", { isShared: true }, [13202, 14057]],
+    ["when another window is open", { isShared: true }, [1472, 1473, 13202, 14057]],
     ["when sets are switched and the page is loaded again", { isLeft: true }, []],
     ["when the server is away for a while", { isAway: true, isLeft: true }, [14655, 15168]],
-    ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, [10163]],
+    ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, [1155, 1356, 10163]],
     ["when a lot of it fails", { faults: 0.35 }, [11501, 11619, 12192, 12712, 14686]],
     ["when a lot of it is refused for good", { faults: 0.35, isForGood: true }, []],
-    ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, [18233, 19974]],
+    ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, [2837, 18233, 19974]],
     ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, [455, 857, 2423, 19482]],
-    ["when that is so, and another window is open", { faults: 0.15, silent: 0.4, isShared: true }, []],
+    ["when that is so, and another window is open", { faults: 0.15, silent: 0.4, isShared: true }, [1648, 2702]],
   ])("ends as it was meant to: %s", async (_when, trouble, found) => {
     for (const seed of [...Array.from({ length: 150 }, (_, index) => index + 1), ...found]) {
       expect(await wrongAfter(seed, trouble), `seed ${seed}`).toEqual([]);

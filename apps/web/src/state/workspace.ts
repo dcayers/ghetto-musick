@@ -28,7 +28,6 @@ import {
   getSet,
   listSets,
   renameSet as renameSetRequest,
-  type SetDetail,
   type TrimPoints,
 } from "../lib/set-api.js";
 import { ApiError, api, updateTrackEnergy } from "../lib/api.js";

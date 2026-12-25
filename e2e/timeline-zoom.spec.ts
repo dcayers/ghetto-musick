@@ -47,10 +47,8 @@ const CLOSEST = 72;
 const FIRST_BEAT = 0.3;
 const BEAT = 0.5;
 
-const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
-const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
 const TRANSITION = /^\/v1\/transitions\/[^/]+$/;
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const PLAYBACK = "/src/state/playback.ts";
 /** The lanes' names, over the left of the window. */
 const GUTTER = 52;
@@ -152,8 +150,8 @@ test.describe("zooming the Timeline in to the beat", () => {
         `/v1/sets/${setId}`,
       )
     ).items;
-  const undoOf = async (path: RegExp) => {
-    const undone = landed("PATCH", path);
+  const undoOf = async (method: string, path: RegExp) => {
+    const undone = landed(method, path);
     await press("ControlOrMeta+z");
     await undone;
   };
@@ -477,7 +475,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     await page.mouse.move(await clearOfEdges(x), y, { steps: 8 });
     await page.mouse.move(x + 1, y);
     await expect(page.getByTestId("effect-readout")).toContainText("0:33.3 · bar 17 beat 3");
-    const added = landed("POST", EFFECTS);
+    const added = landed("POST", EDITS);
     await page.mouse.up();
     await added;
 
@@ -491,7 +489,7 @@ test.describe("zooming the Timeline in to the beat", () => {
 
     // To the next beat along and not the one after: thirty pixels are less
     // than one, and nearer to it than to where it was.
-    const saved = landed("PATCH", /\/effects\/[^/]+$/);
+    const saved = landed("POST", EDITS);
     const held = await boxOf(drawn);
     await page.mouse.move(held.x + 200, held.y + held.height / 2);
     await page.mouse.down();
@@ -518,7 +516,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     await expect
       .poll(async () => (await page.getByTestId("trim-readout").textContent()) ?? "")
       .toMatch(/0:2\d/);
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     const { items } = await call<{ items: { inSeconds: number }[] }>("get", `/v1/sets/${setId}`);
@@ -526,7 +524,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     const beats = (items[0]!.inSeconds - FIRST_BEAT) / BEAT;
     expect(beats).toBeGreaterThan(38);
     expect(beats).toBeCloseTo(Math.round(beats), 2);
-    const undone = landed("PATCH", SET_ITEM);
+    const undone = landed("POST", EDITS);
     await press("ControlOrMeta+z");
     await undone;
   });
@@ -597,7 +595,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     await page.mouse.up();
     expect((await saved).request().postDataJSON()).toEqual({ bars: 18 });
     expect(Math.abs((await boxOf(body(2))).x - (await xOf(84)))).toBeLessThanOrEqual(1);
-    await undoOf(TRANSITION);
+    await undoOf("PATCH", TRANSITION);
 
     // The other end of it, which stays under the pointer while it is held.
     await scrollTo(113);
@@ -631,7 +629,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     await press("Escape");
     await page.mouse.up();
     await expect.poll(endsAt).toBeCloseTo(49.8, 1);
-    let saved = landed("PATCH", EFFECT);
+    let saved = landed("POST", EDITS);
     await carry(await centreOf(edge), 6 * CLOSEST + 9);
     await page.mouse.up();
     await saved;
@@ -658,18 +656,18 @@ test.describe("zooming the Timeline in to the beat", () => {
     await page.keyboard.up("Alt");
     await carryTo(61.05, 5);
     await expect(readout).toContainText("at cue 4");
-    saved = landed("PATCH", EFFECT);
+    saved = landed("POST", EDITS);
     await page.mouse.up();
     const { durationSeconds } = (await (await saved).json()) as { durationSeconds: number };
     expect(33.8 + durationSeconds).toBeCloseTo(61.05, 3);
-    await undoOf(EFFECT);
-    await undoOf(EFFECT);
+    await undoOf("POST", EDITS);
+    await undoOf("POST", EDITS);
 
     // The mix starts three tenths before a beat of the song that goes out.
     await scrollTo(82);
     await putCursor(84.3);
     await page.mouse.click(await xOf(85), (await centreOf(body(1))).y);
-    const added = landed("POST", EFFECTS);
+    const added = landed("POST", EDITS);
     await page
       .getByRole("toolbar", { name: "Effects" })
       .getByRole("button", { name: "Echo", exact: true })
@@ -681,7 +679,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     await expect(guide()).toHaveAttribute("data-snap", "start of the mix");
     await press("Escape");
     await page.mouse.up();
-    const gone = landed("DELETE", EFFECT);
+    const gone = landed("POST", EDITS);
     await press("ControlOrMeta+z");
     await gone;
     await expect(order().locator("[data-effect]")).toHaveCount(1);
@@ -790,12 +788,12 @@ test.describe("zooming the Timeline in to the beat", () => {
       return Math.max(Math.abs(out.x + out.width - at), Math.abs(next.x - at));
     };
     expect(await meet()).toBeLessThanOrEqual(1);
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     expect((await items())[2]).toMatchObject({ outSeconds: 57 });
     expect(await meet()).toBeLessThanOrEqual(1);
-    await undoOf(SET_ITEM);
+    await undoOf("POST", EDITS);
   });
 
   test("an edit keeps the cursor on its music, and the view on the edit", async () => {
@@ -805,13 +803,13 @@ test.describe("zooming the Timeline in to the beat", () => {
     await scrollTo(0);
     await carry(await centreOf(itemAt(1).locator('[data-trim-edge="in"]')), 2.3 * CLOSEST + 7);
     await expect(page.getByTestId("trim-readout")).toContainText("in 0:02.3");
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     // Everything after it is that much sooner, and so is the cursor.
     await expect.poll(async () => (await transport()).cursorSeconds).toBeCloseTo(213.2, 3);
     expect(await scrolledTo()).toBeLessThan(50);
-    await undoOf(SET_ITEM);
+    await undoOf("POST", EDITS);
   });
 
   test("S cuts a song at the cursor, to the pixel, and J makes it whole", async () => {
@@ -879,11 +877,11 @@ test.describe("zooming the Timeline in to the beat", () => {
     const third = bars[2]!;
     await carry(await centreOf(itemAt(4).locator('[data-trim-edge="in"]')), third * CLOSEST + 5);
     await expect(page.getByTestId("trim-readout")).toContainText("in 0:04.2");
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     expect((await items())[3]!.inSeconds).toBeCloseTo(third, 2);
-    await undoOf(SET_ITEM);
+    await undoOf("POST", EDITS);
   });
 
   test("a wide song that has no shape has a plain band, and nothing that looks like music", async () => {

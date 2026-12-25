@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { editsIn } from "./set-edits.js";
 import { zoomTo } from "./timeline-zoom.js";
 
 /**
@@ -38,9 +39,6 @@ const STREAMED = "Innerbloom";
 /** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
-const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
-const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
-const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
 const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const isTo = (request: Request, method: string, path: RegExp) =>
@@ -117,7 +115,7 @@ test.describe("effects on the Timeline", () => {
   };
 
   const addSong = async (title: string) => {
-    const added = landed(page, "POST", SET_ITEMS);
+    const added = landed(page, "POST", EDITS);
     await libraryRow(title).click();
     await page.getByRole("button", { name: new RegExp(`add ${title}.*to the set`, "i") }).click();
     await added;
@@ -142,11 +140,7 @@ test.describe("effects on the Timeline", () => {
     });
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     page.on("request", (request) => {
-      if (request.method() === "GET") return;
-      const { pathname } = new URL(request.url());
-      if ([EFFECTS, EFFECT, EDITS].some((path) => path.test(pathname))) {
-        sent.push(request.method());
-      }
+      sent.push(...editsIn(request).map(({ op }) => op));
     });
 
     await page.goto("/");
@@ -194,7 +188,7 @@ test.describe("effects on the Timeline", () => {
     await expect(readout()).toHaveText("0:02 · 1 bar in · 8 bars long");
     expect(sent).toEqual([]);
 
-    const added = landed(page, "POST", EFFECTS);
+    const added = landed(page, "POST", EDITS);
     await page.mouse.up();
     await added;
 
@@ -208,11 +202,11 @@ test.describe("effects on the Timeline", () => {
     const start = await pointIn(LOW.title, 2);
     expect(Math.abs(box.x - start.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(box.width - 16 * PX_PER_SECOND)).toBeLessThanOrEqual(1);
-    expect(sent).toEqual(["POST"]);
+    expect(sent).toEqual(["addEffect"]);
   });
 
   test("dragging it moves it along its song, and the pointer decides how far", async () => {
-    const saved = landed(page, "PATCH", EFFECT);
+    const saved = landed(page, "POST", EDITS);
     await carry(await centreOf(effect("Filter")), { x: 8 });
     await expect(readout()).toHaveText("0:03 · 1½ bars in · 8 bars long");
     // Past the end, it stops where it still fits.
@@ -223,7 +217,7 @@ test.describe("effects on the Timeline", () => {
     await saved;
 
     await expect(effect("Filter: High-pass closing, on Low Road at 0:04, 8 bars")).toBeVisible();
-    expect(sent).toEqual(["PATCH"]);
+    expect(sent).toEqual(["updateEffect"]);
   });
 
   test("dragging an edge stretches it, and Escape lets go without a change", async () => {
@@ -235,12 +229,12 @@ test.describe("effects on the Timeline", () => {
     await expect(effect("Filter: High-pass closing, on Low Road at 0:04, 8 bars")).toBeVisible();
     expect(sent).toEqual([]);
 
-    const saved = landed(page, "PATCH", EFFECT);
+    const saved = landed(page, "POST", EDITS);
     await carry(await centreOf(edge), { x: -8 * PX_PER_SECOND });
     await page.mouse.up();
     await saved;
     await expect(effect("Filter: High-pass closing, on Low Road at 0:04, 4 bars")).toBeVisible();
-    expect(sent).toEqual(["PATCH"]);
+    expect(sent).toEqual(["updateEffect"]);
   });
 
   test("dragged onto another song it belongs to that one, and undo brings it back", async () => {
@@ -248,15 +242,15 @@ test.describe("effects on the Timeline", () => {
     const from = await centreOf(clip);
     // The middle of a clip that is eight seconds long, to four seconds in.
     const to = await pointIn(HIGH.title, 8);
-    const saved = landed(page, "PATCH", EFFECT);
+    const saved = landed(page, "POST", EDITS);
     await carry(from, { x: to.x - from.x, y: to.y - from.y });
     await expect(readout()).toHaveText("0:04 · 2 bars in · 4 bars long");
     await page.mouse.up();
     await saved;
     await expect(effect("Filter: High-pass closing, on High Road at 0:04, 4 bars")).toBeFocused();
-    expect(sent).toEqual(["PATCH"]);
+    expect(sent).toEqual(["updateEffect"]);
 
-    const back = landed(page, "PATCH", EFFECT);
+    const back = landed(page, "POST", EDITS);
     await undo();
     await back;
     await expect(effect("Filter: High-pass closing, on Low Road at 0:04, 4 bars")).toBeVisible();
@@ -268,7 +262,7 @@ test.describe("effects on the Timeline", () => {
     await expect(inspector()).toContainText(LOW.title);
     await expect(inspector()).toContainText("4 bars");
 
-    const type = landed(page, "PATCH", EFFECT);
+    const type = landed(page, "POST", EDITS);
     await inspector().getByRole("radio", { name: "Low-pass" }).click();
     await type;
     await expect(effect("Filter: Low-pass closing, on Low Road")).toBeVisible();
@@ -276,14 +270,14 @@ test.describe("effects on the Timeline", () => {
     const end = inspector().getByRole("slider", { name: "At the end" });
     const before = await end.inputValue();
     sent.length = 0;
-    const slid = landed(page, "PATCH", EFFECT);
+    const slid = landed(page, "POST", EDITS);
     await carry(await centreOf(end), { x: -40 });
     // Shown while it is held, and not sent.
     await expect(end).not.toHaveValue(before);
     expect(sent).toEqual([]);
     await page.mouse.up();
     await slid;
-    expect(sent).toEqual(["PATCH"]);
+    expect(sent).toEqual(["updateEffect"]);
     const after = await end.inputValue();
 
     await undo();
@@ -293,7 +287,7 @@ test.describe("effects on the Timeline", () => {
     await expect(effect("Filter: High-pass closing")).toBeVisible();
     await redo();
     await expect(effect("Filter: Low-pass closing")).toBeVisible();
-    const saved = landed(page, "PATCH", EFFECT);
+    const saved = landed(page, "POST", EDITS);
     await redo();
     await saved;
     await expect(end).toHaveValue(after);
@@ -311,14 +305,14 @@ test.describe("effects on the Timeline", () => {
     await page.keyboard.press("ArrowRight");
     await expect(effect("Filter: Low-pass closing, on Low Road at 0:04, 4 bars")).toBeVisible();
 
-    const added = landed(page, "POST", EFFECTS);
+    const added = landed(page, "POST", EDITS);
     await page.keyboard.press("ControlOrMeta+d");
     await added;
     // Right after itself: four seconds, and then the eight it lasts.
     const copy = effect("Filter: Low-pass closing, on Low Road at 0:12, 4 bars");
     await expect(copy).toBeFocused();
 
-    const removed = landed(page, "DELETE", EFFECT);
+    const removed = landed(page, "POST", EDITS);
     await page.keyboard.press("Delete");
     await removed;
     await expect(copy).toHaveCount(0);
@@ -330,7 +324,7 @@ test.describe("effects on the Timeline", () => {
     const lane = page.locator('[data-lane="effects-a"]');
     const before = (await lane.boundingBox())!.height;
 
-    const added = landed(page, "POST", EFFECTS);
+    const added = landed(page, "POST", EDITS);
     await page.keyboard.down("Alt");
     await carry(await centreOf(effect("Filter")), { x: -2 * PX_PER_SECOND });
     await page.keyboard.up("Alt");
@@ -344,7 +338,7 @@ test.describe("effects on the Timeline", () => {
     await expect(effect("Filter: Low-pass closing, on Low Road at 0:02, 4 bars")).toBeFocused();
     expect((await lane.boundingBox())!.height).toBeGreaterThan(before);
 
-    const removed = landed(page, "DELETE", EFFECT);
+    const removed = landed(page, "POST", EDITS);
     await undo();
     await removed;
     await expect(effect("Filter")).toHaveCount(1);
@@ -372,7 +366,7 @@ test.describe("effects on the Timeline", () => {
     await expectPlayheadToEndWithTheLanes();
 
     // Added while it plays, at the playhead, and heard with the other.
-    const added = landed(page, "POST", EFFECTS);
+    const added = landed(page, "POST", EDITS);
     await effect("Filter").click();
     await chip("EQ").click();
     await added;
@@ -430,7 +424,7 @@ test.describe("effects on the Timeline", () => {
     await addSong(STREAMED);
 
     // The way to do it without a drag.
-    const added = landed(page, "POST", EFFECTS);
+    const added = landed(page, "POST", EDITS);
     await song(STREAMED).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Add an effect" }).click();
     await page.getByRole("menuitem", { name: "Echo" }).click();
@@ -445,7 +439,7 @@ test.describe("effects on the Timeline", () => {
     // The song with a file is as it was.
     await expect(clipOf(effect("EQ"))).not.toHaveAttribute("data-planned");
 
-    const removed = landed(page, "DELETE", EFFECT);
+    const removed = landed(page, "POST", EDITS);
     await inspector().getByRole("button", { name: "Remove effect" }).click();
     await removed;
     await expect(clip).toHaveCount(0);

@@ -43,12 +43,10 @@ test.describe("a set of twenty songs on the Timeline", () => {
       .locator("section")
       .filter({ has: page.getByRole("heading", { name: "Inspector", exact: true }) });
   const undo = () => page.keyboard.press("ControlOrMeta+z");
-  const saved = (method: string) =>
+  const saved = () =>
     page.waitForResponse(
       (response) =>
-        response.request().method() === method &&
-        /^\/v1\/sets\/[^/]+\/(items|edits)/.test(new URL(response.url()).pathname) &&
-        response.ok(),
+        /^\/v1\/sets\/[^/]+\/edits$/.test(new URL(response.url()).pathname) && response.ok(),
     );
 
   test.beforeAll(async ({ browser }) => {
@@ -166,7 +164,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
 
   test("Delete takes out the selected song, and only that one", async () => {
     await clip(5).click();
-    const gone = saved("POST");
+    const gone = saved();
     await page.keyboard.press("Delete");
     await gone;
     await expect(clips()).toHaveCount(SONGS - 1);
@@ -178,7 +176,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
     ).toBeAttached();
     await expect(clips()).toHaveCount(SONGS - 1);
 
-    const back = saved("POST");
+    const back = saved();
     await undo();
     await back;
     await expect(clips()).toHaveCount(SONGS);
@@ -194,11 +192,11 @@ test.describe("a set of twenty songs on the Timeline", () => {
     const menu = page.getByRole("menu", { name: `Actions for ${LOW.title}` });
     await expect(menu).toBeVisible();
     await expect(clip(3)).toHaveAttribute("aria-current", "true");
-    let done = saved("PATCH");
+    let done = saved();
     await menu.getByRole("menuitem", { name: "Move earlier in the set" }).click();
     await done;
     await expect(clip(2)).toHaveAttribute("aria-current", "true");
-    done = saved("PATCH");
+    done = saved();
     await undo();
     await done;
     await expect(clip(3)).toHaveAttribute("aria-current", "true");
@@ -220,12 +218,12 @@ test.describe("a set of twenty songs on the Timeline", () => {
     await page.keyboard.press("Shift+F10");
     await expect(page.getByRole("menu", { name: `Actions for ${HIGH.title}` })).toBeVisible();
     await page.keyboard.press("End");
-    let gone = saved("POST");
+    let gone = saved();
     await page.keyboard.press("Enter");
     await gone;
     await expect(clips()).toHaveCount(SONGS - 1);
     await expect(clip(4)).toBeFocused();
-    let back = saved("POST");
+    let back = saved();
     await undo();
     await back;
     await expect(clips()).toHaveCount(SONGS);
@@ -233,12 +231,12 @@ test.describe("a set of twenty songs on the Timeline", () => {
     // And for a finger: select it, and then the toolbar's.
     await clip(6).click();
     await page.getByRole("button", { name: `Actions for ${HIGH.title}` }).click();
-    gone = saved("POST");
+    gone = saved();
     await page.getByRole("menuitem", { name: "Remove from the set" }).click();
     await gone;
     await expect(clips()).toHaveCount(SONGS - 1);
     await expect(clip(6)).toBeFocused();
-    back = saved("POST");
+    back = saved();
     await undo();
     await back;
     await expect(clips()).toHaveCount(SONGS);
@@ -251,7 +249,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
     await goesOut.click();
     await page.keyboard.type("0:15");
     await expect(goesOut).toHaveValue("0:15");
-    const kept = saved("PATCH");
+    const kept = saved();
     await page.keyboard.press("Enter");
     await kept;
     await expect(clip(2)).toHaveAccessibleName(/plays 0:15, from 0:00 to 0:15/);
@@ -266,7 +264,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
     ).toBe(0);
     await page.keyboard.press("Escape");
     await clip(2).focus();
-    const undone = saved("PATCH");
+    const undone = saved();
     await undo();
     await undone;
     await expect(clip(2)).not.toHaveAccessibleName(/plays/);

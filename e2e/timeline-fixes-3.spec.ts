@@ -40,11 +40,7 @@ const [MARKED] = CUED_TRACKS;
 /** What these steps zoom to. */
 const PX_PER_SECOND = 8;
 
-const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
 const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
-const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
-const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
 
 const PLAYBACK = "/src/state/playback.ts";
 const WORKSPACE = "/src/state/workspace.ts";
@@ -283,7 +279,7 @@ test.describe("what a review of the timeline found", () => {
       await menuItem(item).click();
     };
     await menu("Come in at a cue");
-    const trimmed = landed("PATCH", SET_ITEM);
+    const trimmed = landed("POST", EDITS);
     await menuItem("Come in at cue 1").click();
     await trimmed;
     expect((await itemsOf())[1]!.inSeconds).toBe(33.569);
@@ -291,16 +287,16 @@ test.describe("what a review of the timeline found", () => {
     // From the menu, and then from the button on the clip. The cursor is in the
     // song before.
     await seek(4);
-    let added = landed("POST", EFFECTS);
+    let added = landed("POST", EDITS);
     await menu("Add an effect");
     await menuItem("Echo").click();
     await added;
     expect(await effectStarts()).toEqual([33.569]);
 
-    const undone = landed("DELETE", EFFECT);
+    const undone = landed("POST", EDITS);
     await undo();
     await undone;
-    added = landed("POST", EFFECTS);
+    added = landed("POST", EDITS);
     await clip(2).hover();
     await itemAt(2).getByRole("button", { name: `Add an effect to ${OFF_BEAT_TRACK.title}` }).click();
     await menuItem("Filter").click();
@@ -312,7 +308,7 @@ test.describe("what a review of the timeline found", () => {
 
   test("an undo while an edge is held stays undone when it is let go", async () => {
     await open([LOW.title, HIGH.title]);
-    const trimmed = landed("PATCH", SET_ITEM);
+    const trimmed = landed("POST", EDITS);
     await pull(edge(1, "in"), 4);
     await page.mouse.up();
     await trimmed;
@@ -320,17 +316,17 @@ test.describe("what a review of the timeline found", () => {
 
     await pull(edge(1, "out"), -4);
     await expect(trimReadout()).toBeVisible();
-    const undone = landed("PATCH", SET_ITEM);
+    const undone = landed("POST", EDITS);
     await undo();
     await undone;
     await expect(trimReadout()).toHaveCount(0);
     await expect(total()).toHaveText("2 tracks · 0:40");
 
-    const edits = sentTo("PATCH", SET_ITEM).length;
+    const edits = sentTo("POST", EDITS).length;
     await page.mouse.move(400, 500);
     await page.mouse.up();
     await page.waitForTimeout(500);
-    expect(sentTo("PATCH", SET_ITEM)).toHaveLength(edits);
+    expect(sentTo("POST", EDITS)).toHaveLength(edits);
     await expect(total()).toHaveText("2 tracks · 0:40");
     expect((await itemsOf())[0]).toMatchObject({ inSeconds: null, outSeconds: null });
 
@@ -354,7 +350,7 @@ test.describe("what a review of the timeline found", () => {
     }
     await expect(said("Let go of the edge first, then move the cursor.")).toBeAttached();
     await expect(trimReadout()).toBeVisible();
-    const trimmed = landed("PATCH", SET_ITEM);
+    const trimmed = landed("POST", EDITS);
     await page.mouse.up();
     await trimmed;
 
@@ -407,7 +403,7 @@ test.describe("what a review of the timeline found", () => {
         expect(sent, what).toEqual([]);
       }
 
-      const saved = landed("PATCH", SET_ITEM);
+      const saved = landed("POST", EDITS);
       await fingers("touchEnd", one);
       await saved;
     });
@@ -444,7 +440,7 @@ test.describe("what a review of the timeline found", () => {
       await fingers("touchMove", carried);
       await expect(effectReadout()).toBeVisible();
       await tryOther(carried);
-      const moved = landed("PATCH", EFFECT);
+      const moved = landed("POST", EDITS);
       await fingers("touchEnd", carried);
       await moved;
 
@@ -454,9 +450,9 @@ test.describe("what a review of the timeline found", () => {
       await expect(ruler()).toHaveAttribute("aria-valuenow", "8");
       await tryOther(cursor);
       await fingers("touchEnd", cursor);
-      expect(sentTo("PATCH", SET_ITEM)).toEqual([]);
+      expect(sentTo("POST", EDITS)).toHaveLength(1);
 
-      const saved = landed("PATCH", SET_ITEM);
+      const saved = landed("POST", EDITS);
       await fingers("touchStart", other);
       await fingers("touchMove", { ...other, x: other.x - 20 });
       await fingers("touchMove", { ...other, x: other.x - 32 });
@@ -471,7 +467,7 @@ test.describe("what a review of the timeline found", () => {
     await addEffects([1, 2, 8]);
     const grip = (side: string) => order().locator(`[data-effect-edge="${side}"]`);
     await effectBody().click();
-    const changed = landed("PATCH", EFFECT);
+    const changed = landed("POST", EDITS);
     await pull(grip("start"), 2);
     await page.mouse.up();
     await changed;
@@ -479,16 +475,16 @@ test.describe("what a review of the timeline found", () => {
 
     await pull(grip("end"), 2);
     await expect(effectReadout()).toBeVisible();
-    const undone = landed("PATCH", EFFECT);
+    const undone = landed("POST", EDITS);
     await undo();
     await undone;
     await expect(effectReadout()).toHaveCount(0);
     await expect(said("The set changed while this was held, so nothing was saved.")).toBeAttached();
-    const edits = sentTo("PATCH", EFFECT).length;
+    const edits = sentTo("POST", EDITS).length;
     await page.mouse.move(700, 600);
     await page.mouse.up();
     await page.waitForTimeout(500);
-    expect(sentTo("PATCH", EFFECT)).toHaveLength(edits);
+    expect(sentTo("POST", EDITS)).toHaveLength(edits);
     expect(await storedEffects()).toEqual([[1, 2, 8]]);
 
     // And it can be taken hold of again.
@@ -508,7 +504,7 @@ test.describe("what a review of the timeline found", () => {
       let answer = () => undefined as void;
       const answered = new Promise<void>((resolve) => (answer = resolve));
       await page.route(
-        (url) => SET_ITEMS.test(url.pathname),
+        (url) => EDITS.test(url.pathname),
         async (route) => {
           await answered;
           await route.continue();
@@ -583,12 +579,12 @@ test.describe("what a review of the timeline found", () => {
     await effectBody().last().click();
     await effectBody().first().click({ modifiers: ["Shift"] });
     await effectBody().first().click({ button: "right" });
-    const moved = landed("PATCH", EFFECT);
+    const moved = landed("POST", EDITS);
     await menuItem(new RegExp(`^Move to ${HIGH.title}`)).click();
     await moved;
     await expect(said(`Filter moved to ${HIGH.title}.`)).toBeAttached();
     expect(await storedEffects()).toEqual([[2, 3.25, 4], [2, 14, 6]]);
-    expect(sentTo("PATCH", EFFECT)).toHaveLength(1);
+    expect(sentTo("POST", EDITS)).toHaveLength(1);
 
     await undo();
     await expect.poll(storedEffects).toEqual([[1, 14, 6], [2, 3.25, 4]]);
@@ -674,7 +670,7 @@ test.describe("what a review of the timeline found", () => {
 
     await page.keyboard.press("ArrowDown");
     await expect(menuItem("Go out at cue 4")).toBeFocused();
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await page.keyboard.press("Enter");
     await saved;
     await expect(page.getByRole("menu")).toHaveCount(0);
@@ -708,7 +704,7 @@ test.describe("what a review of the timeline found", () => {
     await clip(1).click();
     const out = inspector().getByRole("textbox", { name: "Goes out at" });
     await expect(inspector().getByText("plays 0:16 of 0:20")).toBeVisible();
-    const whole = landed("PATCH", SET_ITEM);
+    const whole = landed("POST", EDITS);
     await out.fill("0:20");
     await out.press("Enter");
     await whole;
