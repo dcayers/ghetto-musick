@@ -730,9 +730,10 @@ function refuse(
   const stack = step?.direction === "undo" ? past : future;
   const at = step === null ? -1 : stack.findIndex(({ id }) => id === step.entry.id);
   const button = step?.direction === "undo" ? "Undo" : "Redo";
+  const isLeft = isStillThere(job.change, setNow());
   const next = () => {
     if (step === null) {
-      const more = why === null ? null : "Do it again if you still want that.";
+      const more = why === null || !isLeft ? null : "Do it again if you still want that.";
       const sentence = again === undefined ? more : again();
       return sentence === null ? "" : ` ${sentence}`;
     }
@@ -746,7 +747,7 @@ function refuse(
   const text = [
     why !== null
       ? `Could not ${attempt}: ${why}.`
-      : `Could not ${attempt}${instead && !isOther ? `, so ${instead}` : ""}.${reasonOf(error)}`,
+      : `Could not ${attempt}${instead && !isOther && isLeft ? `, so ${instead}` : ""}.${reasonOf(error)}`,
     isOther ? " The set is shown as it is there now." : "",
     andTaken(taken),
     isLost ? LOST : "",
@@ -755,6 +756,11 @@ function refuse(
   announceOnce(attempt, text);
   job.hear(false);
 }
+
+/** Whether there still is all that a change was made to. */
+const isStillThere = (change: SetChange, { items, effects }: SetRows): boolean =>
+  change.items.every((row) => row.from === null || items.some(({ id }) => id === idNow(row.id))) &&
+  change.effects.every((row) => row.from === null || effects.some(({ id }) => id === row.id));
 
 /**
  * What another window has done, where that is why an edit was refused. Null when it

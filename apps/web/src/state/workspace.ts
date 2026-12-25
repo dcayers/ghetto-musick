@@ -1151,7 +1151,8 @@ export function answered<Answer>(
 /**
  * Asks the server something, for no longer than it may take. For a read there
  * is nothing to be in doubt about. `isRepeated` is for an edit that is sent again
- * until it is answered: only an answer that comes too late is news then.
+ * until it is answered, or is looked for by whoever sent it: only an answer that
+ * comes too late is news then.
  *
  * What was asked in a workspace that is closed meanwhile is never answered at
  * all: whatever would be done with the answer was for that workspace.
@@ -3313,7 +3314,8 @@ export function announceOnce(about: string, message: string | null): void {
   cards.delete(about);
   if (message === null) return;
   announceFailure(message);
-  cards.set(about, useWorkspace.getState().messages.at(-1)!.id);
+  const card = useWorkspace.getState().messages.at(-1);
+  if (card !== undefined) cards.set(about, card.id);
 }
 
 /* ------------------------------------------------------ edits to the set -- */
@@ -5734,13 +5736,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
     try {
       const isOpen = get().setId === setId;
-      await inTime(() => deleteSetRequest(setId), isOpen ? "set" : null);
+      // Looked for here when there is no answer, and not by whoever keeps the set.
+      await inTime(() => deleteSetRequest(setId), isOpen ? "set" : null, true);
     } catch (error) {
       // Already gone, deleted in another window, is the outcome asked for. So
       // it is when nobody has said that it was this request that did it.
       const isGone = isNotFound(error) || (mayBeDone(error) && (await isSetGone(setId)));
       if (!isGone) {
         get().announceFailure(failureText(error, `Could not delete ${name}.`));
+        // It may be on its way out all the same.
+        if (mayBeDone(error) && get().setId === setId) doubtSet();
         settleSaveState();
         return false;
       }
