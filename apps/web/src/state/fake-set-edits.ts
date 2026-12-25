@@ -1,4 +1,4 @@
-import { SetEditsError, type SetContents, type SetEdit, type SetEditsResult } from "../lib/set-api.js";
+import { MAX_EFFECTS_PER_SET, SetEditsError, type SetContents, type SetEdit, type SetEditsResult } from "../lib/set-api.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
 import type { WorkspaceSet } from "../lib/workspace-data.js";
 
@@ -30,8 +30,7 @@ export interface SetRow {
   readonly lacking?: readonly string[];
 }
 
-/** The most effects that a set can hold, and the most edits that a list can. */
-export const MAX_CLIPS = 500;
+/** The most edits that a list can hold. */
 const MAX_EDITS = 1_000;
 
 /** Times are stored to the thousandth of a second. */
@@ -182,8 +181,8 @@ export function editSetRow(
         const setItemId = songs[placeOf(edit.effect.setItemId)]!.id;
         const createdAt = nextMoment();
         const id = `clip-${made}`;
-        if (clips.length >= MAX_CLIPS) {
-          const most = `A set can hold at most ${MAX_CLIPS} effects. Remove one to add another.`;
+        if (clips.length >= MAX_EFFECTS_PER_SET) {
+          const most = `A set can hold at most ${MAX_EFFECTS_PER_SET} effects. Remove one to add another.`;
           fail(409, "effect-limit", most, index);
         }
         clips.push({ ...edit.effect, setItemId, id, setId, createdAt, updatedAt: createdAt } as SetEffect);

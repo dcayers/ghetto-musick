@@ -25,13 +25,14 @@
  *
  * The edit is taken back, the set is shown as the server has it, and the edits
  * behind it in the line stay as long as they still fit that (`holds`). So do the
- * steps back and forward: see `stacksOn`. One message says all of it. Nothing is
- * tried again by itself.
+ * steps back and forward: see `stacksOn`. One card says all of it, and names every
+ * edit that is gone (`taken-back.ts`). Nothing is tried again by itself.
  */
 
 import { adaptSet, mergeTracks } from "../lib/adapt.js";
-import { ApiError } from "../lib/api.js";
+import { ApiError, isUnauthenticated } from "../lib/api.js";
 import {
+  MAX_EFFECTS_PER_SET,
   SetEditsError,
   applySetEdits,
   getSet,
@@ -56,7 +57,18 @@ import {
   type SetRows,
 } from "./set-change.js";
 import {
-  announceOnce,
+  NOTHING_LOST,
+  SHOWN_AS_IT_IS,
+  isSaved,
+  lostText,
+  namesOf,
+  sayTakenBack,
+  type Cause,
+  type Lost,
+  type Mention,
+  type TakenBack,
+} from "./taken-back.js";
+import {
   applySetName,
   byAge,
   closeSet,
@@ -93,6 +105,8 @@ export interface Words {
 interface Job {
   /** What the server knows the edit by, however often it is sent. */
   readonly key: string;
+  /** Which of the edits made here it is, counting up. */
+  readonly made: number;
   change: SetChange;
   readonly words: Words;
   /** The entry of the undo stack that it saves, or null for a step back or forward. */
@@ -147,10 +161,26 @@ let pause = PAUSE_MS.first;
 
 /** Which set is open, counting up. What was sent for another is not heard of here. */
 let opened = 0;
+/** How many edits have been made here, to any set. */
+let made = 0;
 let isAtWork = false;
 
 /** The last edit that was saved, or as much of it as was, when it is made in several goes. */
 let saved: { readonly entryId: number; readonly change: SetChange } | null = null;
+
+/** The entry of the last undo that there was no room for in the set, until it is undone. */
+let waitsForRoom: number | null = null;
+
+/**
+ * Whether an edit is still to be undone and has not been for want of room, so that
+ * what makes room for it goes under it on the undo stack.
+ */
+export const isWaitingForRoom = (entryId: number): boolean => entryId === waitsForRoom;
+
+/** The same edit has another place in the history now. */
+export function waitForRoomAs(entryId: number): void {
+  waitsForRoom = entryId;
+}
 
 /** What the store of the effects does for this one: it cannot be imported back. */
 export interface EffectClips {
@@ -262,6 +292,7 @@ export function startOver(): void {
   line = [];
   effectRows.clear();
   saved = null;
+  waitsForRoom = null;
   isDoubted = false;
   isReading = false;
   isStuck = false;
@@ -303,7 +334,8 @@ export function saveEdit(
       };
       return;
     }
-    add({ ...about, key: crypto.randomUUID(), change, isUnheard: false, hear }, before);
+    made += 1;
+    add({ ...about, key: crypto.randomUUID(), made, change, isUnheard: false, hear }, before);
   });
 }
 
@@ -376,7 +408,12 @@ async function send(job: Job): Promise<void> {
     }
     isAnswered();
     if (refusal !== null && isNotFound(refusal) && refusal.index === null) return setIsGone();
-    refuse(job, error, edits);
+    const news = [refuse(job, error, edits)];
+    // Whoever is signed out is turned away whatever it is, so the rest need not ask.
+    while (isUnauthenticated(error) && line[0] !== undefined && "change" in line[0]) {
+      news.push(refuse(line[0], error));
+    }
+    sayTakenBack(news, made);
   }
 }
 
@@ -444,13 +481,11 @@ async function look(): Promise<void> {
     if (set !== opened || isDoubted) return;
     isAnswered();
     showName(setId, now);
-    const { isOther, isLost, taken } = take(now, null);
-    if (!isOther && taken === 0) return;
-    const { announce, announceFailure } = useWorkspace.getState();
-    const rest = `${andTaken(taken)}${isLost ? LOST : ""}`;
-    const text = "The server has the set differently from how it was shown here, so it was read again.";
-    if (rest === "") announce(text);
-    else announceFailure(`${text}${rest}`);
+    sayOther(
+      take(now, null),
+      "The server has the set differently from how it was shown here, so it was read again.",
+      "the server has the set differently from how it was shown here",
+    );
   } catch (error) {
     if (set !== opened) return;
     if (isNotFound(error)) return setIsGone();
@@ -510,14 +545,59 @@ function hearOf(effects: readonly SetEffect[]): SetRows {
 
 /* ------------------------------------------------------- what came of it -- */
 
-const LOST = " Undo cannot take back your earlier changes to that part.";
+function mentionOf({ words: { attempt }, change, made }: Job): Mention {
+  const { items, effects } = named(change);
+  const rows = [...items, ...effects].filter(({ from }) => from !== null).map(({ id }) => id);
+  return { attempt, set: opened, made, rows };
+}
 
-const andTaken = (count: number): string => {
-  if (count === 0) return "";
-  return count === 1
-    ? " What you have done to it since is taken back as well."
-    : ` The ${count} things you have done to it since are taken back as well.`;
+/** Why edits are taken back that no longer go with the set. */
+const unfit = (why: string): Cause => {
+  const start = ` ${why[0]!.toUpperCase()}${why.slice(1)}, so`;
+  return { one: `${start} it no longer fits.`, many: `${start} they no longer fit.` };
 };
+const CHANGED = unfit("another window has changed the set too");
+
+/** The edits that went along with one that was refused, as a sentence. */
+function andTaken(taken: readonly Job[]): string {
+  if (taken.length === 0) return "";
+  const names = namesOf(taken.map(({ words }) => words.attempt));
+  return taken.length === 1
+    ? ` What you have done to it since is taken back as well: ${names}.`
+    : ` The ${taken.length} things you have done to it since are taken back as well: ${names}.`;
+}
+
+/** How to go about it once more after an edit was taken back, or nothing when it cannot be done. */
+function howAgain({ words: { again }, change }: Job): string | null {
+  if (again !== undefined) return again();
+  return isStillThere(change, setNow()) ? "Do it again if you still want that." : null;
+}
+
+/**
+ * Says that the set was found otherwise than it was shown. `text` says that alone,
+ * and `why` why the edits that were taken back over it could not stay.
+ */
+function sayOther({ isOther, lost, taken }: Taken, text: string, why: string): void {
+  const { announce, announceFailure } = useWorkspace.getState();
+  const [first] = taken;
+  if (first !== undefined) {
+    // What was said when they were shown is not so any more.
+    announce(null);
+    const again = howAgain(first);
+    const what = { edits: taken.map(mentionOf), cause: unfit(why), isOther: true, lost };
+    const alone = [
+      `Could not ${first.words.attempt}: ${why}, so it no longer fits.`,
+      SHOWN_AS_IT_IS,
+      again === null ? "" : ` ${again}`,
+      lostText(lost),
+    ].join("");
+    sayTakenBack([{ ...what, text: taken.length === 1 ? alone : null, isParticular: false }], made);
+  } else if (isOther) {
+    const rest = lostText(lost);
+    if (rest === "") announce(text);
+    else announceFailure(`${text}${rest}`);
+  }
+}
 
 /**
  * The server has done an edit, the first time that it came or at another. Without
@@ -541,28 +621,31 @@ function done(job: Job, answer: SetEditsResult | null = null): void {
     items: wanted.items.map((item) => ({ ...item, id: idNow(item.id) })),
     effects: wanted.effects.map((effect) => ({ ...effect, setItemId: idNow(effect.setItemId) })),
   };
-  const { isOther, isLost, taken } = take(answer, null);
-  if (isOther || taken > 0) {
-    const { announce, announceFailure } = useWorkspace.getState();
-    const text = `Another window has changed the set too, so it is shown as it is there now.${andTaken(taken)}`;
-    if (isLost) announceFailure(`${text}${LOST}`);
-    else announce(text);
-  }
-  announceOnce(job.words.attempt, null);
+  if (job.step?.entry.id === waitsForRoom) waitsForRoom = null;
+  const taken = take(answer, null);
+  isSaved(mentionOf(job));
+  sayOther(
+    taken,
+    "Another window has changed the set too, so it is shown as it is there now.",
+    "another window has changed the set too",
+  );
   job.hear(true);
 }
 
-/** The server has turned an edit down. Takes it back, and says so. */
-function refuse(job: Job, error: unknown, edits: readonly SetEdit[] = []): void {
+/** The server has turned an edit down. Takes it back, and gives what there is to say of that. */
+function refuse(job: Job, error: unknown, edits: readonly SetEdit[] = []): TakenBack {
   const { announce } = useWorkspace.getState();
   const now = error instanceof SetEditsError ? error.current : null;
   const before = there;
   const rows = now === null ? before : asShown(now);
   const lacking = songLacking(error, edits, rows);
+  const full = roomLacking(job, error, rows);
   const isHopeless = lacking !== null || isWrong(error);
-  const why = lacking ?? whatChanged(job, error, edits, before, rows);
+  const changed = whatChanged(job, error, edits, before, rows);
+  const why = lacking ?? full?.why ?? changed;
+  const said = isUnauthenticated(error) ? SIGNED_OUT : reasonOf(error);
   line.shift();
-  const { isOther, isLost, taken } = take(now, job, isHopeless);
+  const { isOther, lost, taken } = take(now, job, isHopeless);
 
   // What was said when it was shown is not so any more.
   announce(null);
@@ -573,31 +656,87 @@ function refuse(job: Job, error: unknown, edits: readonly SetEdit[] = []): void 
   const at = step === null ? -1 : stack.findIndex(({ id }) => id === step.entry.id);
   const button = step?.direction === "undo" ? "Undo" : "Redo";
   const isLeft = isStillThere(job.change, setNow());
+  const isNext = at !== -1 && at === stack.length - 1;
+  if (step?.entry.id === waitsForRoom) waitsForRoom = null;
+  if (full !== null && isNext && button === "Undo") waitsForRoom = step!.entry.id;
   const next = () => {
     if (step === null) {
       const canAgain = why !== null && isLeft && !isHopeless;
       const more = canAgain ? "Do it again if you still want that." : null;
       const sentence = again === undefined ? more : again();
-      return sentence === null ? "" : ` ${sentence}`;
+      if (sentence === null) return "";
+      if (full === null) return ` ${sentence}`;
+      const then = again === undefined ? "do it again" : `${sentence[0]!.toLowerCase()}${sentence.slice(1, -1)}`;
+      return ` Take ${full.what} off to make room, then ${then}.`;
     }
     if (at === -1) return ` It can no longer be ${button === "Undo" ? "undone" : "redone"}.`;
-    if (at === stack.length - 1) {
-      const isUntouched = !isOther && taken === 0;
-      return ` ${isUntouched ? "Nothing changed; " : ""}${button} will try it again.`;
+    if (!isNext) return " What you have done since is kept, and Undo takes that back first.";
+    if (full !== null) {
+      return button === "Undo"
+        ? ` Take ${full.what} off ${full.from} to make room, and Undo will try it again.`
+        : ` Take ${full.what} off to make room, then do it again by hand: a new edit leaves nothing to redo.`;
     }
-    return " What you have done since is kept, and Undo takes that back first.";
+    return ` ${isOther || taken.length > 0 ? "" : "Nothing changed; "}${button} will try it again.`;
   };
   const text = [
     why !== null
       ? `Could not ${attempt}: ${why}.`
-      : `Could not ${attempt}${instead && !isOther && isLeft ? `, so ${instead}` : ""}.${reasonOf(error)}`,
-    isOther ? " The set is shown as it is there now." : "",
+      : `Could not ${attempt}${instead && !isOther && isLeft ? `, so ${instead}` : ""}.${said}`,
+    isOther ? SHOWN_AS_IT_IS : "",
     andTaken(taken),
     next(),
-    isLost ? LOST : "",
+    lostText(lost),
   ].join("");
-  announceOnce(attempt, text);
   job.hear(false);
+
+  const cause =
+    lacking !== null ? NOT_IN_LIBRARY : full !== null ? FULL : changed !== null ? CHANGED : { one: said, many: said };
+  const mentions = [job, ...taken].map(mentionOf);
+  // A step has a card of its own, or shares one that says as much of it.
+  const isParticular = why !== null || step !== null;
+  const isDropped = step !== null && at === -1;
+  const all: Lost = {
+    isUndo: lost.isUndo || (isDropped && button === "Undo"),
+    isRedo: lost.isRedo || (isDropped && button === "Redo"),
+  };
+  return { edits: mentions, text, cause, isParticular, isOther, lost: all };
+}
+
+const SIGNED_OUT = " You are signed out. Sign in again to go on.";
+const NOT_IN_LIBRARY: Cause = {
+  one: " It is no longer in your library.",
+  many: " The songs are no longer in your library.",
+};
+const NO_ROOM = ` A set can hold at most ${MAX_EFFECTS_PER_SET} effects, so take some off to make room.`;
+const FULL: Cause = { one: NO_ROOM, many: NO_ROOM };
+
+/**
+ * What there was no room for in a set that is full of effects, as a reason, and what
+ * has to be taken off for it, and from where. Null when that is not why.
+ */
+function roomLacking(
+  job: Job,
+  error: unknown,
+  now: SetRows,
+): { readonly why: string; readonly what: string; readonly from: string } | null {
+  if (!(error instanceof SetEditsError) || error.code !== "effect-limit") return null;
+  const { items, effects } = named(job.change);
+  // One that comes back has another id by now than it says itself.
+  const songs = [...items.map(({ id, to }) => ({ id, trackId: to?.trackId })), ...now.items];
+  const added = effects.flatMap(({ from, to }) => (from === null && to !== null ? [to] : []));
+  const trackIds = added.map(
+    ({ setItemId }) => songs.find(({ id, trackId }) => id === setItemId && trackId)?.trackId ?? "",
+  );
+  const titles = [...new Set(trackIds)].map((id) => titleOf(useWorkspace.getState(), id));
+  const more = added.length === 1 ? "another effect" : `${added.length} more effects`;
+  const gone = effects.filter(({ to }) => to === null).length;
+  const excess = now.effects.length + added.length - gone - MAX_EFFECTS_PER_SET;
+  const why = `there is no room for ${more} on ${namesOf(titles)}, because a set can hold at most ${MAX_EFFECTS_PER_SET}`;
+  // Unless the server has said what there is, it cannot be counted here.
+  if (error.current === null || excess < 1) return { why, what: "some effects", from: "other songs" };
+  return excess === 1
+    ? { why, what: "an effect", from: "another song" }
+    : { why, what: `${excess} effects`, from: "other songs" };
 }
 
 /** Whether the server would not take an edit at any time, whatever becomes of the set. */
@@ -697,6 +836,15 @@ function inherit(gone: SetChange, change: SetChange): { left: SetChange; newer: 
   };
 }
 
+/** What became of the edits and the steps when the set was shown anew. */
+interface Taken {
+  /** Whether the server had it otherwise than it was thought to. */
+  readonly isOther: boolean;
+  readonly lost: Lost;
+  /** The edits that no longer went with it. */
+  readonly taken: readonly Job[];
+}
+
 /**
  * Takes what the server has for the set, or `there` where it has not said, and shows
  * it with the edits on it that are still to be sent. `refused` is the one that has
@@ -707,7 +855,7 @@ function take(
   detail: Contents | null,
   refused: Job | null,
   isHopeless = false,
-): { readonly isOther: boolean; readonly isLost: boolean; readonly taken: number } {
+): Taken {
   const now = detail === null ? there : asShown(detail);
   if (detail?.effects !== undefined && !areEffectsKnown()) {
     hearOf(now.effects);
@@ -747,14 +895,14 @@ function take(
   if (isHopeless) forgetHistoryEntry(refused?.step?.entry.id ?? null);
   else if (refused !== null) putBack(refused);
   for (const { change } of failed) stopStandingIn(change.items);
-  const isLost = (isOther || failed.length > 0) && stacksOn(rows, refused, failed);
+  const lost = isOther || failed.length > 0 ? stacksOn(rows, refused, failed) : NOTHING_LOST;
   showSet(rows, ({ tracks }) => {
     const held = new Set(tracks.map(({ id }) => id));
     const missing = itemTracks.filter(({ id }) => !held.has(id));
     return missing.length === 0 ? {} : { tracks: mergeTracks(tracks, missing) };
   });
   for (const job of taken) job.hear(false);
-  return { isOther, isLost, taken: taken.length };
+  return { isOther, lost, taken };
 }
 
 /** Puts the entry of a refused step back on the stack that it came from. */
@@ -786,8 +934,8 @@ function restOf(entryId: number): SetChange | null {
 
 /**
  * Leaves the steps back and forward that still lead from the set as it is to
- * where they did, and drops the others. Returns whether any was dropped besides
- * those of the edits that `failed`.
+ * where they did, and drops the others. Returns whether any was dropped of either,
+ * besides those of the edits that `failed`.
  *
  * The newest leads back from what is there. The one before it leads back from
  * where that comes out, and so on. So each is tried on the set as it would be
@@ -797,12 +945,13 @@ function stacksOn(
   now: SetRows,
   refused: Job | null,
   failed: readonly Job[],
-): boolean {
+): Lost {
   const failedIds = new Set(failed.map(({ entryId }) => entryId));
   // What becomes of the step that was refused is said apart.
   const own = refused?.step?.entry.id;
   let gone = refused === null || refused.isCut ? null : named(refused.change);
-  let isLost = false;
+  let isUndo = false;
+  let isRedo = false;
 
   const { past, future } = useWorkspace.getState();
   // Oldest first, as they were made: see `take`.
@@ -844,7 +993,7 @@ function stacksOn(
     const hasFailed = failedIds.has(entry.id);
     const change = hasFailed ? restOf(entry.id) : named(entry.change);
     if (change === null || !holds(inverse(change), rows)) {
-      isLost ||= !hasFailed && entry.id !== own;
+      isUndo ||= !hasFailed && entry.id !== own;
       continue;
     }
     rows = applied(inverse(change), rows);
@@ -857,7 +1006,7 @@ function stacksOn(
     if (touchesSet(entry)) {
       const change = named(entry.change);
       if (!holds(change, rows)) {
-        isLost ||= entry.id !== own;
+        isRedo ||= entry.id !== own;
         continue;
       }
       rows = applied(change, rows);
@@ -865,5 +1014,5 @@ function stacksOn(
     ahead.unshift(entry);
   }
   useWorkspace.setState({ past: left, future: ahead });
-  return isLost;
+  return { isUndo, isRedo };
 }

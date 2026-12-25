@@ -17,6 +17,9 @@ import type { StatusTone, WorkspaceMessage } from "../state/workspace.js";
  *    Messages said in the same moment stay together, because neither has been
  *    read.
  *
+ * A message whose words are corrected while it stands keeps its card, which says
+ * the new ones.
+ *
  * Nothing here decides what is read aloud: the live region speaks every
  * message, a repeated one too.
  */
@@ -52,7 +55,12 @@ export function nextCards(
   const isSame = (card: StatusCardView, message: WorkspaceMessage) =>
     card.tone === message.tone && card.message === message.message;
 
-  const cards = before.cards.filter(
+  const wordsOf = new Map(messages.map(({ id, message }) => [id, message]));
+  const held = before.cards.map((card) => ({
+    ...card,
+    message: wordsOf.get(card.id) ?? card.message,
+  }));
+  const cards = held.filter(
     (card) =>
       news.some((message) => isSame(card, message)) ||
       (!(card.transient && isReplaced) && messages.some((message) => message.id === card.id)),

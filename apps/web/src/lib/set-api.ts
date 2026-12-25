@@ -36,6 +36,12 @@ export type SetEditsResult = EditsPath["responses"][200]["content"]["application
 
 export type SetContents = Pick<SetEditsResult, "set" | "items" | "effects">;
 
+/**
+ * As many effects as the server lets a set have. Restated here because the web app
+ * does not depend on `@flowgraph/contracts`.
+ */
+export const MAX_EFFECTS_PER_SET = 500;
+
 /** A list that was turned down. Nothing of it has been done. */
 export class SetEditsError extends ApiError {
   constructor(
