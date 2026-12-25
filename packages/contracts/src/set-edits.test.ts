@@ -115,4 +115,14 @@ describe("the request", () => {
     });
     expect(unreadSetEditsSchema.safeParse({ revision: 3, edits: [edit] }).success).toBe(false);
   });
+
+  it("takes a key that is a UUID, and does without one", () => {
+    const takes = (over: object) => unreadSetEditsSchema.safeParse({ edits: [edit], ...over }).success;
+    // Not only version 7: the client makes it, with whatever it has.
+    expect(takes({ key: ITEM })).toBe(true);
+    expect(takes({ key: "9b2f1a52-7f0e-4c35-9d0c-6a3f0f7c1b11" })).toBe(true);
+    expect(takes({})).toBe(true);
+    expect(takes({ key: "split-1" })).toBe(false);
+    expect(takes({ key: null })).toBe(false);
+  });
 });

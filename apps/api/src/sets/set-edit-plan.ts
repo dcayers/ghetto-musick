@@ -58,6 +58,8 @@ export interface EditPlan {
   readonly writes: readonly RowWrite[];
   /** The id each `ref` got. */
   readonly ids: ReadonlyMap<string, string>;
+  /** The items and effects of the source that the list leaves out. */
+  readonly removed: ReadonlySet<string>;
 }
 
 /** Raised when the set is not what the client says it last saw. */
@@ -122,7 +124,8 @@ export function planEdits(
   const draft = new Draft(source, tracks);
   each((edit) => draft.apply(edit));
   assertRoomForEffects(draft.effectCount, edits);
-  return { writes: draft.writes, ids: draft.ids };
+  const removed = [...source.items, ...source.effects].filter(({ id }) => !draft.has(id));
+  return { writes: draft.writes, ids: draft.ids, removed: new Set(removed.map(({ id }) => id)) };
 }
 
 /** As Postgres writes one. It reads them in either case, and so do the single routes. */
@@ -205,6 +208,10 @@ class Draft {
 
   get effectCount(): number {
     return this.effects.size;
+  }
+
+  has(id: string): boolean {
+    return this.trims.has(id) || this.effects.has(id);
   }
 
   apply(edit: SetEdit): void {

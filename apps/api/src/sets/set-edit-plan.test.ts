@@ -317,6 +317,26 @@ it("has an item's effects compared in any order", () => {
   plan([{ op: "removeItem", itemId: A, expect: { effectIds: [FADE, ECHO.toUpperCase()] } }], { from });
 });
 
+describe("what a list takes out of the set", () => {
+  const removedBy = (edits: SetEdit[]) => [...plan(edits).removed].sort();
+  const move = (effectId: string, setItemId: string): SetEdit => ({
+    op: "updateEffect",
+    effectId,
+    changes: { setItemId },
+  });
+
+  it.each<[string, SetEdit[], string[]]>([
+    ["nothing, where it only changes and moves", [move(ECHO, B), { op: "moveItem", itemId: A, toIndex: 2 }], []],
+    ["an item, with the effects on it", [remove(A)], [A, ECHO]],
+    ["an item, and not the effect that was moved off it", [move(ECHO, B), remove(A)], [A]],
+    ["an item, with the effect that was moved to it", [move(FADE, A), remove(A)], [A, ECHO, FADE]],
+    ["an effect by itself", [{ op: "removeEffect", effectId: FADE }], [FADE]],
+    ["not what it added itself", [add({ ref: "x" }), fade({ ref: "x" }), { op: "removeItem", itemId: { ref: "x" } }], []],
+  ])("is %s", (_name, edits, removed) => {
+    expect(removedBy(edits)).toEqual(removed);
+  });
+});
+
 describe("a set that is nearly full of effects", () => {
   const holding = (count: number) =>
     source({

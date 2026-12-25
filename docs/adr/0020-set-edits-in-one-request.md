@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
+- **Amended:** 2026-12-25. A list can have a key, which makes it safe to send again (§8). It may be 1,000 edits long, not 200 (§1). The answer has what the list took out of the set (§7).
 - **Plan reference:** §7.4, §8.5, §10.4
 
 ## Context
@@ -14,7 +15,7 @@ When the server goes away between two of them, or another window writes in betwe
 
 ### 1. One route takes a list
 
-`POST /v1/sets/{setId}/edits` takes 1 to 200 edits, in order, and applies all of them or none. `op` says what each one is:
+`POST /v1/sets/{setId}/edits` takes 1 to 1,000 edits, in order, and applies all of them or none. `op` says what each one is:
 
 | `op` | Carries | Does what this route does |
 |---|---|---|
@@ -27,6 +28,8 @@ When the server goes away between two of them, or another window writes in betwe
 | `removeEffect` | `effectId`, `expect?` | `DELETE .../effects/{effectId}` |
 
 `item`, `changes` and `effect` are the bodies of those routes, under the same schemas. The routes themselves are unchanged.
+
+The limit is twice the effects a set can hold: all of them taken off and as many put on. It was 200 at first. Undoing the removal of a song with 250 effects is 251 edits, so that undo could never be sent, and every older one was stuck behind it.
 
 ### 2. An edit follows its own route's rules, and there is one copy of them
 
@@ -60,6 +63,8 @@ All of them are compared with the set as it is **before the first edit**. That i
 
 A 200 has the set as `GET /v1/sets/{setId}` gives it, its effects as the list in `GET .../effects`, and `ids`. Nothing has to be read again.
 
+It also has `removed`: the items and effects that the set had before the list and does not have after it, as they were before the first edit. Effects that went with their item are in it, and one that was moved to another item is not. Another window may have changed a song since this one last read it, and an undo that puts back what this one last saw would lose that change. An item in it has no `track`, only the `trackId`.
+
 A refusal means that nothing was applied, and has the same shape whatever it is for:
 
 | Status | `code` | Means |
@@ -72,27 +77,48 @@ A refusal means that nothing was applied, and has the same shape whatever it is 
 
 `message` is the single route's own. `current` has the set and its effects as they are, whenever they were read. It is null for a set that is not there and for an edit that makes no sense by itself, which is refused before the database is asked.
 
-A 422 where the single routes say 400, because a 400 here is a request that is not a list of edits: none in it, more than 200, or a key that no one knows. That answer, and the 413 for a body over a megabyte, are the ones every route gives and carry no `current`. An edit with an `expect` for a row that is gone is `changed`, with `itemId` or `effectId` as the field: the client did see it, so what it has to hear is that the set is another one now. Without `expect` it is `not-found`, as on the single route. Neither tells a row that never was from one in another set or workspace.
+A 422 where the single routes say 400, because a 400 here is a request that is not a list of edits: none in it, more than 1,000, or a field that no one knows. That answer, and the 413 for a body over a megabyte, are the ones every route gives and carry no `current`. An edit with an `expect` for a row that is gone is `changed`, with `itemId` or `effectId` as the field: the client did see it, so what it has to hear is that the set is another one now. Without `expect` it is `not-found`, as on the single route. Neither tells a row that never was from one in another set or workspace.
 
 ### 8. A request whose answer was lost
 
-A client that does not know whether its request arrived either reads the set, or sends the same request again with `expect` on its edits or the `version`. If the first one arrived, the second is refused with `changed` and brings the set as it is.
+A request may carry a `key`: a UUID that the client makes once for a step and sends again with every repeat of it. The server keeps the key of each list it applies, in the table `set_edit_keys`, and does not apply a second one to the same set.
 
-**A list that only adds has nothing to `expect`, and needs the `version`.** Undoing a removal and pasting are both such lists. Sent twice without it, they add twice.
+A repeat is a 200. It has the set as it is now, the `ids` and `removed` of the first time, and `repeated: true`. The client goes on as if it had heard the first answer.
+
+**Why the server has to remember.** The first version of this record had none of it: a client was to send again with `expect` or the `version`, and take a `changed` to mean that the first one had perhaps arrived. An independent check of the web app on this route found what that leaves to guessing:
+
+- The first request can arrive after its repeat, when a gateway has given up on it and it has not. A song is then there twice, or an older trim is written over a newer one.
+- After an undo the set is as the first request found it, so its `expect` holds again. A split comes back after it was undone.
+- A `changed` cannot say whether the first one was applied. The client compared the set with what the step would have left, and got it wrong both ways when another window had touched the same rows.
+
+**How it is kept.**
+
+- The key is looked up in the transaction, under the set's lock, before `version`, any `expect` and any row. Of two that arrive together, one waits and then finds the other's key.
+- It is written in the same transaction as the edits. There is never one without the other, also when the API stops in between.
+- A refused list writes no key. The same one can be sent again and is looked at anew.
+- It counts for one set. The same key in another set is another list.
+- Only the key is compared, not the edits. A step that was written again after a refusal can keep its key, and then only one of the two is ever applied.
+- It is kept for at least 24 hours. A list with a key drops the older ones, of any set, as it is written. It leaves out those that another transaction holds, so that it never waits for another set. Deleting a set takes its keys along.
+
+Twenty-four hours is much more than any request is on its way, and more than a client that was left open over night with a request unanswered. A day of heavy editing is perhaps a thousand rows. Most are a few hundred bytes. The largest is about 190 KB, for a list that swaps all 500 effects.
+
+Without a key nothing is remembered, and what the first version said still holds: a list that only adds has nothing to `expect`, and needs the `version`, or it adds twice when it is sent twice.
 
 ## What it does not promise
 
 - It is not a general transaction. It reaches the items and effects of one set. The set's name, its targets, transitions, tracks and other sets keep their own routes, and no list spans two of them.
 - It does not merge. A list that no longer fits is refused, and the client decides what to do with the set it gets back.
-- It keeps no record of requests. It cannot say that one was seen before, only that the set is not what it was.
+- It does not remember what it refused. If a repeat is refused and the first request is still on its way, that one is judged by the set it finds when it arrives. Its `expect` or `version` will nearly always refuse it too, but not where the set has been put back in the meantime.
+- The single routes take no key. A client that uses them cannot tell whether a lost request was done.
 
 ## Consequences
 
 - A step of the editor can be one request, and its undo another. What the web app has for putting half a step right can go once it sends them.
-- A step of more than 200 edits does not fit in one request, such as putting back a song with 200 effects. Sent as two it is two steps, and the second can be refused after the first is in.
-- 200 edits are about 215 statements, and one to two tenths of a second locally with the request around them. The set is read twice whatever the length of the list, so a single dragged clip is still better sent to its own route.
+- 1,000 edits are about 1,015 statements, and three tenths of a second locally with the request around them. On a machine with more work than it has processors for it was two seconds. Prisma ends the transaction at five, and nothing is then applied.
+- The set is read twice whatever the length of the list, so one edit costs more here than on its own route: 13 to 30 ms for a set with 500 effects or 1,000 songs. It is the only way to have a single edit guarded and safe to send again.
+- The table has to be there before a client sends keys. Without it a list that has none is applied as before, and one that has a key is a 500 with nothing applied.
 - A new column on an item or effect is added in one place for both ways of writing it. A new rule in a service has to be a function that the plan can call too. The test that compares the two finds one that is not.
-- Every answer carries the whole set. For a long one with hundreds of effects that is some hundred kilobytes, and it replaces two reads.
+- Every answer carries the whole set. For a long one with hundreds of effects that is some hundred kilobytes, and it replaces two reads. With what the list removed it can be twice that.
 
 ## Alternatives considered
 
@@ -102,6 +128,14 @@ A client that does not know whether its request arrived either reads the set, or
 
 **Ids chosen by the client** in place of `ref`. ADR-0003 allows for it, and it would make a second request fail by itself. The single routes do not take one, and a primary key from outside can be aimed at a row in another workspace to find out whether it exists.
 
-**A key for each request, remembered by the server.** Would let a repeat get the first answer. It needs a table, and a rule for how long to keep a row. `version` answers the same question without either.
+**`version` in place of a key.** What this record first chose, because it needs no table. It answers another question: whether the set is what it was, and not whether this request was applied. It also refuses a list because of a change to a song it has nothing to do with.
+
+**Keys in memory.** No table either. The API is started again with every new version, which is one of the times when an answer gets lost.
+
+**Ids for the new rows worked out from the key**, so that a second add runs into the first one's row. No table, and it outlives a restart. But a row that has been removed since leaves nothing to run into, which is the undo that this is for, and a list that adds nothing has no row at all.
+
+**The whole first answer, kept.** Would save reading the set. It would show the client a set from before whatever came after, and take much more room.
+
+**A hash of the list beside the key**, to refuse another list under the same one. It would catch a fault in the client. It would also refuse a step that was rightly written again after a refusal, which is safer under its first key.
 
 **A 409 without the set in it.** Smaller. The client would then read twice more to find out what changed, and what it got could be from after yet another write.

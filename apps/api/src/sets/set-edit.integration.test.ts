@@ -78,8 +78,11 @@ describe("a list of edits to a set", () => {
       edits: new SetEditService(new SetEditRepository(client)),
     });
     try {
-      const answer = await controller.applyEdits({ setId: to }, read.data, request);
-      return { status: 200, body: setEditsResultSchema.strict().parse(JSON.parse(JSON.stringify(answer))) };
+      const answer = JSON.parse(JSON.stringify(await controller.applyEdits({ setId: to }, read.data, request)));
+      const body = setEditsResultSchema.strict().parse(answer);
+      // Nor is there anything further in that the contract would have left out.
+      expect(body).toEqual(answer);
+      return { status: 200, body };
     } catch (error) {
       const thrown = error as { getStatus?: () => number; getResponse: () => object };
       if (thrown.getStatus === undefined) throw error;
@@ -112,6 +115,7 @@ describe("a list of edits to a set", () => {
         SELECT s::text AS row FROM "sets" s
         UNION ALL SELECT i::text FROM "set_items" i
         UNION ALL SELECT e::text FROM "set_item_effects" e
+        UNION ALL SELECT k::text FROM "set_edit_keys" k
         ORDER BY 1
       `
     ).map(({ row }) => row);
@@ -213,7 +217,8 @@ describe("a list of edits to a set", () => {
       const before = await contents();
       const inTwo = await apply(split(), before.set.version);
 
-      expect(inTwo).toEqual({ ...(await contents()), ids: inTwo.ids });
+      const nothing = { items: [], effects: [] };
+      expect(inTwo).toEqual({ ...(await contents()), ids: inTwo.ids, removed: nothing, repeated: false });
       expect(inTwo.set.version).toBe(before.set.version + 1);
       expect(inTwo.items.map(({ id }) => id)).toEqual([before.items[0]!.id, song.id, inTwo.ids.second, next.id]);
       expect(shapeOf(inTwo).slice(1, 3)).toMatchObject([
@@ -350,6 +355,56 @@ describe("a list of edits to a set", () => {
       expect(undone.effects.map(({ id }) => id)).toEqual(before.effects.map(({ id }) => undone.ids[id]));
     });
 
+    it("gives what a removal took as it was on the server, for the undo to put back", async () => {
+      // Another window has been here since this one last read the set.
+      await sets.updateItem(workspaceId, setId, song.id, { notes: "Theirs", outSeconds: 180 });
+      await effects.updateEffect(workspaceId, setId, late.id, { startSeconds: 120, params: { lowDb: -3, midDb: 0, highDb: 2 } });
+      await effects.updateEffect(workspaceId, setId, early.id, { setItemId: next.id });
+      const before = await contents();
+      const { track: _track, ...row } = before.items[1]!;
+
+      const { removed, ...after } = await apply([
+        // What an edit makes of a row on the way out is not what was there.
+        { op: "updateItem", itemId: song.id, changes: { notes: "On the way out" } },
+        { op: "updateEffect", effectId: across.id, changes: { startSeconds: 1 } },
+        { op: "addEffect", effect: { setItemId: song.id, kind: "gain", startSeconds: 0, durationSeconds: 1 } },
+        { op: "removeItem", itemId: song.id },
+      ]);
+      expect(removed).toEqual({
+        items: [row],
+        effects: before.effects.filter(({ setItemId }) => setItemId === song.id),
+      });
+      expect(removed.effects.map(({ id }) => id)).toEqual([across.id, late.id]);
+
+      const [taken] = removed.items;
+      const { trackId: track, notes, inSeconds, outSeconds, rank } = taken!;
+      const undone = await apply([
+        {
+          op: "addItem",
+          ref: "back",
+          after: after.items.findLast((item) => item.rank < rank)!.id,
+          item: { trackId: track, notes: notes!, inSeconds, outSeconds },
+        },
+        ...(removed.effects.map(({ kind, startSeconds, durationSeconds, params }) => ({
+          op: "addEffect" as const,
+          effect: { setItemId: { ref: "back" }, kind, startSeconds, durationSeconds, params },
+        })) as SetEdit[]),
+      ]);
+      expect(shapeOf(undone)).toEqual(shapeOf(before));
+      expect(undone.removed).toEqual({ items: [], effects: [] });
+    });
+
+    it("counts an effect as taken only where the set has it no more", async () => {
+      const { removed } = await apply([
+        { op: "updateEffect", effectId: early.id, changes: { setItemId: next.id } },
+        { op: "updateEffect", effectId: late.id, changes: { setItemId: next.id } },
+        { op: "removeEffect", effectId: late.id },
+        { op: "removeItem", itemId: song.id },
+      ]);
+      expect(removed.items.map(({ id }) => id)).toEqual([song.id]);
+      expect(removed.effects).toEqual([across, late]);
+    });
+
     it("pastes thirty effects, and says which is which", async () => {
       const copies = Array.from({ length: 30 }, (_, n) => ({
         op: "addEffect" as const,
@@ -368,7 +423,7 @@ describe("a list of edits to a set", () => {
       }
     });
 
-    it("does nothing the second time a step is sent", async () => {
+    it("does nothing the second time a step is sent without a key, if it says what it saw", async () => {
       const undoOfRemoval = [{ op: "addItem", item: { trackId } }];
       const { version } = (await contents()).set;
       for (const step of [{ edits: split() }, { edits: undoOfRemoval, version: version + 1 }]) {
@@ -377,6 +432,155 @@ describe("a list of edits to a set", () => {
         expect(await refused(step)).toMatchObject({ status: 409, code: "changed", current: await contents() });
         expect(await everyRow()).toEqual(after);
       }
+    });
+
+    /* ----------------------------------------------------- the same again -- */
+
+    describe("that is sent again under its key", () => {
+      const keys = () => db().setEditKey.count();
+      const trim = (outSeconds: number): SetEdit => ({
+        op: "updateItem",
+        itemId: song.id,
+        changes: { outSeconds },
+      });
+
+      it.each<[string, () => SetEdit[]]>([
+        ["a split, which says what it saw", split],
+        ["an add, which has nothing to say it by", () => [{ op: "addItem", ref: "more", item: { trackId } }]],
+        ["a removal, of what is not there any more", () => [{ op: "removeItem", itemId: song.id }]],
+      ])("does %s once, however often it comes", async (_name, step) => {
+        const { version } = (await contents()).set;
+        const body = { key: newId(), version, edits: step() };
+        const first = await send(body);
+        expect(first).toMatchObject({ status: 200, body: { repeated: false, set: { version: version + 1 } } });
+
+        const rows = await everyRow();
+        for (let again = 0; again < 3; again += 1) {
+          // All the first one said, and not that the set has changed since.
+          expect(await send(body)).toEqual({ status: 200, body: { ...first.body, repeated: true } });
+          expect(await everyRow()).toEqual(rows);
+        }
+      });
+
+      it("leaves what came after it alone, and answers with that", async () => {
+        const splitting = { key: newId(), edits: split() };
+        const { ids } = (await send(splitting)).body as SetEditsResult;
+        const undo: SetEdit[] = [
+          { op: "updateItem", itemId: song.id, changes: { inSeconds: 8, outSeconds: 200 } },
+          { op: "updateEffect", effectId: across.id, changes: { durationSeconds: 20, params: across.params } },
+          { op: "updateEffect", effectId: late.id, changes: { setItemId: song.id } },
+          { op: "removeItem", itemId: ids.second! },
+        ];
+        const undone = (await send({ key: newId(), edits: undo })).body as SetEditsResult;
+        expect(undone.removed).toMatchObject({ items: [{ id: ids.second }], effects: [{ id: ids.rest }] });
+
+        // The set is as the split found it, so each `expect` in it holds again.
+        const late1 = await send(splitting);
+        expect(late1).toEqual({
+          status: 200,
+          body: { ...(await contents()), ids, removed: { items: [], effects: [] }, repeated: true },
+        });
+        expect((late1.body as SetEditsResult).items).toEqual(undone.items);
+
+        const older = { key: newId(), edits: [trim(150)] };
+        await send(older);
+        await send({ key: newId(), edits: [trim(100)] });
+        expect(await send(older)).toMatchObject({ body: { repeated: true, set: { version: undone.set.version + 2 } } });
+        expect((await contents()).items[1]).toMatchObject({ id: song.id, outSeconds: 100 });
+      });
+
+      it("knows it by the key alone, in either case, and not by what is in it", async () => {
+        const key = "0198c1f0-abcd-7000-8000-00000000ef01";
+        await send({ key, edits: [trim(150)] });
+        const other = { key: key.toUpperCase(), version: 1, edits: [{ op: "removeItem", itemId: newId() }] };
+        expect(await send(other)).toMatchObject({ status: 200, body: { repeated: true, ids: {} } });
+        expect(await keys()).toBe(1);
+      });
+
+      it("looks at one that was refused as if it had never come", async () => {
+        const key = newId();
+        const before = await everyRow();
+        const wrong: Array<[object, number]> = [
+          [{ edits: [trim(150)], version: 1 }, 409],
+          [{ edits: [trim(150), { ...trim(100), expect: { notes: "Not this" } }] }, 409],
+          [{ edits: [trim(150), { op: "removeEffect", effectId: newId() }] }, 404],
+          [{ edits: [trim(150), trim(2)] }, 422],
+          [{ edits: [trim(150), { op: "dance" }] }, 422],
+          [{ edits: [] }, 400],
+        ];
+        for (const [body, status] of wrong) {
+          expect((await send({ ...body, key })).status).toBe(status);
+          expect(await everyRow()).toEqual(before);
+        }
+        expect(await send({ key, edits: [trim(150)] })).toMatchObject({ status: 200, body: { repeated: false } });
+      });
+
+      it("tells the same key in another set apart, and says nothing of it to another workspace", async () => {
+        const body = { key: newId(), edits: [{ op: "addItem", ref: "more", item: { trackId } }] };
+        const elsewhere = (await sets.createSet(workspaceId, { name: "Saturday" })).id;
+        for (const to of [setId, elsewhere]) {
+          expect(await send(body, { to })).toMatchObject({ status: 200, body: { repeated: false } });
+        }
+        const other = (await seedWorkspace(db(), "Theirs")).workspaceId;
+        expect(await refused(body, { as: other })).toMatchObject({ status: 404, index: null, current: null });
+
+        // Its keys go with a set.
+        await sets.deleteSet(workspaceId, elsewhere);
+        expect(await keys()).toBe(1);
+      });
+
+      it("gives back every ref, whatever text it is", async () => {
+        const refs = ["a\u0000b", "\ud83d", "🎛", "constructor"];
+        const edits = refs.map((ref) => ({ op: "addItem", ref, item: { trackId } }));
+        const body = { key: newId(), edits };
+        const service = new SetEditService(new SetEditRepository(db()));
+        const [first, again] = [
+          await service.applyEdits(workspaceId, setId, body),
+          await service.applyEdits(workspaceId, setId, body),
+        ];
+        expect(Object.keys(first.ids)).toEqual(refs);
+        expect(Object.entries(again.ids)).toEqual(Object.entries(first.ids));
+      });
+
+      it.each(["UTC", "Pacific/Auckland", "America/Los_Angeles"])(
+        "is known for a day and then forgotten, with the database on %s time",
+        async (zone) => {
+          const url = new URL(inject("databaseUrl"));
+          url.searchParams.set("options", `-c TimeZone=${zone}`);
+          const client = createPrismaClient({ databaseUrl: url.href });
+          try {
+            const [shown] = await client.$queryRaw<Array<{ TimeZone: string }>>`SHOW TimeZone`;
+            expect(shown).toEqual({ TimeZone: zone });
+
+            const elsewhere = (await sets.createSet(workspaceId, { name: "Saturday" })).id;
+            const hoursAgo = (hours: number) => new Date(Date.now() - hours * 60 * 60 * 1000);
+            const answer = { ids: {}, removed: { items: [], effects: [] } };
+            const [kept, old, elsewhereOld] = [newId(), newId(), newId()];
+            await db().setEditKey.createMany({
+              data: [
+                { setId, key: kept, answer, createdAt: hoursAgo(23.9) },
+                { setId, key: old, answer, createdAt: hoursAgo(24.1) },
+                { setId: elsewhere, key: elsewhereOld, answer, createdAt: hoursAgo(1_000) },
+              ],
+            });
+
+            // Neither a list without a key nor a repeat has anything to keep.
+            await send({ edits: [trim(150)] }, { client });
+            expect(await send({ key: kept, edits: [trim(100)] }, { client })).toMatchObject({
+              body: { repeated: true },
+            });
+            expect(await keys()).toBe(3);
+
+            const key = newId();
+            await send({ key, edits: [trim(120)] }, { client });
+            const left = await db().setEditKey.findMany({ orderBy: { createdAt: "asc" } });
+            expect(left.map((row) => row.key)).toEqual([kept, key]);
+            expect(Math.abs(Date.now() - left[1]!.createdAt.getTime())).toBeLessThan(60_000);
+          } finally {
+            await client.$disconnect();
+          }
+        },
+      );
     });
 
     /* ------------------------------------------------------ all or nothing -- */
@@ -426,13 +630,18 @@ describe("a list of edits to a set", () => {
           { kind: "delete-effect", id: early.id },
           { kind: "delete-item", id: song.id },
         ];
-        const repository = new SetEditRepository(db());
+        const record = { ids: {}, removed: { items: [], effects: [] } };
+        const edit = (rows: RowWrite[]) =>
+          new SetEditRepository(db()).edit(workspaceId, setId, { key: newId(), trackIds: [] }, () => ({
+            writes: rows,
+            record,
+          }));
         for (let index = 0; index <= writes.length; index += 1) {
           const broken = writes.toSpliced(index, 0, { kind: "delete-item", id: newId() });
-          await expect(repository.edit(workspaceId, setId, [], () => broken)).rejects.toThrow();
+          await expect(edit(broken)).rejects.toThrow();
           expect(await everyRow()).toEqual(before);
         }
-        await repository.edit(workspaceId, setId, [], () => writes);
+        await edit(writes);
         expect(await everyRow()).not.toEqual(before);
       });
 
@@ -801,6 +1010,28 @@ describe("a list of edits to a set", () => {
       expect(await db().setItemEffect.count()).toBe(MAX_EFFECTS_PER_SET);
     });
 
+    it("has room in one list for a full set's effects, off and on", async () => {
+      const item = await add();
+      await fill(item.id, MAX_EFFECTS_PER_SET);
+      const before = await contents();
+      const again = before.effects.map(({ kind, startSeconds, durationSeconds, params }) => ({
+        op: "addEffect" as const,
+        effect: { setItemId: { ref: "back" }, kind, startSeconds, durationSeconds, params },
+      })) as SetEdit[];
+
+      const { removed } = await apply([{ op: "removeItem", itemId: item.id }]);
+      expect(removed.effects).toEqual(before.effects);
+      const undone = await apply([{ op: "addItem", ref: "back", item: { trackId } }, ...again]);
+      expect(shapeOf(undone)).toEqual(shapeOf(before));
+
+      const swapped = await apply([
+        ...undone.effects.map(({ id }): SetEdit => ({ op: "removeEffect", effectId: id })),
+        ...again.map((edit) => ({ ...edit, effect: { ...(edit as { effect: object }).effect, setItemId: undone.ids.back } }) as SetEdit),
+      ]);
+      expect(swapped.effects).toHaveLength(MAX_EFFECTS_PER_SET);
+      expect(swapped.removed.effects).toEqual(undone.effects);
+    });
+
     it("refuses what Postgres could not hold, and takes the rest", async () => {
       const item = await add();
       const noted = (notes: string) => [
@@ -863,8 +1094,9 @@ describe("a list of edits to a set", () => {
 
       expect(many.statements - few.statements).toBe(MAX_SET_EDITS - 20);
       expect(few.statements - 20).toBeLessThan(20);
-      // It takes about a tenth of this. The rest is for a machine that is busy.
-      expect(many.took).toBeLessThan(1_000);
+      // It takes about a third of a second. The rest is for a machine that is
+      // busy, up to near the five seconds after which Prisma gives it up.
+      expect(many.took).toBeLessThan(4_000);
     } finally {
       log.mockRestore();
       await counting.$disconnect();

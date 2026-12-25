@@ -94,13 +94,17 @@ export class SetEditController {
       "another, or first with null; an index counts in the set as the edits before it leave it. " +
       "`expect` holds what the client last saw of a row, and `version` what it last saw of the " +
       "set. If either is not so any more, nothing is applied. The set's version goes up by one. " +
-      "To send a request again when its answer was lost, it needs an `expect` or the `version`: " +
-      "a list that only adds, sent twice without them, adds twice.",
+      "To send a request again when its answer was lost, give it a `key` and send the same one " +
+      "again: a list whose key was applied to this set in the last 24 hours is not applied twice, " +
+      "whatever else is in it, and the answer says `repeated`.",
   })
   @ApiParam({ name: "setId", type: "string", description: "Set UUID." })
   @ApiBody({ description: "The edits, in order.", schema: applySetEditsSchema })
   @ApiOkResponse({
-    description: "The set and its effects as they are now, and the id each `ref` got.",
+    description:
+      "The set and its effects as they are now, the id each `ref` got, and in `removed` what the " +
+      "set had before the list and has no more. `repeated`: the list was applied before, and " +
+      "`ids` and `removed` are from then.",
     schema: setEditsResultSchema,
   })
   @ApiBadRequestResponse({
