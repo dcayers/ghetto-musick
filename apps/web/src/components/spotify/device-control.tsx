@@ -12,15 +12,18 @@ import {
 import { Check, ChevronDown, MonitorSpeaker } from "lucide-react";
 
 import { SPOTIFY_APP_URL, SPOTIFY_WEB_PLAYER_URL } from "../../lib/open-spotify.js";
+import { askForTabPlayer } from "../../state/spotify-tab.js";
 import {
   chooseSpotifyDevice,
-  isListed,
+  openDevices,
   playsOn,
   refreshSpotifyDevices,
+  TAB,
   usableDevices,
   useSpotifyDevices,
   whereSpotifyPlays,
 } from "../../state/spotify-devices.js";
+import type { SpotifyOpenDevice } from "../../lib/spotify-api.js";
 import { cx, Truncate } from "../primitives.js";
 import { MENU_ITEM, MENU_POPOVER } from "../timeline/effect-menu.js";
 
@@ -39,11 +42,12 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
   const state = useSpotifyDevices();
   const label = whereSpotifyPlays(state);
   const target = playsOn(state);
-  const devices = state.list?.devices ?? [];
-  const usable = usableDevices(state.list);
-  const { chosen } = state;
+  const devices = openDevices(state);
+  const usable = usableDevices({ devices });
+  const { chosen, tab, tabTrouble } = state;
   const wanted = chosen ?? target;
-  const isUnlisted = wanted !== null && state.list !== null && !isListed(state.list, wanted.ref);
+  const isUnlisted =
+    wanted !== null && state.list !== null && devices.every((each) => each.ref !== wanted.ref);
 
   return (
     <MenuTrigger onOpenChange={(isOpen) => isOpen && refreshSpotifyDevices(true)}>
@@ -63,7 +67,10 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
         <Menu
           aria-label="Where Spotify plays"
           className="outline-none"
-          onAction={(key) => key === "look" && refreshSpotifyDevices(true)}
+          onAction={(key) => {
+            if (key === "look") refreshSpotifyDevices(true);
+            else if (key === "tab") askForTabPlayer();
+          }}
         >
           <MenuSection
             selectionMode="single"
@@ -106,7 +113,7 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
                       name={device.name}
                       isChosen={id === chosen?.ref}
                       isDefault={chosen === null && device.ref === target?.ref}
-                      note={canPlay ? null : "Other apps cannot control it."}
+                      note={noteOn(device, canPlay, tab?.ref)}
                     />
                   </MenuItem>
                 );
@@ -114,6 +121,21 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
             </Collection>
           </MenuSection>
           <Separator className="bg-border-quiet my-1 h-px" />
+          {tabTrouble !== null && (
+            <MenuItem id="no-tab" textValue={tabTrouble} isDisabled className={MENU_ITEM}>
+              <span className="min-w-0 flex-1 text-label">{tabTrouble}</span>
+            </MenuItem>
+          )}
+          {state.mayAskForTab && (
+            <MenuItem id="tab" textValue="Play in this tab" className={MENU_ITEM}>
+              <span className="min-w-0 flex-1">
+                Play in this tab
+                <span className="text-ink-muted block text-label">
+                  Without the Spotify app. Spotify asks you to allow it once.
+                </span>
+              </span>
+            </MenuItem>
+          )}
           {usable.length === 0 && (
             <>
               <MenuItem href={SPOTIFY_APP_URL} className={MENU_ITEM}>
@@ -138,6 +160,17 @@ export function SpotifyDeviceControl({ isBare = false }: { isBare?: boolean }) {
   );
 }
 
+/** Why it cannot be pressed, or that it is this tab. */
+function noteOn(
+  device: SpotifyOpenDevice,
+  canPlay: boolean,
+  tabRef: string | undefined,
+): string | null {
+  if (device.ref === tabRef) return "This tab. Closing it stops the music.";
+  if (device.type === TAB) return "Another tab, or one that was closed. Press Play in it to play there.";
+  return canPlay ? null : "Other apps cannot control it.";
+}
+
 function DeviceItem({
   name,
   isChosen,
@@ -147,7 +180,6 @@ function DeviceItem({
   name: string;
   isChosen: boolean;
   isDefault?: boolean;
-  /** Why it cannot be pressed. */
   note: string | null;
 }) {
   return (

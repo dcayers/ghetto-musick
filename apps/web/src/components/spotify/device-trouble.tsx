@@ -4,6 +4,8 @@ import { ExternalLink } from "lucide-react";
 
 import { SPOTIFY_APP_URL, SPOTIFY_WEB_PLAYER_URL } from "../../lib/open-spotify.js";
 import { offerText, type SpotifyTrouble } from "../../lib/spotify-recovery.js";
+import { useSpotifyDevices } from "../../state/spotify-devices.js";
+import { askForTabPlayer } from "../../state/spotify-tab.js";
 import {
   playOnOfferedDevice,
   stopWaitingForSpotify,
@@ -15,12 +17,13 @@ const ACTION =
 
 /**
  * What a DJ can do about a Play that found no device, under the message that
- * says so: open Spotify, try again, say yes to another device that is open, or
- * stop the app from waiting.
+ * says so: open Spotify, or let it play in this tab, try again, say yes to another
+ * device that is open, or stop the app from waiting.
  */
 export function DeviceTrouble({ trouble }: { trouble: SpotifyTrouble }) {
   const tryAgain = useRef<HTMLButtonElement>(null);
   const { note, offer } = trouble;
+  const mayAskForTab = useSpotifyDevices((state) => state.mayAskForTab);
   return (
     <>
       <div className="mt-1 -ml-1.5 flex flex-wrap items-center gap-x-1">
@@ -42,6 +45,11 @@ export function DeviceTrouble({ trouble }: { trouble: SpotifyTrouble }) {
               Open the web player
               <ExternalLink size={11} aria-hidden="true" />
             </a>
+            {mayAskForTab && (
+              <Button onPress={askForTabPlayer} className={ACTION}>
+                Play in this tab
+              </Button>
+            )}
           </>
         )}
       </div>

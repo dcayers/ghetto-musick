@@ -749,6 +749,26 @@ describe("a set that comes to its first song on Spotify by itself", () => {
     expect(state().status).toBe("playing");
   });
 
+  it("goes to the device chosen since, when another set has the song that was cut off", async () => {
+    world.devices = [MAC, PHONE];
+    await readSpotifyDevices();
+    open(file("f"), onSpotify("s"));
+    state().playFrom(120);
+    await pass(3);
+    expect(world.aimed).toEqual(["mac"]);
+    // Nothing is sent for this one any more, so nothing says that it is over.
+    world.spotify.listenerPauses();
+    await pass(6);
+    expect(state().status).toBe("paused");
+
+    chooseSpotifyDevice("phone");
+    open(file("f"), onSpotify("s"));
+    state().playFrom(90);
+    await pass(20);
+    expect(world.aimed).toEqual(["mac", "phone"]);
+    expect(world.startedBy).toEqual(["press", "set"]);
+  });
+
   it("goes on after a pause on a device that Spotify never lists", async () => {
     const TV: SpotifyOpenDevice = { ...SPEAKER, ref: "tv", name: "Living room TV" };
     world.unlisted = [{ ...TV, isActive: true }];

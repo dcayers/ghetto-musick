@@ -9,6 +9,8 @@ import {
   type SpotifyPlayerDeviceDto,
   type SpotifyPlayerStateDto,
   type SpotifyStartReason,
+  type SpotifyTabDto,
+  type SpotifyTabTokenDto,
   type StartSpotifyPlaybackInput,
 } from "@flowgraph/contracts";
 
@@ -26,6 +28,7 @@ import {
 import {
   deviceRef,
   isControllable,
+  isTab,
   pickDevice,
   pickUnasked,
   toOpenDevice,
@@ -41,8 +44,9 @@ import { SpotifyRateLimits } from "./spotify-rate-limits.js";
  * FlowGraph plays a Spotify track by asking the listener's own Spotify to.
  * Two commands and no more: play this track from here, optionally on this
  * device, and pause. And two reads: what is playing, and which devices are
- * open. Spotify's app does the playing; no audio and no token passes through
- * the browser.
+ * open. Spotify does the playing, in its own app or in its own player in the
+ * FlowGraph tab. The tab is a device like the others, and all this service does
+ * for it is let it in: a key, and a `ref` for its id.
  *
  * A track is named by FlowGraph's id and looked up inside the caller's
  * workspace, so the only things that can be played are tracks in that
@@ -200,6 +204,26 @@ export class SpotifyPlaybackService {
     };
   }
 
+  /** The key that Spotify's player in this tab asks for. A new one when it refused the last. */
+  async tabToken(
+    workspaceId: string,
+    userId: string,
+    isFresh: boolean,
+  ): Promise<SpotifyTabTokenDto> {
+    return { accessToken: await this.connection.tokenForTab(workspaceId, userId, isFresh) };
+  }
+
+  /**
+   * The tab is a device of the account's from now on. Answers with what to call it.
+   * For whoever may have a key for it, and nobody else.
+   */
+  async openTab(workspaceId: string, userId: string, deviceId: string): Promise<SpotifyTabDto> {
+    await this.requirePermission(workspaceId);
+    await this.connection.requireTab(workspaceId, userId);
+    this.known.tabOpened(workspaceId, deviceId);
+    return { ref: deviceRef(workspaceId, deviceId) };
+  }
+
   async play(
     workspaceId: string,
     input: StartSpotifyPlaybackInput,
@@ -320,7 +344,8 @@ export class SpotifyPlaybackService {
       }
     }
     if (devices === null) throw this.problem(start, "device-not-chosen", null);
-    if (isEmpty) throw this.problem(start, "no-device", devices);
+    // A FlowGraph tab that wants the song in it says so.
+    if (devices.every(isTab)) throw this.problem(start, "no-device", devices);
     if (!devices.some(isControllable)) throw this.problem(start, "device-unusable", devices);
     const device = isPressed ? pickDevice(devices) : pickUnasked(devices);
     if (device === null) throw this.problem(start, "device-not-chosen", devices);

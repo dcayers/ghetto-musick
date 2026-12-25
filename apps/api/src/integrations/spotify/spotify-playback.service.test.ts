@@ -14,6 +14,7 @@ import {
 import {
   SpotifyNotConnectedError,
   SpotifyReconnectRequiredError,
+  SpotifyTabPermissionError,
   type SpotifyConnectionService,
 } from "./spotify-connection.service.js";
 import {
@@ -53,6 +54,7 @@ import { SpotifyRateLimits } from "./spotify-rate-limits.js";
  */
 
 const WORKSPACE = "workspace-1";
+const USER = "user-1";
 const TRACK = "0190a0a0-0000-7000-8000-000000000001";
 const SPOTIFY_ID = "56GaYWGPrKJt6e6SGKKiUD";
 
@@ -89,6 +91,10 @@ function setup(over: Partial<SpotifyConnectionDto> = {}, api?: SpotifyApi) {
       if (!status.connected) throw new SpotifyNotConnectedError();
       if (status.needsReconnect) throw new SpotifyReconnectRequiredError();
       return call("token");
+    },
+    requireTab: async (_workspaceId: string, userId: string) => {
+      if (!status.connected) throw new SpotifyNotConnectedError();
+      if (userId !== USER) throw new SpotifyTabPermissionError(true);
     },
   } as unknown as SpotifyConnectionService;
 
@@ -1077,6 +1083,81 @@ describe("another account in the same workspace", () => {
   });
 });
 
+describe("the browser tab", () => {
+  it("is played in by its reference, whether or not Spotify lists it yet", async () => {
+    const { spotify, service, playOn } = setup();
+    spotify.devices = [device("mac", { isActive: true }), device("tab-id")];
+    spotify.unlisted.add("tab-id");
+    // What was open a moment ago is not what is open now.
+    await service.devices(WORKSPACE);
+    spotify.playerCalls.length = 0;
+
+    const { ref } = await service.openTab(WORKSPACE, USER, "tab-id");
+    expect(ref).toBe(deviceRef(WORKSPACE, "tab-id"));
+    const { device: on } = await playOn("tab-id");
+
+    expect(on).toEqual({ ref, name: "FlowGraph tab", type: "Tab", isActive: true });
+    expect(spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@0→tab-id`]);
+    await service.devices(WORKSPACE);
+    expect(spotify.playerCalls.at(-1)).toBe("devices");
+  });
+
+  it("is played in only when it is named, however active it is", async () => {
+    const { spotify, service, play } = setup();
+    const tab = device("tab-id", { name: "FlowGraph tab", isActive: true });
+    spotify.devices = [tab];
+
+    // Pressed in another window, which does not name it.
+    expect(await service.devices(WORKSPACE)).toEqual({
+      devices: [
+        {
+          ref: deviceRef(WORKSPACE, "tab-id"),
+          name: "FlowGraph tab",
+          type: "Tab",
+          isActive: true,
+          isControllable: true,
+        },
+      ],
+      defaultRef: null,
+    });
+    await expect(play()).rejects.toMatchObject({ code: "no-device" });
+    spotify.devices = [tab, device("mac")];
+    expect((await play()).device.name).toBe("Device mac");
+    expect(spotify.playerCalls.filter((call) => call.startsWith("play"))).toEqual([
+      `play:${SPOTIFY_ID}@0→mac`,
+    ]);
+  });
+
+  it("is a device like the others when it has been closed", async () => {
+    const { spotify, service, playOn } = setup();
+    await service.openTab(WORKSPACE, USER, "tab-id");
+    spotify.devices = [device("mac")];
+
+    await expect(playOn("tab-id")).rejects.toMatchObject({
+      code: "device-gone",
+      devices: [{ name: "Device mac" }],
+    });
+  });
+
+  it("is let in for nobody who may not have a key, nor without a connection", async () => {
+    const { service } = setup();
+    await expect(service.openTab(WORKSPACE, "user-2", "tab-id")).rejects.toThrow(
+      SpotifyTabPermissionError,
+    );
+    await expect(
+      setup({ connected: false }).service.openTab(WORKSPACE, USER, "tab-id"),
+    ).rejects.toThrow(SpotifyNotConnectedError);
+  });
+
+  it("is let in only to an account that lets songs be played", async () => {
+    const { service } = setup({ scopes: [...READ_ONLY_SCOPES, "streaming"] });
+
+    await expect(service.openTab(WORKSPACE, USER, "tab-id")).rejects.toThrow(
+      SpotifyPlaybackPermissionError,
+    );
+  });
+});
+
 describe("a start that nobody pressed", () => {
   const start = (
     { service }: ReturnType<typeof setup>,
@@ -1622,6 +1703,13 @@ describe("pickUnasked", () => {
     expect(pickUnasked([device("mac"), { ...phone, isActive: true }])).toBeNull();
     const car = device("car", { type: "Automobile", isActive: true, isRestricted: true });
     expect(pickUnasked([device("mac"), car])).toBeNull();
+  });
+
+  it("takes no browser tab for a computer, and none away from one that is active", () => {
+    const tab = device("tab", { name: "FlowGraph tab" });
+    expect(pickUnasked([tab])).toBeNull();
+    expect(pickUnasked([tab, device("mac")])?.id).toBe("mac");
+    expect(pickUnasked([{ ...tab, isActive: true }, device("mac")])).toBeNull();
   });
 
   it("takes nothing that is not a computer, or that takes no commands", () => {

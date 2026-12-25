@@ -27,7 +27,7 @@
  * ## Tracks on Spotify
  *
  * A track the library knows by its Spotify id is played by the listener's own
- * Spotify app, which FlowGraph only instructs (`spotify-remote.ts`, ADR-0014).
+ * Spotify, which FlowGraph only instructs (`spotify-remote.ts`, ADR-0014).
  * Spotify's developer policy forbids blending its audio with anything else,
  * its own tracks included, so a planned mix with a Spotify track on either
  * side is played as a **cut** at the middle of the mix: the outgoing track
@@ -67,7 +67,7 @@ import {
 } from "./effects.js";
 import { transitionStyle, type OutgoingShape, type TransitionStyle } from "./transition-styles.js";
 
-/** What makes a track's sound: an audio file here, or the Spotify app. */
+/** What makes a track's sound: an audio file here, or the listener's Spotify. */
 export type PlaybackMedium = "file" | "spotify";
 
 /**
