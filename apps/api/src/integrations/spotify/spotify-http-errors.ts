@@ -12,6 +12,7 @@ import {
   SpotifyNotConfiguredError,
   SpotifyNotConnectedError,
   SpotifyReconnectRequiredError,
+  SpotifyTabPermissionError,
 } from "./spotify-connection.service.js";
 import {
   NotASpotifyTrackError,
@@ -97,6 +98,7 @@ export function spotifyHttpFailure(error: unknown): HttpFailure | null {
   if (error instanceof SpotifyPlaybackPermissionError) {
     return { status: 409, message: error.message };
   }
+  if (error instanceof SpotifyTabPermissionError) return { status: 409, message: error.message };
   if (error instanceof NotASpotifyTrackError) return { status: 409, message: error.message };
   if (error instanceof SpotifyTrackUnavailableError) {
     return { status: 409, message: error.message };

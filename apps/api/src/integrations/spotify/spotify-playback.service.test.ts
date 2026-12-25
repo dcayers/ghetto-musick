@@ -1077,6 +1077,45 @@ describe("another account in the same workspace", () => {
   });
 });
 
+describe("the browser tab", () => {
+  it("is played in by its reference, whether or not Spotify lists it yet", async () => {
+    const { spotify, service, playOn } = setup();
+    spotify.devices = [device("mac", { isActive: true }), device("tab-id")];
+    spotify.unlisted.add("tab-id");
+    // What was open a moment ago is not what is open now.
+    await service.devices(WORKSPACE);
+    spotify.playerCalls.length = 0;
+
+    const { ref } = await service.openTab(WORKSPACE, "tab-id");
+    expect(ref).toBe(deviceRef(WORKSPACE, "tab-id"));
+    const { device: on } = await playOn("tab-id");
+
+    expect(on).toEqual({ ref, name: "FlowGraph tab", type: "Computer", isActive: true });
+    expect(spotify.playerCalls).toEqual([`play:${SPOTIFY_ID}@0→tab-id`]);
+    await service.devices(WORKSPACE);
+    expect(spotify.playerCalls.at(-1)).toBe("devices");
+  });
+
+  it("is a device like the others when it has been closed", async () => {
+    const { spotify, service, playOn } = setup();
+    await service.openTab(WORKSPACE, "tab-id");
+    spotify.devices = [device("mac")];
+
+    await expect(playOn("tab-id")).rejects.toMatchObject({
+      code: "device-gone",
+      devices: [{ name: "Device mac" }],
+    });
+  });
+
+  it("is let in only to an account that lets songs be played", async () => {
+    const { service } = setup({ scopes: [...READ_ONLY_SCOPES, "streaming"] });
+
+    await expect(service.openTab(WORKSPACE, "tab-id")).rejects.toThrow(
+      SpotifyPlaybackPermissionError,
+    );
+  });
+});
+
 describe("a start that nobody pressed", () => {
   const start = (
     { service }: ReturnType<typeof setup>,

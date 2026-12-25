@@ -16,8 +16,9 @@ import {
   SpotifyNotConfiguredError,
   SpotifyNotConnectedError,
   SpotifyReconnectRequiredError,
+  SpotifyTabPermissionError,
 } from "./spotify-connection.service.js";
-import { FakeSpotifyApi } from "./testing/fake-spotify-api.js";
+import { APP_ONLY_SCOPES, FakeSpotifyApi } from "./testing/fake-spotify-api.js";
 
 /**
  * The connect flow and the life of a token, against an in-memory Spotify.
@@ -436,6 +437,47 @@ describe("using the connection", () => {
       }),
     ).rejects.toThrow("the caller's own problem");
     expect(spotify.refreshCalls).toBe(0);
+  });
+});
+
+describe("the key for the browser tab", () => {
+  it("is one that Spotify still takes, for the user who connected", async () => {
+    const { service, spotify, connect, advance } = setup();
+    await connect();
+    expect(await service.tokenForTab("w1", "u1")).toBe("access-1");
+
+    // The player asks again when its key has run out, and gets another.
+    advance(HOUR);
+    const next = await service.tokenForTab("w1", "u1");
+    expect(next).toBe("access-2");
+    expect(spotify.accessTokens).toContain(next);
+  });
+
+  it("is given to nobody else in the workspace", async () => {
+    const { service, connect } = setup();
+    await connect();
+
+    await expect(service.tokenForTab("w1", "u2")).rejects.toThrow(SpotifyTabPermissionError);
+  });
+
+  it("is not given for a connection that was never asked for it", async () => {
+    const { service, spotify, connect } = setup();
+    spotify.grantedScopes = [...APP_ONLY_SCOPES];
+    await connect();
+
+    await expect(service.tokenForTab("w1", "u1")).rejects.toThrow(SpotifyTabPermissionError);
+    // Which goes on doing what it could.
+    expect(await service.withAccessToken("w1", async (token) => token)).toBe("access-1");
+  });
+
+  it("is not there without a connection that works", async () => {
+    const { service, spotify, connect, advance } = setup();
+    await expect(service.tokenForTab("w1", "u1")).rejects.toThrow(SpotifyNotConnectedError);
+
+    await connect();
+    spotify.revokeGrant();
+    advance(HOUR);
+    await expect(service.tokenForTab("w1", "u1")).rejects.toThrow(SpotifyReconnectRequiredError);
   });
 });
 

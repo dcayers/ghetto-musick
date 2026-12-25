@@ -9,6 +9,9 @@ import type { SpotifyDevice } from "./spotify-api.js";
  * on devices.
  */
 
+/** What the FlowGraph tab is called among the account's devices, here and in Spotify. */
+export const TAB_NAME = "FlowGraph tab";
+
 /** A device a command can be aimed at. */
 export type TargetDevice = SpotifyDevice & { readonly id: string };
 
@@ -27,9 +30,8 @@ export function isControllable(device: SpotifyDevice): device is TargetDevice {
  *
  * The same id gives the same reference, so nothing has to be remembered here
  * between the list and the Play that uses it, and a choice outlives a restart
- * of the API. It is good only against the account's own device list: a
- * reference to anything else matches nothing, and nothing the browser sends
- * is ever put in a request to Spotify. Each workspace gets its own.
+ * of the API. It is good only against the account's own devices: a reference
+ * to anything else matches nothing. Each workspace gets its own.
  */
 export function deviceRef(workspaceId: string, deviceId: string): string {
   return createHash("sha256")

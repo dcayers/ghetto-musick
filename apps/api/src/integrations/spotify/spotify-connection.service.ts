@@ -1,5 +1,6 @@
 import {
   SPOTIFY_PROVIDER,
+  grantsSpotifyTab,
   type SpotifyAuthorizationDto,
   type SpotifyCallbackOutcome,
   type SpotifyCallbackQuery,
@@ -26,7 +27,7 @@ import {
  * flow), keeping it usable (refresh), and giving it up (disconnect). Nothing
  * outside this class reads a stored token; callers ask for work to be done
  * *with* one through `withAccessToken`, and the token is decrypted for the
- * length of that call.
+ * length of that call. The exception is `tokenForTab`.
  *
  * Plain class, plain interfaces, no framework types — ADR-0002 rule 3.
  */
@@ -51,6 +52,19 @@ export class SpotifyReconnectRequiredError extends Error {
   constructor() {
     super("Spotify access has expired or been withdrawn. Connect Spotify again.");
     this.name = "SpotifyReconnectRequiredError";
+  }
+}
+
+/** This connection, or this user of it, may not play in the browser. */
+export class SpotifyTabPermissionError extends Error {
+  constructor(isAnotherUser: boolean) {
+    super(
+      isAnotherUser
+        ? "Only the person who connected Spotify can play it in this tab."
+        : "Spotify has not given FlowGraph permission to play in this tab. " +
+            "Connect Spotify again to allow it.",
+    );
+    this.name = "SpotifyTabPermissionError";
   }
 }
 
@@ -269,6 +283,23 @@ export class SpotifyConnectionService {
       await this.accounts.markReauthorizationRequired(workspaceId, SPOTIFY_PROVIDER, this.now());
       throw new SpotifyReconnectRequiredError();
     }
+  }
+
+  /**
+   * An access token to give away, for Spotify's player in the user's browser —
+   * ADR-0014, amendment on the tab.
+   *
+   * Only to whoever connected the account: it reads their playlists and controls
+   * their Spotify, and being in the same workspace is no reason to hold that. And
+   * only when they were asked for playing in the browser. It runs out within the
+   * hour, and what makes new ones never leaves this class.
+   */
+  async tokenForTab(workspaceId: string, userId: string): Promise<string> {
+    const account = await this.accounts.find(workspaceId, SPOTIFY_PROVIDER);
+    if (account === null) throw new SpotifyNotConnectedError();
+    if (account.userId !== userId) throw new SpotifyTabPermissionError(true);
+    if (!grantsSpotifyTab(account.scopes)) throw new SpotifyTabPermissionError(false);
+    return this.accessToken(workspaceId, false);
   }
 
   private async accessToken(workspaceId: string, forceRefresh: boolean): Promise<string> {

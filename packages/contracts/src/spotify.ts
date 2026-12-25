@@ -135,7 +135,8 @@ export const spotifyImportResultSchema = z.object({
  * FlowGraph does not play Spotify's audio. It asks the listener's own Spotify
  * app to: the commands below go from the web app to this API, and from this
  * API to Spotify, which passes them to whichever device the account has open.
- * The access token never reaches the browser.
+ * One of those devices can be the FlowGraph tab itself, and only for that does
+ * an access token reach the browser (`spotifyTabTokenSchema`).
  *
  * The scopes that takes, on top of the read-only ones the import uses. A
  * connection made before playback existed does not have them, and the web app
@@ -149,6 +150,20 @@ export const SPOTIFY_PLAYBACK_SCOPES = [
 /** True when a connection's granted scopes cover the playback commands. */
 export function grantsSpotifyPlayback(scopes: readonly string[]): boolean {
   return SPOTIFY_PLAYBACK_SCOPES.every((scope) => scopes.includes(scope));
+}
+
+/**
+ * What it takes for the FlowGraph tab to be one of the account's devices.
+ *
+ * `streaming` is the permission. The other two are what Spotify's instructions
+ * for its browser player ask for beside it. FlowGraph reads neither the email
+ * nor the subscription.
+ */
+export const SPOTIFY_TAB_SCOPES = ["streaming", "user-read-email", "user-read-private"] as const;
+
+/** True when a connection may play in the browser. Older ones were not asked for it. */
+export function grantsSpotifyTab(scopes: readonly string[]): boolean {
+  return scopes.includes("streaming");
 }
 
 /**
@@ -178,6 +193,32 @@ export const spotifyPlayerDeviceSchema = z.object({
 export const spotifyDeviceRefSchema = z
   .string()
   .regex(/^[0-9A-Za-z_-]{22}$/, "Expected a device reference from the device list");
+
+/**
+ * The device that Spotify's player in this tab has become, by Spotify's id.
+ *
+ * The one id that starts in the browser: Spotify gives it to the page. It is
+ * exchanged for a `ref` once, and everything after that goes by the `ref`.
+ */
+export const openSpotifyTabSchema = z.object({
+  deviceId: z.string().regex(/^[0-9A-Za-z_-]{1,128}$/, "Expected a Spotify device id"),
+});
+
+export const spotifyTabSchema = z.object({
+  /** What to send with Play to play in this tab. */
+  ref: spotifyDeviceRefSchema,
+});
+
+/**
+ * A key for Spotify's player in the browser.
+ *
+ * Spotify's own access token, good for an hour at most and for everything the
+ * connection may do. The refresh token, which makes new ones, stays on the
+ * server.
+ */
+export const spotifyTabTokenSchema = z.object({
+  accessToken: z.string(),
+});
 
 /** A device in the list the DJ chooses from. */
 export const spotifyOpenDeviceSchema = z.object({
@@ -361,3 +402,6 @@ export type SpotifyPlayerItemDto = z.infer<typeof spotifyPlayerItemSchema>;
 export type SpotifyPlayerStateDto = z.infer<typeof spotifyPlayerStateSchema>;
 export type StartSpotifyPlaybackInput = z.infer<typeof startSpotifyPlaybackSchema>;
 export type SpotifyPlaybackStartedDto = z.infer<typeof spotifyPlaybackStartedSchema>;
+export type OpenSpotifyTabInput = z.infer<typeof openSpotifyTabSchema>;
+export type SpotifyTabDto = z.infer<typeof spotifyTabSchema>;
+export type SpotifyTabTokenDto = z.infer<typeof spotifyTabTokenSchema>;

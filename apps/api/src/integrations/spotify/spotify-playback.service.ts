@@ -9,6 +9,8 @@ import {
   type SpotifyPlayerDeviceDto,
   type SpotifyPlayerStateDto,
   type SpotifyStartReason,
+  type SpotifyTabDto,
+  type SpotifyTabTokenDto,
   type StartSpotifyPlaybackInput,
 } from "@flowgraph/contracts";
 
@@ -41,8 +43,9 @@ import { SpotifyRateLimits } from "./spotify-rate-limits.js";
  * FlowGraph plays a Spotify track by asking the listener's own Spotify to.
  * Two commands and no more: play this track from here, optionally on this
  * device, and pause. And two reads: what is playing, and which devices are
- * open. Spotify's app does the playing; no audio and no token passes through
- * the browser.
+ * open. Spotify does the playing, in its own app or in its own player in the
+ * FlowGraph tab. The tab is a device like the others, and all this service does
+ * for it is let it in: a key, and a `ref` for its id.
  *
  * A track is named by FlowGraph's id and looked up inside the caller's
  * workspace, so the only things that can be played are tracks in that
@@ -198,6 +201,18 @@ export class SpotifyPlaybackService {
       devices: devices.map((device) => toOpenDevice(workspaceId, device)),
       defaultRef: target === null ? null : deviceRef(workspaceId, target.id),
     };
+  }
+
+  /** The key that Spotify's player in this tab asks for. */
+  async tabToken(workspaceId: string, userId: string): Promise<SpotifyTabTokenDto> {
+    return { accessToken: await this.connection.tokenForTab(workspaceId, userId) };
+  }
+
+  /** The tab is a device of the account's from now on. Answers with what to call it. */
+  async openTab(workspaceId: string, deviceId: string): Promise<SpotifyTabDto> {
+    await this.requirePermission(workspaceId);
+    this.known.tabOpened(workspaceId, deviceId);
+    return { ref: deviceRef(workspaceId, deviceId) };
   }
 
   async play(

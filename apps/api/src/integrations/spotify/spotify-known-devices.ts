@@ -1,5 +1,5 @@
 import type { SpotifyDevice } from "./spotify-api.js";
-import { deviceRef } from "./spotify-devices.js";
+import { TAB_NAME, deviceRef } from "./spotify-devices.js";
 
 /**
  * Which device a `ref` stood for when Spotify last spoke of it — ADR-0014,
@@ -9,7 +9,8 @@ import { deviceRef } from "./spotify-devices.js";
  * for the list each time to translate one into the other would let a list that
  * cannot be read stop a set that is playing. So what Spotify said is kept, for
  * each workspace and in memory only. Nothing of it is written anywhere, and the
- * id goes to Spotify and to nobody else.
+ * id goes to Spotify and to nobody else. The one id that comes from the browser
+ * is that of the tab itself (`tabOpened`).
  *
  * That a device is known does not say that it is still there. Spotify is told
  * to play on it, and says so if it is not. A list without it does not say that
@@ -154,6 +155,22 @@ export class SpotifyKnownDevices {
       },
       () => undefined,
     );
+  }
+
+  /**
+   * Spotify has made this browser tab one of the account's devices, and told the
+   * tab. The list says it a moment later, or not at all, so an older one is not
+   * given out again.
+   */
+  tabOpened(workspaceId: string, deviceId: string): void {
+    this.listings.delete(workspaceId);
+    this.note(workspaceId, {
+      id: deviceId,
+      name: TAB_NAME,
+      type: "Computer",
+      isActive: false,
+      isRestricted: false,
+    });
   }
 
   private note(workspaceId: string, device: SpotifyDevice): void {
