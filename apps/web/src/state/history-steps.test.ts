@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "../lib/api.js";
 import * as setApi from "../lib/set-api.js";
 import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
 import { onHistoryKey, stepPlan, stepText } from "./history-shortcuts.js";
@@ -35,15 +36,17 @@ const settle = async (): Promise<void> => {
 let said: string[] = [];
 let failed: string[] = [];
 
+/** The song as the server has it after a trim. */
+const trimmed = (itemId: string, points: object): ItemDto =>
+  ({ ...ACTIVE_SET.items.find(({ id }) => id === itemId)!, ...points }) as unknown as ItemDto;
+
 function answerTrims(): void {
-  api.trimSetItem.mockImplementation(async (_setId, itemId, points) =>
-    ({ id: itemId, trackId: "", position: 0, notes: null, ...points }) as unknown as ItemDto,
-  );
+  api.trimSetItem.mockImplementation(async (_setId, itemId, points) => trimmed(itemId, points));
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.clearAllMocks();
-  await historySettled();
+  useWorkspace.getState().closeWorkspace();
   answerTrims();
   said = [];
   failed = [];
@@ -116,7 +119,7 @@ describe("saying what was undone", () => {
 
   it("does not take a step put back after a failure for one that was made", async () => {
     await trimBoth();
-    api.trimSetItem.mockRejectedValueOnce(new Error("The server is away"));
+    api.trimSetItem.mockRejectedValueOnce(new ApiError("No.", 422));
     stepPlan("undo");
     // Behind it, and dropped with it.
     stepPlan("redo");
@@ -140,7 +143,7 @@ function holdTrim(): () => Promise<void> {
   const answered = new Promise<void>((resolve) => (release = resolve));
   api.trimSetItem.mockImplementationOnce(async (_setId, itemId, points) => {
     await answered;
-    return { id: itemId, trackId: "", position: 0, notes: null, ...points } as unknown as ItemDto;
+    return trimmed(itemId, points);
   });
   return async () => {
     release();

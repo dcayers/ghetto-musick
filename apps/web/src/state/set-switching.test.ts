@@ -27,7 +27,6 @@ vi.mock("../lib/graph-api.js", async (importOriginal) => ({
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
   addSetItem: vi.fn(),
-  removeSetItem: vi.fn(),
   reorderSetItem: vi.fn(),
   getSet: vi.fn(),
   listSets: vi.fn(),
@@ -106,10 +105,11 @@ function memoryStorage(): Storage {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.stubGlobal("localStorage", memoryStorage());
   api.saveLayout.mockImplementation(async () => useWorkspace.getState().graphVersion + 1);
   sets.reorderSetItem.mockResolvedValue({} as never);
+  useWorkspace.getState().closeWorkspace();
   useWorkspace.setState({
     source: "live",
     graphId: "g1",
@@ -190,9 +190,8 @@ describe("switchSet", () => {
     const state = useWorkspace.getState();
     expect(state.setId).toBe("s2");
     expect(state.set.items).toEqual([]);
-    expect(state.messages.some((message) => message.message === "Failed to reorder the set")).toBe(
-      true,
-    );
+    const refused = state.messages.find(({ tone }) => tone === "failure");
+    expect(refused?.message).toMatch(/^Could not move .* Failed to reorder the set\.$/);
   });
 
   it("drops a slow switch that a later one overtook", async () => {
@@ -567,10 +566,12 @@ describe.each<[string, Error | null]>([
     void state().renameSet("Rooftop, extended");
     await outlast();
     sets.renameSet.mockResolvedValueOnce(setRecord("s1", OLD_SET.name));
-    expect(await state().renameSet(OLD_SET.name)).toBe(true);
+    // Once it has been read what the server has, or that has taken too long.
+    const again = state().renameSet(OLD_SET.name);
+    await vi.advanceTimersByTimeAsync(2 * WRITE_LIMIT_MS);
+    expect(await again).toBe(true);
 
     expect(sets.renameSet).toHaveBeenLastCalledWith("s1", OLD_SET.name);
-    await vi.advanceTimersByTimeAsync(2 * WRITE_LIMIT_MS);
     expect(state().set.name).toBe(OLD_SET.name);
     expect(hasOpenWork()).toBe(false);
   });

@@ -42,7 +42,8 @@ const PX_PER_SECOND = 8;
 const ACTIVE_SET = "/src/lib/active-set.ts";
 const PLAYBACK = "/src/state/playback.ts";
 const WORKSPACE = "/src/state/workspace.ts";
-const WRITES = /^\/v1\/sets\/[^/]+\/(items|effects)(\/[^/]+)?$/;
+const WRITES = /^\/v1\/sets\/[^/]+\/(edits|(items|effects)(\/[^/]+)?)$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const pathOf = (request: Request) => new URL(request.url()).pathname;
 const json = (route: Route, body: unknown) =>
@@ -292,10 +293,12 @@ test.describe("joining a split song on the Timeline", () => {
     page.setDefaultTimeout(10_000);
     page.on("console", (message) => {
       // The browser's own line for the session probe before sign-in, and for
-      // the write that one of these steps makes fail.
+      // the writes that these steps make fail.
       if (
         message.type() === "error" &&
-        !/401 \(Unauthorized\)|422 \(Unprocessable|502 \(Bad Gateway/.test(message.text())
+        !/401 \(Unauthorized\)|409 \(Conflict|422 \(Unprocessable|502 \(Bad Gateway/.test(
+          message.text(),
+        )
       ) {
         consoleErrors.push(message.text());
       }
@@ -377,6 +380,7 @@ test.describe("joining a split song on the Timeline", () => {
     await press("j");
     await expect(said(JOINED)).toBeVisible();
     await expectSaved(WHOLE, ON_WHOLE);
+    expect(sent).toEqual(["POST"]);
 
     // One clip where there were two, and the next song where it was.
     const whole = (await clip(1).boundingBox())!;
@@ -391,6 +395,8 @@ test.describe("joining a split song on the Timeline", () => {
     await expectSaved(SPLIT, ON_PARTS);
     await press("ControlOrMeta+Shift+z");
     await expectSaved(WHOLE, ON_WHOLE);
+    // Each step is one request, with everything that belongs to it.
+    expect(sent).toEqual(["POST", "POST", "POST"]);
   });
 
   test("J undoes what S did, with the cursor where that left it", async () => {
@@ -401,6 +407,21 @@ test.describe("joining a split song on the Timeline", () => {
     await press("j");
     await expect(said(JOINED)).toBeVisible();
     await expectSaved(WHOLE);
+  });
+
+  test("a J, or an Undo, pressed while the step before it is saved waits for that", async () => {
+    await open(WHOLE);
+    await placeCursor(10);
+    await press("s");
+    await press("j");
+    await expect(said(JOINED)).toBeVisible();
+    await expectSaved(WHOLE);
+    expect(sent).toEqual(["POST", "POST"]);
+    await press("ControlOrMeta+z");
+    await press("ControlOrMeta+z");
+    await expectSaved(WHOLE);
+    await expect(page.getByText(/^Could not|still being saved/)).toHaveCount(0);
+    expect(sent).toHaveLength(4);
   });
 
   test("it says why where there is nothing to join, and sends nothing", async () => {
@@ -532,14 +553,14 @@ test.describe("joining a split song on the Timeline", () => {
 
   test("a join the server refuses is taken back whole, and says so", async () => {
     await open(SPLIT, ON_PARTS);
-    await page.route(/\/v1\/sets\/[^/]+\/items\/[^/]+$/, (route) =>
-      route.request().method() === "PATCH"
-        ? route.fulfill({
-            status: 422,
-            contentType: "application/json",
-            body: JSON.stringify({ message: "The server said no" }),
-          })
-        : route.continue(),
+    await page.route(
+      (url) => EDITS.test(url.pathname),
+      (route) =>
+        route.fulfill({
+          status: 422,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "The server said no" }),
+        }),
     );
     await placeCursor(5);
     await press("j");
@@ -551,31 +572,29 @@ test.describe("joining a split song on the Timeline", () => {
     await expectSaved(SPLIT, ON_PARTS);
   });
 
-  test("a server that goes away in the middle of a join leaves no half of one", async () => {
+  test("a join that is done without an answer stays, and is saved when the server is back", async () => {
     await open(SPLIT, ON_PARTS);
+    let isJoined = false;
     let isAway = false;
-    await page.route(/\/v1\/sets\/[^/]+(\/(items|effects)(\/[^/]+)?)?$/, async (route) => {
-      if (isAway) {
-        return route.fulfill({
-          status: 502,
-          contentType: "application/json",
-          body: JSON.stringify({ message: "The server is away" }),
-        });
+    await page.route(/\/v1\/sets\/[^/]+(\/(edits|(items|effects)(\/[^/]+)?))?$/, async (route) => {
+      // It joins them, and that is the last that is heard of it.
+      if (!isJoined && EDITS.test(pathOf(route.request()))) {
+        await route.fetch();
+        [isJoined, isAway] = [true, true];
       }
-      // The first part has its new end, and that is the last that is heard.
-      const isTrim =
-        route.request().method() === "PATCH" &&
-        /"outSeconds"/.test(route.request().postData() ?? "");
-      if (isTrim) isAway = true;
-      return route.continue();
+      if (!isAway) return route.continue();
+      return route.fulfill({
+        status: 502,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "The server is away" }),
+      });
     });
     await placeCursor(5);
     await press("j");
     await expect.poll(() => isAway).toBe(true);
     await expect(page.getByRole("status").getByText("Unsaved", { exact: true })).toBeVisible();
-    // One shape or the other on screen, and never the song twice from the cut.
-    const shapes = [WHOLE, SPLIT].map((parts) => parts.map(([, ...points]) => points));
-    expect(shapes).toContainEqual(await partsOnScreen());
+    // As it is to be, and tried again until it is known to be so.
+    expect(await partsOnScreen()).toEqual(WHOLE.map(([, ...points]) => points));
     if (process.env.SHOTS !== undefined) {
       await page.screenshot({ path: `${process.env.SHOTS}/join-server-away.png` });
     }
@@ -585,9 +604,8 @@ test.describe("joining a split song on the Timeline", () => {
     await expect(page.getByRole("status").getByText("Saved", { exact: true })).toBeVisible({
       timeout: 45_000,
     });
-    const parts = await partsOnServer();
-    expect([WHOLE, SPLIT]).toContainEqual(parts);
-    await expectSaved(parts, parts.length === WHOLE.length ? ON_WHOLE : ON_PARTS);
+    await expectSaved(WHOLE, ON_WHOLE);
+    await expect(page.getByText(/^Could not/)).toHaveCount(0);
     if (process.env.SHOTS !== undefined) {
       await page.screenshot({ path: `${process.env.SHOTS}/join-server-back.png` });
     }
@@ -601,17 +619,18 @@ test.describe("joining a split song on the Timeline", () => {
     await press("j");
     await expect(
       said(
-        `Could not join ${LOW.title}, so it is still in two parts. Another window has changed the notes on the first part of ${LOW.title}, and that would have been lost. Press J again to join.`,
+        `Could not join ${LOW.title}: another window has changed the notes on the first part of ${LOW.title} since. The set is shown as it is there now. Press J again to join.`,
       ),
     ).toBeVisible();
     await expectSaved(SPLIT, ON_PARTS);
-    expect(sent).toEqual([]);
     if (process.env.SHOTS !== undefined) {
       await page.screenshot({ path: `${process.env.SHOTS}/join-first-changed.png` });
     }
 
     await press("j");
     await expect(said(JOINED)).toBeVisible();
+    // The card that asked for it has gone with it.
+    await expect(page.getByText(/^Could not join/)).toHaveCount(0);
     await expectSaved(WHOLE, ON_WHOLE);
     const [joined] = await call<{ items: { notes: string | null }[] }>(
       "get",
@@ -635,7 +654,7 @@ test.describe("joining a split song on the Timeline", () => {
     await press("j");
     await expect(
       said(
-        `Could not join ${LOW.title}, so it is still in two parts. Another window has put an effect on the second part of ${LOW.title}, and that would have been lost. Press J again to join.`,
+        `Could not join ${LOW.title}: another window has put an effect on the second part of ${LOW.title} since. The set is shown as it is there now. Press J again to join.`,
       ),
     ).toBeVisible();
     await expectSaved(SPLIT, [...ON_PARTS, ["echo", 2, 17, 2]]);

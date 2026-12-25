@@ -37,7 +37,7 @@ const PX_PER_SECOND = 8;
 
 const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
 const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const ACTIVE_SET = "/src/lib/active-set.ts";
 const WORKSPACE = "/src/state/workspace.ts";
@@ -237,7 +237,7 @@ test.describe("several effects on the Timeline", () => {
       // the write that one of these steps makes fail.
       if (
         message.type() === "error" &&
-        !/401 \(Unauthorized\)|500 \(Internal/.test(message.text())
+        !/401 \(Unauthorized\)|422 \(Unprocessable/.test(message.text())
       ) {
         consoleErrors.push(message.text());
       }
@@ -245,7 +245,7 @@ test.describe("several effects on the Timeline", () => {
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     page.on("request", (request) => {
       if (request.method() === "GET") return;
-      if (EFFECTS.test(pathOf(request)) || EFFECT.test(pathOf(request))) {
+      if ([EFFECTS, EFFECT, EDITS].some((path) => path.test(pathOf(request)))) {
         sent.push(request.method());
       }
     });
@@ -447,7 +447,7 @@ test.describe("several effects on the Timeline", () => {
     expect(sent).toEqual([]);
     await page.mouse.up();
     await expectEffects(["filter", 1, 5, 3], ["echo", 1, 11, 4], ["reverb", 2, 7, 4]);
-    expect(sent).toEqual(["PATCH", "PATCH", "PATCH"]);
+    expect(sent).toEqual(["POST"]);
     await expect(selected()).toHaveCount(3);
     await expect(said(/^3 effects moved\. Filter on Low Road: 0:05/)).toBeAttached();
 
@@ -568,21 +568,17 @@ test.describe("several effects on the Timeline", () => {
     await expectEffects(...THREE);
   });
 
-  test("one refused write takes the whole group back, and says so", async () => {
+  test("a group that is refused goes back whole, and says so", async () => {
     await openThree();
     await selectBoth(effect("filter", 1), effect("echo", 1), effect("reverb", 2));
-    let isRefused = false;
     await page.route(
-      (url) => EFFECT.test(url.pathname),
-      (route) => {
-        if (isRefused || route.request().method() !== "PATCH") return route.fallback();
-        isRefused = true;
-        return route.fulfill({
-          status: 500,
+      (url) => EDITS.test(url.pathname),
+      (route) =>
+        route.fulfill({
+          status: 422,
           contentType: "application/json",
-          body: JSON.stringify({ error: { code: "INTERNAL", message: "The server said no." } }),
-        });
-      },
+          body: JSON.stringify({ message: "The server said no" }),
+        }),
     );
     await press("ArrowRight");
     await expect(
@@ -806,8 +802,8 @@ test.describe("several effects on the Timeline", () => {
     const removeWithKey = async () => {
       const gone = page.waitForResponse(
         (response) =>
-          response.request().method() === "DELETE" &&
-          SET_ITEM.test(pathOf(response.request())) &&
+          response.request().method() === "POST" &&
+          EDITS.test(pathOf(response.request())) &&
           response.ok(),
       );
       await remove.focus();

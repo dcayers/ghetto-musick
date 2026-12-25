@@ -1017,7 +1017,7 @@ test.describe("planning a set from a Serato library", () => {
     // set they were left.
     const setItemPath = /^\/v1\/sets\/[^/]+\/items$/;
     const reorderPath = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
-    const removePath = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+    const editsPath = /^\/v1\/sets\/[^/]+\/edits$/;
 
     await page.getByRole("radio", { name: "List" }).click();
     const table = page.getByRole("grid", { name: "Set list, Rooftop" });
@@ -1091,7 +1091,7 @@ test.describe("planning a set from a Serato library", () => {
     ).toBeVisible();
 
     // Delete on the focused row removes it, and focus stays in the table.
-    const removed = writeLanded(page, "DELETE", removePath);
+    const removed = writeLanded(page, "POST", editsPath);
     await page.keyboard.press("Delete");
     await removed;
     await expect(rows).toHaveCount(1);

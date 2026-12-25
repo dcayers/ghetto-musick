@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api.js";
 import * as setApi from "../lib/set-api.js";
 import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
+import { contentsOf, type SongRow } from "./fake-set-edits.js";
 import { historySettled, selectedSetItem, useWorkspace } from "./workspace.js";
 
 /*
@@ -12,7 +13,7 @@ import { historySettled, selectedSetItem, useWorkspace } from "./workspace.js";
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
   addSetItem: vi.fn(),
-  removeSetItem: vi.fn(),
+  applySetEdits: vi.fn(),
   reorderSetItem: vi.fn(),
   trimSetItem: vi.fn(),
 }));
@@ -100,9 +101,17 @@ function reset(source: "demo" | "live"): void {
     past: [],
     future: [],
   });
+  const items = () => useWorkspace.getState().set.items;
   api.trimSetItem.mockImplementation(async (_setId, itemId, to) =>
-    saved(itemId, useWorkspace.getState().set.items.find((item) => item.id === itemId)!.trackId, to),
+    saved(itemId, items().find((item) => item.id === itemId)!.trackId, to),
   );
+  // Every list is done, so the set is as it is on screen.
+  api.applySetEdits.mockImplementation(async (id) => {
+    const songs = items().map(
+      (item) => ({ ...NONE, ...item, notes: item.notes ?? null }) as SongRow,
+    );
+    return { ...contentsOf(id, { name: ACTIVE_SET.name, version: 1, songs, clips: [] }), ids: {} };
+  });
 }
 
 describe("trimming in the demo", () => {
@@ -232,7 +241,7 @@ describe("trimming against the server", () => {
   it("goes back to what the server last took, not to the start", async () => {
     trim(FIRST.id, points(8));
     await settle();
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("Internal server error", 500));
+    api.trimSetItem.mockRejectedValueOnce(new ApiError("The out point must be later", 422));
     trim(FIRST.id, points(8, 100));
     await settle();
 
@@ -241,18 +250,18 @@ describe("trimming against the server", () => {
     expect(useWorkspace.getState().past).toHaveLength(1);
   });
 
-  it("says nothing of a refusal for a song that has left the set since", async () => {
+  it("does not say how a song plays that has left the set since", async () => {
     const answer = deferred<ItemDto>();
     api.trimSetItem.mockReturnValueOnce(answer.promise);
-    api.removeSetItem.mockResolvedValue(undefined as never);
 
     trim(FIRST.id, points(32));
     await settle();
     useWorkspace.getState().removeSetItem(FIRST.id);
-    answer.reject(new ApiError("Not found", 404));
+    answer.reject(new ApiError("The out point must be later", 422));
     await settle();
 
-    expect(failures()).toEqual([]);
+    expect(failures()).toEqual([`Could not trim ${TITLE}. The out point must be later.`]);
+    expect(itemAt(0).id).toBe(SECOND.id);
   });
 
   it("undoes and redoes with a request each", async () => {
@@ -274,7 +283,7 @@ describe("trimming against the server", () => {
   it("keeps the trim and the step when the server refuses the undo", async () => {
     trim(FIRST.id, points(32));
     await settle();
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("Internal server error", 500));
+    api.trimSetItem.mockRejectedValueOnce(new ApiError("The server said no", 422));
     useWorkspace.getState().undo();
     await historySettled();
     await settle();
@@ -288,7 +297,6 @@ describe("trimming against the server", () => {
     trim(FIRST.id, points(32, 200));
     await settle();
     useWorkspace.getState().selectSetItem(FIRST.id);
-    api.removeSetItem.mockResolvedValue(undefined as never);
     api.addSetItem.mockResolvedValue(saved("item-new", FIRST.trackId, points(32, 200)) as never);
 
     useWorkspace.getState().removeSetItem(FIRST.id);
