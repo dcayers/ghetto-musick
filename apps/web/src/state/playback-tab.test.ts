@@ -7,7 +7,7 @@ import type { SpotifyOpenDevice, SpotifyStartReason } from "../lib/spotify-api.j
 import type * as TabPlayer from "../lib/spotify-tab-player.js";
 import { TAB_TROUBLE } from "../lib/spotify-tab-player.js";
 import { TRACKS, type WorkspaceSet, type WorkspaceTrack } from "../lib/workspace-data.js";
-import { setSpotifyAccess, usePlayback } from "./playback.js";
+import { playOnOfferedDevice, setSpotifyAccess, usePlayback } from "./playback.js";
 import {
   chooseSpotifyDevice,
   forgetSpotifyDevices,
@@ -38,6 +38,9 @@ const world = vi.hoisted(() => ({
   isListDown: false,
   /** Spotify takes songs for the tab, and is then active nowhere. */
   isSilent: false,
+  /** For how long after a start in the tab Spotify still says something else, in s, and what. */
+  slow: { seconds: 0, says: "nothing" as "nothing" | "not begun" | "their own music" },
+  startedAt: 0,
   /** The device that each Play was for, and what it came from. */
   plays: [] as { ref: string | null; by: SpotifyStartReason }[],
 }));
@@ -84,13 +87,25 @@ vi.mock("../lib/spotify-api.js", async (original) => {
         );
       }
       world.soundsOn = target;
-      return { ...(await world.spotify.play(trackId, positionMs)), device: target };
+      const started = await world.spotify.play(trackId, positionMs);
+      world.startedAt = performance.now();
+      return { ...started, device: target };
     },
     pauseSpotify: () => world.spotify.pause(),
     getSpotifyPlayer: async () => {
       world.spotify.isOpen = !(world.isSilent && world.soundsOn?.type === "Tab");
       const seen = await world.spotify.look();
-      const { late } = world;
+      const { late, slow } = world;
+      if (world.soundsOn?.type === "Tab" && performance.now() - world.startedAt < slow.seconds * 1000) {
+        if (slow.says === "nothing") {
+          return { ...seen, device: null, item: null, isPlaying: false, progressMs: null };
+        }
+        if (slow.says === "not begun") {
+          return { ...seen, device: world.soundsOn, isPlaying: false, progressMs: 0 };
+        }
+        const item = seen.item && { ...seen.item, spotifyId: "own-1" };
+        return { ...seen, device: { ...MAC, isActive: true }, item, isPlaying: true };
+      }
       late.looks -= 1;
       return { ...seen, device: seen.device && (late.looks >= 0 ? late.device : world.soundsOn) };
     },
@@ -111,29 +126,32 @@ const tab = (id: string): SpotifyOpenDevice => ({
   type: "Tab",
 });
 
+const track = (id: string, over: Partial<WorkspaceTrack>): WorkspaceTrack => ({
+  ...TRACKS[0]!,
+  id,
+  title: `Title ${id}`,
+  bpm: 120,
+  durationSeconds: 100,
+  isDemo: false,
+  ...over,
+});
+const SONG = track("s", { source: "streaming", streamingProvider: "spotify" });
+const FILE = track("f", { source: "local" });
+
 let opened = 0;
-/** A set with one song for Spotify. */
-function openSet(): void {
+/** A set with these, or with one song for Spotify. */
+function openSet(...tracks: WorkspaceTrack[]): void {
+  if (tracks.length === 0) tracks = [SONG];
   opened += 1;
-  const song: WorkspaceTrack = {
-    ...TRACKS[0]!,
-    id: "s",
-    title: "Title s",
-    bpm: 120,
-    durationSeconds: 100,
-    isDemo: false,
-    source: "streaming",
-    streamingProvider: "spotify",
-  };
   const setId = `in-tab-${opened}`;
   const set: WorkspaceSet = {
     id: setId,
     name: "Friday",
     targetBpm: null,
     targetKey: null,
-    items: [{ id: "item", trackId: "s", notes: null }],
+    items: tracks.map(({ id }) => ({ id: `${setId}-${id}`, trackId: id, notes: null })),
   };
-  useWorkspace.setState({ source: "live", setId, set, tracks: [song], transitions: [], messages: [] });
+  useWorkspace.setState({ source: "live", setId, set, tracks, transitions: [], messages: [] });
 }
 
 const pass = (seconds: number) => vi.advanceTimersByTimeAsync(seconds * 1000);
@@ -169,6 +187,7 @@ beforeEach(() => {
   world.devices = [];
   world.soundsOn = null;
   world.isSilent = false;
+  world.slow = { seconds: 0, says: "nothing" };
   world.isAsleep = false;
   world.isListDown = false;
   world.late = { device: null, looks: 0 };
@@ -308,13 +327,16 @@ describe("a tab that nothing is heard from", () => {
     world.isSilent = true;
     openTabPlayer();
     await opens("a");
-    await press(12);
+    await press(14);
+    expect(messages()).toContain(
+      "Spotify is not playing in this tab any more. Press Play to go on.",
+    );
     await opens("b");
-    await press(12);
+    await press(14);
     expect(devices().tabTrouble).toBe(TAB_TROUBLE.refused);
     expect(screen()).toBe("Spotify: Ada's MacBook");
 
-    await press(12);
+    await press(14);
     expect(world.plays.map(({ ref }) => ref)).toEqual(["ref-a", "ref-b", "mac"]);
     expect(world.sdk.players).toHaveLength(2);
     expect(transport().status).toBe("playing");
@@ -353,6 +375,132 @@ describe("a tab that nothing is heard from", () => {
     await pass(8);
     expect(world.plays.at(-1)).toEqual({ ref: "mac", by: "wait" });
     expect(transport().status).toBe("playing");
+  });
+});
+
+describe("the first seconds of a song in the tab", () => {
+  it.each(["nothing", "not begun", "their own music"] as const)(
+    "are not taken for the end of it, whatever Spotify still says (%s)",
+    async (says) => {
+      world.slow = { seconds: 9, says };
+      world.devices = [{ ...MAC, isActive: true }];
+      await readSpotifyDevices(true);
+      openTabPlayer();
+      await opens("a");
+      await press(30);
+
+      expect(transport().status).toBe("playing");
+      expect(world.plays).toEqual([{ ref: "ref-a", by: "press" }]);
+      expect(world.sdk.players).toHaveLength(1);
+      expect(devices().trouble).toBeNull();
+      expect(messages().filter((said) => !said.startsWith("Playing Friday"))).toEqual([]);
+      expect(screen()).toBe("Spotify: FlowGraph tab");
+    },
+  );
+
+  it.each(["autoplay_failed", "playback_error"])(
+    "are over when its player says that something is wrong (%s)",
+    async (event) => {
+      world.slow = { seconds: 9, says: "not begun" };
+      openTabPlayer();
+      await opens("a");
+      await press(1);
+      world.sdk.newest.says(event);
+      await pass(4);
+      expect(transport().status).toBe("paused");
+    },
+  );
+
+  it("are over once it has been heard: a pause in Spotify is one", async () => {
+    openTabPlayer();
+    await opens("a");
+    await press(3);
+    world.spotify.listenerPauses();
+    await pass(5);
+    expect(transport().status).toBe("paused");
+    expect(messages()).toContain("Paused in Spotify.");
+  });
+
+  it("are over once it has been heard: nothing on after that is the end of it", async () => {
+    openTabPlayer();
+    await opens("a");
+    await press(3);
+    expect(transport().spotify?.deviceName).toBe("FlowGraph tab");
+    world.isSilent = true;
+    await pass(5);
+    expect(transport().status).toBe("paused");
+  });
+
+  it("are the tab's alone: the app is taken at its word", async () => {
+    world.devices = [MAC];
+    await readSpotifyDevices(true);
+    await press(1);
+    world.spotify.isOpen = true;
+    world.soundsOn = null;
+    await pass(3);
+    expect(transport().status).toBe("paused");
+  });
+});
+
+describe("a tab that is given up", () => {
+  /** Spotify's player does not take its key, twice. */
+  async function giveUp(): Promise<void> {
+    world.sdk.newest.says("authentication_error");
+    await opens("b");
+    world.sdk.newest.says("authentication_error");
+    world.devices = world.devices.filter(({ type }) => type !== "Tab");
+    await pass(0);
+    expect(devices().tabTrouble).toBe(TAB_TROUBLE.key);
+  }
+  /** The set plays a file, and the next song is for Spotify. The app is open all along. */
+  async function duringFile(isChosen: boolean): Promise<void> {
+    openSet(FILE, SONG);
+    world.devices = [MAC];
+    await readSpotifyDevices(true);
+    openTabPlayer();
+    await opens("a");
+    if (isChosen) chooseSpotifyDevice("ref-a");
+    await press(10);
+    expect(world.plays).toEqual([]);
+    await giveUp();
+    await pass(100);
+  }
+
+  it("holds a set that the DJ sent to it, and asks about the device that is open", async () => {
+    await duringFile(true);
+    // Nothing is sent to anywhere, the tab that is gone included.
+    expect(world.plays).toEqual([]);
+    expect(world.spotify.heard).toBeNull();
+    expect(transport().status).toBe("paused");
+    expect(messages()).toContain(`${TAB_TROUBLE.key} Choose another device to play on.`);
+    expect(devices().trouble).toMatchObject({
+      phase: "waiting",
+      note: "Waiting for Spotify. The song starts on the device you choose.",
+      offer: { ref: "mac" },
+    });
+
+    playOnOfferedDevice();
+    await pass(3);
+    expect(world.plays).toEqual([{ ref: "mac", by: "press" }]);
+    expect(transport().status).toBe("playing");
+  });
+
+  it("starts nothing when another computer opens, once it was chosen", async () => {
+    await duringFile(true);
+    world.devices = [];
+    await readSpotifyDevices(true);
+    world.devices = [{ ...MAC, isActive: true }];
+    await pass(30);
+    expect(world.plays).toEqual([]);
+    expect(devices().trouble?.offer?.ref).toBe("mac");
+  });
+
+  it("does not keep a set that went to it by itself", async () => {
+    await duringFile(false);
+    expect(messages()).toContain(`${TAB_TROUBLE.key} Songs play in the Spotify app instead.`);
+    expect(world.plays).toEqual([{ ref: null, by: "set" }]);
+    expect(transport().status).toBe("playing");
+    expect(world.soundsOn?.ref).toBe("mac");
   });
 });
 

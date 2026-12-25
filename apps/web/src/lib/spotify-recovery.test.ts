@@ -101,6 +101,7 @@ function harness() {
     },
     chosen: () => (state.chosen === null ? null : { ref: state.chosen.ref!, name: state.chosen.name }),
     goesTo: (known) => known,
+    isGivenUp: () => false,
     player: async () => {
       questions += 1;
       const { answersIn, playerError, playingOn } = state;

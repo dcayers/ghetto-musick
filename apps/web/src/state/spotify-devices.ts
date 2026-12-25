@@ -351,15 +351,26 @@ export function isAnotherTab({ ref, type }: Pick<SpotifyOpenDevice, "ref" | "typ
   return type === TAB && ref !== null && !tabRefs.has(ref);
 }
 
+/** The DJ sent the set to this tab: they chose it here, or moved the song to it in Spotify. */
+export function wasSentHere(): boolean {
+  const { chosen, playedOn } = useSpotifyDevices.getState();
+  return chosen === null ? playedOn?.isMovedTo === true && isThisTab(playedOn) : isThisTab(chosen);
+}
+
+/** It is this tab, and that will not play again until the page is loaded again. */
+export function isGivenUp(device: { readonly ref: string | null } | null): boolean {
+  return useSpotifyDevices.getState().tabTrouble !== null && isThisTab(device);
+}
+
 /**
  * Where a song goes that was going to this device, or to none that is known: to
- * this tab when it can play, by what it is called now. To none in particular when
- * it was going to this tab and that is given up.
+ * this tab when it can play, by what it is called now. When it was going to this
+ * tab and that is given up, to none in particular, unless the DJ had sent it here.
  */
 export function goesTo(known: ChosenDevice | null): ChosenDevice | null {
-  const { tab, tabTrouble } = useSpotifyDevices.getState();
+  const { tab } = useSpotifyDevices.getState();
   if (known !== null && !isThisTab(known)) return known;
-  return tab ?? (tabTrouble === null ? known : null);
+  return tab ?? (isGivenUp(known) && !wasSentHere() ? null : known);
 }
 
 /**
@@ -378,16 +389,16 @@ export function tabOpened(tab: ChosenDevice): void {
   tabRefs.add(tab.ref);
 }
 
-/** It is not, for now or, with a reason, for good. Then nothing is to go to it any more. */
+/**
+ * It is not, for now or, with a reason, for good. Then a set that went to it
+ * because nothing else was said may go elsewhere. A word of the DJ's stays, as it
+ * does for every device that is closed: music is not to come out of another one
+ * because of that.
+ */
 export function tabClosed(tabTrouble: string | null = null): void {
-  const { chosen, playedOn } = useSpotifyDevices.getState();
-  const isOver = tabTrouble !== null;
-  useSpotifyDevices.setState({
-    tab: null,
-    tabTrouble,
-    chosen: isOver && isThisTab(chosen) ? null : chosen,
-    playedOn: isOver && isThisTab(playedOn) ? null : playedOn,
-  });
+  const { playedOn } = useSpotifyDevices.getState();
+  const isOver = tabTrouble !== null && isThisTab(playedOn) && !wasSentHere();
+  useSpotifyDevices.setState({ tab: null, tabTrouble, playedOn: isOver ? null : playedOn });
 }
 
 export function setMayAskForTab(mayAskForTab: boolean): void {

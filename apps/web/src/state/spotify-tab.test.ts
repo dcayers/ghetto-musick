@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "../lib/api.js";
 import { FakeSpotifySdk } from "../lib/fake-spotify-sdk.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
 import type { SpotifyDeviceList, SpotifyOpenDevice } from "../lib/spotify-api.js";
@@ -38,8 +39,10 @@ const world = vi.hoisted(() => ({
   lists: 0,
   /** The browser decodes protected sound. */
   canPlay: true,
-  /** What the page asked for: Spotify's script, a key. */
+  /** What the page asked for: Spotify's script, a key, a new key. */
   asked: [] as string[],
+  /** Why there is no key, or no word on the connection. */
+  error: null as Error | null,
   scopes: [] as string[],
 }));
 
@@ -53,16 +56,16 @@ vi.mock("../lib/spotify-tab-player.js", async (original) => ({
 }));
 vi.mock("../lib/spotify-api.js", async (original) => ({
   ...(await original<typeof SpotifyApi>()),
-  getSpotifyTabToken: async () => {
-    world.asked.push("key");
+  getSpotifyTabToken: async (isFresh = false) => {
+    world.asked.push(isFresh ? "new key" : "key");
+    if (world.error !== null) throw world.error;
     return "a-key";
   },
   beginSpotifyAuthorization: async () => "https://accounts.spotify.test/authorize",
-  getSpotifyConnection: async () => ({
-    connected: true,
-    needsReconnect: false,
-    scopes: world.scopes,
-  }),
+  getSpotifyConnection: async () => {
+    if (world.error !== null) throw world.error;
+    return { connected: true, needsReconnect: false, scopes: world.scopes };
+  },
   openSpotifyTab: async (deviceId: string) => `ref-${deviceId}`,
   listSpotifyDevices: async () => {
     world.lists += 1;
@@ -102,6 +105,7 @@ beforeEach(() => {
   world.lists = 0;
   world.canPlay = true;
   world.asked = [];
+  world.error = null;
   world.scopes = ["streaming"];
   forgetSpotifyDevices();
   useWorkspace.setState({ messages: [] });
@@ -191,9 +195,9 @@ describe("a tab that is a Spotify player", () => {
   });
 
   it("lets the sound start with a press", async () => {
-    activateTabPlayer();
     openTabPlayer();
     await opens("a");
+    activateTabPlayer();
     activateTabPlayer();
     expect(world.sdk.newest.activations).toBe(1);
   });
@@ -226,9 +230,7 @@ describe("a tab that Spotify will not play in", () => {
     learnSpotifyDevices(listOf("mac", MAC));
     openTabPlayer();
     await opens("a");
-    chooseSpotifyDevice("ref-a");
     goWithShownDevice();
-    useWorkspace.setState({ messages: [] });
     heardItHasGone("ref-a");
     await opens("b");
     heardItHasGone("ref-b");
@@ -241,6 +243,70 @@ describe("a tab that Spotify will not play in", () => {
     openTabPlayer();
     await settle();
     expect(world.sdk.players).toHaveLength(2);
+  });
+
+  it("stays the choice when it was chosen and is given up, as any device that is closed", async () => {
+    learnSpotifyDevices(listOf("mac", MAC));
+    openTabPlayer();
+    await opens("a");
+    chooseSpotifyDevice("ref-a");
+    useWorkspace.setState({ messages: [] });
+    heardItHasGone("ref-a");
+    await opens("b");
+    heardItHasGone("ref-b");
+    await settle();
+
+    expect(said()).toEqual([`${TAB_TROUBLE.refused} Choose another device to play on.`]);
+    // The server says so of a device that is not there, and the set is held.
+    expect(refToPlayOn(state())).toBe("ref-b");
+    expect(whereSpotifyPlays(state())).toBe("Spotify is not open on FlowGraph tab");
+    learnSpotifyDevices(listOf("mac", MAC));
+    expect(said()).toHaveLength(1);
+    chooseSpotifyDevice("mac");
+    expect(refToPlayOn(state())).toBe("mac");
+  });
+
+  it("is opened once more, with a new key, when Spotify does not take the one it had", async () => {
+    learnSpotifyDevices(listOf("mac", MAC));
+    openTabPlayer();
+    await opens("a");
+    world.asked = [];
+    world.sdk.newest.says("authentication_error");
+    await opens("b");
+
+    expect(world.asked).toEqual(["script", "new key"]);
+    expect(said()).toEqual([]);
+    expect(refToPlayOn(state())).toBe("ref-b");
+    // Which it goes on with, as before.
+    world.sdk.newest.askForKey();
+    await settle();
+    expect(world.asked.at(-1)).toBe("key");
+
+    world.sdk.newest.says("authentication_error");
+    expect(state().tabTrouble).toBe(TAB_TROUBLE.key);
+    expect(said()).toEqual([`${TAB_TROUBLE.key} Songs play in the Spotify app instead.`]);
+    expect(TAB_TROUBLE.key).toMatch(/Reload the page.*connect Spotify again/);
+  });
+
+  it("is opened again the next time as well when songs have played in it since", async () => {
+    openTabPlayer();
+    await opens("a");
+    world.sdk.newest.says("authentication_error");
+    await opens("b");
+    heardFrom("ref-b");
+    world.sdk.newest.says("authentication_error");
+    await opens("c");
+    expect(refToPlayOn(state())).toBe("ref-c");
+  });
+
+  it.each([
+    "You are signed out of FlowGraph. Sign in and press Play.",
+    "Spotify is not connected.",
+  ])("does not say that songs play elsewhere when they do not (%s)", async (why) => {
+    world.error = new ApiError(why, why.startsWith("You") ? 401 : 409);
+    openTabPlayer();
+    await settle();
+    expect(said()).toEqual([why]);
   });
 
   it("is not given up when songs have played in it since", async () => {
@@ -333,6 +399,14 @@ describe("coming back from Spotify, which was asked for the tab", () => {
     world.scopes = [];
     await returned("?spotify=connected");
     expect(said()).toEqual(["Spotify could not be connected. Try again."]);
+  });
+
+  it("does not say that it went wrong when that is not known", async () => {
+    world.error = new TypeError("Failed to fetch");
+    await returned("?spotify=connected");
+    expect(said()).toEqual([
+      "FlowGraph could not check whether Spotify can play in this tab now. Reload the page to see.",
+    ]);
   });
 
   it("says so when the answer was no", async () => {

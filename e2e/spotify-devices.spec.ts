@@ -189,6 +189,7 @@ test.describe("a Play that finds no Spotify device", () => {
     withAccessToken: async <T>(_workspaceId: string, call: (token: string) => Promise<T>) =>
       call("no token"),
     tokenForTab: async () => "a key for the tab",
+    requireTab: async () => undefined,
   };
   const server = new SpotifyPlaybackService(
     connection as unknown as SpotifyConnectionService,
@@ -319,11 +320,12 @@ test.describe("a Play that finds no Spotify device", () => {
     );
     await context.route(/\/v1\/integrations\/spotify\/player\/tab$/, (route) => {
       const { deviceId } = route.request().postDataJSON() as { deviceId: string };
-      return answer(route, () => server.openTab(ACCOUNT_OF, deviceId));
+      return answer(route, () => server.openTab(ACCOUNT_OF, "ada", deviceId));
     });
-    await context.route(/\/v1\/integrations\/spotify\/player\/tab\/token$/, (route) => {
+    await context.route(/\/v1\/integrations\/spotify\/player\/tab\/token(\?.*)?$/, (route) => {
       asksForTab.key += 1;
-      return answer(route, () => server.tabToken(ACCOUNT_OF, "ada"));
+      const isFresh = route.request().url().includes("fresh=true");
+      return answer(route, () => server.tabToken(ACCOUNT_OF, "ada", isFresh));
     });
     await context.route("https://sdk.scdn.co/spotify-player.js", (route) => {
       asksForTab.script += 1;

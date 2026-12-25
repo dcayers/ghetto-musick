@@ -27,12 +27,14 @@ import {
   SpotifyTabPlayer,
   TAB_TROUBLE,
 } from "../lib/spotify-tab-player.js";
+import { elapsedMs } from "../lib/elapsed.js";
 import {
   refreshSpotifyDevices,
   setMayAskForTab,
   tabClosed,
   tabOpened,
   useSpotifyDevices,
+  wasSentHere,
 } from "./spotify-devices.js";
 import { useWorkspace } from "./workspace.js";
 
@@ -44,6 +46,10 @@ let player: SpotifyTabPlayer | null = null;
 let playerRef: string | null = null;
 /** How often it was not there for a song, without one heard from it since. */
 let refusals = 0;
+/** How often Spotify did not take its key, without a song heard from it since. */
+let keyRefusals = 0;
+/** When Spotify's player last said that a song did not sound, on the clock of `elapsedMs`. */
+let failedAt = -Infinity;
 
 /** Offers to ask Spotify for it, where the browser could then play. */
 export async function offerTabPlayer(isWanted: () => boolean): Promise<void> {
@@ -54,10 +60,15 @@ export async function offerTabPlayer(isWanted: () => boolean): Promise<void> {
 /** Opens it, once. In a browser that cannot play nothing happens, and the choice of devices says so. */
 export function openTabPlayer(): void {
   if (player !== null || useSpotifyDevices.getState().tabTrouble !== null) return;
+  let isKeyRefused = keyRefusals > 0;
   const mine = new SpotifyTabPlayer({
     name: TAB_NAME,
     load: loadSpotifySdk,
-    token: getSpotifyTabToken,
+    token: async () => {
+      const key = await getSpotifyTabToken(isKeyRefused);
+      isKeyRefused = false;
+      return key;
+    },
     register: openSpotifyTab,
     whyNoUse: whySpotifyIsNoUse,
     retryAfterMs: spotifyRetryAfterMs,
@@ -68,8 +79,12 @@ export function openTabPlayer(): void {
       refreshSpotifyDevices(true);
     },
     onLost: () => tabClosed(),
+    onKeyRefused: keyRefused,
     onTrouble: giveUp,
-    onSay: (what) => useWorkspace.getState().announceFailure(what),
+    onSay: (what) => {
+      failedAt = elapsedMs();
+      useWorkspace.getState().announceFailure(what);
+    },
   });
   player = mine;
   void canPlaySpotify().then((can) => {
@@ -82,6 +97,7 @@ export function openTabPlayer(): void {
 /** For another account, or none. A song that is playing in the tab stops. */
 export function closeTabPlayer(): void {
   refusals = 0;
+  keyRefusals = 0;
   stopTab();
 }
 
@@ -98,7 +114,14 @@ export function activateTabPlayer(): void {
 
 /** Spotify says that a song of ours is playing on this device. When that is the tab, it works. */
 export function heardFrom(ref: string | null): void {
-  if (ref !== null && ref === playerRef) refusals = 0;
+  if (ref === null || ref !== playerRef) return;
+  refusals = 0;
+  keyRefusals = 0;
+}
+
+/** This device is the tab, and its player has reported nothing wrong since then. */
+export function isTabWell(ref: string | null, since: number): boolean {
+  return ref !== null && ref === useSpotifyDevices.getState().tab?.ref && failedAt < since;
 }
 
 /**
@@ -139,15 +162,19 @@ export function hearAnswerForTab(): void {
     say(SPOTIFY_OUTCOME_MESSAGE[outcome]);
     return;
   }
-  getSpotifyConnection()
-    .then(
-      (status) => status.connected && !status.needsReconnect && grantsSpotifyTab(status),
-      () => false,
-    )
-    .then((isAllowed) => {
-      if (isAllowed) announce("Spotify can play in this tab now. Press Play.");
-      else say(SPOTIFY_OUTCOME_MESSAGE.failed);
-    });
+  getSpotifyConnection().then(
+    (status) => {
+      if (status.connected && !status.needsReconnect && grantsSpotifyTab(status)) {
+        announce("Spotify can play in this tab now. Press Play.");
+      } else {
+        say(SPOTIFY_OUTCOME_MESSAGE.failed);
+      }
+    },
+    () =>
+      announceFailure(
+        "FlowGraph could not check whether Spotify can play in this tab now. Reload the page to see.",
+      ),
+  );
 }
 
 function stopTab(why: string | null = null): void {
@@ -162,9 +189,29 @@ function reopen(): void {
   openTabPlayer();
 }
 
-function giveUp(why: string): void {
+/**
+ * Not opened again until the page is loaded again. A set that was going to the tab
+ * because nothing else was said goes on in the Spotify app. One that the DJ sent
+ * to it does not go elsewhere without their word. Neither does when the connection
+ * itself is what is wrong.
+ */
+function giveUp(why: string, isOfTab = true): void {
+  const isForDjToSay = wasSentHere();
   stopTab(why);
-  useWorkspace.getState().announce(`${why} Songs play in the Spotify app instead.`);
+  const next = isForDjToSay
+    ? "Choose another device to play on."
+    : "Songs play in the Spotify app instead.";
+  useWorkspace.getState().announce(isOfTab ? `${why} ${next}` : why);
+}
+
+/**
+ * Spotify did not take the key. One that has run out, as after the computer has
+ * been asleep, is no reason to give up: it is opened again with a new one.
+ */
+function keyRefused(): void {
+  keyRefusals += 1;
+  if (keyRefusals > 1) giveUp(TAB_TROUBLE.key);
+  else reopen();
 }
 
 /**

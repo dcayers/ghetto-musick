@@ -102,7 +102,9 @@ export const TAB_TROUBLE = {
     "Spotify's player could not be loaded into this tab. An ad blocker or the network may be " +
     "in the way. Reload the page to try again.",
   browser: "This browser cannot play Spotify in a tab. Chrome can.",
-  key: "Spotify did not accept this tab as a player. Connect Spotify again to put that right.",
+  key:
+    "Spotify did not accept this tab as a player. Reload the page to try again. If that does " +
+    "not help, connect Spotify again.",
   account: "Spotify plays in a browser tab only for Premium accounts.",
   closed: "Spotify's player did not open in this tab. Reload the page to try again.",
   refused: "Spotify would not play in this tab. Reload the page to try again.",
@@ -128,9 +130,14 @@ export interface SpotifyTabPlayerDeps {
   readonly onReady: (ref: string) => void;
   /** It is not one any more, and may be again in a moment. */
   readonly onLost: () => void;
-  /** It is not going to be one. In a sentence for the DJ. */
-  readonly onTrouble: (why: string) => void;
-  /** Something about a song that the DJ should hear. The tab goes on. */
+  /** It is closed: Spotify did not take its key. That can be one that has run out. */
+  readonly onKeyRefused: () => void;
+  /**
+   * It is not going to be one. In a sentence for the DJ. `isOfTab` when that is
+   * about this tab (`TAB_TROUBLE`), and not about the connection as a whole.
+   */
+  readonly onTrouble: (why: string, isOfTab: boolean) => void;
+  /** A song that did not sound, in a sentence for the DJ. The tab goes on. */
   readonly onSay: (what: string) => void;
 }
 
@@ -144,6 +151,8 @@ export class SpotifyTabPlayer {
   private player: SpotifySdkPlayer | null = null;
   /** What Spotify calls the tab, for as long as it is a device. */
   private deviceId: string | null = null;
+  /** The key that is on its way from the server, for however often it is asked for. */
+  private key: Promise<string | null> | null = null;
   private isPressed = false;
   private isActivated = false;
   private isClosed = false;
@@ -163,10 +172,12 @@ export class SpotifyTabPlayer {
     const player = new sdk.Player({
       name: this.deps.name,
       // Kept nowhere. Until it has one the player waits, however long.
-      getOAuthToken: (give) => void this.ask(this.deps.token).then((key) => key !== null && give(key)),
+      getOAuthToken: (give) => void this.nextKey().then((key) => key !== null && give(key)),
     });
     this.player = player;
-    if (this.isPressed) this.activate();
+    // For a press from before there was a player. The browser may not count that
+    // one any more, so the next is passed on as well.
+    if (this.isPressed) player.activateElement().catch(() => undefined);
     const heard = (action: () => void) => () => {
       if (!this.isClosed) action();
     };
@@ -178,7 +189,10 @@ export class SpotifyTabPlayer {
       this.deps.onLost();
     }));
     player.addListener("initialization_error", heard(() => this.fail(TAB_TROUBLE.browser)));
-    player.addListener("authentication_error", heard(() => this.fail(TAB_TROUBLE.key)));
+    player.addListener("authentication_error", heard(() => {
+      this.close();
+      this.deps.onKeyRefused();
+    }));
     player.addListener("account_error", heard(() => this.fail(TAB_TROUBLE.account)));
     player.addListener("playback_error", heard(() => this.deps.onSay(SONG_FAILED)));
     player.addListener("autoplay_failed", heard(() => {
@@ -210,10 +224,17 @@ export class SpotifyTabPlayer {
     this.player = null;
   }
 
-  private fail(why: string): void {
+  private fail(why: string, isOfTab = true): void {
     if (this.isClosed) return;
     this.close();
-    this.deps.onTrouble(why);
+    this.deps.onTrouble(why, isOfTab);
+  }
+
+  private nextKey(): Promise<string | null> {
+    this.key ??= this.ask(this.deps.token).finally(() => {
+      this.key = null;
+    });
+    return this.key;
   }
 
   private async register(deviceId: string): Promise<void> {
@@ -231,7 +252,7 @@ export class SpotifyTabPlayer {
       } catch (error) {
         const why = this.deps.whyNoUse(error);
         if (why !== null) {
-          this.fail(why);
+          this.fail(why, false);
           return null;
         }
         const gap = ASK_AGAIN_MS[Math.min(tries, ASK_AGAIN_MS.length - 1)]!;

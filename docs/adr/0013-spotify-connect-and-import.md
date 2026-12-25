@@ -135,4 +135,4 @@ Search (§8.6), matching to local files by ISRC, saving a playlist's order as a 
 
 ## Amendment (2026-12-25)
 
-**One endpoint returns the access token.** Decision 3 says that tokens are never returned by any endpoint. `POST /v1/integrations/spotify/player/tab/token` returns the access token, to the user who connected Spotify and only when that connection was granted `streaming`, so that Spotify's own player can play in the FlowGraph tab. The owner decided this. What it opens up, and what a connection asks for because of it, is in the last amendment of ADR-0014. The refresh token is still never returned, and neither is logged.
+**One endpoint returns the access token.** Decision 3 says that tokens are never returned by any endpoint. `POST /v1/integrations/spotify/player/tab/token` returns the access token, to the user who began connecting Spotify and only when that connection was granted `streaming`, so that Spotify's own player can play in the FlowGraph tab. The owner decided this. What it opens up, and what a connection asks for because of it, is in the last amendment of ADR-0014. The refresh token is still never returned, and neither is logged.

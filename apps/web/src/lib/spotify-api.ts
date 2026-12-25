@@ -195,12 +195,14 @@ export async function listSpotifyDevices(isFresh = false): Promise<SpotifyDevice
   return data;
 }
 
-/** A key for Spotify's player in this tab. For Spotify's script, and not to be kept. */
-export async function getSpotifyTabToken(): Promise<string> {
-  const { data, error, response } = await api.POST(
-    "/v1/integrations/spotify/player/tab/token",
-    {},
-  );
+/**
+ * A key for Spotify's player in this tab. For Spotify's script, and not to be
+ * kept. A new one, when Spotify has refused the last (`isFresh`).
+ */
+export async function getSpotifyTabToken(isFresh = false): Promise<string> {
+  const { data, error, response } = await api.POST("/v1/integrations/spotify/player/tab/token", {
+    params: { query: isFresh ? { fresh: true } : {} },
+  });
   if (error || !data) fail(response.status, "Could not open Spotify in this tab", error);
   return data.accessToken;
 }

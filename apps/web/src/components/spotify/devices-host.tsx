@@ -33,8 +33,8 @@ import { useWorkspace } from "../../state/workspace.js";
  * is played from files alone, and not for a window that is only gone back and
  * forth to (`refreshSpotifyDevicesOnFocus`).
  *
- * It is also what makes this tab one of those devices, when the account allows it.
- * Spotify's script is not loaded for anybody else.
+ * It is also what makes this tab one of those devices, when the connection allows it.
+ * Spotify's script is not loaded for one that does not.
  */
 export function SpotifyDevicesHost() {
   const isLive = useWorkspace((state) => state.source === "live");

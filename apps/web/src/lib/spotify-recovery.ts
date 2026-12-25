@@ -114,6 +114,8 @@ export interface SpotifyRecoveryDeps {
    * browser tab when it can play, by what it is called now.
    */
   readonly goesTo: (known: NamedDevice | null) => NamedDevice | null;
+  /** It does not play again, however long it is waited for. */
+  readonly isGivenUp: (device: NamedDevice) => boolean;
   /** What Spotify is playing, on any device. */
   readonly player: () => Promise<Playing>;
   /** For the turn to start something nobody pressed. Null when another tab has it. */
@@ -477,7 +479,10 @@ export class SpotifyRecovery {
 
   private waitingNote(offer: SpotifyTrouble["offer"] = null): string {
     const { wanted } = this;
-    if (!mayStartByItself(wanted?.ref ?? null, this.devices ?? [], offer?.ref ?? null)) {
+    if (
+      (wanted !== null && this.deps.isGivenUp(wanted)) ||
+      !mayStartByItself(wanted?.ref ?? null, this.devices ?? [], offer?.ref ?? null)
+    ) {
       return "Waiting for Spotify. The song starts on the device you choose.";
     }
     if (wanted !== null) {

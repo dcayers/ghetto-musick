@@ -41,7 +41,8 @@ function setup() {
     retryAfterMs: spotifyRetryAfterMs,
     onReady: (ref) => said.push(`ready ${ref}`),
     onLost: () => said.push("lost"),
-    onTrouble: (why) => said.push(`trouble: ${why}`),
+    onKeyRefused: () => said.push("key refused"),
+    onTrouble: (why, isOfTab) => said.push(`${isOfTab ? "tab" : "connection"}: ${why}`),
     onSay: (what) => said.push(what),
   });
   const pass = (seconds: number) => vi.advanceTimersByTimeAsync(seconds * 1000);
@@ -125,6 +126,23 @@ describe("Spotify's player in the tab", () => {
     expect(said).toEqual(["ready ref-of-a"]);
   });
 
+  it("asks the server once, however often it is asked itself, and gives each its answer", async () => {
+    const { sdk, server, open, pass } = setup();
+    await open();
+    server.asked = 0;
+    server.failures = [new TypeError("Failed to fetch"), new TypeError("Failed to fetch")];
+    for (let times = 0; times < 10; times += 1) sdk.newest.askForKey();
+    await pass(30);
+    expect(server.asked).toBe(3);
+    expect(sdk.newest.keys).toEqual(["key-1", ...Array.from({ length: 10 }, () => "key-2")]);
+
+    // That one is not for the next time.
+    server.keys = ["key-3"];
+    sdk.newest.askForKey();
+    await pass(0);
+    expect(sdk.newest.keys.at(-1)).toBe("key-3");
+  });
+
   it("leaves the server alone for as long as it says", async () => {
     const { sdk, server, open, pass } = setup();
     server.failures = [new SpotifyLimitError("Spotify is limiting requests.", 503, 90)];
@@ -143,12 +161,11 @@ describe("Spotify's player in the tab", () => {
 
     expect(server.asked).toBe(1);
     expect(sdk.newest.keys).toEqual([]);
-    expect(said).toEqual(["trouble: Only the person who connected Spotify can."]);
+    expect(said).toEqual(["connection: Only the person who connected Spotify can."]);
   });
 
   it.each([
     ["initialization_error", TAB_TROUBLE.browser],
-    ["authentication_error", TAB_TROUBLE.key],
     ["account_error", TAB_TROUBLE.account],
   ])("says what %s means, once, and closes", async (event, why) => {
     const { sdk, said, open, pass } = setup();
@@ -160,15 +177,36 @@ describe("Spotify's player in the tab", () => {
     sdk.newest.says(event);
     await pass(0);
 
-    expect(said).toEqual([`trouble: ${why}`]);
+    expect(said).toEqual([`tab: ${why}`]);
     expect(sdk.newest.isConnected).toBe(false);
+  });
+
+  it("closes when its key is not taken, and leaves what to do about that", async () => {
+    const { sdk, said, open, pass } = setup();
+    await open();
+    sdk.newest.says("authentication_error");
+    sdk.newest.says("authentication_error");
+    sdk.newest.says("not_ready", { device_id: "a" });
+    await pass(0);
+    expect(said).toEqual(["key refused"]);
+    expect(sdk.newest.isConnected).toBe(false);
+  });
+
+  it("passes on a press from before it was there, and the next one too", async () => {
+    const { sdk, player, open } = setup();
+    player.activate();
+    await open();
+    expect(sdk.newest.activations).toBe(1);
+    player.activate();
+    player.activate();
+    expect(sdk.newest.activations).toBe(2);
   });
 
   it("says so when it does not open and does not say why", async () => {
     const { sdk, said, open } = setup();
     sdk.opens = false;
     await open();
-    expect(said).toEqual([`trouble: ${TAB_TROUBLE.closed}`]);
+    expect(said).toEqual([`tab: ${TAB_TROUBLE.closed}`]);
   });
 
   it("stays a device when one song fails, or the browser wants a press", async () => {
