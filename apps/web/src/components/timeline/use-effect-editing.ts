@@ -254,7 +254,8 @@ export function useEffectEditing({
   function selectAll(effectIds: readonly string[]): void {
     letGoOfText();
     useSetEffects.getState().selectEffects(effectIds, effectIds[0]);
-    sayCount(effectIds.length);
+    // Those that are there: some can have been undone with the box still in hand.
+    sayCount(useSetEffects.getState().selectedEffectIds.length);
     focusSelected();
   }
 
