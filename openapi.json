@@ -31911,7 +31911,101 @@
             }
           },
           "409": {
-            "description": "Spotify is not connected, has to be connected again, or was connected without permission to control playback.",
+            "description": "Spotify is not connected, has to be connected again, was connected by somebody else, or without permission to play in the browser.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message",
+                    "error",
+                    "timestamp",
+                    "path",
+                    "requestId"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "type": "object",
+                      "required": [
+                        "errors",
+                        "errorCount"
+                      ],
+                      "properties": {
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "message",
+                              "code"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "array",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "number"
+                                    }
+                                  ]
+                                }
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
+                              },
+                              "expected": {
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "errorCount": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not configured.",
             "content": {
               "application/json": {
                 "schema": {
@@ -32009,7 +32103,7 @@
           "Spotify"
         ],
         "summary": "Name the browser tab as a device",
-        "description": "For a tab in which Spotify's own player has opened. Takes the id that Spotify gave the tab, and answers with the `ref` to send with Play to play in it. Asks Spotify nothing, and stores nothing.",
+        "description": "For a tab in which Spotify's own player has opened. Takes the id that Spotify gave the tab, and answers with the `ref` to send with Play to play in it. Asks Spotify nothing. Remembered for a day, in memory, so that a Play finds the tab before Spotify lists it.",
         "requestBody": {
           "description": "The tab, by the id Spotify gave it.",
           "required": true,
@@ -32499,7 +32593,18 @@
           "Spotify"
         ],
         "summary": "Get a key for Spotify's player in the browser tab",
-        "description": "Spotify's access token for the connected account, which its Web Playback SDK asks for. Good for an hour at most, and for everything the connection may do. Given only to the user who connected Spotify, and only when they allowed playing in the browser. Not to be stored.",
+        "description": "Spotify's access token for the connected account, which its Web Playback SDK asks for. Good for an hour at most, and for everything the connection may do. Given only to the user who connected Spotify, and only when they allowed playing in the browser. Not to be stored. With `fresh` it is a new one, for when Spotify refused the last.",
+        "parameters": [
+          {
+            "name": "fresh",
+            "in": "query",
+            "required": false,
+            "description": "Give a new one in any case. Defaults to false.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "security": [
           {
             "sessionCookie": []

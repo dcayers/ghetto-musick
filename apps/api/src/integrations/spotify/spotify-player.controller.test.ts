@@ -31,7 +31,7 @@ import { SpotifyPlayerController } from "./spotify-player.controller.js";
  */
 
 type Request = Parameters<SpotifyPlayerController["state"]>[0];
-type Reply = Parameters<SpotifyPlayerController["tabToken"]>[1];
+type Reply = Parameters<SpotifyPlayerController["tabToken"]>[2];
 
 const TRACK = "0190a0a0-0000-7000-8000-000000000001";
 const DEVICE_REF = "abcdefghijklmnopqrstuv";
@@ -65,13 +65,13 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
       calls.push(`pause:${workspaceId}`);
       if (failure) throw failure;
     },
-    openTab: async (workspaceId: string, deviceId: string) => {
-      calls.push(`tab:${workspaceId}:${deviceId}`);
+    openTab: async (workspaceId: string, userId: string, deviceId: string) => {
+      calls.push(`tab:${workspaceId}:${userId}:${deviceId}`);
       if (failure) throw failure;
       return { ref: DEVICE_REF };
     },
-    tabToken: async (workspaceId: string, userId: string) => {
-      calls.push(`token:${workspaceId}:${userId}`);
+    tabToken: async (workspaceId: string, userId: string, isFresh: boolean) => {
+      calls.push(`token:${workspaceId}:${userId}${isFresh ? ":fresh" : ""}`);
       if (failure) throw failure;
       return { accessToken: "a-key" };
     },
@@ -107,7 +107,7 @@ function setup(session: "signed-in" | "signed-out" | "no-workspace" = "signed-in
     () => controller.play({ trackId: TRACK, positionMs: 0 }, request),
     () => controller.pause(request),
     () => controller.openTab({ deviceId: "tab-id" }, request),
-    () => controller.tabToken(request, reply),
+    () => controller.tabToken({ fresh: false }, request, reply),
   ];
 
   return {
@@ -196,9 +196,10 @@ describe("Spotify player routes", () => {
   it("gives the key to the session's user, and to no cache", async () => {
     const { controller, request, reply, answer, calls } = setup();
 
-    await controller.tabToken(request, reply);
+    await controller.tabToken({ fresh: false }, request, reply);
+    await controller.tabToken({ fresh: true }, request, reply);
 
-    expect(calls).toEqual(["token:workspace-1:user-1"]);
+    expect(calls).toEqual(["token:workspace-1:user-1", "token:workspace-1:user-1:fresh"]);
     expect(answer).toEqual({
       headers: { "cache-control": "no-store" },
       body: { accessToken: "a-key" },

@@ -40,11 +40,13 @@ import {
   spotifyPlaybackStartedSchema,
   openSpotifyTabSchema,
   spotifyTabSchema,
+  spotifyTabTokenQuerySchema,
   spotifyTabTokenSchema,
   errorResponseSchema,
   validator,
   type ListSpotifyDevicesQuery,
   type OpenSpotifyTabInput,
+  type SpotifyTabTokenQuery,
   type StartSpotifyPlaybackInput,
 } from "@flowgraph/contracts";
 import type { SpotifyPlaybackService } from "./spotify-playback.service.js";
@@ -61,10 +63,15 @@ import { SPOTIFY_PLAYBACK_SERVICE, WORKSPACE_CONTEXT } from "../../tokens.js";
 const playBody = validator(startSpotifyPlaybackSchema);
 const devicesQuery = validator(listSpotifyDevicesQuerySchema);
 const tabBody = validator(openSpotifyTabSchema);
+const tabTokenQuery = validator(spotifyTabTokenQuerySchema);
 
 const CONNECTION_CONFLICT =
   "Spotify is not connected, has to be connected again, or was connected " +
   "without permission to control playback.";
+
+const TAB_CONFLICT =
+  "Spotify is not connected, has to be connected again, was connected by " +
+  "somebody else, or without permission to play in the browser.";
 
 const UNAVAILABLE =
   "Not configured, or Spotify is limiting requests. Then " +
@@ -235,17 +242,19 @@ export class SpotifyPlayerController {
     description:
       "For a tab in which Spotify's own player has opened. Takes the id that " +
       "Spotify gave the tab, and answers with the `ref` to send with Play to " +
-      "play in it. Asks Spotify nothing, and stores nothing.",
+      "play in it. Asks Spotify nothing. Remembered for a day, in memory, so " +
+      "that a Play finds the tab before Spotify lists it.",
   })
   @ApiBody({ description: "The tab, by the id Spotify gave it.", schema: openSpotifyTabSchema })
   @ApiOkResponse({ description: "What to call the tab.", schema: spotifyTabSchema })
   @ApiBadRequestResponse({ description: "Invalid body.", schema: errorResponseSchema })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
-  @ApiConflictResponse({ description: CONNECTION_CONFLICT, schema: errorResponseSchema })
+  @ApiConflictResponse({ description: TAB_CONFLICT, schema: errorResponseSchema })
+  @ApiResponse({ status: 503, description: "Not configured.", schema: errorResponseSchema })
   async openTab(@Body(tabBody) { deviceId }: OpenSpotifyTabInput, @Req() request: FastifyRequest) {
-    const { workspaceId } = await this.requireWorkspace(request);
-    return this.translate(() => this.playback.openTab(workspaceId, deviceId));
+    const { workspaceId, userId } = await this.requireWorkspace(request);
+    return this.translate(() => this.playback.openTab(workspaceId, userId, deviceId));
   }
 
   /** A POST that changes nothing: what it answers with is not for a cache or a link. */
@@ -257,26 +266,27 @@ export class SpotifyPlayerController {
       "Spotify's access token for the connected account, which its Web " +
       "Playback SDK asks for. Good for an hour at most, and for everything " +
       "the connection may do. Given only to the user who connected Spotify, " +
-      "and only when they allowed playing in the browser. Not to be stored.",
+      "and only when they allowed playing in the browser. Not to be stored. " +
+      "With `fresh` it is a new one, for when Spotify refused the last.",
   })
+  @ApiQuery({ name: "fresh", required: false, type: "boolean", description: "Give a new one in any case. Defaults to false." })
   @ApiOkResponse({ description: "The key.", schema: spotifyTabTokenSchema })
   @ApiUnauthorizedResponse({ description: "No valid session.", schema: errorResponseSchema })
   @ApiForbiddenResponse({ description: "No workspace.", schema: errorResponseSchema })
-  @ApiConflictResponse({
-    description:
-      "Spotify is not connected, has to be connected again, was connected by " +
-      "somebody else, or without permission to play in the browser.",
-    schema: errorResponseSchema,
-  })
+  @ApiConflictResponse({ description: TAB_CONFLICT, schema: errorResponseSchema })
   @ApiResponse({ status: 502, description: "Spotify failed.", schema: errorResponseSchema })
   @ApiResponse({
     status: 503,
     description: "Not configured, or Spotify is limiting requests.",
     schema: spotifyPlayerUnavailableSchema,
   })
-  async tabToken(@Req() request: FastifyRequest, @Res() reply: FastifyReply) {
+  async tabToken(
+    @Query(tabTokenQuery) { fresh }: SpotifyTabTokenQuery,
+    @Req() request: FastifyRequest,
+    @Res() reply: FastifyReply,
+  ) {
     const { workspaceId, userId } = await this.requireWorkspace(request);
-    const token = await this.translate(() => this.playback.tabToken(workspaceId, userId));
+    const token = await this.translate(() => this.playback.tabToken(workspaceId, userId, fresh));
     return reply.header("cache-control", "no-store").send(token);
   }
 

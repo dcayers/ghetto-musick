@@ -204,14 +204,22 @@ export class SpotifyPlaybackService {
     };
   }
 
-  /** The key that Spotify's player in this tab asks for. */
-  async tabToken(workspaceId: string, userId: string): Promise<SpotifyTabTokenDto> {
-    return { accessToken: await this.connection.tokenForTab(workspaceId, userId) };
+  /** The key that Spotify's player in this tab asks for. A new one when it refused the last. */
+  async tabToken(
+    workspaceId: string,
+    userId: string,
+    isFresh: boolean,
+  ): Promise<SpotifyTabTokenDto> {
+    return { accessToken: await this.connection.tokenForTab(workspaceId, userId, isFresh) };
   }
 
-  /** The tab is a device of the account's from now on. Answers with what to call it. */
-  async openTab(workspaceId: string, deviceId: string): Promise<SpotifyTabDto> {
+  /**
+   * The tab is a device of the account's from now on. Answers with what to call it.
+   * For whoever may have a key for it, and nobody else.
+   */
+  async openTab(workspaceId: string, userId: string, deviceId: string): Promise<SpotifyTabDto> {
     await this.requirePermission(workspaceId);
+    await this.connection.requireTab(workspaceId, userId);
     this.known.tabOpened(workspaceId, deviceId);
     return { ref: deviceRef(workspaceId, deviceId) };
   }

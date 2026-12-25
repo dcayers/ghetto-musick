@@ -37,6 +37,9 @@ export interface RefreshedTokens {
  */
 export type Connection = Pick<ConnectedAccount, "connectedAt">;
 
+/** A connection as it was with this refresh token, which is another after each that is rotated. */
+export type RefreshedWith = Connection & Pick<ConnectedAccount, "refreshTokenCiphertext">;
+
 export class ConnectedAccountRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -91,16 +94,26 @@ export class ConnectedAccountRepository {
     return count > 0;
   }
 
+  /**
+   * Changes nothing, and answers with false, when the connection is not there any
+   * more, or not with the refresh token that was refused.
+   */
   async markReauthorizationRequired(
     workspaceId: string,
     provider: string,
-    { connectedAt }: Connection,
+    { connectedAt, refreshTokenCiphertext }: Connection & Partial<RefreshedWith>,
     at: Date,
-  ): Promise<void> {
-    await this.prisma.connectedAccount.updateMany({
-      where: { workspaceId, provider, connectedAt },
+  ): Promise<boolean> {
+    const { count } = await this.prisma.connectedAccount.updateMany({
+      where: {
+        workspaceId,
+        provider,
+        connectedAt,
+        ...(refreshTokenCiphertext === undefined ? {} : { refreshTokenCiphertext }),
+      },
       data: { reauthorizationRequiredAt: at },
     });
+    return count > 0;
   }
 
   /** Removes the account and its tokens. Imported tracks are not touched. */

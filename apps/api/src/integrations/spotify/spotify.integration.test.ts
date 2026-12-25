@@ -394,7 +394,7 @@ describe("Spotify integration", () => {
       spotify.playlistEntries.set("pl1", [trackEntry(SPOTIFY_ID)]);
 
       await expect(imports.importPlaylist(otherWorkspaceId, "pl1")).rejects.toThrow(
-        "Spotify is not connected",
+        "Spotify is not connected.",
       );
       expect((await connection.status(otherWorkspaceId)).connected).toBe(false);
       expect(await tracksIn(otherWorkspaceId)).toHaveLength(0);
@@ -447,11 +447,20 @@ describe("Spotify integration", () => {
       );
       expect(await find()).toEqual(second);
 
+      // Nor one that has another refresh token by now than the one that was refused.
+      const mark = (connection: Parameters<typeof accounts.markReauthorizationRequired>[2]) =>
+        accounts.markReauthorizationRequired(workspaceId, "spotify", connection, new Date());
+      const { connectedAt } = second;
+      expect(await mark({ connectedAt, refreshTokenCiphertext: "an older one" })).toBe(false);
+      expect(await find()).toEqual(second);
+
       // Of the one there is it is stored, made anew or in the place of another.
       expect(await accounts.saveRefreshedTokens(workspaceId, "spotify", second, OVERWRITTEN)).toBe(
         true,
       );
       expect(await find()).toMatchObject({ accessTokenCiphertext: "overwritten" });
+      expect(await mark(await find())).toBe(true);
+      expect((await find()).reauthorizationRequiredAt).not.toBeNull();
     });
 
     it("does not finish or fail another workspace's run", async () => {

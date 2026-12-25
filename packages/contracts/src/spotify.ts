@@ -133,8 +133,8 @@ export const spotifyImportResultSchema = z.object({
  * Spotify playback — ADR-0014.
  *
  * FlowGraph does not play Spotify's audio. It asks the listener's own Spotify
- * app to: the commands below go from the web app to this API, and from this
- * API to Spotify, which passes them to whichever device the account has open.
+ * to: the commands below go from the web app to this API, and from this API to
+ * Spotify, which passes them to whichever device the account has open.
  * One of those devices can be the FlowGraph tab itself, and only for that does
  * an access token reach the browser (`spotifyTabTokenSchema`).
  *
@@ -216,6 +216,10 @@ export const spotifyTabSchema = z.object({
  * connection may do. The refresh token, which makes new ones, stays on the
  * server.
  */
+export const spotifyTabTokenQuerySchema = z.object({
+  /** Spotify refused the last one. Give one that is new, whatever was left of that. */
+  fresh: z.stringbool().default(false),
+});
 export const spotifyTabTokenSchema = z.object({
   accessToken: z.string(),
 });
@@ -405,4 +409,5 @@ export type StartSpotifyPlaybackInput = z.infer<typeof startSpotifyPlaybackSchem
 export type SpotifyPlaybackStartedDto = z.infer<typeof spotifyPlaybackStartedSchema>;
 export type OpenSpotifyTabInput = z.infer<typeof openSpotifyTabSchema>;
 export type SpotifyTabDto = z.infer<typeof spotifyTabSchema>;
+export type SpotifyTabTokenQuery = z.infer<typeof spotifyTabTokenQuerySchema>;
 export type SpotifyTabTokenDto = z.infer<typeof spotifyTabTokenSchema>;

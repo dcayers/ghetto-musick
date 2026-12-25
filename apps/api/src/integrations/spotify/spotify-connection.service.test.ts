@@ -7,6 +7,7 @@ import type {
   ConnectedAccountInput,
   ConnectedAccountRepository,
   RefreshedTokens,
+  RefreshedWith,
 } from "../connected-account.repository.js";
 import { TokenCipher } from "../token-cipher.js";
 import { InMemoryPendingAuthorizations } from "./pending-authorizations.js";
@@ -19,6 +20,7 @@ import {
   SpotifyReconnectRequiredError,
   SpotifyTabPermissionError,
 } from "./spotify-connection.service.js";
+import { SpotifyUnauthorizedError } from "./spotify-api.js";
 import { APP_ONLY_SCOPES, FakeSpotifyApi } from "./testing/fake-spotify-api.js";
 
 /**
@@ -86,11 +88,14 @@ function fakeAccounts() {
     async markReauthorizationRequired(
       workspaceId: string,
       _provider: string,
-      connection: Connection,
+      connection: Connection & Partial<RefreshedWith>,
       at: Date,
     ) {
       const row = same(workspaceId, connection);
-      if (row) rows.set(workspaceId, { ...row, reauthorizationRequiredAt: at });
+      const { refreshTokenCiphertext: refused } = connection;
+      if (!row || (refused !== undefined && refused !== row.refreshTokenCiphertext)) return false;
+      rows.set(workspaceId, { ...row, reauthorizationRequiredAt: at });
+      return true;
     },
     async disconnect(workspaceId: string) {
       return rows.delete(workspaceId);
@@ -472,11 +477,34 @@ describe("the key for the browser tab", () => {
     expect(spotify.accessTokens).toContain(next);
   });
 
-  it("is given to nobody else in the workspace", async () => {
+  it("is a new one when Spotify refused the last, however much was left of that", async () => {
+    const { service, spotify, connect } = setup();
+    await connect();
+    expect(await service.tokenForTab("w1", "u1", true)).toBe("access-2");
+    expect(spotify.refreshCalls).toBe(1);
+    // And then that one, for whoever asks.
+    expect(await service.tokenForTab("w1", "u1")).toBe("access-2");
+    expect(spotify.refreshCalls).toBe(1);
+  });
+
+  it("is not one that runs out in a moment", async () => {
+    const { service, connect, advance } = setup();
+    await connect();
+    advance(HOUR - 6 * MINUTE);
+    expect(await service.tokenForTab("w1", "u1")).toBe("access-1");
+    advance(2 * MINUTE);
+    // Good for a call of the server's own, and no more than that.
+    expect(await service.withAccessToken("w1", async (token) => token)).toBe("access-1");
+    expect(await service.tokenForTab("w1", "u1")).toBe("access-2");
+  });
+
+  it("is given to nobody else in the workspace, and neither is the tab let in", async () => {
     const { service, connect } = setup();
     await connect();
 
     await expect(service.tokenForTab("w1", "u2")).rejects.toThrow(SpotifyTabPermissionError);
+    await expect(service.requireTab("w1", "u2")).rejects.toThrow(SpotifyTabPermissionError);
+    await expect(service.requireTab("w1", "u1")).resolves.toBeUndefined();
   });
 
   it("is not given for a connection that was never asked for it", async () => {
@@ -556,8 +584,10 @@ describe("a connection that is replaced while Spotify is being asked for a token
     await connect("w1", "u2");
     answer();
 
-    await expect(late).rejects.toThrow(SpotifyReconnectRequiredError);
-    expect(stored(it).isMarked).toBe(false);
+    // It goes on with the one that there is.
+    const { access, isMarked } = stored(it);
+    expect(await late).toBe(access);
+    expect(isMarked).toBe(false);
   });
 
   it("gives nothing when it was removed", async () => {
@@ -572,6 +602,50 @@ describe("a connection that is replaced while Spotify is being asked for a token
     answer();
 
     await expect(late).rejects.toThrow(SpotifyNotConnectedError);
+  });
+});
+
+describe("two requests that renew the token, one of them from an old reading", () => {
+  /** What the next `find` answers with is from now, and comes when it is called for. */
+  function readsLate({ rows }: ReturnType<typeof setup>) {
+    const row = rows.get("w1")!;
+    const get = rows.get.bind(rows);
+    rows.get = (key) => {
+      rows.get = get;
+      return key === "w1" ? row : get(key);
+    };
+  }
+
+  it("does not take the connection to have ended", async () => {
+    const it = setup();
+    const { service, spotify, rows, connect, advance } = it;
+    spotify.rotatesRefreshTokens = true;
+    await connect();
+    advance(HOUR);
+    const old = rows.get("w1")!;
+    const renewed = await service.withAccessToken("w1", async (token) => token);
+    const now = rows.get("w1")!;
+    expect(now.refreshTokenCiphertext).not.toBe(old.refreshTokenCiphertext);
+
+    // It read the connection before that, and goes on only now.
+    rows.set("w1", old);
+    readsLate(it);
+    rows.set("w1", now);
+
+    expect(await service.tokenForTab("w1", "u1")).toBe(renewed);
+    expect(rows.get("w1")!.reauthorizationRequiredAt).toBeNull();
+  });
+
+  it("does when Spotify refuses what was just renewed", async () => {
+    const { service, spotify, rows, connect } = setup();
+    spotify.rotatesRefreshTokens = true;
+    await connect();
+    await expect(
+      service.withAccessToken("w1", async () => {
+        throw new SpotifyUnauthorizedError();
+      }),
+    ).rejects.toThrow(SpotifyReconnectRequiredError);
+    expect(rows.get("w1")!.reauthorizationRequiredAt).not.toBeNull();
   });
 });
 
