@@ -6,6 +6,8 @@ type Said = { readonly device_id: string } | undefined;
 export class FakeSdkPlayer implements SpotifySdkPlayer {
   isConnected = false;
   activations = 0;
+  /** Where it says it is in its song, while it has one on. */
+  state: { paused: boolean; position: number } | null = null;
   /** The keys it has been given, in order. */
   readonly keys: string[] = [];
   private readonly listeners = new Map<string, ((said: never) => void)[]>();
@@ -33,6 +35,10 @@ export class FakeSdkPlayer implements SpotifySdkPlayer {
   activateElement(): Promise<void> {
     this.activations += 1;
     return Promise.resolve();
+  }
+
+  getCurrentState(): Promise<{ paused: boolean; position: number } | null> {
+    return Promise.resolve(this.state);
   }
 
   addListener(event: string, listener: (said: never) => void): boolean {
