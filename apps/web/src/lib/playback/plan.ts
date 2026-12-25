@@ -103,14 +103,16 @@ export const MOVE_ON_SECONDS = 0.5;
  * Who put the clock where it is.
  *
  *  - `press` — the DJ did: Play, a place on the ruler, Next, a mix to hear.
- *  - `set`   — it was moved, and nobody pressed for that. A song ran out or
- *              could not be played, or the set was edited.
+ *  - `edit`  — the set was changed under it, by the DJ or by what was found out
+ *              about a song in it. There can be many of these in a row.
+ *  - `set`   — it was moved, and nobody pressed Play. A song ran out, or a loop
+ *              was put behind the playhead.
  *  - `clock` — it went on by itself, round a loop as well.
  *
  * What the DJ presses for is sent to Spotify at once. For all else Spotify may
  * have to be asked first, and only this tells the two apart: the place does not.
  */
-export type MovedBy = "press" | "set" | "clock";
+export type MovedBy = "press" | "edit" | "set" | "clock";
 
 /** The value of a track's `streamingProvider` for a Spotify track. */
 const SPOTIFY = "spotify";

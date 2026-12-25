@@ -137,7 +137,8 @@ export interface TransportEngine {
     /** Who put it there. The clock, when that is left out. */
     by?: MovedBy,
   ): void;
-  reset(): void;
+  /** Stops everything. `by` says who stopped it: a press of Stop, or the set itself. */
+  reset(by: MovedBy): void;
   /**
    * True when the last `sync` could not start what is due yet, because
    * something else has to fall silent first. The clock waits with it.
@@ -390,7 +391,7 @@ export class TransportController {
   }
 
   /** Quiet, with the set where it was before the mix was heard. */
-  private leaveMix(message: string, isFailure = false): void {
+  private leaveMix(message: string, isFailure = false, by: MovedBy = "set"): void {
     const { place } = this;
     const say = isFailure ? this.deps.announceFailure : this.deps.announce;
     this.audition = null;
@@ -400,7 +401,7 @@ export class TransportController {
         ? null
         : settle(this.plan, place.positionSeconds).positionSeconds;
     if (back === null) {
-      this.halt();
+      this.halt(by);
       say(message);
       return;
     }
@@ -408,7 +409,7 @@ export class TransportController {
     this.status = "paused";
     this.position = back;
     // The decks are let go of, not moved back: Play loads what it needs.
-    this.deps.engine.reset();
+    this.deps.engine.reset(by);
     this.publish();
     say(`${message} Back at ${formatDuration(back)}.`);
   }
@@ -424,8 +425,11 @@ export class TransportController {
     this.deps.announce(cursor > 0 ? `${message} Back at ${formatDuration(cursor)}.` : message);
   }
 
-  /** Quiet, with the cursor back where Play started from, without a word. */
-  private halt(): void {
+  /**
+   * Quiet, with the cursor back where Play started from, without a word. What
+   * Spotify has on by then is only stopped without a question for a press.
+   */
+  private halt(by: MovedBy = "set"): void {
     this.setTicking(false);
     this.status = "stopped";
     this.position = this.origin;
@@ -435,7 +439,7 @@ export class TransportController {
     // gives back that place, and not where the playhead was.
     const { away } = this;
     if (away !== null) this.away = { ...away, positionSeconds: away.originSeconds };
-    this.deps.engine.reset();
+    this.deps.engine.reset(by);
     this.publish();
   }
 
@@ -498,7 +502,7 @@ export class TransportController {
       return;
     }
     if (this.settleAt(Math.min(this.position, plan.totalSeconds))) {
-      this.syncEngine(true, "set");
+      this.syncEngine(true, "edit");
       this.publish();
     }
   }
@@ -742,7 +746,7 @@ export class TransportController {
     this.audition = after;
     const place = this.position - before.outgoingZeroSeconds + after.outgoingZeroSeconds;
     if (this.settleAt(Math.max(place, after.startSeconds))) {
-      this.syncEngine(true, "set");
+      this.syncEngine(true, "edit");
       this.publish();
     }
   }
@@ -918,10 +922,10 @@ export class TransportController {
       return;
     }
     if (this.audition !== null) {
-      this.leaveMix("Stopped.");
+      this.leaveMix("Stopped.", false, "press");
       return;
     }
-    this.halt();
+    this.halt("press");
     this.sayBack("Playback stopped.");
   }
 

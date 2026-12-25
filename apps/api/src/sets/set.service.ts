@@ -116,12 +116,7 @@ export class SetService {
       workspaceId,
       setId,
       { trackId: input.trackId, notes: input.notes, ...checkedTrim(input, UNTRIMMED) },
-      (ranks) => {
-        // Clamped rather than rejected: a drop at the end of a list that grew
-        // underneath you is still plainly a request to append.
-        const at = Math.max(0, Math.min(ranks.length, input.position ?? ranks.length));
-        return rankBetween(ranks[at - 1] ?? null, ranks[at] ?? null);
-      },
+      (ranks) => rankAt(ranks, input.position),
     );
 
     if (!created) throw new SetNotFoundError(setId);
@@ -176,7 +171,15 @@ export class SetService {
   }
 }
 
-const UNTRIMMED: SetItemTrim = { inSeconds: null, outSeconds: null };
+/** The rank of a new item at a position, or at the end when none is given. */
+export function rankAt(ranks: readonly string[], position: number | undefined): string {
+  // Clamped rather than rejected: a drop at the end of a list that grew
+  // underneath you is still plainly a request to append.
+  const at = Math.max(0, Math.min(ranks.length, position ?? ranks.length));
+  return rankBetween(ranks[at - 1] ?? null, ranks[at] ?? null);
+}
+
+export const UNTRIMMED: SetItemTrim = { inSeconds: null, outSeconds: null };
 
 /**
  * The points an item will have: those sent, and the stored one for any that
@@ -186,7 +189,7 @@ const UNTRIMMED: SetItemTrim = { inSeconds: null, outSeconds: null };
  * stored, and two points that round together are refused as a bad request
  * instead of by the database.
  */
-function checkedTrim(
+export function checkedTrim(
   sent: Pick<UpdateSetItemInput, "inSeconds" | "outSeconds">,
   stored: SetItemTrim,
 ): SetItemTrim {
@@ -214,7 +217,7 @@ export function trimOf(item: Pick<SetItem, "inSeconds" | "outSeconds">): SetItem
  * `targetBpm` is widened on the way out — the same conversion the track and
  * transition mappers make.
  */
-function toSetDto(set: SetRecord): SetDto {
+export function toSetDto(set: SetRecord): SetDto {
   return {
     id: set.id,
     workspaceId: set.workspaceId,
@@ -233,7 +236,7 @@ function toSetSummaryDto(set: SetWithItemCount): SetSummaryDto {
   return { ...toSetDto(set), itemCount: set._count.items };
 }
 
-function toItemDto(item: SetItemWithTrack): SetItemDto {
+export function toItemDto(item: SetItemWithTrack): SetItemDto {
   return {
     id: item.id,
     trackId: item.trackId,

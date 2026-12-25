@@ -52,6 +52,10 @@ const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
 const TRANSITION = /^\/v1\/transitions\/[^/]+$/;
 const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
 const PLAYBACK = "/src/state/playback.ts";
+/** The lanes' names, over the left of the window. */
+const GUTTER = 52;
+/** How near a side of the window something in hand has the lanes move along under it. */
+const EDGE = 40;
 
 const pathOf = (request: Request) => new URL(request.url()).pathname;
 
@@ -114,8 +118,20 @@ test.describe("zooming the Timeline in to the beat", () => {
     }, seconds * CLOSEST);
   const scrolledTo = () => scroller().evaluate((element) => element.scrollLeft);
   const guide = () => page.getByTestId("snap-guide");
+  /**
+   * A place to hold something at and let go of it. Near a side of the window the
+   * lanes go on moving for as long as it is held there, and where it lands is
+   * then a matter of how fast the machine is.
+   */
+  const clearOfEdges = async (x: number) => {
+    const view = await boxOf(scroller());
+    expect(x, "clear of the left of the window").toBeGreaterThan(view.x + GUTTER + EDGE);
+    expect(x, "clear of the right of the window").toBeLessThan(view.x + view.width - EDGE);
+    return x;
+  };
   /** Takes hold here, carries it this many pixels along, and leaves it held. */
   const carry = async (from: { x: number; y: number }, px: number) => {
+    await clearOfEdges(from.x + px);
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(from.x + px, from.y, { steps: 8 });
@@ -458,7 +474,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(from.x + 20, from.y + 5, { steps: 3 });
-    await page.mouse.move(x, y, { steps: 8 });
+    await page.mouse.move(await clearOfEdges(x), y, { steps: 8 });
     await page.mouse.move(x + 1, y);
     await expect(page.getByTestId("effect-readout")).toContainText("0:33.3 · bar 17 beat 3");
     const added = landed("POST", EFFECTS);
@@ -479,7 +495,7 @@ test.describe("zooming the Timeline in to the beat", () => {
     const held = await boxOf(drawn);
     await page.mouse.move(held.x + 200, held.y + held.height / 2);
     await page.mouse.down();
-    await page.mouse.move(held.x + 230, held.y + held.height / 2, { steps: 6 });
+    await page.mouse.move(await clearOfEdges(held.x + 230), held.y + held.height / 2, { steps: 6 });
     await page.mouse.up();
     await saved;
     await expect
@@ -526,12 +542,13 @@ test.describe("zooming the Timeline in to the beat", () => {
     await expect(itemAt(2).getByText(SHAPED!.title, { exact: true }).first()).toBeInViewport();
 
     // Shift and a drag along the ruler, on to beats of the song.
-    await scrollTo(20);
+    await scrollTo(21.5);
     const y = (await boxOf(ruler())).y + 6;
     await page.keyboard.down("Shift");
-    await page.mouse.move((await xOf(22.3)) + 6, y);
+    await page.mouse.move(await clearOfEdges((await xOf(22.3)) + 6), y);
     await page.mouse.down();
-    await page.mouse.move((await xOf(30.3)) - 9, y, { steps: 6 });
+    await page.mouse.move(await clearOfEdges((await xOf(30.3)) - 9), y, { steps: 6 });
+    await expect(page.getByTestId("loop-readout")).toHaveText("0:22.3 to 0:30.3, 4 bars");
     await page.mouse.up();
     await page.keyboard.up("Shift");
     const loop = await page.evaluate(async (path) => {
@@ -732,9 +749,9 @@ test.describe("zooming the Timeline in to the beat", () => {
     await scrollTo(20);
     const y = (await boxOf(ruler())).y + 6;
     await page.keyboard.down("Shift");
-    await page.mouse.move(await xOf(23.3), y);
+    await page.mouse.move(await clearOfEdges(await xOf(23.3)), y);
     await page.mouse.down();
-    await page.mouse.move(await xOf(26.3), y, { steps: 6 });
+    await page.mouse.move(await clearOfEdges(await xOf(26.3)), y, { steps: 6 });
     await page.mouse.up();
     await page.keyboard.up("Shift");
     const loop = () =>

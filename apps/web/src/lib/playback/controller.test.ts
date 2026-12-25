@@ -44,7 +44,8 @@ function harness(plan: PlaybackPlan = TWO) {
   const plans: PlaybackPlan[] = [];
   /** Of each sync, whether the set moved by itself. */
   const movedBy: MovedBy[] = [];
-  let resets = 0;
+  /** Who stopped it, each time that everything was. */
+  const stoppedBy: MovedBy[] = [];
   const engine = { waiting: false, isTooSoon: false };
   const snapshots: TransportSnapshot[] = [];
 
@@ -55,8 +56,8 @@ function harness(plan: PlaybackPlan = TWO) {
         movedBy.push(by);
         syncs.push({ position, playing, jumped });
       },
-      reset: () => {
-        resets += 1;
+      reset: (by) => {
+        stoppedBy.push(by);
         engine.isTooSoon = false;
       },
       get waiting() {
@@ -92,7 +93,8 @@ function harness(plan: PlaybackPlan = TWO) {
     plans,
     movedBy,
     snapshots,
-    resets: () => resets,
+    stoppedBy,
+    resets: () => stoppedBy.length,
     ticking: () => ticking,
     /** Lets `seconds` pass and runs one tick, as the timer would. */
     pass: (seconds: number) => {
@@ -797,6 +799,22 @@ describe("hearing one mix", () => {
     inSet: false,
   });
 
+  it("says who stopped it: a press of Stop, or its own end", () => {
+    const h = harness(SET);
+    h.controller.hear(MIX);
+    h.pass(2);
+    h.stoppedBy.splice(0);
+    h.controller.stop();
+    expect(h.stoppedBy).toEqual(["press"]);
+
+    h.controller.hear(MIX);
+    h.pass(2);
+    h.stoppedBy.splice(0);
+    h.pass(1000);
+    expect(h.state().audition).toBeNull();
+    expect(h.stoppedBy).toEqual(["set"]);
+  });
+
   it("starts at the start of the window and says what it is", () => {
     const { controller, state, said, syncs, ticking, plans } = harness(SET);
     controller.hear(MIX);
@@ -1271,17 +1289,17 @@ describe("TransportController: who moved it", () => {
   /** The first song would not play any more. */
   const FAILED = planOf(entry(0, 0, 100, STREAMING), entry(1, 100, 200));
 
-  it.each([
-    ["a song that failed", (c: TransportController) => c.setPlan(FAILED, "Friday")],
-    ["a length that was found out", (c: TransportController) => c.correctPlan(FAILED, "Friday")],
-    ["a song that ran out", (c: TransportController) => c.songEnded(100)],
-  ])("says that nobody pressed for %s", (_name, move) => {
+  it.each<[string, (c: TransportController) => void, MovedBy]>([
+    ["a song that failed", (c) => c.setPlan(FAILED, "Friday"), "edit"],
+    ["a length that was found out", (c) => c.correctPlan(FAILED, "Friday"), "edit"],
+    ["a song that ran out", (c) => c.songEnded(100), "set"],
+  ])("says that nobody pressed for %s", (_name, move, by) => {
     const { controller, movedBy, state, pass } = harness();
     controller.play();
     pass(40);
     move(controller);
     expect(state().positionSeconds).toBe(100);
-    expect(movedBy.at(-1)).toBe("set");
+    expect(movedBy.at(-1)).toBe(by);
     pass(0.05);
     expect(movedBy.at(-1)).toBe("clock");
   });
@@ -1307,5 +1325,27 @@ describe("TransportController: who moved it", () => {
     expect(state().positionSeconds).toBe(100);
     expect(movedBy.at(-1)).toBe("press");
     expect(movedBy).not.toContain("set");
+  });
+
+  const ONE = planOf(entry(0, 0, 100));
+  it.each<[string, (h: ReturnType<typeof harness>) => void]>([
+    ["at its end", (h) => h.pass(1000)],
+    ["when its last song is taken out", (h) => h.controller.setPlan(ONE, "Friday")],
+    ["when another set is opened", (h) => h.controller.open(0)],
+  ])("says that nobody pressed Stop for a set that is over %s", (_name, end) => {
+    const h = harness(planOf(entry(0, 0, 100), entry(1, 100, 200)));
+    h.controller.playFrom(120);
+    h.stoppedBy.splice(0);
+    end(h);
+    expect(h.state().status).toBe("stopped");
+    expect(h.stoppedBy.length).toBeGreaterThan(0);
+    expect(h.stoppedBy).not.toContain("press");
+  });
+
+  it("says that somebody pressed Stop", () => {
+    const h = harness();
+    h.controller.playFrom(120);
+    h.controller.stop();
+    expect(h.stoppedBy).toEqual(["press"]);
   });
 });

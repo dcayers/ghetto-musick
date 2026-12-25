@@ -166,6 +166,10 @@ test.describe("splitting a song on the Timeline", () => {
     await expect(clips()).toHaveCount(parts.length);
     await expect.poll(partsOnServer).toEqual(parts);
     await expect.poll(effectsOnServer).toEqual(effects);
+    // The page can still wait to hear of it, and the next step for the page.
+    await expect(
+      page.getByRole("status").getByText("Saved", { exact: true }),
+    ).toBeVisible();
   };
 
   /** Waits for the first song's cut to be saved, on both sides of it, and says where it is. */
@@ -522,7 +526,9 @@ test.describe("splitting a song on the Timeline", () => {
     );
     await press("s");
     await expect(
-      said(`Could not split ${LOW.title}, so it is one clip again.`),
+      said(
+        `Could not split ${LOW.title}, so it is one clip again. The server said no. Press S again to split.`,
+      ),
     ).toBeVisible();
     await expectSaved(WHOLE, effects);
   });
