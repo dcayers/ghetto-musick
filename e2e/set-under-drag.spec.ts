@@ -179,7 +179,6 @@ test.describe("a set that changes under the DJ's hands", () => {
     );
     await expect(clip(2, INNERBLOOM)).toBeVisible();
     await expect(order().getByRole("button", { name: /^Position/ })).toHaveCount(2);
-    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/taken-back.png` });
     // Longer than anything stands that is only told.
     await page.waitForTimeout(6_500);
     await expect(told).toBeVisible();
@@ -206,7 +205,6 @@ test.describe("a set that changes under the DJ's hands", () => {
     await expect(page.getByText(/^Could not make 3 of your changes: /).last()).toHaveText(
       "Could not make 3 of your changes: trim Strobe, trim Opus and trim Innerbloom. You are signed out. Sign in again to go on.",
     );
-    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/signed-out.png` });
     expect(sent).toBe(1);
     await page.unrouteAll({ behavior: "wait" });
   });
