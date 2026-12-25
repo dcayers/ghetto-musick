@@ -1,4 +1,4 @@
-import type { PrismaClient, Set as SetRecord, SetItem, Track } from "@flowgraph/db";
+import type { Prisma, PrismaClient, Set as SetRecord, SetItem, Track } from "@flowgraph/db";
 import type { CreateSetInput, UpdateSetInput } from "@flowgraph/contracts";
 import { newId } from "@flowgraph/contracts";
 import { lockSet } from "./set-lock.js";
@@ -40,6 +40,57 @@ export interface SetItemFields {
 /** A set row with its item count, counted by the database in the same query. */
 export type SetWithItemCount = SetRecord & { _count: { items: number } };
 
+/**
+ * Items in rank order.
+ *
+ * `rank` alone is a total order within a set — the unique constraint on
+ * `(setId, rank)` guarantees no ties — so no tiebreaker column is needed.
+ *
+ * A function, as the two below it are, so that `SetEditRepository` reads and
+ * writes an item the way this repository does and not in a second way.
+ */
+export function findItems(
+  client: Prisma.TransactionClient,
+  workspaceId: string,
+  setId: string,
+): Promise<SetItemWithTrack[]> {
+  return client.setItem.findMany({
+    // Scoped through the set's workspace, not just by setId — otherwise a
+    // known set id from another workspace would read its items.
+    where: { setId, set: { workspaceId } },
+    include: { track: { include: { localFile: { select: { missing: true } } } } },
+    orderBy: { rank: "asc" },
+  });
+}
+
+export interface NewSetItem extends SetItemFields {
+  readonly id: string;
+  readonly trackId: string;
+  readonly rank: string;
+}
+
+/** The row of a new item. */
+export function newItemRow(setId: string, item: NewSetItem) {
+  return {
+    id: item.id,
+    setId,
+    trackId: item.trackId,
+    rank: item.rank,
+    notes: item.notes ?? null,
+    inSeconds: item.inSeconds ?? null,
+    outSeconds: item.outSeconds ?? null,
+  };
+}
+
+/** The columns to write for a change: `undefined` leaves one as it is. */
+export function changedItemColumns({ notes, inSeconds, outSeconds }: SetItemFields) {
+  return {
+    ...(notes !== undefined ? { notes } : {}),
+    ...(inSeconds !== undefined ? { inSeconds } : {}),
+    ...(outSeconds !== undefined ? { outSeconds } : {}),
+  };
+}
+
 export class SetRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -69,20 +120,8 @@ export class SetRepository {
     return this.prisma.set.findFirst({ where: { id: setId, workspaceId } });
   }
 
-  /**
-   * Items in rank order.
-   *
-   * `rank` alone is a total order within a set — the unique constraint on
-   * `(setId, rank)` guarantees no ties — so no tiebreaker column is needed.
-   */
   async listItems(workspaceId: string, setId: string): Promise<SetItemWithTrack[]> {
-    return this.prisma.setItem.findMany({
-      // Scoped through the set's workspace, not just by setId — otherwise a
-      // known set id from another workspace would read its items.
-      where: { setId, set: { workspaceId } },
-      include: { track: { include: { localFile: { select: { missing: true } } } } },
-      orderBy: { rank: "asc" },
-    });
+    return findItems(this.prisma, workspaceId, setId);
   }
 
   async updateSet(
@@ -147,15 +186,11 @@ export class SetRepository {
       });
 
       const created = await tx.setItem.create({
-        data: {
+        data: newItemRow(setId, {
+          ...input,
           id: newId(),
-          setId,
-          trackId: input.trackId,
           rank: rankFor(existing.map((item) => item.rank)),
-          notes: input.notes ?? null,
-          inSeconds: input.inSeconds ?? null,
-          outSeconds: input.outSeconds ?? null,
-        },
+        }),
         include: { track: { include: { localFile: { select: { missing: true } } } } },
       });
 
@@ -197,15 +232,10 @@ export class SetRepository {
       if (locked.length === 0) return null;
 
       const stored = await tx.setItem.findUniqueOrThrow({ where: { id: itemId } });
-      const { notes, inSeconds, outSeconds } = fieldsFor(stored);
 
       const updated = await tx.setItem.update({
         where: { id: itemId },
-        data: {
-          ...(notes !== undefined ? { notes } : {}),
-          ...(inSeconds !== undefined ? { inSeconds } : {}),
-          ...(outSeconds !== undefined ? { outSeconds } : {}),
-        },
+        data: changedItemColumns(fieldsFor(stored)),
         include: { track: { include: { localFile: { select: { missing: true } } } } },
       });
 
