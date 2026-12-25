@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type * as EffectsWindow from "../lib/effects-window.js";
 import { FakeSpotifySdk } from "../lib/fake-spotify-sdk.js";
+import { FakeAudioContext } from "../lib/playback/fake-audio-context.js";
 import { FakeSpotify, TimedAudioElement } from "../lib/playback/fake-listening.js";
 import type * as SpotifyApi from "../lib/spotify-api.js";
 import type { SpotifyOpenDevice, SpotifyStartReason } from "../lib/spotify-api.js";
 import type * as TabPlayer from "../lib/spotify-tab-player.js";
 import { TAB_TROUBLE } from "../lib/spotify-tab-player.js";
 import { TRACKS, type WorkspaceSet, type WorkspaceTrack } from "../lib/workspace-data.js";
-import { playOnOfferedDevice, setSpotifyAccess, usePlayback } from "./playback.js";
+import {
+  playOnOfferedDevice,
+  setSetEffects,
+  setSpotifyAccess,
+  usePlayback,
+} from "./playback.js";
 import {
   chooseSpotifyDevice,
   forgetSpotifyDevices,
@@ -15,6 +22,7 @@ import {
   useSpotifyDevices,
   whereSpotifyPlays,
 } from "./spotify-devices.js";
+import { turnOffSpotifyEffects, turnOnSpotifyEffects, useSpotifyEffects } from "./spotify-effects.js";
 import { closeTabPlayer, openTabPlayer } from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
@@ -41,10 +49,28 @@ const world = vi.hoisted(() => ({
   /** For how long after a start in the tab Spotify still says something else, in s, and what. */
   slow: { seconds: 0, says: "nothing" as "nothing" | "not begun" | "their own music" },
   startedAt: 0,
+  /** The window for effects, while it is open. Null when the browser blocks it. */
+  helper: null as { deps: EffectsWindow.EffectsWindowDeps; focused: number } | null,
+  isHelperBlocked: false,
   /** The device that each Play was for, and what it came from. */
   plays: [] as { ref: string | null; by: SpotifyStartReason }[],
 }));
 
+vi.mock("../lib/effects-window.js", () => ({
+  canHearTab: () => true,
+  openEffectsWindow: (deps: EffectsWindow.EffectsWindowDeps) => {
+    if (world.isHelperBlocked) return null;
+    const helper = { deps, focused: 0 };
+    world.helper = helper;
+    return {
+      focus: () => (helper.focused += 1),
+      close: () => {
+        world.helper = null;
+        deps.onClosed();
+      },
+    };
+  },
+}));
 vi.mock("../lib/spotify-tab-player.js", async (original) => ({
   ...(await original<typeof TabPlayer>()),
   canPlaySpotify: async () => true,
@@ -192,6 +218,8 @@ beforeEach(() => {
   world.isListDown = false;
   world.late = { device: null, looks: 0 };
   world.plays = [];
+  world.helper = null;
+  world.isHelperBlocked = false;
   forgetSpotifyDevices();
   setSpotifyAccess("ready");
   openSet();
@@ -199,6 +227,8 @@ beforeEach(() => {
 afterEach(async () => {
   transport().stop();
   transport().stop();
+  turnOffSpotifyEffects();
+  setSetEffects([]);
   await pass(20);
   closeTabPlayer();
   setSpotifyAccess("unconfigured");
@@ -660,5 +690,95 @@ describe("FlowGraph in two windows", () => {
     expect(world.plays).toEqual([{ ref: null, by: "press" }]);
     expect(world.spotify.commands).toEqual([]);
     expect(devices().trouble?.offer ?? null).toBeNull();
+  });
+});
+
+describe("effects on a song that Spotify plays in this tab", () => {
+  const sounding = () => transport().soundingNow.names;
+  let context: FakeAudioContext;
+
+  /** A set of one song with a filter over all of it, playing in the tab. */
+  async function playInTab(): Promise<void> {
+    openTabPlayer();
+    await opens("a");
+    const { items } = useWorkspace.getState().set;
+    setSetEffects([
+      {
+        id: "sweep",
+        setItemId: items[0]!.id,
+        startSeconds: 0,
+        durationSeconds: 100,
+        kind: "filter",
+        params: { mode: "highpass", from: 0.5, to: 0.5 },
+      },
+    ]);
+    await press();
+  }
+  /** The DJ shares the tab in the small window. */
+  function share(): void {
+    context = new FakeAudioContext();
+    const source = context.createMediaElementSource(null) as unknown as AudioNode;
+    world.helper!.deps.onSound({ context: context.asContext(), source });
+  }
+  const highpass = () =>
+    context.nodes.find(({ kind, type }) => kind === "biquad" && type === "highpass")!.frequency
+      .target;
+
+  it("are a plan until the DJ turns them on, and are heard from then on", async () => {
+    await playInTab();
+    expect(sounding()).toEqual([]);
+
+    turnOnSpotifyEffects();
+    expect(useSpotifyEffects.getState().status).toBe("asking");
+    await pass(1);
+    expect(sounding()).toEqual([]);
+
+    share();
+    await pass(1);
+    expect(useSpotifyEffects.getState().status).toBe("on");
+    expect(sounding()).toEqual(["High-pass"]);
+    expect(highpass()).toBeCloseTo(632, 0);
+    // The song played on, and Spotify was told nothing of it.
+    expect(world.plays).toHaveLength(1);
+    expect(world.spotify.commands).toHaveLength(1);
+    expect(transport().status).toBe("playing");
+  });
+
+  it("are off again when the window is closed, and the song plays on", async () => {
+    await playInTab();
+    turnOnSpotifyEffects();
+    share();
+    await pass(1);
+    turnOffSpotifyEffects();
+    await pass(1);
+    expect(sounding()).toEqual([]);
+    expect(messages()).toContain("Effects on Spotify songs are off.");
+    expect(world.spotify.commands).toHaveLength(1);
+    expect(transport().status).toBe("playing");
+  });
+
+  it("are not said to be heard on another device", async () => {
+    await playInTab();
+    turnOnSpotifyEffects();
+    share();
+    await stop();
+    world.devices = [...world.devices, MAC];
+    await readSpotifyDevices(true);
+    chooseSpotifyDevice("mac");
+    expect(transport().plan.hasSpotifyEffects).toBeUndefined();
+    chooseSpotifyDevice("ref-a");
+    expect(transport().plan.hasSpotifyEffects).toBe(true);
+  });
+
+  it("say so when the browser blocks the window, and bring it forward when it is open", () => {
+    world.isHelperBlocked = true;
+    turnOnSpotifyEffects();
+    expect(messages().at(-1)).toContain("Allow pop-ups for FlowGraph");
+    expect(useSpotifyEffects.getState().status).toBe("off");
+
+    world.isHelperBlocked = false;
+    turnOnSpotifyEffects();
+    turnOnSpotifyEffects();
+    expect(world.helper?.focused).toBe(1);
   });
 });

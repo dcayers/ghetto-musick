@@ -13,6 +13,7 @@ import { IconButton } from "./ui.js";
 import { cx, Truncate } from "./primitives.js";
 import { LoopControl } from "./loop-control.js";
 import { SpotifyDeviceControl } from "./spotify/device-control.js";
+import { SpotifyEffectsControl } from "./spotify/effects-control.js";
 import { letGoOfKeyboard } from "./transport-keys.js";
 import {
   playBlocker,
@@ -68,7 +69,7 @@ function Transport() {
   const step = usePlayback((state) => state.step);
   const spotify = usePlayback((state) => state.spotify);
   const loop = usePlayback((state) => state.loop);
-  // Only ever about songs played from a file: nothing is done to Spotify's.
+  // About a song on Spotify only while the DJ has effects on for those.
   const doing = usePlayback((state) => state.soundingNow.names).join(" · ");
   const isStopped = status === "stopped";
   // As the top bar's Play: one that only Spotify's connection is stopping can
@@ -284,6 +285,7 @@ function Transport() {
       </div>
 
       {isDeviceShown && <SpotifyDeviceControl isBare={credit !== null} />}
+      <SpotifyEffectsControl isNeeded={usesSpotify} />
 
       <LoopControl />
 

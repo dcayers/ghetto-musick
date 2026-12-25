@@ -77,6 +77,17 @@ describe("Spotify's player in the tab", () => {
     expect(said).toEqual(["ready ref-of-a", "lost", "ready ref-of-b"]);
   });
 
+  it("says where it is in its song, and nothing while it has none or is closed", async () => {
+    const { sdk, player, open } = setup();
+    expect(await player.place()).toBeNull();
+    await open();
+    expect(await player.place()).toBeNull();
+    sdk.newest.state = { paused: false, position: 61_500 };
+    expect(await player.place()).toEqual({ positionMs: 61_500, isPaused: false });
+    player.close();
+    expect(await player.place()).toBeNull();
+  });
+
   it("is not one when the connection was gone before the server had its name", async () => {
     const { sdk, said, open, pass } = setup();
     await open();

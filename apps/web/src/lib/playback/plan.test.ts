@@ -896,6 +896,42 @@ describe("effects in the plan", () => {
     expect(soundingNow(plan, 25, true).effectIds).toEqual([]);
   });
 
+  it("lays effects over a song on Spotify once they are heard there, and nothing else", () => {
+    const streamed = tracks.map((each) =>
+      each.id === "a" || each.id === "b"
+        ? { ...each, source: "streaming" as const, streamingProvider: "spotify" as const }
+        : each,
+    );
+    const build = (hasSpotifyEffects: boolean) =>
+      buildPlan(
+        setOf("a", "b"),
+        streamed,
+        [],
+        new Map(),
+        "ready",
+        [
+          effect({
+            id: "reverb",
+            setItemId: "item-0",
+            kind: "reverb",
+            params: { mix: 0.5, decaySeconds: 2 },
+          }),
+        ],
+        hasSpotifyEffects,
+      );
+    const off = build(false);
+    const on = build(true);
+    expect(off.hasSpotifyEffects).toBeUndefined();
+    expect(on.hasSpotifyEffects).toBe(true);
+    expect(on.entries.map((entry) => entry.effects.map(({ id }) => id))).toEqual([["reverb"], []]);
+    // The songs come and go as they did: still no fade, and still a cut.
+    const without = ({ entries }: PlaybackPlan) => entries.map((entry) => ({ ...entry, effects: [] }));
+    expect(without(on)).toEqual(without(off));
+    // It is not this page's Web Audio that they go through.
+    expect(soundingNow(on, 25, false).names).toEqual(["Reverb"]);
+    expect(needsProcessing(on)).toBe(false);
+  });
+
   it("names nothing a browser without Web Audio cannot play", () => {
     const plan = buildPlan(setOf("a"), tracks, [], new Map(), "unconfigured", [
       effect({ id: "level", setItemId: "item-0" }),

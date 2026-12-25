@@ -670,7 +670,7 @@ test.describe("planning a set from a Serato library", () => {
     // order is read the way a screen reader would say it.
     const card = (target: Page, position: number, title: string) =>
       target.getByRole("button", { name: new RegExp(`^Position ${position} of 2, ${title} by`) });
-    const reorderPath = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
+    const editsPath = /^\/v1\/sets\/[^/]+\/edits$/;
 
     await expect(card(page, 1, LOCAL_TRACK.title)).toBeVisible();
     await expect(card(page, 2, STREAMING_TRACK.title)).toBeVisible();
@@ -678,7 +678,7 @@ test.describe("planning a set from a Serato library", () => {
     // Alt+Right is the timeline's keyboard reorder, the same store action as
     // the drag.
     await card(page, 1, LOCAL_TRACK.title).focus();
-    const moved = writeLanded(page, "PATCH", reorderPath);
+    const moved = writeLanded(page, "POST", editsPath);
     await page.keyboard.press("Alt+ArrowRight");
     await moved;
     await expect(card(page, 1, STREAMING_TRACK.title)).toBeVisible();
@@ -693,7 +693,7 @@ test.describe("planning a set from a Serato library", () => {
     // Pressed with focus still on a timeline card: the timeline is a listbox,
     // which is exactly where the shortcut must keep working.
     await expectFocusOutsideTextEntry(page);
-    const movedBack = writeLanded(page, "PATCH", reorderPath);
+    const movedBack = writeLanded(page, "POST", editsPath);
     await page.keyboard.press(UNDO);
     await movedBack;
     await expect(card(page, 1, LOCAL_TRACK.title)).toBeVisible();
@@ -1015,8 +1015,6 @@ test.describe("planning a set from a Serato library", () => {
     // The set is "Rooftop" with the streaming track alone in it. The local
     // track goes in and comes back out, so the steps after this one see the
     // set they were left.
-    const setItemPath = /^\/v1\/sets\/[^/]+\/items$/;
-    const reorderPath = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
     const editsPath = /^\/v1\/sets\/[^/]+\/edits$/;
 
     await page.getByRole("radio", { name: "List" }).click();
@@ -1045,7 +1043,7 @@ test.describe("planning a set from a Serato library", () => {
       .getByRole("grid", { name: "Tracks" })
       .getByRole("row", { name: new RegExp(`^${LOCAL_TRACK.title} by`) })
       .click();
-    const added = writeLanded(page, "POST", setItemPath);
+    const added = writeLanded(page, "POST", editsPath);
     await page.getByRole("button", { name: `Add ${LOCAL_TRACK.title} to the set` }).click();
     await added;
 
@@ -1077,7 +1075,7 @@ test.describe("planning a set from a Serato library", () => {
 
     // Alt+Up, with focus still on the row, moves it through the store's own
     // reorder — the timeline's action and the timeline's write.
-    const moved = writeLanded(page, "PATCH", reorderPath);
+    const moved = writeLanded(page, "POST", editsPath);
     await page.keyboard.press("Alt+ArrowUp");
     await moved;
     await expect(rows.nth(0).getByRole("rowheader")).toHaveText(LOCAL_TRACK.title);
@@ -1181,7 +1179,7 @@ test.describe("planning a set from a Serato library", () => {
 
     // Alt+Left, the panel's own keyboard reorder, through the same action.
     await card(2, LOCAL_TRACK.title).focus();
-    const moved = writeLanded(page, "PATCH", /^\/v1\/sets\/[^/]+\/items\/reorder$/);
+    const moved = writeLanded(page, "POST", /^\/v1\/sets\/[^/]+\/edits$/);
     await page.keyboard.press("Alt+ArrowLeft");
     await moved;
     await expect(card(1, LOCAL_TRACK.title)).toBeFocused();

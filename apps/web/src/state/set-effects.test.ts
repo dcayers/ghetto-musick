@@ -11,18 +11,11 @@ import { usePlayback } from "./playback.js";
 import { useSetEffects, type NewEffect } from "./set-effects.js";
 import { historySettled, setWritesSettled, useWorkspace } from "./workspace.js";
 
-vi.mock("../lib/set-effects-api.js", () => ({
-  listSetEffects: vi.fn(),
-  createSetEffect: vi.fn(),
-  updateSetEffect: vi.fn(),
-  deleteSetEffect: vi.fn(),
-}));
+vi.mock("../lib/set-effects-api.js", () => ({ listSetEffects: vi.fn() }));
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
-  addSetItem: vi.fn(),
   applySetEdits: vi.fn(),
   getSet: vi.fn(),
-  reorderSetItem: vi.fn(),
 }));
 
 /**
@@ -43,13 +36,11 @@ let rows: SetEffect[] = [];
 let songs: readonly SongRow[] = [];
 let version = 1;
 let nextRow = 0;
-let nextItem = 0;
 /** Errors to answer the next requests with, whichever they are. */
 let refusals: Error[] = [];
 /** Requests wait for this while it is set. */
 let gate: Promise<void> | null = null;
 
-const gone = () => new ApiError("Effect not found", 404);
 const refused = () => new ApiError("The server said no.", 403);
 
 async function answer(): Promise<void> {
@@ -181,42 +172,15 @@ beforeEach(() => {
     await answer();
     return [...rows];
   });
-  api.createSetEffect.mockImplementation(async (_setId, effect) => {
-    await answer();
-    const row = rowOf({ ...effect, id: `row-${nextRow + 1}` } as SetEffect);
-    rows = [...rows, row];
-    return row;
-  });
-  api.updateSetEffect.mockImplementation(async (_setId, id, patch) => {
-    await answer();
-    const row = rows.find((held) => held.id === id);
-    if (!row) throw gone();
-    const next = { ...row, ...patch } as SetEffect;
-    rows = rows.map((held) => (held === row ? next : held));
-    return next;
-  });
-  api.deleteSetEffect.mockImplementation(async (_setId, id) => {
-    await answer();
-    if (!rows.some((held) => held.id === id)) throw gone();
-    rows = rows.filter((held) => held.id !== id);
-  });
   const set = () => ({ name: "Friday", version, songs, clips: rows });
   sets.getSet.mockImplementation(async (id) => contentsOf(id, set()));
-  sets.applySetEdits.mockImplementation(async (id, edits, expected) => {
+  sets.applySetEdits.mockImplementation(async (id, key, edits) => {
     await answer();
-    const done = editSetRow(id, set(), edits, expected);
+    const done = editSetRow(id, set(), key, edits);
     ({ version, songs } = done.set);
     rows = [...done.set.clips];
-    return { ...contentsOf(id, done.set), ids: done.ids };
+    return done.answer;
   });
-  sets.addSetItem.mockImplementation(async (_setId, { trackId, position }) => {
-    await answer();
-    nextItem += 1;
-    const song = { id: `again-${nextItem}`, trackId, notes: null, inSeconds: null, outSeconds: null };
-    songs = songs.toSpliced(position!, 0, song);
-    return song as never;
-  });
-  sets.reorderSetItem.mockResolvedValue({} as never);
 });
 
 afterEach(async () => {
@@ -274,7 +238,7 @@ describe("loading", () => {
     workspace().undo();
     workspace().undo();
     expect(effects()).toEqual([]);
-    expect(api.createSetEffect).not.toHaveBeenCalled();
+    expect(sets.applySetEdits).not.toHaveBeenCalled();
   });
 });
 
@@ -321,14 +285,21 @@ describe("editing", () => {
 
     useSetEffects.getState().tryOut(null);
     expect(usePlayback.getState().plan.entries[0]!.effects).toEqual([effect]);
-    expect(api.updateSetEffect).not.toHaveBeenCalled();
+    expect(sets.applySetEdits).not.toHaveBeenCalled();
   });
 
-  it("sends only what changed", async () => {
+  it("sends only what changed, and where the clip was before", async () => {
     await openLive([rowOf()]);
     useSetEffects.getState().update(only().id, { startSeconds: 12, durationSeconds: 8 });
     await settled();
-    expect(api.updateSetEffect.mock.lastCall?.[2]).toEqual({ startSeconds: 12 });
+    expect(sets.applySetEdits.mock.lastCall?.[2]).toEqual([
+      {
+        op: "updateEffect",
+        effectId: only().id,
+        changes: { startSeconds: 12 },
+        expect: { setItemId: "item-a", startSeconds: 10, durationSeconds: 8 },
+      },
+    ]);
   });
 
   it("does nothing at all for an edit that changes nothing", async () => {
@@ -339,7 +310,7 @@ describe("editing", () => {
       .update(id, { startSeconds, params: { ...DEFAULT_PARAMS.echo } });
     expect(isChanged).toBe(false);
     expect(workspace().past).toEqual([]);
-    expect(api.updateSetEffect).not.toHaveBeenCalled();
+    expect(sets.applySetEdits).not.toHaveBeenCalled();
   });
 
   it("sends one more request for any number of edits made while one is open", async () => {
@@ -351,7 +322,7 @@ describe("editing", () => {
     }
     release();
     await settled();
-    expect(api.updateSetEffect).toHaveBeenCalledTimes(2);
+    expect(sets.applySetEdits).toHaveBeenCalledTimes(2);
     expect(stored()).toMatchObject([{ startSeconds: 14 }]);
     expect(only().startSeconds).toBe(14);
   });
@@ -376,7 +347,8 @@ describe("editing", () => {
     const { id } = workspace().set.items.at(-1)!;
     expect(useSetEffects.getState().create(echo({ setItemId: id }))).not.toBeNull();
     expect(effects()).toHaveLength(1);
-    expect(api.createSetEffect).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(sets.applySetEdits).toHaveBeenCalledTimes(1);
 
     release();
     await settled();
@@ -452,13 +424,17 @@ describe("a refusal", () => {
     ]);
   });
 
-  it("counts removing one that is already gone as done", async () => {
+  it("says so when one that is to be removed is already gone", async () => {
     await openLive([rowOf()]);
     rows = [];
     useSetEffects.getState().remove(only().id);
     await settled();
     expect(effects()).toEqual([]);
-    expect(failures()).toEqual([]);
+    expect(failures()).toEqual([
+      "Could not remove the echo from Song A: another window has removed an effect on Song A. The set is shown as it is there now.",
+    ]);
+    // It was not taken out here, so there is nothing here to undo.
+    expect(labels()).toEqual([]);
   });
 });
 
@@ -666,7 +642,7 @@ describe("a song and its effects", () => {
     expect(effects()).toEqual([]);
     await settled();
     expect(only().id).toBe(id);
-    expect(api.createSetEffect).not.toHaveBeenCalled();
+    expect(sets.applySetEdits).toHaveBeenCalledTimes(1);
   });
 
   it("puts one back as it was being saved when its song went", async () => {

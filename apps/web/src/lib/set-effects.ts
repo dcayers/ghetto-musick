@@ -417,7 +417,8 @@ export function barsText(seconds: number, bpm: number): string {
 /**
  * Why an effect on this song will not be heard, or null when it will be.
  *
- * Only a file played here goes through the effects (ADR-0016). Said on the
+ * A file played here goes through the effects (ADR-0016), and so does a song that
+ * Spotify plays in this tab once the DJ has turned that on (ADR-0014). Said on the
  * clip because the plan is still true and still editable: it is what the DJ
  * will do in the booth, only not something Play can demonstrate.
  */
@@ -425,10 +426,11 @@ export function plannedOnlyReason(
   title: string,
   medium: "file" | "spotify" | null,
   silentBecause: string | null = null,
+  hasSpotifyEffects = false,
 ): string | null {
-  if (medium === "file") return null;
+  if (medium === "file" || (medium === "spotify" && hasSpotifyEffects)) return null;
   if (medium === "spotify") {
-    return `Planned only: Spotify plays ${title}, and its sound cannot be changed`;
+    return `Planned only: Spotify plays ${title}, and effects on Spotify songs are off`;
   }
   // The player's own reason, a clause that follows the title and a colon.
   return `Planned only: Play cannot sound this${silentBecause === null ? "" : `. ${title}: ${silentBecause}`}`;

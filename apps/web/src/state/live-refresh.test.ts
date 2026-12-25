@@ -12,7 +12,7 @@ import {
   TRANSITIONS,
   type WorkspaceTrack,
 } from "../lib/workspace-data.js";
-import { contentsOf, type SongRow } from "./fake-set-edits.js";
+import { editsRoute, rowOfSet } from "./fake-set-edits.js";
 import { historySettled, setWritesSettled, timedRead, useWorkspace } from "./workspace.js";
 
 vi.mock("../lib/api.js", async (importOriginal) => ({
@@ -31,10 +31,7 @@ vi.mock("../lib/graph-api.js", async (importOriginal) => ({
 }));
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
-  addSetItem: vi.fn(),
   applySetEdits: vi.fn(),
-  reorderSetItem: vi.fn(),
-  trimSetItem: vi.fn(),
   getSet: vi.fn(),
 }));
 
@@ -127,18 +124,7 @@ beforeEach(() => {
     transitionDto(id, patch.bars ?? null),
   );
   graphs.removeNode.mockResolvedValue(undefined);
-  sets.trimSetItem.mockImplementation(
-    async (_setId, itemId, points) =>
-      ({ id: itemId, trackId: FIRST.trackId, notes: null, ...points }) as never,
-  );
-  // Every list is done, so the set is as it is on screen.
-  sets.applySetEdits.mockImplementation(async (id) => {
-    const songs = state().set.items.map(
-      (item) => ({ inSeconds: null, outSeconds: null, ...item, notes: item.notes ?? null }) as SongRow,
-    );
-    return { ...contentsOf(id, { name: ACTIVE_SET.name, version: 1, songs, clips: [] }), ids: {} };
-  });
-  sets.reorderSetItem.mockResolvedValue({} as never);
+  sets.applySetEdits.mockImplementation(editsRoute({ row: rowOfSet(ACTIVE_SET) }));
   library.updateTrackEnergy.mockImplementation(async (_id, energy) => ({ energy }) as never);
   state().closeWorkspace();
   useWorkspace.setState({ messages: [] });

@@ -28,7 +28,6 @@ import {
   getSet,
   listSets,
   renameSet as renameSetRequest,
-  type SetDetail,
   type TrimPoints,
 } from "../lib/set-api.js";
 import { ApiError, api, updateTrackEnergy } from "../lib/api.js";
@@ -54,13 +53,14 @@ import {
   inSetTurn,
   isSetOpen,
   isSetStuck,
-  knowVersion as knowSetVersion,
+  isWaitingForRoom,
   nextAnswer,
   saveEdit,
   setNow,
   showEffectsOnSongs,
   showSet,
   startOver,
+  waitForRoomAs,
   type Words,
 } from "./set-saving.js";
 import {
@@ -136,7 +136,8 @@ export const MESSAGE_TTL_MS = 6000;
  * Most messages held at once.
  *
  * Past this the oldest *transient* entry is dropped first, so chatter can
- * never evict a standing failure.
+ * never evict a standing failure. What was taken back from the set is never
+ * dropped: see `taken-back.ts`.
  */
 export const MESSAGE_CAP = 3;
 
@@ -151,6 +152,8 @@ export interface WorkspaceMessage {
   readonly tone: StatusTone;
   /** True when the surface may let it fade. Always false for a failure. */
   readonly transient: boolean;
+  /** True when it stays until it is dismissed, whatever else there is to say. */
+  readonly isKept?: boolean;
 }
 
 /**
@@ -202,16 +205,6 @@ export const EMPTY_FILTERS: LibraryFilters = {
  */
 export type DataSource = "demo" | "live";
 
-/** A set as it was read, and the count of the writes to it by then. */
-export interface ReadSet extends AdaptedSet {
-  readonly version?: number;
-}
-
-export const readSet = (detail: SetDetail): ReadSet => ({
-  ...adaptSet(detail),
-  version: detail.set.version,
-});
-
 export interface LiveGraphPayload {
   readonly graph: AdaptedGraph;
   /** The library page. Merged behind the graph's own inline tracks. */
@@ -222,7 +215,7 @@ export interface LiveGraphPayload {
    * Null is a real state rather than a loading one: a workspace can hold a
    * graph and no running order, and the timeline says so.
    */
-  readonly set: ReadSet | null;
+  readonly set: AdaptedSet | null;
   /** The library load stopped at `MAX_LIBRARY_TRACKS` with tracks still unread. */
   readonly libraryTruncated: boolean;
 }
@@ -2661,7 +2654,8 @@ function nextMessageId(): number {
  *
  * Transient first, deliberately: a burst of confirmations must never be able
  * to push a standing failure off the screen. Only when every entry is a
- * failure does the oldest failure go.
+ * failure does the oldest failure go, and never one that is kept: there are
+ * fewer of those than there is room for.
  */
 function pushMessage(
   messages: readonly WorkspaceMessage[],
@@ -2670,9 +2664,37 @@ function pushMessage(
   const next = [...messages, entry];
   while (next.length > MESSAGE_CAP) {
     const transient = next.findIndex((message) => message.transient);
-    next.splice(transient === -1 ? 0 : transient, 1);
+    const failure = next.findIndex((message) => !message.isKept);
+    next.splice(Math.max(0, transient === -1 ? failure : transient), 1);
   }
   return next;
+}
+
+/** Shows failures that are not to be pushed out, in place of those that have gone. Gives their ids. */
+export function showKept(gone: readonly number[], texts: readonly string[]): number[] {
+  const kept = texts.map(
+    (message): WorkspaceMessage => ({
+      id: nextMessageId(),
+      message,
+      tone: "failure",
+      transient: false,
+      isKept: true,
+    }),
+  );
+  if (gone.length + kept.length === 0) return [];
+  useWorkspace.setState(({ messages }) => ({
+    messages: kept.reduce(pushMessage, messages.filter(({ id }) => !gone.includes(id))),
+  }));
+  return kept.map(({ id }) => id);
+}
+
+/** Corrects a message that stands. It is no news, so it is not read aloud again. */
+export function rewordMessage(id: number, text: string): void {
+  const isSo = (held: WorkspaceMessage) => held.id !== id || held.message === text;
+  if (useWorkspace.getState().messages.every(isSo)) return;
+  useWorkspace.setState(({ messages }) => ({
+    messages: messages.map((held) => (isSo(held) ? held : { ...held, message: text })),
+  }));
 }
 
 /* --------------------------------------------------------------- history -- */
@@ -3371,6 +3393,24 @@ function sayEffectsAreLoading(): boolean {
   return true;
 }
 
+/**
+ * Puts an entry over the one that was made after it, as if it had been made last.
+ *
+ * It is to be undone, and there was no room for what that brings back. Effects have
+ * now been taken off to make some, and undoing that first would fill the set again.
+ * What comes back is not in the set, and those were, so either can go first.
+ */
+function putOnTop(entry: HistoryEntry): void {
+  // One that a press already waits for is found by its id.
+  if (queued.some((step) => "entryId" in step && step.entryId === entry.id)) return;
+  historySeq += 1;
+  const id = historySeq;
+  useWorkspace.setState(({ past }) => ({
+    past: [...past.filter((held) => held.id !== entry.id), { ...entry, id }],
+  }));
+  waitForRoomAs(id);
+}
+
 /** Shows an edit to the set, puts it on the undo stack as one step, and saves it. */
 export function editSet({ kind, label, words, items = [], effects = [] }: SetEditMade): void {
   const before = setNow();
@@ -3378,7 +3418,10 @@ export function editSet({ kind, label, words, items = [], effects = [] }: SetEdi
   showSet(applied({ items, effects }, before), () => ({ saveState: live ? "saving" : "unsaved" }));
   const isCut = kind === "split-item" || kind === "join-items";
   const change = { ...NO_CHANGE, items, effects };
+  const unmade = useWorkspace.getState().past.at(-1);
   const entryId = commitHistory({ kind, label, change, revert: [], reapply: [] });
+  const isMakingRoom = items.length === 0 && effects.every(({ to }) => to === null);
+  if (unmade !== undefined && isMakingRoom && isWaitingForRoom(unmade.id)) putOnTop(unmade);
   if (!live) return;
   const about = { words, entryId, step: null, since: historySeq, isCut };
   void saveEdit({ items, effects }, before, about);
@@ -4353,7 +4396,7 @@ let switchTicket = 0;
  */
 async function switchTo(
   setId: string,
-  load: () => Promise<ReadSet>,
+  load: () => Promise<AdaptedSet>,
   verb: "Opened" | "Created",
 ): Promise<boolean> {
   switchTicket += 1;
@@ -4413,7 +4456,7 @@ function historyForSet(
  * else: one message, so "deleted" is not overwritten by "opened".
  */
 function openSet(
-  adapted: ReadSet,
+  adapted: AdaptedSet,
   startedAt: number,
   verb: "Opened" | "Created",
   lead = "",
@@ -4445,7 +4488,6 @@ function openSet(
     boothOpen: false,
   });
   rememberActiveSet(adapted.set.id);
-  knowSetVersion(adapted.version);
   // What was heard of too late may have been done after this was read.
   if (doubtedSets.delete(adapted.set.id)) doubtSet();
   settleSaveState();
@@ -4688,7 +4730,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       future: [],
       undoOffer: null,
     });
-    knowSetVersion(liveSet?.version);
   },
 
   refreshGraph: (graph, startedAt) => {
@@ -5643,7 +5684,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       }
       return true;
     }
-    return switchTo(setId, async () => readSet(await getSet(setId)), "Opened");
+    return switchTo(setId, async () => adaptSet(await getSet(setId)), "Opened");
   },
 
   createSet: async (name) => {
@@ -5685,7 +5726,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           targetKey: created.targetKey,
         },
         itemTracks: [],
-        version: created.version,
       }),
       "Created",
     );
@@ -5770,13 +5810,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // switch that was still loading.
     switchTicket += 1;
     const ticket = switchTicket;
-    let next: { readonly startedAt: number; readonly data: ReadSet } | null = null;
+    let next: { readonly startedAt: number; readonly data: AdaptedSet } | null = null;
     let readFailure: string | null = null;
     try {
       // Newest first, as the API lists them. The filter is for a list read
       // before the delete had settled.
       const newest = (await listSets()).find((entry) => entry.id !== setId);
-      if (newest) next = await timedRead(async () => readSet(await getSet(newest.id)));
+      if (newest) next = await timedRead(async () => adaptSet(await getSet(newest.id)));
     } catch (error) {
       readFailure = error instanceof Error ? error.message : "Could not open another set.";
     }

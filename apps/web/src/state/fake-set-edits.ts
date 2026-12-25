@@ -1,9 +1,11 @@
-import { SetEditsError, type SetEdit, type SetEditsResult } from "../lib/set-api.js";
+import { MAX_EFFECTS_PER_SET, SetEditsError, type SetContents, type SetEdit, type SetEditsResult } from "../lib/set-api.js";
 import type { SetEffect } from "../lib/set-effects-api.js";
+import type { WorkspaceSet } from "../lib/workspace-data.js";
 
 /**
  * `POST /v1/sets/{setId}/edits` for the tests: a list of edits is done whole or
- * not at all, and only to a set that is as the list expects it (ADR-0020).
+ * not at all, only to a set that is as the list expects it, and once for a key
+ * (ADR-0020).
  *
  * It gives new rows back and never changes one that it was given, because a
  * store that was handed a row must not see it change.
@@ -22,12 +24,14 @@ export interface SetRow {
   readonly version: number;
   readonly songs: readonly SongRow[];
   readonly clips: readonly SetEffect[];
+  /** What was said of the lists that were done, by their keys. */
+  readonly answered?: ReadonlyMap<string, Pick<SetEditsResult, "ids" | "removed">>;
   /** Tracks that have left the library, which no song can be put in the set of. */
   readonly lacking?: readonly string[];
 }
 
-/** The most effects that a set can hold. */
-export const MAX_CLIPS = 500;
+/** The most edits that a list can hold. */
+const MAX_EDITS = 1_000;
 
 /** Times are stored to the thousandth of a second. */
 export const stored = (seconds: number | null | undefined): number | null =>
@@ -37,7 +41,7 @@ export const stored = (seconds: number | null | undefined): number | null =>
 export const contentsOf = (
   id: string,
   { name, version, songs, clips }: SetRow,
-): Omit<SetEditsResult, "ids"> =>
+): SetContents =>
   ({
     set: { id, name, version, targetBpm: null, targetKey: null },
     items: songs.map((song) => ({
@@ -50,7 +54,7 @@ export const contentsOf = (
       },
     })),
     effects: [...clips],
-  }) as unknown as Omit<SetEditsResult, "ids">;
+  }) as unknown as SetContents;
 
 let made = 0;
 
@@ -63,18 +67,30 @@ export function nextMoment(): string {
 export function editSetRow(
   setId: string,
   set: SetRow,
+  key: string,
   edits: readonly SetEdit[],
-  version: number | null = null,
-): { readonly set: SetRow; readonly ids: Record<string, string> } {
-  const fail = (status: number, code: string, message: string, index: number | null, field?: string) => {
+): { readonly set: SetRow; readonly answer: SetEditsResult } {
+  const before = set.answered?.get(key);
+  if (before !== undefined) {
+    return { set, answer: { ...contentsOf(setId, set), ...before, repeated: true } };
+  }
+  const fail = (status: number, code: string, message: string, index: number | null, field?: string): never => {
     throw new SetEditsError(message, status, code, index, field ?? null, contentsOf(setId, set));
   };
-  const changed = (index: number | null, field: string) =>
+  const changed = (index: number, field: string) =>
     fail(409, "changed", "The set has changed since it was last read. Nothing was saved.", index, field);
 
-  if (version !== null && version !== set.version) changed(null, "version");
-  if (edits.length > 200) fail(422, "invalid-edit", "Too many edits.", null);
+  if (edits.length > MAX_EDITS) fail(400, "invalid-edit", "Too many edits.", null);
   edits.forEach((edit, index) => {
+    if ("before" in edit && edit.before !== undefined) {
+      if (edit.after === undefined || typeof edit.after === "object" && edit.after !== null) {
+        fail(422, "invalid-edit", "No place between a new song and another.", index);
+      }
+      const others = set.songs.map(({ id }) => id).filter((id) => !("itemId" in edit) || id !== edit.itemId);
+      const order = [null, ...others, null];
+      const at = order.indexOf(edit.after as string | null);
+      if (at === -1 || order[at + 1] !== edit.before) changed(index, "before");
+    }
     if (!("expect" in edit) || edit.expect === undefined) return;
     const isSong = !("effectId" in edit);
     const id = "effect" in edit ? edit.effect.setItemId : isSong ? edit.itemId : edit.effectId;
@@ -165,8 +181,8 @@ export function editSetRow(
         const setItemId = songs[placeOf(edit.effect.setItemId)]!.id;
         const createdAt = nextMoment();
         const id = `clip-${made}`;
-        if (clips.length >= MAX_CLIPS) {
-          const most = `A set can hold at most ${MAX_CLIPS} effects. Remove one to add another.`;
+        if (clips.length >= MAX_EFFECTS_PER_SET) {
+          const most = `A set can hold at most ${MAX_EFFECTS_PER_SET} effects. Remove one to add another.`;
           fail(409, "effect-limit", most, index);
         }
         clips.push({ ...edit.effect, setItemId, id, setId, createdAt, updatedAt: createdAt } as SetEffect);
@@ -184,5 +200,44 @@ export function editSetRow(
         return;
     }
   });
-  return { set: { ...set, version: set.version + 1, songs, clips }, ids };
+  const isGone = ({ id }: { readonly id: string }) =>
+    ![...songs, ...clips].some((row) => row.id === id);
+  const removed = { items: set.songs.filter(isGone), effects: set.clips.filter(isGone) };
+  const answer = { ids, removed } as unknown as Pick<SetEditsResult, "ids" | "removed">;
+  const answered = new Map([...(set.answered ?? []), [key, answer]]);
+  const next = { ...set, version: set.version + 1, songs, clips, answered };
+  return { set: next, answer: { ...contentsOf(setId, next), ...answer, repeated: false } };
 }
+
+/** The set on the server, for a test that opens one that it has on screen. */
+export const rowOfSet = ({ name, items }: WorkspaceSet): SetRow => ({
+  name,
+  version: 1,
+  songs: items.map(({ id, trackId, notes = null, inSeconds = null, outSeconds = null }) => ({
+    id,
+    trackId,
+    notes,
+    inSeconds,
+    outSeconds,
+  })),
+  clips: [],
+});
+
+/** The route itself, for a set that is kept in `held`. */
+export const editsRoute =
+  (held: { row: SetRow }) =>
+  async (setId: string, key: string, edits: readonly SetEdit[]): Promise<SetEditsResult> => {
+    const { set, answer } = editSetRow(setId, held.row, key, edits);
+    held.row = set;
+    return answer;
+  };
+
+/**
+ * What a list does, by its one edit, or null when it has more or takes a song out.
+ * Moving an effect onto another song says how that was last seen, and is one still.
+ */
+export const onlyEdit = (edits: readonly SetEdit[]): SetEdit | null => {
+  const [first, move] = edits;
+  if (edits.length === 2 && first!.op === "updateItem" && move!.op === "updateEffect") return move!;
+  return edits.length === 1 && first!.op !== "removeItem" ? first! : null;
+};

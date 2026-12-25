@@ -8,6 +8,7 @@ import {
 } from "@playwright/test";
 
 import { AUDIO_TRACKS, swapInAudioLibrary } from "./fixture-library.js";
+import { editsIn, type SentEdit } from "./set-edits.js";
 import { zoomTo } from "./timeline-zoom.js";
 
 /**
@@ -30,11 +31,7 @@ const [LOW, HIGH] = AUDIO_TRACKS;
 /** What these steps zoom to, where a beat of these songs is four pixels. */
 const PX_PER_SECOND = 8;
 
-const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
 const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
-const REORDER = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
-const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
 const TRANSITIONS = /^\/v1\/transitions$/;
 const TRANSITION = /^\/v1\/transitions\/[^/]+$/;
 const VERSION = /^\/v1\/sets\/[^/]+\/versions\/\d+$/;
@@ -59,10 +56,13 @@ test.describe("the timeline while something else happens", () => {
   let trackIds: ReadonlyMap<string, string>;
   let restoreLibrary: () => void = () => undefined;
   const consoleErrors: string[] = [];
+  const edits: SentEdit[] = [];
   /** Every edit sent, as its method and path, so a gesture can be held to one. */
   const sent: { readonly method: string; readonly path: string; readonly body: unknown }[] = [];
   const sentTo = (method: string, path: RegExp) =>
     sent.filter((request) => request.method === method && path.test(request.path));
+  /** The edits of the set of this kind that were. */
+  const edited = (op: string) => edits.filter((edit) => edit.op === op);
 
   const order = () => page.getByRole("list", { name: "Running order" });
   const clip = (position: number) =>
@@ -160,6 +160,7 @@ test.describe("the timeline while something else happens", () => {
     await expect(clip(1)).toBeVisible();
     await zoomIn();
     sent.length = 0;
+    edits.length = 0;
   };
   const open = async (...titles: readonly string[]) => {
     await makeSet(titles);
@@ -202,6 +203,7 @@ test.describe("the timeline while something else happens", () => {
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     page.on("request", (request) => {
       if (request.method() === "GET") return;
+      edits.push(...editsIn(request));
       sent.push({
         method: request.method(),
         path: pathOf(request),
@@ -246,7 +248,7 @@ test.describe("the timeline while something else happens", () => {
     let answer = () => undefined as void;
     const answered = new Promise<void>((resolve) => (answer = resolve));
     await page.route(
-      (url) => SET_ITEMS.test(url.pathname),
+      (url) => EDITS.test(url.pathname),
       async (route) => {
         await answered;
         await route.continue();
@@ -267,10 +269,10 @@ test.describe("the timeline while something else happens", () => {
     await expect(total()).toHaveText("3 tracks · 1:00");
     await expect(said(/The set changed while its edge was held/)).toBeVisible();
     await page.mouse.up();
-    expect(sentTo("PATCH", SET_ITEM)).toEqual([]);
+    expect(edited("updateItem")).toEqual([]);
 
     // And there is nothing left over from it: the same edge can be trimmed.
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await pull(edge(3, "out"), -6);
     await page.mouse.up();
     await saved;
@@ -287,11 +289,11 @@ test.describe("the timeline while something else happens", () => {
     await expect(readout()).toHaveText("out 0:14 · plays 0:14");
 
     // The drag was not ended by it either.
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     await expect(total()).toHaveText("3 tracks · 0:54");
-    expect(sentTo("POST", EDITS)).toEqual([]);
+    expect(edited("removeItem")).toEqual([]);
 
     // With nothing held it is what it always was.
     const removed = landed("POST", EDITS);
@@ -302,7 +304,7 @@ test.describe("the timeline while something else happens", () => {
 
   test("an edge is let go when undo takes its clip away", async () => {
     await open(LOW.title, LOW.title);
-    const added = landed("POST", SET_ITEMS);
+    const added = landed("POST", EDITS);
     await addSong(HIGH.title);
     await added;
     await pull(edge(3, "out"), -6);
@@ -337,7 +339,7 @@ test.describe("the timeline while something else happens", () => {
     ];
     await open(LOW.title, HIGH.title, LOW.title);
     // Put in at the front, so that taking it back moves every mix along one.
-    const added = landed("POST", SET_ITEMS);
+    const added = landed("POST", EDITS);
     await page.evaluate(
       async ([path, id]) => (await import(path)).useWorkspace.getState().addTrackToSet(id, 0),
       [WORKSPACE, trackIds.get(HIGH.title)!] as const,
@@ -345,6 +347,7 @@ test.describe("the timeline while something else happens", () => {
     await added;
     await expect(clip(4)).toBeVisible();
     sent.length = 0;
+    edits.length = 0;
 
     await pull(mixEdge(1, "end"), 2);
     await expect(page.getByTestId("mix-length")).toHaveText("2 bars ≈ 0:04");
@@ -383,7 +386,7 @@ test.describe("the timeline while something else happens", () => {
     // And it can be pulled back out again.
     await page.mouse.move(from.x - 10 * scale, from.y, { steps: 5 });
     await expect(readout()).toHaveText("out 0:10 · plays 0:10");
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await page.mouse.up();
     await saved;
     for (const id of mixes) await removeMix(id);
@@ -406,7 +409,7 @@ test.describe("the timeline while something else happens", () => {
     await expect(total()).toHaveText("2 tracks · 0:40");
     await expectZoomToWork();
     await page.mouse.up();
-    expect(sentTo("PATCH", SET_ITEM)).toEqual([]);
+    expect(edited("updateItem")).toEqual([]);
   });
 
   test("a second finger neither moves an edge that is held nor lets it go", async () => {
@@ -432,7 +435,7 @@ test.describe("the timeline while something else happens", () => {
     await fingers("touchEnd", second);
     await expect(readout()).toHaveText("out 0:14 · plays 0:14");
 
-    const saved = landed("PATCH", SET_ITEM);
+    const saved = landed("POST", EDITS);
     await fingers("touchEnd", first);
     await saved;
     await expect(total()).toHaveText("2 tracks · 0:34");
@@ -502,7 +505,7 @@ test.describe("the timeline while something else happens", () => {
     await openTimeline();
 
     // From a right-click.
-    let removed = landed("DELETE", EFFECT);
+    let removed = landed("POST", EDITS);
     await effectBody().first().click({ button: "right" });
     await menuItem("Remove").click();
     await removed;
@@ -510,14 +513,14 @@ test.describe("the timeline while something else happens", () => {
     await expect(clip(1)).toBeFocused();
 
     // To another song, where it is drawn afresh.
-    const moved = landed("PATCH", EFFECT);
+    const moved = landed("POST", EDITS);
     await effectBody().click({ button: "right" });
     await menuItem(`Move to ${HIGH.title}`).click();
     await moved;
     await expect(itemAt(2).locator("[data-effect-body]")).toBeFocused();
 
     // From the toolbar, whose button has nothing left to act on.
-    removed = landed("DELETE", EFFECT);
+    removed = landed("POST", EDITS);
     await page.getByRole("button", { name: `Actions for the Filter on ${HIGH.title}` }).click();
     await menuItem("Remove").click();
     await removed;
@@ -583,7 +586,7 @@ test.describe("the timeline while something else happens", () => {
   test("holding Alt and an arrow moves a song one place, as one step to undo", async () => {
     await open(LOW.title, HIGH.title, HIGH.title, HIGH.title);
     await clip(1).focus();
-    const moved = landed("PATCH", REORDER);
+    const moved = landed("POST", EDITS);
     await page.keyboard.down("Alt");
     await page.keyboard.down("ArrowRight");
     for (let repeat = 0; repeat < 4; repeat += 1) await page.keyboard.down("ArrowRight");
@@ -594,9 +597,9 @@ test.describe("the timeline while something else happens", () => {
     await expect(clip(2)).toBeFocused();
     // Any others would have gone out by now: they are sent one after another.
     await page.waitForTimeout(500);
-    expect(sentTo("PATCH", REORDER)).toHaveLength(1);
+    expect(edited("moveItem")).toHaveLength(1);
 
-    const undone = landed("PATCH", REORDER);
+    const undone = landed("POST", EDITS);
     await undo();
     await undone;
     await expect(clip(1)).toHaveAccessibleName(new RegExp(LOW.title));
@@ -648,12 +651,12 @@ test.describe("the timeline while something else happens", () => {
       await out.fill(text);
       await out.press("Enter");
     };
-    const trimmed = landed("PATCH", SET_ITEM);
+    const trimmed = landed("POST", EDITS);
     await type("0:16");
     await trimmed;
     await expect(inspector().getByText("plays 0:16 of 0:20")).toBeVisible();
 
-    const whole = landed("PATCH", SET_ITEM);
+    const whole = landed("POST", EDITS);
     await type("0:20");
     await whole;
     await expect(inspector().getByRole("alert")).toHaveCount(0);

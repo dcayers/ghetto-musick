@@ -5,6 +5,7 @@ import { ACTIVE_SET_KEY } from "../lib/active-set.js";
 import * as graphApi from "../lib/graph-api.js";
 import * as setApi from "../lib/set-api.js";
 import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
+import { editsRoute, rowOfSet } from "./fake-set-edits.js";
 import {
   EMPTY_SET,
   WRITE_LIMIT_MS,
@@ -26,8 +27,7 @@ vi.mock("../lib/graph-api.js", async (importOriginal) => ({
 }));
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
-  addSetItem: vi.fn(),
-  reorderSetItem: vi.fn(),
+  applySetEdits: vi.fn(),
   getSet: vi.fn(),
   listSets: vi.fn(),
   createSet: vi.fn(),
@@ -108,7 +108,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("localStorage", memoryStorage());
   api.saveLayout.mockImplementation(async () => useWorkspace.getState().graphVersion + 1);
-  sets.reorderSetItem.mockResolvedValue({} as never);
+  sets.applySetEdits.mockImplementation(editsRoute({ row: rowOfSet(OLD_SET) }));
   useWorkspace.getState().closeWorkspace();
   useWorkspace.setState({
     source: "live",
@@ -168,8 +168,8 @@ describe("switchSet", () => {
 
   it("waits for a set write still in flight, so its rollback lands on the set it was made to", async () => {
     // A reorder of the old set, held open.
-    const reorder = deferred<Awaited<ReturnType<typeof setApi.reorderSetItem>>>();
-    sets.reorderSetItem.mockReturnValueOnce(reorder.promise);
+    const reorder = deferred<setApi.SetEditsResult>();
+    sets.applySetEdits.mockReturnValueOnce(reorder.promise);
     useWorkspace.getState().reorderSet(0, 2);
     const reordered = useWorkspace.getState().set.items;
 
@@ -265,7 +265,7 @@ describe("switchSet", () => {
       x: 10,
       y: 10,
     });
-    expect(sets.reorderSetItem).toHaveBeenCalledTimes(1);
+    expect(sets.applySetEdits).toHaveBeenCalledTimes(1);
   });
 
   it("keeps all history when no edit touched the set", async () => {
@@ -442,8 +442,8 @@ describe("deleteSet", () => {
   });
 
   it("waits for a set write still in flight before deleting", async () => {
-    const reorder = deferred<Awaited<ReturnType<typeof setApi.reorderSetItem>>>();
-    sets.reorderSetItem.mockReturnValueOnce(reorder.promise);
+    const reorder = deferred<setApi.SetEditsResult>();
+    sets.applySetEdits.mockReturnValueOnce(reorder.promise);
     useWorkspace.getState().reorderSet(0, 2);
 
     sets.deleteSet.mockResolvedValueOnce(undefined);
@@ -455,7 +455,8 @@ describe("deleteSet", () => {
     // otherwise land on a set that no longer exists and report a failure.
     expect(sets.deleteSet).not.toHaveBeenCalled();
 
-    reorder.resolve({} as never);
+    const [setId, key, edits] = sets.applySetEdits.mock.lastCall!;
+    reorder.resolve(await editsRoute({ row: rowOfSet(OLD_SET) })(setId, key, edits));
     expect(await deleting).toBe(true);
     expect(sets.deleteSet).toHaveBeenCalledWith("s1");
   });

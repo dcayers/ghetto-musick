@@ -116,6 +116,12 @@ function orderOf(effectId: string): number {
   return order;
 }
 
+/** The same effect, by what its song is called since the server has given it a row. */
+function onItsSong(effect: SetEffect): SetEffect {
+  const setItemId = idNow(effect.setItemId);
+  return setItemId === effect.setItemId ? effect : { ...effect, setItemId };
+}
+
 /** Puts these on screen. One that says what it said already stays the object that it was. */
 function show(effects: readonly SetEffect[]): void {
   // Several can be new at once, and a sort compares them in an order of its own.
@@ -134,6 +140,9 @@ function show(effects: readonly SetEffect[]): void {
     const isHere = (id: string) => next.some((effect) => effect.id === id);
     return {
       ...(isSame ? {} : { effects: next }),
+      ...(state.trial === null
+        ? {}
+        : { trial: onItsSong(state.trial), trialOthers: state.trialOthers.map(onItsSong) }),
       ...(state.selectedEffectIds.every(isHere)
         ? {}
         : selectionOf(state.selectedEffectIds.filter(isHere), state.selectedEffectId)),
@@ -166,41 +175,37 @@ function open(setId: string | null): void {
     trialOthers: NONE,
     ...selectionOf(NONE),
   });
-  if (setId !== null) load(setId);
+  if (setId !== null) void load(setId);
 }
 
-/** The read in progress, or the last one. Resolves to what went wrong, or null. */
-let reading: Promise<unknown> = Promise.resolve(null);
+/** Every effect of the set is known. */
+function areHeardOf(): void {
+  useSetEffects.setState({ status: "ready" });
+  announceOnce("load this set's effects", null);
+}
 
-/** Reads a set's effects. `isQuiet` leaves saying that it failed to the caller. */
-function load(setId: string, isQuiet = false): void {
+/** Reads a set's effects. The answer to an edit has them too, and is newer. */
+async function load(setId: string): Promise<void> {
+  const isWaitedFor = () => {
+    const now = useSetEffects.getState();
+    return now.setId === setId && now.status === "loading";
+  };
   useSetEffects.setState({ status: "loading" });
-  reading = read(setId, isQuiet);
-}
-
-async function read(setId: string, isQuiet: boolean): Promise<unknown> {
-  const isOpen = () => useSetEffects.getState().setId === setId;
   try {
     const items = await inTime(() => listSetEffects(setId));
-    if (!isOpen()) return null;
-    useSetEffects.setState({ status: "ready" });
-    announceOnce("load this set's effects", null);
+    if (!isWaitedFor()) return;
+    areHeardOf();
     // In the order they were made, which is the one they are stacked in.
     effectsAreRead(
       [...items].sort(
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       ),
     );
-    return null;
   } catch (error) {
-    if (!isOpen()) return null;
+    if (!isWaitedFor()) return;
     useSetEffects.setState({ status: "failed" });
-    if (!isQuiet) {
-      const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
-      const text = `Could not load this set's effects.${reason}`;
-      announceOnce("load this set's effects", text);
-    }
-    return error;
+    const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
+    announceOnce("load this set's effects", `Could not load this set's effects.${reason}`);
   }
 }
 
@@ -279,7 +284,7 @@ export const useSetEffects = create<SetEffectsState>((set, get) => ({
       if (setId === null) return NONE;
       // An effect added before the list arrived could be on it too.
       if (status !== "ready") {
-        if (status === "failed") load(setId);
+        if (status === "failed") void load(setId);
         announceFailure("This set's effects are still loading — try again in a moment.");
         return NONE;
       }
@@ -410,16 +415,7 @@ connectEffects({
   shown: () => useSetEffects.getState().effects,
   show,
   areKnown: () => useSetEffects.getState().status === "ready",
-  learn: async () => {
-    const status = () => useSetEffects.getState().status;
-    if (status() === "loading") await reading;
-    const { setId } = useSetEffects.getState();
-    if (status() === "failed" && setId !== null) {
-      // Whoever asked says what comes of it when this fails as well.
-      load(setId, true);
-    }
-    return reading;
-  },
+  areHeardOf,
 });
 
 /* ------------------------------------------------------------ following -- */

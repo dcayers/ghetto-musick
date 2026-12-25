@@ -4,6 +4,7 @@ import { AlertTriangle, ChevronDown, Plus, Scissors } from "lucide-react";
 
 import { TechniqueMark, cx } from "../primitives.js";
 import type { Slot } from "../set-lane.js";
+import { KeptInZoom } from "./as-it-was.js";
 import { Readout } from "./readout.js";
 import { TechniqueMenu } from "./technique-menu.js";
 import type { EffectKind } from "../../lib/set-effects-api.js";
@@ -314,25 +315,27 @@ export function TransitionBlock({
           wider. It is empty: the label is drawn over it, because the label
           holds the menu's button and a button cannot hold another. */}
       <span className="absolute inset-0 flex" title={title}>
-        <Button
-          data-mix-body=""
-          onPress={onSelect}
-          aria-label={title}
-          aria-describedby={describedBy}
-          {...(isSelected ? { "aria-current": "true" as const } : {})}
-          onKeyDown={(event) => {
-            if (event.altKey || event.metaKey || event.ctrlKey) return;
-            const direction = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-            if (direction === 0) return;
-            // The browser would scroll the timeline instead.
-            event.preventDefault();
-            onStep(direction, event.shiftKey ? "stop" : "bar");
-          }}
-          className={cx(
-            "rounded-control w-full outline-none",
-            isDropTarget && "outline-ink outline-2 outline-offset-2 outline-dashed",
-          )}
-        />
+        <KeptInZoom look={[transition, span, title, describedBy, isSelected, isDropTarget]}>
+          <Button
+            data-mix-body=""
+            onPress={onSelect}
+            aria-label={title}
+            aria-describedby={describedBy}
+            {...(isSelected ? { "aria-current": "true" as const } : {})}
+            onKeyDown={(event) => {
+              if (event.altKey || event.metaKey || event.ctrlKey) return;
+              const direction = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+              if (direction === 0) return;
+              // The browser would scroll the timeline instead.
+              event.preventDefault();
+              onStep(direction, event.shiftKey ? "stop" : "bar");
+            }}
+            className={cx(
+              "rounded-control w-full outline-none",
+              isDropTarget && "outline-ink outline-2 outline-offset-2 outline-dashed",
+            )}
+          />
+        </KeptInZoom>
       </span>
 
       {/* In the middle, or as near to it as is on screen: zoomed in, a mix is
@@ -341,96 +344,100 @@ export function TransitionBlock({
         className="pointer-events-none absolute inset-0 flex items-center justify-center"
         style={isGripOver ? { paddingInline: MIX_HANDLE_WIDTH / 2 } : undefined}
       >
-        <span
-          data-mix-label=""
-          className={cx(
-            "rounded-control sticky flex shrink-0 items-center justify-center border",
-            isSelected ? "border-accent bg-surface-selected" : "border-border bg-surface",
-            size === "full" ? "h-7 gap-1.5 pl-2" : "flex-col gap-px pt-1",
-          )}
-          style={{
-            left: clearLeft - shift,
-            right: LABEL_MARGIN + shift,
-            ...(size === "compact" ? { width: COMPACT_LABEL_WIDTH } : {}),
-          }}
+        <KeptInZoom
+          look={[transition, span, from, to, cut, size, isSelected, clearLeft, shift, onAddEffect === null]}
         >
           <span
-            aria-hidden="true"
+            data-mix-label=""
             className={cx(
-              "flex items-center justify-center",
-              size === "full" ? "gap-1.5" : "flex-col gap-px",
-              size === "stacked" && "px-1",
+              "rounded-control sticky flex shrink-0 items-center justify-center border",
+              isSelected ? "border-accent bg-surface-selected" : "border-border bg-surface",
+              size === "full" ? "h-7 gap-1.5 pl-2" : "flex-col gap-px pt-1",
             )}
+            style={{
+              left: clearLeft - shift,
+              right: LABEL_MARGIN + shift,
+              ...(size === "compact" ? { width: COMPACT_LABEL_WIDTH } : {}),
+            }}
           >
-            {size === "full" ? (
-              <>
-                <TechniqueMark spec={spec} />
-                <span className="text-ink text-label font-medium whitespace-nowrap">
-                  {spec.label}
-                  <span className="text-ink-muted font-normal"> · {lengthText(transition.bars)}</span>
-                </span>
-                {cut !== null && (
-                  <span className="text-ink-muted inline-flex items-center gap-1 text-meta whitespace-nowrap">
-                    <Scissors size={10} />
-                    plays as a cut
-                  </span>
-                )}
-                {warningMark}
-              </>
-            ) : size === "stacked" ? (
-              <>
-                <span className="text-ink text-meta leading-tight font-medium whitespace-nowrap">
-                  {spec.label}
-                </span>
-                <span className="text-ink-muted inline-flex items-center gap-1 text-meta leading-tight whitespace-nowrap tabular-nums">
-                  {lengthText(transition.bars)}
-                  {cut !== null && <Scissors size={9} />}
-                  {warningMark}
-                </span>
-              </>
-            ) : (
-              <>
-                <TechniqueMark spec={spec} width={20} />
-                {/* The number alone: "bars" is in the name, and this is a
-                    mix's width, not a sentence's. Absence stays a dash. */}
-                <span className="text-ink font-mono text-meta leading-tight tabular-nums">
-                  {isUnsetBars(transition.bars) ? "—" : transition.bars}
-                </span>
-                {cut !== null && <Scissors size={9} className="text-ink-muted" />}
-                {warnings > 0 && <AlertTriangle size={9} className="text-warn" />}
-              </>
-            )}
-          </span>
-
-          <span className="pointer-events-auto flex" title={menuLabel}>
-            <TechniqueMenu
-              label={menuLabel}
-              current={transition.technique}
-              transitionId={transition.id}
-              effects={
-                onAddEffect === null
-                  ? null
-                  : {
-                      out: from.track.title,
-                      in: to.track.title,
-                      refusal:
-                        span.endSeconds > span.startSeconds
-                          ? null
-                          : "This mix has no length yet, so there is nothing to lay one over.",
-                      onAdd: onAddEffect,
-                    }
-              }
-              onChoose={onChooseTechnique}
+            <span
+              aria-hidden="true"
+              className={cx(
+                "flex items-center justify-center",
+                size === "full" ? "gap-1.5" : "flex-col gap-px",
+                size === "stacked" && "px-1",
+              )}
             >
-              <Button
-                aria-label={menuLabel}
-                className="text-ink-muted hover:bg-surface-hover hover:text-ink rounded-control grid h-5 w-6 place-items-center outline-none transition-colors"
+              {size === "full" ? (
+                <>
+                  <TechniqueMark spec={spec} />
+                  <span className="text-ink text-label font-medium whitespace-nowrap">
+                    {spec.label}
+                    <span className="text-ink-muted font-normal"> · {lengthText(transition.bars)}</span>
+                  </span>
+                  {cut !== null && (
+                    <span className="text-ink-muted inline-flex items-center gap-1 text-meta whitespace-nowrap">
+                      <Scissors size={10} />
+                      plays as a cut
+                    </span>
+                  )}
+                  {warningMark}
+                </>
+              ) : size === "stacked" ? (
+                <>
+                  <span className="text-ink text-meta leading-tight font-medium whitespace-nowrap">
+                    {spec.label}
+                  </span>
+                  <span className="text-ink-muted inline-flex items-center gap-1 text-meta leading-tight whitespace-nowrap tabular-nums">
+                    {lengthText(transition.bars)}
+                    {cut !== null && <Scissors size={9} />}
+                    {warningMark}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <TechniqueMark spec={spec} width={20} />
+                  {/* The number alone: "bars" is in the name, and this is a
+                      mix's width, not a sentence's. Absence stays a dash. */}
+                  <span className="text-ink font-mono text-meta leading-tight tabular-nums">
+                    {isUnsetBars(transition.bars) ? "—" : transition.bars}
+                  </span>
+                  {cut !== null && <Scissors size={9} className="text-ink-muted" />}
+                  {warnings > 0 && <AlertTriangle size={9} className="text-warn" />}
+                </>
+              )}
+            </span>
+
+            <span className="pointer-events-auto flex" title={menuLabel}>
+              <TechniqueMenu
+                label={menuLabel}
+                current={transition.technique}
+                transitionId={transition.id}
+                effects={
+                  onAddEffect === null
+                    ? null
+                    : {
+                        out: from.track.title,
+                        in: to.track.title,
+                        refusal:
+                          span.endSeconds > span.startSeconds
+                            ? null
+                            : "This mix has no length yet, so there is nothing to lay one over.",
+                        onAdd: onAddEffect,
+                      }
+                }
+                onChoose={onChooseTechnique}
               >
-                <ChevronDown size={12} aria-hidden="true" />
-              </Button>
-            </TechniqueMenu>
+                <Button
+                  aria-label={menuLabel}
+                  className="text-ink-muted hover:bg-surface-hover hover:text-ink rounded-control grid h-5 w-6 place-items-center outline-none transition-colors"
+                >
+                  <ChevronDown size={12} aria-hidden="true" />
+                </Button>
+              </TechniqueMenu>
+            </span>
           </span>
-        </span>
+        </KeptInZoom>
       </span>
 
       {handles !== null && (
@@ -502,22 +509,24 @@ export function EmptyMixSlot({
       }}
       title={`No transition ${pair}`}
     >
-      <TechniqueMenu label={`Add a transition ${pair}`} current={null} onChoose={onChooseTechnique}>
-        <Button
-          data-mix-body=""
-          aria-label={`No transition ${pair}. Add one`}
-          // Hover firms the border, never to violet: nothing here is a
-          // selection.
-          className={cx(
-            "rounded-control bg-surface text-ink-muted hover:border-border-strong hover:text-ink flex w-full items-center justify-center gap-1 border border-dashed px-1 text-meta outline-none transition-colors",
-            isDropTarget ? "border-ink outline-ink outline-2 outline-offset-2 outline-dashed" : "border-border",
-          )}
-        >
-          <Plus size={12} aria-hidden="true" className="shrink-0" />
-          {control.size === "full" && <span className="whitespace-nowrap">Add a mix</span>}
-          {control.size === "stacked" && <span>Mix</span>}
-        </Button>
-      </TechniqueMenu>
+      <KeptInZoom look={[from, to, position, control.size, isDropTarget]}>
+        <TechniqueMenu label={`Add a transition ${pair}`} current={null} onChoose={onChooseTechnique}>
+          <Button
+            data-mix-body=""
+            aria-label={`No transition ${pair}. Add one`}
+            // Hover firms the border, never to violet: nothing here is a
+            // selection.
+            className={cx(
+              "rounded-control bg-surface text-ink-muted hover:border-border-strong hover:text-ink flex w-full items-center justify-center gap-1 border border-dashed px-1 text-meta outline-none transition-colors",
+              isDropTarget ? "border-ink outline-ink outline-2 outline-offset-2 outline-dashed" : "border-border",
+            )}
+          >
+            <Plus size={12} aria-hidden="true" className="shrink-0" />
+            {control.size === "full" && <span className="whitespace-nowrap">Add a mix</span>}
+            {control.size === "stacked" && <span>Mix</span>}
+          </Button>
+        </TechniqueMenu>
+      </KeptInZoom>
     </span>
   );
 }

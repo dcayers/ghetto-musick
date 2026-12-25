@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api.js";
 import * as setApi from "../lib/set-api.js";
 import { ACTIVE_SET, NODES, TRACKS, TRANSITIONS } from "../lib/workspace-data.js";
+import { editsRoute, rowOfSet } from "./fake-set-edits.js";
 import { onHistoryKey, stepPlan, stepText } from "./history-shortcuts.js";
 import { historySettled, useWorkspace } from "./workspace.js";
 
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
-  trimSetItem: vi.fn(),
+  applySetEdits: vi.fn(),
 }));
 
 /**
@@ -19,7 +20,6 @@ vi.mock("../lib/set-api.js", async (importOriginal) => ({
  */
 
 const api = vi.mocked(setApi);
-type ItemDto = Awaited<ReturnType<typeof setApi.trimSetItem>>;
 
 const [FIRST, SECOND, THIRD] = ACTIVE_SET.items as [
   (typeof ACTIVE_SET.items)[number],
@@ -36,18 +36,15 @@ const settle = async (): Promise<void> => {
 let said: string[] = [];
 let failed: string[] = [];
 
-/** The song as the server has it after a trim. */
-const trimmed = (itemId: string, points: object): ItemDto =>
-  ({ ...ACTIVE_SET.items.find(({ id }) => id === itemId)!, ...points }) as unknown as ItemDto;
-
-function answerTrims(): void {
-  api.trimSetItem.mockImplementation(async (_setId, itemId, points) => trimmed(itemId, points));
-}
+/** The set as the server has it, and the route that changes it. */
+let server = { row: rowOfSet(ACTIVE_SET) };
+const route: typeof setApi.applySetEdits = (...sent) => editsRoute(server)(...sent);
 
 beforeEach(() => {
   vi.clearAllMocks();
   useWorkspace.getState().closeWorkspace();
-  answerTrims();
+  server = { row: rowOfSet(ACTIVE_SET) };
+  api.applySetEdits.mockImplementation(route);
   said = [];
   failed = [];
   useWorkspace.setState({
@@ -119,14 +116,16 @@ describe("saying what was undone", () => {
 
   it("does not take a step put back after a failure for one that was made", async () => {
     await trimBoth();
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("No.", 403));
+    api.applySetEdits.mockRejectedValueOnce(new ApiError("No.", 403));
     stepPlan("undo");
     // Behind it, and dropped with it.
     stepPlan("redo");
     await historySettled();
     await settle();
     expect(said).toEqual([`Undid: trim ${titleOf(SECOND.trackId)}`]);
-    expect(failed).toHaveLength(1);
+    expect(useWorkspace.getState().messages.map(({ message }) => message)).toEqual([
+      `Could not undo Trim ${titleOf(SECOND.trackId)}. No. Nothing changed; Undo will try it again.`,
+    ]);
 
     // And what was waiting is forgotten: the next step is named as itself.
     stepPlan("undo");
@@ -141,9 +140,9 @@ describe("saying what was undone", () => {
 function holdTrim(): () => Promise<void> {
   let release!: () => void;
   const answered = new Promise<void>((resolve) => (release = resolve));
-  api.trimSetItem.mockImplementationOnce(async (_setId, itemId, points) => {
+  api.applySetEdits.mockImplementationOnce(async (...sent) => {
     await answered;
-    return trimmed(itemId, points);
+    return route(...sent);
   });
   return async () => {
     release();

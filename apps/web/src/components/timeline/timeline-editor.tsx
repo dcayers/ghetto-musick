@@ -4,7 +4,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type ComponentProps,
@@ -18,9 +17,9 @@ import { TECHNIQUE_MIME } from "../graph/technique-drag.js";
 import { CHART_PAD, MetricCurve, curveLabel } from "../metric-curve.js";
 import { CursorSnapGuide, SnapGuide, TimelinePlayhead } from "../playback-marks.js";
 import { cx } from "../primitives.js";
-import { TRACK_MIME, type Slot } from "../set-lane.js";
+import { TRACK_MIME, slotOf, type Slot } from "../set-lane.js";
 import { letGoOfKeyboard } from "../transport-keys.js";
-import { AsItWas } from "./as-it-was.js";
+import { AsItWas, KeptInZoom, useZooming, ZoomingLanes } from "./as-it-was.js";
 import type { ClipActions } from "./clip-menu.js";
 import type { CuePress } from "./cue-marks.js";
 import { EffectClip } from "./effect-clip.js";
@@ -198,8 +197,6 @@ interface DropTarget {
   readonly at: number;
 }
 
-/** How long after the last turn of the wheel a zoom is taken to be over. */
-const ZOOM_RESTS_MS = 150;
 /**
  * For a song that is left as it was drawn: a box of no width at the start of
  * the lanes, which cuts off all of it. It takes no room there and is not seen,
@@ -257,7 +254,9 @@ export function TimelineEditor(props: ComponentProps<typeof Editor>) {
   const [inView] = useState(() => new WindowOnLanes(NOT_YET));
   return (
     <InView.Provider value={inView}>
-      <Editor {...props} />
+      <ZoomingLanes>
+        <Editor {...props} />
+      </ZoomingLanes>
     </InView.Provider>
   );
 }
@@ -604,34 +603,22 @@ function Editor({
     if (!fillWith(scroller, stretch) && loopHere !== null) fillWith(scroller, loopHere);
   }
 
-  /** While the wheel, a pinch or the overview is zooming, and for a moment after. */
-  const isZooming = useRef(false);
-  const zoomRests = useRef(0);
-  const [, drawAll] = useReducer((count: number) => count + 1, 0);
-  const goOnZooming = useCallback(() => {
-    isZooming.current = true;
-    window.clearTimeout(zoomRests.current);
-    zoomRests.current = window.setTimeout(() => {
-      isZooming.current = false;
-      drawAll();
-    }, ZOOM_RESTS_MS);
-  }, []);
-  useEffect(() => () => window.clearTimeout(zoomRests.current), []);
+  const { isZooming, goOnZooming } = useZooming();
 
   /**
    * Whether a song can be left as it was drawn until the zoom is over: not in
-   * the window at this scale, nor within a window's width of it. Where the
-   * window is going to be, that is, because it is scrolled after this.
+   * the window at this scale, nor within half a window's width of it. Where
+   * the window is going to be, that is, because it is scrolled after this.
    */
   function isPutAside(box: { readonly x: number; readonly width: number }): boolean {
-    if (!isZooming.current) return false;
+    if (!isZooming) return false;
     const at = anchor.current;
     const left = Math.min(
       at === null ? (scrollerRef.current?.scrollLeft ?? 0) : toContentX(at.seconds) - at.offset,
       width - viewport,
     );
     const start = GUTTER_WIDTH + LANE_PAD + box.x;
-    return start > left + scrollerWidth * 2 || start + box.width < left - scrollerWidth;
+    return start > left + scrollerWidth * 1.5 || start + box.width < left - scrollerWidth * 0.5;
   }
 
   // One listener each for the life of the view, reading the latest closures:
@@ -961,8 +948,9 @@ function Editor({
 
   /* --------------------------------------------------------------- drops -- */
 
-  /** The set index of the clip being dragged, or null when it is not one of ours. */
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  /** The clip being dragged, or null when it is not one of ours. */
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const dragged = slotOf(slots, draggedId);
   const [target, setTarget] = useState<DropTarget | null>(null);
 
   /** What the drag under the pointer would do here, or null when it can do nothing. */
@@ -978,7 +966,7 @@ function Editor({
     if (order === null) return null;
     // Only the library's payload and our own clips: accepting anything else
     // would make a dragged text selection look droppable.
-    if (dragFrom === null && !types.includes(TRACK_MIME)) return null;
+    if (dragged === null && !types.includes(TRACK_MIME)) return null;
     return { kind: "insert", at: insertionGap(layout, seconds) };
   }
 
@@ -997,7 +985,7 @@ function Editor({
     if (next === null) return;
     // Without this the browser refuses the drop outright.
     event.preventDefault();
-    event.dataTransfer.dropEffect = next.kind === "insert" && dragFrom !== null ? "move" : "copy";
+    event.dataTransfer.dropEffect = next.kind === "insert" && dragged !== null ? "move" : "copy";
   }
 
   function onDrop(event: DragEvent<HTMLElement>) {
@@ -1016,11 +1004,10 @@ function Editor({
       return;
     }
     if (order === null) return;
-    if (dragFrom !== null) {
-      const moving = slots.find((slot) => slot.index === dragFrom);
-      const to = reorderTarget(slots, dragFrom, over.at, total);
-      setDragFrom(null);
-      if (moving && to !== null) order.move(dragFrom, to, moving.track.title);
+    if (dragged !== null) {
+      const to = reorderTarget(slots, dragged.index, over.at, total);
+      setDraggedId(null);
+      if (to !== null) order.move(dragged.index, to, dragged.track.title);
       return;
     }
     const trackId = event.dataTransfer.getData(TRACK_MIME);
@@ -1031,9 +1018,9 @@ function Editor({
   const insertion = (() => {
     if (target?.kind !== "insert") return null;
     const index =
-      dragFrom === null
+      dragged === null
         ? setIndexForGap(slots, target.at, total)
-        : reorderTarget(slots, dragFrom, target.at, total);
+        : reorderTarget(slots, dragged.index, target.at, total);
     return index === null
       ? null
       : { x: scale.toX(gapSeconds(layout, target.at)), place: index + 1 };
@@ -1183,7 +1170,7 @@ function Editor({
     fx.isChipDragged ||
     loop.isHeld ||
     overview.held !== null ||
-    dragFrom !== null ||
+    dragged !== null ||
     target !== null;
 
   // Only for a set that does not fit the window. It takes its room from the
@@ -1358,6 +1345,25 @@ function Editor({
     chooseTechnique(position, technique);
   };
 
+  /** What the toolbar is drawn from. Of the zoom, only which of its buttons are off and why. */
+  const toolbarLook = [
+    slots,
+    links,
+    effects,
+    order === null,
+    loopNow,
+    selectedTransitionId,
+    selectedEffectIds,
+    clips
+      .filter((clip) => isItemSelected(clip.itemId, clip.trackId))
+      .map((clip) => clip.itemId)
+      .join(),
+    pxPerSecond <= fit,
+    isWholeSetShown,
+    pxPerSecond < MAX_PX_PER_SECOND,
+    showsBeatsNext,
+  ];
+
   return (
     <div ref={editorRef} data-timeline-editor="" className="flex min-h-0 flex-1 flex-col">
       <div
@@ -1367,43 +1373,47 @@ function Editor({
         className="border-border-quiet flex shrink-0 flex-col gap-1 border-b px-3 py-1.5 md:flex-row md:items-start md:gap-2"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-x-4 md:flex-row md:flex-wrap">
-          <TechniquePalette
-            onPress={pressTechnique}
-            // Wherever the chip was let go, including somewhere that is not a mix.
-            onDragEnd={() => setTarget(null)}
-          />
-          {order !== null && (
-            <EffectPalette
-              onPress={fx.pressChip}
-              onDragStart={fx.startChip}
-              onDragEnd={fx.endChip}
+          <KeptInZoom look={toolbarLook}>
+            <TechniquePalette
+              onPress={pressTechnique}
+              // Wherever the chip was let go, including somewhere that is not a mix.
+              onDragEnd={() => setTarget(null)}
             />
-          )}
+            {order !== null && (
+              <EffectPalette
+                onPress={fx.pressChip}
+                onDragStart={fx.startChip}
+                onDragEnd={fx.endChip}
+              />
+            )}
+          </KeptInZoom>
         </div>
         <div className="flex shrink-0 items-start gap-2">
-          {order !== null && (
-            <>
-              <SelectedMenu target={selectedMenu()} />
-              <FollowToggle onPress={following.toggleFollow} />
-              <LoopMenu loop={loop} />
-            </>
-          )}
-          <SnapControl />
-          <ZoomControls
-            isFitted={pxPerSecond <= fit}
-            isWhole={isWholeSetShown}
-            canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
-            showsBeatsNext={showsBeatsNext}
-            canShowSelected={
-              selectedEffectId !== null ||
-              selectedTransitionId !== null ||
-              (order !== null && loopNow !== null) ||
-              clips.some((clip) => isItemSelected(clip.itemId, clip.trackId))
-            }
-            onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
-            onShowSelected={zoomToSelected}
-            onFit={fitSet}
-          />
+          <KeptInZoom look={toolbarLook}>
+            {order !== null && (
+              <>
+                <SelectedMenu target={selectedMenu()} />
+                <FollowToggle onPress={following.toggleFollow} />
+                <LoopMenu loop={loop} />
+              </>
+            )}
+            <SnapControl />
+            <ZoomControls
+              isFitted={pxPerSecond <= fit}
+              isWhole={isWholeSetShown}
+              canZoomIn={pxPerSecond < MAX_PX_PER_SECOND}
+              showsBeatsNext={showsBeatsNext}
+              canShowSelected={
+                selectedEffectId !== null ||
+                selectedTransitionId !== null ||
+                (order !== null && loopNow !== null) ||
+                clips.some((clip) => isItemSelected(clip.itemId, clip.trackId))
+              }
+              onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
+              onShowSelected={zoomToSelected}
+              onFit={fitSet}
+            />
+          </KeptInZoom>
         </div>
       </div>
 
@@ -1637,7 +1647,7 @@ function Editor({
                             actions === null
                               ? null
                               : {
-                                  isDragging: dragFrom === slot.index,
+                                  isDragging: dragged?.itemId === slot.itemId,
                                   actions,
                                   onOpenMenu: (at) => openMenuAt("clip", slot.itemId, at),
                                   trim: {
@@ -1665,10 +1675,10 @@ function Editor({
                                       const title =
                                         event.currentTarget.querySelector("[data-clip-title]");
                                       if (title) event.dataTransfer.setDragImage(title, 8, 8);
-                                      setDragFrom(slot.index);
+                                      setDraggedId(slot.itemId);
                                     },
                                     onDragEnd: () => {
-                                      setDragFrom(null);
+                                      setDraggedId(null);
                                       setTarget(null);
                                     },
                                   },
@@ -1853,4 +1863,3 @@ function Editor({
     </div>
   );
 }
-
