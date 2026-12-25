@@ -54,6 +54,8 @@ const OFFICE = device("office", "Office iMac", "Computer");
 const PHONE = device("phone", "Ada's phone", "Smartphone");
 const SPEAKER = device("speaker", "Kitchen speaker", "Speaker");
 const TV = { ...device("tv", "Living room TV", "TV"), isListed: false };
+/** This browser tab, once Spotify's player has opened in it. Each time as another device. */
+const tab = (id: string) => device(id, "FlowGraph tab", "Computer");
 const active = (it: typeof MACBOOK) => ({ ...it, isActive: true });
 const asSpotifySays = ({ id, name, type, isActive, isControllable }: typeof MACBOOK) => ({
   id,
@@ -65,6 +67,28 @@ const asSpotifySays = ({ id, name, type, isActive, isControllable }: typeof MACB
 
 const json = (route: Route, status: number, body: unknown) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+
+/**
+ * Spotify's player for the browser, as far as FlowGraph uses it. It opens with the
+ * key that it is given, tells the test (`tabOpens`), and then the page.
+ */
+const SDK = `
+  window.Spotify = {
+    Player: class {
+      constructor(options) { this.options = options; this.on = {}; }
+      addListener(event, listener) { this.on[event] = listener; return true; }
+      async connect() {
+        const key = await new Promise((give) => this.options.getOAuthToken(give));
+        this.id = await window.tabOpens(this.options.name, key);
+        this.on.ready({ device_id: this.id });
+        return true;
+      }
+      disconnect() { window.tabCloses(this.id); }
+      async activateElement() { window.activations = (window.activations ?? 0) + 1; }
+    },
+  };
+  window.onSpotifyWebPlaybackSDKReady();
+`;
 
 test.describe.configure({ mode: "serial" });
 
@@ -86,6 +110,12 @@ test.describe("a Play that finds no Spotify device", () => {
   let isListBroken = false;
   /** The listener puts something on after the app has looked, right before its song. */
   let isLateMusicOn = false;
+  /** What the account has allowed. */
+  let scopes = ["user-modify-playback-state", "user-read-playback-state"];
+  /** Every time that Spotify's player opened in the tab: its name, and the key it got. */
+  const tabs: { name: string; key: string }[] = [];
+  /** Spotify's servers do not know a tab that is open. */
+  let isTabUnknown = false;
   /** Every request about Spotify's player, in order. */
   const asked: string[] = [];
   const plays: {
@@ -154,6 +184,7 @@ test.describe("a Play that finds no Spotify device", () => {
     }),
     withAccessToken: async <T>(_workspaceId: string, call: (token: string) => Promise<T>) =>
       call("no token"),
+    tokenForTab: async () => "a key for the tab",
   };
   const server = new SpotifyPlaybackService(
     connection as unknown as SpotifyConnectionService,
@@ -235,7 +266,7 @@ test.describe("a Play that finds no Spotify device", () => {
         connected: true,
         needsReconnect: false,
         displayName: "Ada Vale",
-        scopes: ["user-modify-playback-state", "user-read-playback-state"],
+        scopes,
         connectedAt: "2026-12-24T12:00:00.000Z",
         expiresAt: "2027-06-22T12:00:00.000Z",
       }),
@@ -282,6 +313,25 @@ test.describe("a Play that finds no Spotify device", () => {
     await context.route(/\/v1\/integrations\/spotify\/player$/, (route) =>
       read(route, () => server.state(ACCOUNT_OF)),
     );
+    await context.route(/\/v1\/integrations\/spotify\/player\/tab$/, (route) => {
+      const { deviceId } = route.request().postDataJSON() as { deviceId: string };
+      return answer(route, () => server.openTab(ACCOUNT_OF, deviceId));
+    });
+    await context.route(/\/v1\/integrations\/spotify\/player\/tab\/token$/, (route) =>
+      answer(route, () => server.tabToken(ACCOUNT_OF, "ada")),
+    );
+    await context.route("https://sdk.scdn.co/spotify-player.js", (route) =>
+      route.fulfill({ contentType: "text/javascript", body: SDK }),
+    );
+    await context.exposeFunction("tabOpens", (name: string, key: string) => {
+      tabs.push({ name, key });
+      const id = `tab-${tabs.length}`;
+      if (!isTabUnknown) open = [...open, tab(id)];
+      return id;
+    });
+    await context.exposeFunction("tabCloses", (id: string) => {
+      open = open.filter((each) => each.id !== id);
+    });
   });
 
   test.afterAll(async () => {
@@ -810,6 +860,98 @@ test.describe("a Play that finds no Spotify device", () => {
     open = [MACBOOK, PHONE];
     await expect(strip().getByRole("link", { name: /Ada's phone/ })).toBeVisible({ timeout: 15_000 });
     await strip().getByRole("button", { name: "Stop playback" }).click();
+  });
+
+  test("without the Spotify app the song can play in this tab, once Spotify has allowed it", async () => {
+    // Nobody who has not allowed it has had Spotify's script in the page.
+    expect(tabs).toEqual([]);
+    open = [];
+    on = null;
+    await page.reload();
+    await expect(strip()).toContainText(ON_DISK.title);
+    await openSet(sets.spotify);
+    await expect(where()).toContainText("Spotify is not open");
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(page.getByText(new RegExp(NOT_OPEN)).last()).toBeVisible();
+
+    // Spotify asks on a page of its own, and sends the browser back here.
+    await context.route(/\/v1\/integrations\/spotify\/authorize$/, (route) => {
+      scopes = [...scopes, "streaming"];
+      return json(route, 200, { authorizeUrl: new URL("/?e2e=allowed", page.url()).toString() });
+    });
+    await page.getByRole("button", { name: "Play in this tab" }).click();
+    await page.waitForURL(/e2e=allowed/);
+    // Back in the same set.
+    await expect(where()).toContainText("Spotify: FlowGraph tab");
+    expect(tabs).toEqual([{ name: "FlowGraph tab", key: "a key for the tab" }]);
+    plays.length = 0;
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(
+      strip().getByRole("link", { name: /is playing on Spotify · FlowGraph tab/ }),
+    ).toBeVisible();
+    expect(plays).toEqual([
+      { trackId: expect.any(String), positionMs: 0, startedBy: "press", deviceRef: tab("tab-1").ref },
+    ]);
+    expect(await page.evaluate(() => (window as { activations?: number }).activations)).toBe(1);
+    await expect(page.getByText(new RegExp(NOT_OPEN))).toHaveCount(0);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+    await expect.poll(() => on).toBeNull();
+  });
+
+  test("the other devices can still be chosen, and the tab again after that", async () => {
+    open = [...open, MACBOOK, PHONE];
+    const item = (name: string) => page.getByRole("menuitemradio", { name: new RegExp(name) });
+    await openChooser(false);
+    await expect(item("FlowGraph tab")).toContainText("This tab. Closing it stops the music.");
+    await expect(item("FlowGraph tab")).toContainText("Default");
+    await expect(page.getByRole("menuitem", { name: "Play in this tab" })).toHaveCount(0);
+    await item("Ada's phone").click();
+    plays.length = 0;
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(strip().getByRole("link", { name: /Ada's phone/ })).toBeVisible();
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+
+    await openChooser(false);
+    await item("FlowGraph tab").click();
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(strip().getByRole("link", { name: /FlowGraph tab/ })).toBeVisible();
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+    expect(plays.map(({ deviceRef: ref }) => ref)).toEqual([PHONE.ref, tab("tab-1").ref]);
+  });
+
+  test("a tab that Spotify has lost is opened again, and given up when that does not help", async () => {
+    // As after a night with the lid closed: the tab thinks that it is there.
+    await forgetChoice();
+    open = [MACBOOK];
+    on = null;
+    plays.length = 0;
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(page.getByText(new RegExp(GONE)).last()).toBeVisible();
+    // Pressed once, and that is enough.
+    await expect(strip().getByRole("link", { name: /FlowGraph tab/ })).toBeVisible();
+    expect(plays).toMatchObject([
+      { startedBy: "press", deviceRef: tab("tab-1").ref },
+      { startedBy: "wait", deviceRef: tab("tab-2").ref },
+    ]);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+    await expect(where()).toContainText("Spotify: FlowGraph tab");
+
+    isTabUnknown = true;
+    open = [MACBOOK];
+    on = null;
+    const play = strip().getByRole("button", { name: "Play", exact: true });
+    await play.click();
+    await expect.poll(() => tabs.length).toBe(3);
+    await expect(where()).toContainText("Spotify: FlowGraph tab");
+    await play.click();
+    await expect(where()).toContainText("Spotify: Ada's MacBook");
+    await play.click();
+    await expect(strip().getByRole("link", { name: /Ada's MacBook/ })).toBeVisible();
+    await openChooser(false);
+    await expect(page.getByRole("menu")).toContainText("Spotify would not start songs in this tab.");
+    await page.keyboard.press("Escape");
+    await strip().getByRole("button", { name: "Stop playback" }).click();
+    expect(tabs).toHaveLength(3);
   });
 
   test("ordinary messages take each other's place, and a failure stays beside them", async () => {

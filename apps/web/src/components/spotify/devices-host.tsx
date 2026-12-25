@@ -1,14 +1,21 @@
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { getSpotifyConnection, spotifyConnectionQueryKey } from "../../lib/spotify-api.js";
+import {
+  getSpotifyConnection,
+  grantsSpotifyPlayback,
+  grantsSpotifyTab,
+  spotifyConnectionQueryKey,
+} from "../../lib/spotify-api.js";
 import { hasSpotifySongs, usePlayback } from "../../state/playback.js";
 import {
   forgetSpotifyDevices,
   refreshSpotifyDevices,
   refreshSpotifyDevicesOnFocus,
+  setMayAskForTab,
   setSpotifyAccountName,
 } from "../../state/spotify-devices.js";
+import { closeTabPlayer, openTabPlayer } from "../../state/spotify-tab.js";
 import { useWorkspace } from "../../state/workspace.js";
 
 /**
@@ -20,6 +27,9 @@ import { useWorkspace } from "../../state/workspace.js";
  * and back is what changes the answer. Never on a timer, never for a set that
  * is played from files alone, and not for a window that is only gone back and
  * forth to (`refreshSpotifyDevicesOnFocus`).
+ *
+ * It is also what makes this tab one of those devices, when the account allows it.
+ * Spotify's script is not loaded for anybody else.
  */
 export function SpotifyDevicesHost() {
   const isLive = useWorkspace((state) => state.source === "live");
@@ -41,6 +51,10 @@ export function SpotifyDevicesHost() {
 
   useEffect(() => setSpotifyAccountName(accountName), [accountName]);
 
+  const canPlay = data?.connected === true && !data.needsReconnect && grantsSpotifyPlayback(data);
+  const isTabAllowed = canPlay && grantsSpotifyTab(data);
+  useEffect(() => setMayAskForTab(canPlay && !isTabAllowed), [canPlay, isTabAllowed]);
+
   const known = useRef(account);
   useEffect(() => {
     if (known.current === account) return;
@@ -48,6 +62,12 @@ export function SpotifyDevicesHost() {
     // Another connection has other devices.
     forgetSpotifyDevices();
   }, [account]);
+
+  // Not closed when the last song for Spotify leaves the set: it may be playing.
+  useEffect(() => closeTabPlayer, [account]);
+  useEffect(() => {
+    if (isNeeded && isTabAllowed) openTabPlayer();
+  }, [isNeeded, isTabAllowed, account]);
 
   useEffect(() => {
     if (!isNeeded) return;

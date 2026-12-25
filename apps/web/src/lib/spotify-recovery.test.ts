@@ -100,6 +100,7 @@ function harness() {
       recovery.sawDevices(state.open);
     },
     chosen: () => (state.chosen === null ? null : { ref: state.chosen.ref!, name: state.chosen.name }),
+    asItIsNow: (device) => device,
     player: async () => {
       questions += 1;
       const { answersIn, playerError, playingOn } = state;

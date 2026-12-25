@@ -14,6 +14,10 @@
  * not worked out again here. What is on screen is then named in the Play, so
  * that the song comes out of that device or the DJ is told why not.
  *
+ * With Spotify's own player open in this tab (`spotify-tab.ts`) that rule is
+ * simpler: Play plays here, until the DJ says otherwise. Whatever else is open
+ * stays in the choice.
+ *
  * That is for a press of Play, and the press settles it for the songs after it:
  * a set that goes on by itself goes to the device it was shown to go to, and
  * not to one that has turned up since (`playedOn`).
@@ -74,6 +78,12 @@ export interface SpotifyDevicesState {
   readonly goneRef: string | null;
   /** The device that Spotify last said is the active one, in a list or in a look at the player. */
   readonly activeRef: string | null;
+  /** This tab, while Spotify's player in it is open and can be played on. */
+  readonly tab: ChosenDevice | null;
+  /** Why it is not, when it was tried. In a sentence for the DJ. */
+  readonly tabTrouble: string | null;
+  /** True when it would be, had the account been asked for it. Connecting again asks. */
+  readonly mayAskForTab: boolean;
   /** The account's own name for itself, when Spotify gave one. */
   readonly accountName: string | null;
   /** A Play that found no device, for as long as its message is up. */
@@ -92,6 +102,9 @@ const NOTHING_KNOWN = {
 
 export const useSpotifyDevices = create<SpotifyDevicesState>(() => ({
   ...NOTHING_KNOWN,
+  tab: null,
+  tabTrouble: null,
+  mayAskForTab: false,
   accountName: null,
   trouble: null,
 }));
@@ -103,28 +116,41 @@ export function usableDevices(
   return (list?.devices ?? []).filter((device) => device.isControllable && device.ref !== null);
 }
 
+/** What there is to choose from: the list, and this tab if Spotify has left it out. */
+export function openDevices({
+  list,
+  tab,
+}: Pick<SpotifyDevicesState, "list" | "tab">): readonly SpotifyOpenDevice[] {
+  const devices = list?.devices ?? [];
+  if (tab === null || devices.some((device) => device.ref === tab.ref)) return devices;
+  return [{ ...tab, type: "Computer", isActive: false, isControllable: true }, ...devices];
+}
+
 /** What says where Play goes. */
-type Known = Pick<SpotifyDevicesState, "list" | "chosen" | "playedOn" | "goneRef">;
+type Known = Pick<SpotifyDevicesState, "list" | "chosen" | "playedOn" | "goneRef" | "tab">;
 
 /** Where the next Play goes. Null when that is nowhere, or not known. */
 export function playsOn(state: Known): ChosenDevice | null {
-  const { list, chosen, playedOn } = state;
+  const { list, chosen, playedOn, tab } = state;
   const wanted = chosen ?? playedOn;
   if (wanted !== null) {
     const problem = problemWith(state, wanted);
     if (problem === null || problem === "unlisted") return wanted;
   }
   if (chosen !== null) return null;
+  if (tab !== null && problemWith(state, tab) === null) return tab;
   const device = usableDevices(list).find((each) => each.ref === list?.defaultRef);
   return device === undefined ? null : { ref: device.ref!, name: device.name };
 }
 
 /** What is the matter with this device. One that is only `unlisted` is played on all the same. */
 function problemWith(
-  { list, goneRef }: Known,
+  { list, goneRef, tab }: Known,
   { ref }: ChosenDevice,
 ): "gone" | "restricted" | "unlisted" | null {
   if (ref === goneRef) return "gone";
+  // Its own player says that it is there, and says so when it is not.
+  if (ref === tab?.ref) return null;
   const device = list?.devices.find((each) => each.ref === ref);
   if (device !== undefined) return device.isControllable ? null : "restricted";
   return list === null ? null : "unlisted";
@@ -296,6 +322,47 @@ export function forgetPlayedOn(): void {
   useSpotifyDevices.setState({ playedOn: null });
 }
 
+/** What this tab has been called. It is another device each time its player opens. */
+const tabRefs = new Set<string>();
+const isTab = (device: ChosenDevice | null) => device !== null && tabRefs.has(device.ref);
+
+/** The same device, by what it is called now. */
+export function asItIsNow(device: ChosenDevice): ChosenDevice {
+  return (isTab(device) ? useSpotifyDevices.getState().tab : null) ?? device;
+}
+
+/**
+ * Spotify's player in this tab is open, and this is what a Play calls it. What
+ * was said of the tab before goes for it as it is now.
+ */
+export function tabOpened(tab: ChosenDevice): void {
+  const { chosen, playedOn } = useSpotifyDevices.getState();
+  useSpotifyDevices.setState({
+    tab,
+    tabTrouble: null,
+    chosen: isTab(chosen) ? { ...chosen, ...tab } : chosen,
+    playedOn: isTab(playedOn) ? { ...playedOn, ...tab } : playedOn,
+    goneRef: goneUnless(tab.ref),
+  });
+  tabRefs.add(tab.ref);
+}
+
+/** It is not, for now or, with a reason, for good. Then nothing is to go to it any more. */
+export function tabClosed(tabTrouble: string | null = null): void {
+  const { chosen, playedOn } = useSpotifyDevices.getState();
+  const isOver = tabTrouble !== null;
+  useSpotifyDevices.setState({
+    tab: null,
+    tabTrouble,
+    chosen: isOver && isTab(chosen) ? null : chosen,
+    playedOn: isOver && isTab(playedOn) ? null : playedOn,
+  });
+}
+
+export function setMayAskForTab(mayAskForTab: boolean): void {
+  useSpotifyDevices.setState({ mayAskForTab });
+}
+
 /** Forgets the devices of an account that is not the one connected any more. */
 export function forgetSpotifyDevices(): void {
   isPressedBlind = false;
@@ -394,12 +461,15 @@ export function refreshSpotifyDevicesOnFocus(): void {
   refreshSpotifyDevices(true);
 }
 
-/** Has Play use this device from now on, until another is chosen. For one in the list. */
+/** Has Play use this device from now on, until another is chosen. For one in `openDevices`. */
 export function chooseSpotifyDevice(ref: string): void {
-  const { list, chosen } = useSpotifyDevices.getState();
-  const device = usableDevices(list).find((each) => each.ref === ref);
-  if (list === null || device === undefined || ref === chosen?.ref) return;
+  const { list, tab, chosen } = useSpotifyDevices.getState();
+  const device = usableDevices({ devices: openDevices({ list, tab }) }).find(
+    (each) => each.ref === ref,
+  );
+  if (device === undefined || ref === chosen?.ref) return;
   chooseOfferedDevice({ ref, name: device.name });
+  if (list === null) return;
   // What is open has not changed, and what it means for a Play that waits has.
   for (const listener of listeners) listener(list);
 }

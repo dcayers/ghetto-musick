@@ -79,6 +79,7 @@ import { NO_LOOP, loopTimes } from "../lib/timeline-loop.js";
 import type { WorkspaceTransition } from "../lib/workspace-data.js";
 import { learnLength } from "./learned-lengths.js";
 import {
+  asItIsNow,
   chooseOfferedDevice,
   forgetPlayedOn,
   goWithDevice,
@@ -97,6 +98,7 @@ import {
   type ChosenDevice,
   type SpotifyDevicesState,
 } from "./spotify-devices.js";
+import { activateTabPlayer } from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
 /** How often the transport's clock is read while playing. */
@@ -439,6 +441,7 @@ const isPressWaiting = () => pressedFor !== null && performance.now() - pressedF
  * nothing had been pressed.
  */
 function press<T>(action: () => T, isPress: () => boolean = () => true): T {
+  activateTabPlayer();
   const outer = isPressing;
   const before = { start: lastStart, pressedFor };
   const isNew = controller.snapshot().status === "stopped";
@@ -705,6 +708,7 @@ const recovery: SpotifyRecovery = new SpotifyRecovery({
   },
   look: readSpotifyDevices,
   chosen: () => useSpotifyDevices.getState().chosen,
+  asItIsNow,
   player: lookAtPlayer,
   askForTurn,
   transport: heldAt,
@@ -732,8 +736,9 @@ let listedRef: string | null = null;
  * so first.
  */
 function giveUpWhatHasLeft(): void {
-  const { chosen, playedOn, list } = useSpotifyDevices.getState();
-  if (playedOn === null || list === null) return;
+  const { chosen, playedOn, list, tab } = useSpotifyDevices.getState();
+  // This tab says for itself whether it is there.
+  if (playedOn === null || list === null || playedOn.ref === tab?.ref) return;
   const { ref } = playedOn;
   if (isListed(list, ref)) listedRef = ref;
   else if (chosen === null && listedRef === ref && controller.snapshot().status !== "playing") {
@@ -742,14 +747,14 @@ function giveUpWhatHasLeft(): void {
 }
 
 onSpotifyDevices((list) => {
-  const { playedOn } = useSpotifyDevices.getState();
+  const { playedOn, tab } = useSpotifyDevices.getState();
   const active = usableDevices(list).find((device) => device.isActive);
+  const { status } = controller.snapshot();
+  const isElsewhere = active !== undefined && active.ref !== playedOn?.ref;
+  // Where a set was that began before this tab could play is no reason to go there again.
+  const isBeforeTab = tab !== null && tab.ref !== playedOn?.ref && playedOn?.isMovedTo !== true;
   // While the set plays it stays where it is, whatever else is used meanwhile.
-  if (
-    active !== undefined &&
-    active.ref !== playedOn?.ref &&
-    controller.snapshot().status !== "playing"
-  ) {
+  if ((isElsewhere && status !== "playing") || (isBeforeTab && status === "stopped")) {
     forgetPlayedOn();
   }
   giveUpWhatHasLeft();
