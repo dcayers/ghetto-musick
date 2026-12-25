@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
-- **Amended:** 2026-12-25. A list can have a key, which makes it safe to send again (§8). It may be 1,000 edits long, not 200 (§1). The answer has what the list took out of the set (§7).
+- **Amended:** 2026-12-25. A list can have a key, which makes it safe to send again (§8). It may be 1,000 edits long, not 200 (§1). The answer has what the list took out of the set (§7). A place and the item under a new effect can be guarded (§5, §6).
 - **Plan reference:** §7.4, §8.5, §10.4
 
 ## Context
@@ -19,11 +19,11 @@ When the server goes away between two of them, or another window writes in betwe
 
 | `op` | Carries | Does what this route does |
 |---|---|---|
-| `addItem` | `item`, `ref?`, `after?` | `POST .../items` |
+| `addItem` | `item`, `ref?`, `after?`, `before?` | `POST .../items` |
 | `updateItem` | `itemId`, `changes`, `expect?` | `PATCH .../items/{itemId}` |
 | `removeItem` | `itemId`, `expect?` | `DELETE .../items/{itemId}` |
-| `moveItem` | `itemId`, `toIndex` or `after`, `expect?` | `PATCH .../items/reorder` |
-| `addEffect` | `effect`, `ref?` | `POST .../effects` |
+| `moveItem` | `itemId`, `toIndex` or `after`, `before?`, `expect?` | `PATCH .../items/reorder` |
+| `addEffect` | `effect`, `ref?`, `expect?` | `POST .../effects` |
 | `updateEffect` | `effectId`, `changes`, `expect?` | `PATCH .../effects/{effectId}` |
 | `removeEffect` | `effectId`, `expect?` | `DELETE .../effects/{effectId}` |
 
@@ -51,9 +51,11 @@ An edit that adds may carry a `ref`, any text the client likes. A later edit wri
 
 An index means the set as the edits before it leave it, which is what a client can work out. It cannot know that another window has put a song in further up. A second part sent to index 4 would then land somewhere else, with nothing to say so. `after` names the item it comes right after, or null for the front, and is a 404 when that item is gone.
 
+One neighbour is not always enough. When another window has split the song in `after`, the place right after it is between the two halves. `before` names the item that the client saw behind that place, or null for the end. If the two are not next to each other, the list is refused with `changed`, and `before` as the field. For a move the item that is moved is left out of the comparison.
+
 ### 6. The client says what it last saw
 
-An edit of a row that was there before may carry `expect`: any of the row's fields, for an item also the one that follows it (`nextItemId`) and the effects on it (`effectIds`). Removing an item takes its effects along, and `effectIds` is what keeps one from another window from going with it unseen. The request may carry the set's `version`, which refuses it after any write at all.
+An edit of a row that was there before may carry `expect`: any of the row's fields, for an item also the one that follows it (`nextItemId`) and the effects on it (`effectIds`). Removing an item takes its effects along, and `effectIds` is what keeps one from another window from going with it unseen. A new effect may carry the same `expect` about the item it goes on: an echo at 1:40 has nothing to sound on once that song has been split and ends at 1:00. The request may carry the set's `version`, which refuses it after any write at all.
 
 All of them are compared with the set as it is **before the first edit**. That is what the client saw. Comparing with the set as edited so far would have it repeat the server's work to say what it expects.
 

@@ -63,6 +63,17 @@ export const setEditTargetSchema = z.union([
 /** Null is the front of the set. */
 const afterSchema = setEditTargetSchema.nullable();
 
+/**
+ * What the client saw right behind the place that `after` names, or null for
+ * the end of the set. If the two are not next to each other the edit is
+ * refused: another window has put something in between, or taken one away.
+ *
+ * Compared with the set before the first edit, as every `expect` is, and for a
+ * move without the item that is moved. So it is an id and never a `ref`, and
+ * says nothing about a place beside an item that the same list adds or moves.
+ */
+const beforeSchema = uuidSchema.nullable();
+
 // --- What the client last saw -----------------------------------------------
 
 /**
@@ -141,6 +152,7 @@ export const setEditSchema = z.discriminatedUnion("op", [
       ref: setEditRefSchema.optional(),
       item: addSetItemSchema,
       after: afterSchema.optional(),
+      before: beforeSchema.optional(),
     })
     .refine(({ item, after }) => item.position === undefined || after === undefined, {
       message: "Give a position or the item it comes after, not both",
@@ -163,6 +175,7 @@ export const setEditSchema = z.discriminatedUnion("op", [
       itemId: setEditTargetSchema,
       toIndex: reorderSetItemSchema.shape.toIndex.optional(),
       after: afterSchema.optional(),
+      before: beforeSchema.optional(),
       expect: setItemExpectSchema.optional(),
     })
     .refine(({ toIndex, after }) => (toIndex === undefined) !== (after === undefined), {
@@ -173,6 +186,8 @@ export const setEditSchema = z.discriminatedUnion("op", [
     op: z.literal("addEffect"),
     ref: setEditRefSchema.optional(),
     effect: newEffectSchema,
+    /** Of the item it goes on: that it still plays where the effect is laid. */
+    expect: setItemExpectSchema.optional(),
   }),
   z.strictObject({
     op: z.literal("updateEffect"),

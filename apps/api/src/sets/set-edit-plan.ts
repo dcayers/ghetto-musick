@@ -133,47 +133,103 @@ const asStored = (id: string): string => id.toLowerCase();
 
 /* ----------------------------------------------- what the client last saw -- */
 
-function assertExpected({ items, effects }: PlanSource, edit: SetEdit): void {
-  if (!("expect" in edit) || edit.expect === undefined) return;
+function assertExpected(source: PlanSource, edit: SetEdit): void {
+  switch (edit.op) {
+    case "addItem":
+      return assertPlace(source, edit);
+    case "updateItem":
+    case "removeItem":
+      return assertItem(source, edit.itemId, edit.expect);
+    case "moveItem":
+      assertItem(source, edit.itemId, edit.expect);
+      return assertPlace(source, edit, edit.itemId);
+    case "addEffect":
+      return assertItem(source, edit.effect.setItemId, edit.expect);
+    case "updateEffect":
+    case "removeEffect":
+      return assertEffect(source, edit.effectId, edit.expect);
+  }
+}
 
-  const isItem = "itemId" in edit;
-  const target = isItem ? edit.itemId : edit.effectId;
+function assertItem(
+  { items, effects }: PlanSource,
+  target: SetEditTarget,
+  expect: SetItemExpect | undefined,
+): void {
+  if (expect === undefined) return;
+  const at = indexOfExpected(items, target);
+  const item = items[at];
+  if (!item) throw new SetChangedError("itemId");
+  assertSame(expect, {
+    ...trimOf(item),
+    notes: item.notes,
+    nextItemId: items[at + 1]?.id ?? null,
+    effectIds: effects.flatMap((on) => (on.setItemId === item.id ? [on.id] : [])),
+  });
+}
+
+function assertEffect(
+  { effects }: PlanSource,
+  target: SetEditTarget,
+  expect: SetEffectExpect | undefined,
+): void {
+  if (expect === undefined) return;
+  const effect = effects[indexOfExpected(effects, target)];
+  if (!effect) throw new SetChangedError("effectId");
+  assertSame(expect, {
+    setItemId: effect.setItemId,
+    startSeconds: Number(effect.startSeconds),
+    durationSeconds: Number(effect.durationSeconds),
+    params: effect.params,
+  });
+}
+
+function indexOfExpected(
+  rows: ReadonlyArray<{ readonly id: string }>,
+  target: SetEditTarget,
+): number {
   if (typeof target !== "string") {
     throw new SetEditListError(
       "There is nothing to expect of something that this request adds itself",
     );
   }
-  const rows: ReadonlyArray<{ readonly id: string }> = isItem ? items : effects;
-  const at = rows.findIndex(({ id }) => id === asStored(target));
-  if (at === -1) throw new SetChangedError(isItem ? "itemId" : "effectId");
-
-  const different = isItem
-    ? firstDifference(edit.expect, {
-        ...trimOf(items[at]!),
-        notes: items[at]!.notes,
-        nextItemId: items[at + 1]?.id ?? null,
-        effectIds: effects.flatMap((on) => (on.setItemId === items[at]!.id ? [on.id] : [])),
-      })
-    : firstDifference(edit.expect, {
-        setItemId: effects[at]!.setItemId,
-        startSeconds: Number(effects[at]!.startSeconds),
-        durationSeconds: Number(effects[at]!.durationSeconds),
-        params: effects[at]!.params,
-      });
-  if (different !== null) throw new SetChangedError(different);
+  return rows.findIndex(({ id }) => id === asStored(target));
 }
 
-/** The first field that is not as expected, or null when all of them are. */
-function firstDifference<Expect extends SetItemExpect | SetEffectExpect>(
+/** Refuses with the first field that is not as expected. */
+function assertSame<Expect extends SetItemExpect | SetEffectExpect>(
   expect: Expect,
   stored: { readonly [Field in keyof Required<Expect>]: unknown },
-): string | null {
+): void {
   const different = Object.entries(expect).find(
     ([field, value]) =>
       value !== undefined &&
       comparable(field, value) !== comparable(field, stored[field as keyof Expect]),
   );
-  return different?.[0] ?? null;
+  if (different) throw new SetChangedError(different[0]);
+}
+
+/** Refuses where `after` and `before` are not next to each other. */
+function assertPlace(
+  { items }: PlanSource,
+  { after, before }: Pick<Extract<SetEdit, { op: "addItem" }>, "after" | "before">,
+  /** An item that is on its way there, and so not in between. */
+  moved?: SetEditTarget,
+): void {
+  if (before === undefined) return;
+  if (after === undefined || (after !== null && typeof after !== "string")) {
+    throw new SetEditListError(
+      "What an item comes before can only be given with the id of the one it comes after, or null",
+    );
+  }
+  const idOf = (target: SetEditTarget | null | undefined) =>
+    typeof target === "string" ? asStored(target) : null;
+  // To after itself is no place at all, and is refused as that further on.
+  if (after !== null && idOf(after) === idOf(moved)) return;
+
+  const order = [null, ...items.map(({ id }) => id).filter((id) => id !== idOf(moved)), null];
+  const at = order.indexOf(idOf(after));
+  if (at === -1 || order[at + 1] !== idOf(before)) throw new SetChangedError("before");
 }
 
 /** A value as it is stored, whatever way it was sent, and in one order. */

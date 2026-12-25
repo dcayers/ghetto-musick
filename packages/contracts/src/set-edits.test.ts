@@ -84,6 +84,18 @@ describe("one edit", () => {
     }
   });
 
+  it("takes a neighbour by its id, and not one that the list adds", () => {
+    const takes = (value: unknown) => setEditSchema.safeParse(value).success;
+    for (const edit of [
+      { op: "addItem", item: { trackId: ITEM }, after: null },
+      { op: "moveItem", itemId: ITEM, after: null },
+    ]) {
+      expect(takes({ ...edit, before: ITEM })).toBe(true);
+      expect(takes({ ...edit, before: null })).toBe(true);
+      expect(takes({ ...edit, before: { ref: "a" } })).toBe(false);
+    }
+  });
+
   it("refuses a word it does not know, rather than leave it out", () => {
     // `expects` would otherwise go through as no expectation at all.
     expect(takes({ op: "removeItem", itemId: ITEM, expects: {} })).toBe(false);

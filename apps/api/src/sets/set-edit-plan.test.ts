@@ -295,11 +295,59 @@ describe("what the client last saw", () => {
       { op: "removeEffect", effectId: ECHO, expect: { params: { beats: 0.5, feedback: 0.5, mix: 0.4 } } },
     ],
     ["effectId", { op: "removeEffect", effectId: id(99), expect: {} }],
+    // Of the item an effect goes on.
+    ["outSeconds", { ...fade(A), expect: { inSeconds: null, outSeconds: 200 } } as SetEdit],
+    ["itemId", { ...fade(id(99)), expect: {} } as SetEdit],
+    // Something is between the two, or one of them is gone.
+    ["before", add({ after: A, before: C })],
+    ["before", add({ after: B, before: A })],
+    ["before", add({ after: null, before: B })],
+    ["before", add({ after: B, before: null })],
+    ["before", add({ after: null, before: null })],
+    ["before", add({ after: id(99), before: B })],
+    ["before", add({ after: id(99), before: null })],
+    ["before", add({ after: A, before: id(99) })],
+    ["before", { op: "moveItem", itemId: C, after: null, before: B }],
+    ["before", { op: "moveItem", itemId: A, after: B, before: null }],
   ])("names %s when that is what differs", (field, edit) => {
     // An edit before it that cannot be made is not what the client has to hear.
     const refusal = refusalOf([remove(id(98)), edit]);
     expect(refusal.reason).toBeInstanceOf(SetChangedError);
     expect(refusal.reason).toMatchObject({ field });
+    expect(refusal.index).toBe(1);
+  });
+
+  it("lets a song into the place that was seen, whatever is moved there or on the way", () => {
+    plan([
+      add({ after: A, before: B }),
+      // Still the set as it was, and not with the one above in between.
+      add({ after: A.toUpperCase(), before: B.toUpperCase() }),
+      add({ after: null, before: A }),
+      add({ after: C, before: null }),
+      { op: "moveItem", itemId: B, after: A, before: C },
+      { op: "moveItem", itemId: A, after: null, before: B },
+      { op: "moveItem", itemId: C, after: B, before: null },
+      { op: "moveItem", itemId: A, after: B, before: C },
+      { ...fade(A), expect: { inSeconds: null, outSeconds: 120.5 } } as SetEdit,
+    ]);
+    plan([add({ after: null, before: null })], { from: { ...source(), items: [], effects: [] } });
+  });
+
+  it.each<[string, SetEdit]>([
+    ["an index", { op: "addItem", item: { trackId: TRACK, position: 1 }, before: B }],
+    ["no place", add({ before: null })],
+    ["an index to move to", { op: "moveItem", itemId: C, toIndex: 1, before: B }],
+    ["one that this request adds", add({ after: { ref: "x" }, before: B })],
+    ["itself", { op: "moveItem", itemId: B, after: B, before: C }],
+  ])("refuses to compare a place that is given by %s", (_name, edit) => {
+    const refusal = refusalOf([add({ ref: "x" }), edit]);
+    expect(refusal.reason).toBeInstanceOf(SetEditListError);
+    expect(refusal.index).toBe(1);
+  });
+
+  it("has nothing to compare for an effect on an item that this request adds", () => {
+    const refusal = refusalOf([add({ ref: "x" }), { ...fade({ ref: "x" }), expect: {} } as SetEdit]);
+    expect(refusal.reason).toBeInstanceOf(SetEditListError);
     expect(refusal.index).toBe(1);
   });
 

@@ -394,6 +394,40 @@ describe("a list of edits to a set", () => {
       expect(undone.removed).toEqual({ items: [], effects: [] });
     });
 
+    it("keeps a song out of a split that another window has made, and an effect off its first part", async () => {
+      const dropped = { op: "addItem", item: { trackId }, after: song.id, before: next.id };
+      const moved = { op: "moveItem", itemId: (await contents()).items[0]!.id, after: song.id, before: next.id };
+      const echo = {
+        op: "addEffect",
+        effect: { setItemId: song.id, kind: "echo", startSeconds: 100, durationSeconds: 2 },
+        expect: { inSeconds: 8, outSeconds: 200 },
+      };
+      const { ids } = await apply(split());
+      const before = await everyRow();
+      for (const [edit, field] of [[dropped, "before"], [moved, "before"], [echo, "outSeconds"]] as const) {
+        expect(await refused({ key: newId(), edits: [edit] })).toMatchObject({
+          status: 409,
+          code: "changed",
+          index: 0,
+          field,
+          current: await contents(),
+        });
+      }
+      expect(await everyRow()).toEqual(before);
+
+      // Where they are as they were seen, all three are done.
+      const second = ids.second!;
+      const done = await send({
+        edits: [
+          { ...dropped, after: second },
+          { ...moved, after: second },
+          { ...echo, effect: { ...echo.effect, setItemId: second }, expect: { inSeconds: CUT, outSeconds: 200 } },
+        ],
+      });
+      expect(done.status).toBe(200);
+      expect((done.body as SetEditsResult).items.map(({ id }) => id).slice(0, 3)).toEqual([song.id, second, moved.itemId]);
+    });
+
     it("counts an effect as taken only where the set has it no more", async () => {
       const { removed } = await apply([
         { op: "updateEffect", effectId: early.id, changes: { setItemId: next.id } },

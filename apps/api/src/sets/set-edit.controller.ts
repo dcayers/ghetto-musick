@@ -92,8 +92,9 @@ export class SetEditController {
       "the bodies of those routes. A row that an edit adds can be given a `ref`, and later edits " +
       "can name it as `{ ref }` wherever they take an id. `after` puts an item right after " +
       "another, or first with null; an index counts in the set as the edits before it leave it. " +
-      "`expect` holds what the client last saw of a row, and `version` what it last saw of the " +
-      "set. If either is not so any more, nothing is applied. The set's version goes up by one. " +
+      "`expect` holds what the client last saw of a row (for a new effect, of its item), `before` " +
+      "the item it saw behind the one in `after`, and `version` what it last saw of the set. If " +
+      "any of it is not so any more, nothing is applied. The set's version goes up by one. " +
       "To send a request again when its answer was lost, give it a `key` and send the same one " +
       "again: a list whose key was applied to this set in the last 24 hours is not applied twice, " +
       "whatever else is in it, and the answer says `repeated`.",
