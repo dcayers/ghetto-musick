@@ -31,6 +31,7 @@ import { InView } from "./in-view.js";
 import { bothHandlers } from "./both-handlers.js";
 import { LoopBand } from "./loop-band.js";
 import { LoopMenu } from "./loop-menu.js";
+import { SetOverview, type OverviewMix } from "./set-overview.js";
 import { SnapControl, useSnapKey } from "./snap-control.js";
 import { snapSource } from "./snap-source.js";
 import { FollowToggle, TechniquePalette, ZoomControls } from "./technique-palette.js";
@@ -56,6 +57,7 @@ import { SET_CHANGED, useHold, type HoldEnd } from "./use-hold.js";
 import { cursorToZoomAbout, usePlayheadView } from "./use-playhead-view.js";
 import { useJoin } from "./use-join.js";
 import { useLoop } from "./use-loop.js";
+import { useOverview } from "./use-overview.js";
 import { useSongMarks } from "./use-song-marks.js";
 import { useSplit } from "./use-split.js";
 import { fixedEdge, trimRipple, useTrim, type TrimClip, type TrimDraft } from "./use-trim.js";
@@ -68,6 +70,7 @@ import { beatsOf } from "../../lib/song-grid.js";
 import { endOfSet, rippled } from "../../lib/timeline-cursor.js";
 import { gapSeconds, insertionGap, mixNear, reorderTarget, setIndexForGap } from "../../lib/timeline-drop.js";
 import { effectCount } from "../../lib/timeline-group.js";
+import { stretchShown, zoomOver } from "../../lib/timeline-overview.js";
 import { NOT_YET, WindowOnLanes } from "../../lib/timeline-in-view.js";
 import {
   clipBox,
@@ -556,20 +559,29 @@ function Editor({
   // A long set still scrolls when it is fitted, so this has a place to keep too.
   const fitSet = () => rescale(null);
 
-  /** Fills the window with a stretch of the set. False when it did already. */
-  function fillWith(scroller: HTMLElement, stretch: Stretch): boolean {
-    const seconds = (stretch.startSeconds + stretch.endSeconds) / 2;
-    const offset = GUTTER_WIDTH + viewport / 2;
-    const next = zoomToShow(stretch, viewport, fit);
+  /** Puts a moment at a place in the window, at the zoom there is or at another. */
+  function putInWindow(seconds: number, offset: number, next = zoom): void {
+    const scroller = scrollerRef.current;
+    if (scroller === null) return;
     if (next !== zoom) {
       anchor.current = { seconds, offset };
       setZoom(next);
-      return true;
+      return;
     }
-    const before = scroller.scrollLeft;
     scroller.scrollLeft = toContentX(seconds) - offset;
     following.onScroll();
-    return Math.abs(scroller.scrollLeft - before) > 1;
+  }
+
+  /** Fills the window with a stretch of the set. False when it did already. */
+  function fillWith(scroller: HTMLElement, stretch: Stretch): boolean {
+    const next = zoomToShow(stretch, viewport, fit);
+    const before = scroller.scrollLeft;
+    putInWindow(
+      (stretch.startSeconds + stretch.endSeconds) / 2,
+      GUTTER_WIDTH + viewport / 2,
+      next,
+    );
+    return next !== zoom || Math.abs(scroller.scrollLeft - before) > 1;
   }
 
   /**
@@ -588,9 +600,19 @@ function Editor({
     if (!fillWith(scroller, stretch) && loopHere !== null) fillWith(scroller, loopHere);
   }
 
-  /** While the wheel or a pinch is zooming, and for a moment after. */
+  /** While the wheel, a pinch or the overview is zooming, and for a moment after. */
   const isZooming = useRef(false);
+  const zoomRests = useRef(0);
   const [, drawAll] = useReducer((count: number) => count + 1, 0);
+  const goOnZooming = useCallback(() => {
+    isZooming.current = true;
+    window.clearTimeout(zoomRests.current);
+    zoomRests.current = window.setTimeout(() => {
+      isZooming.current = false;
+      drawAll();
+    }, ZOOM_RESTS_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(zoomRests.current), []);
 
   /**
    * Whether a song can be left as it was drawn until the zoom is over: not in
@@ -619,27 +641,18 @@ function Editor({
     // would otherwise make the whole page larger.
     const editor = editorRef.current;
     if (editor === null) return;
-    let resting = 0;
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      isZooming.current = true;
-      window.clearTimeout(resting);
-      resting = window.setTimeout(() => {
-        isZooming.current = false;
-        drawAll();
-      }, ZOOM_RESTS_MS);
+      goOnZooming();
       // A browser says that Ctrl is down for a pinch, whether it is or not.
       const factor = wheelFactor(event.deltaY, event.deltaMode, event.ctrlKey);
       const isOverLanes = scrollerRef.current?.contains(event.target as Node) ?? false;
       zoomRef.current.about(factor, isOverLanes ? event.clientX : undefined);
     };
     editor.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      window.clearTimeout(resting);
-      editor.removeEventListener("wheel", onWheel);
-    };
-  }, [scrollerRef]);
+    return () => editor.removeEventListener("wheel", onWheel);
+  }, [goOnZooming, scrollerRef]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1126,6 +1139,58 @@ function Editor({
   latestPressCue.current = pressCue;
   const onCue = useCallback<CuePress>((clip, cue) => latestPressCue.current(clip, cue), []);
 
+  /* ------------------------------------------------------------ overview -- */
+
+  const stripWidth = Math.max(0, viewport - LANE_PAD * 2);
+  const stripScale = useMemo(
+    () => timeScale(layout.totalSeconds > 0 ? stripWidth / layout.totalSeconds : 0),
+    [stripWidth, layout.totalSeconds],
+  );
+  const plannedMixes = useMemo<OverviewMix[]>(
+    () => spans.filter((span) => (links[span.position] ?? null) !== null),
+    [spans, links],
+  );
+  const overview = useOverview({
+    hand,
+    scale: stripScale,
+    zoom,
+    viewportPx: viewport,
+    totalSeconds: layout.totalSeconds,
+    view: {
+      shown: () =>
+        stretchShown((scrollerRef.current?.scrollLeft ?? 0) - LANE_PAD, viewport, pxPerSecond),
+      goTo: (seconds) => putInWindow(seconds, GUTTER_WIDTH + viewport / 2),
+      fill: (stretch, still) => {
+        goOnZooming();
+        putInWindow(
+          still === "start" ? stretch.startSeconds : stretch.endSeconds,
+          still === "start" ? GUTTER_WIDTH : scrollerWidth,
+          zoomOver(stretch, { viewportPx: viewport, totalSeconds: layout.totalSeconds, fit }),
+        );
+      },
+      restore: ({ startSeconds }, before) => putInWindow(startSeconds, GUTTER_WIDTH, before),
+    },
+  });
+
+  const isHolding =
+    isEdgeHeld ||
+    fx.held !== null ||
+    effectBox.isHeld ||
+    fx.isChipDragged ||
+    loop.isHeld ||
+    overview.held !== null ||
+    dragFrom !== null ||
+    target !== null;
+
+  // Only for a set that does not fit the window. It takes its room from the
+  // lanes, so it neither comes nor goes while something is in hand over them,
+  // nor while it is what is held.
+  const isOverviewShown = useRef(false);
+  if (!isHolding && !cursor.isHeld) {
+    // A pixel over is what a width is rounded by.
+    isOverviewShown.current = scrollerWidth > 0 && width + LANE_PAD * 2 > viewport + 1;
+  }
+
   const following = usePlayheadView({
     viewKey,
     scrollerRef,
@@ -1134,14 +1199,7 @@ function Editor({
     toContentX,
     pxPerSecond,
     isEnabled: order !== null,
-    isHolding:
-      isEdgeHeld ||
-      fx.held !== null ||
-      effectBox.isHeld ||
-      fx.isChipDragged ||
-      loop.isHeld ||
-      dragFrom !== null ||
-      target !== null,
+    isHolding,
   });
 
   /** Tells everything that is drawn only as far as it is seen where that is. */
@@ -1160,6 +1218,7 @@ function Editor({
     fx.held !== null ||
     effectBox.isHeld ||
     loop.isHeld ||
+    overview.held !== null ||
     useTimelineEditor.getState().scrubSeconds !== null;
   useEffectKeys({ hand, actions: fx.keyActions, scrollerRef, isEnabled: order !== null, isBusy });
   const split = useSplit((trackId) => marks.get(trackId)?.grid ?? null);
@@ -1347,6 +1406,23 @@ function Editor({
       <div role="status" aria-live="polite" data-testid="selection-status" className="sr-only">
         <span key={fx.heard.turn}>{fx.heard.text}</span>
       </div>
+      {isOverviewShown.current && (
+        <SetOverview
+          overview={overview}
+          layout={layout}
+          clips={clips}
+          mixes={plannedMixes}
+          scale={stripScale}
+          width={stripWidth}
+          viewportPx={viewport}
+          lanesPxPerSecond={pxPerSecond}
+          gutter={GUTTER_WIDTH}
+          pad={LANE_PAD}
+          isSet={order !== null}
+          moved={ripple === null ? undefined : (seconds) => rippled(seconds, ripple)}
+          rulerRef={rulerRef}
+        />
+      )}
       <div
         ref={scrollerRef}
         data-testid="timeline-scroller"

@@ -9,9 +9,9 @@
 
 /**
  * An edge of a clip or of a mix, the cursor on the ruler, an end of the loop
- * there, an effect, or the box that selects.
+ * there, an effect, the box that selects, or the frame on the overview.
  */
-export type Holdable = "edge" | "cursor" | "loop" | "effect" | "box";
+export type Holdable = "edge" | "cursor" | "loop" | "effect" | "box" | "view";
 
 export interface Hand {
   /** Takes hold of something for `owner`. False when something is held already. */
@@ -42,6 +42,7 @@ const NAMES: Readonly<Record<Holdable, string>> = {
   loop: "loop",
   effect: "effect",
   box: "selection box",
+  view: "overview",
 };
 
 /**
