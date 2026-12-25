@@ -132,3 +132,7 @@ Search (§8.6), matching to local files by ISRC, saving a playlist's order as a 
 ## Amendment (2026-12-24)
 
 **A connection is no longer read-only.** Decision 1 lists three scopes and calls them all read-only. Playing a set through the listener's Spotify app (ADR-0014) adds `user-modify-playback-state` and `user-read-playback-state`. They let FlowGraph start, pause and read playback on the account. They do not let it change the library, playlists or follows, and the import still reads and never writes. A connection made under the original three scopes keeps working for imports and has to be made again before it can play.
+
+## Amendment (2026-12-25)
+
+**One endpoint returns the access token.** Decision 3 says that tokens are never returned by any endpoint. `POST /v1/integrations/spotify/player/tab/token` returns the access token, to the user who began connecting Spotify and only when that connection was granted `streaming`, so that Spotify's own player can play in the FlowGraph tab. The owner decided this. What it opens up, and what a connection asks for because of it, is in the last amendment of ADR-0014. The refresh token is still never returned, and neither is logged.
