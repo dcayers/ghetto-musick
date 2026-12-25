@@ -222,8 +222,10 @@ test.describe("what a review of the timeline found", () => {
     page = await context.newPage();
     page.setDefaultTimeout(10_000);
     page.on("console", (message) => {
-      // The browser's own line for the session probe before sign-in.
-      if (message.type() === "error" && !/401 \(Unauthorized\)/.test(message.text())) {
+      // The browser's own lines for the session probe before sign-in, and for
+      // the answers that the tests of another window are about.
+      const isExpected = /401 \(Unauthorized\)|409 \(Conflict|504 \(Gateway/.test(message.text());
+      if (message.type() === "error" && !isExpected) {
         consoleErrors.push(message.text());
       }
     });
@@ -302,6 +304,102 @@ test.describe("what a review of the timeline found", () => {
     await menuItem("Filter").click();
     await added;
     expect(await effectStarts()).toEqual([33.569]);
+  });
+
+  /* ------------------------------------- another window, and a slow server -- */
+
+  test("a trim and its undo write over nothing that another window has done", async () => {
+    await open([LOW.title, HIGH.title]);
+    const [first] = await itemsOf();
+    const elsewhere = (points: Partial<Record<"inSeconds" | "outSeconds", number>>) =>
+      call("patch", `/v1/sets/${setId}/items/${first!.id}`, points);
+    const since = `another window has trimmed ${LOW.title} since. The set is shown as it is there now.`;
+
+    await elsewhere({ outSeconds: 15 });
+    await pull(edge(1, "in"), 4);
+    await page.mouse.up();
+    await expect(page.getByText(`Could not trim ${LOW.title}: ${since}`).first()).toBeVisible();
+    expect((await itemsOf())[0]).toMatchObject({ inSeconds: null, outSeconds: 15 });
+    await expect(total()).toHaveText("2 tracks · 0:35");
+    if (process.env.SHOTS !== undefined) {
+      await page.screenshot({ path: `${process.env.SHOTS}/trim-elsewhere.png` });
+    }
+
+    // It is on screen now, and so the same trim goes with it.
+    const trimmed = landed("POST", EDITS);
+    await pull(edge(1, "in"), 4);
+    await page.mouse.up();
+    await trimmed;
+    expect((await itemsOf())[0]).toMatchObject({ inSeconds: 4, outSeconds: 15 });
+
+    await elsewhere({ outSeconds: 12 });
+    await undo();
+    await expect(
+      page.getByText(`Could not undo Trim ${LOW.title}: ${since} Undo will try it again.`).first(),
+    ).toBeVisible();
+    expect((await itemsOf())[0]).toMatchObject({ inSeconds: 4, outSeconds: 12 });
+    await expect(total()).toHaveText("2 tracks · 0:28");
+
+    // The start is still what the trim made it, and only that is taken back.
+    const undone = landed("POST", EDITS);
+    await undo();
+    await undone;
+    expect((await itemsOf())[0]).toMatchObject({ inSeconds: null, outSeconds: 12 });
+    await expect(page.getByText(/^Could not undo/)).toHaveCount(0);
+  });
+
+  test("a song goes between the two it was put between, or nowhere", async () => {
+    await open([LOW.title, HIGH.title, OFF_BEAT_TRACK.title]);
+    await call("post", `/v1/sets/${setId}/items`, {
+      trackId: trackIds.get(MARKED.title),
+      position: 0,
+    });
+    // Third here, and fourth there by now.
+    await clip(3).focus();
+    const moved = landed("POST", EDITS);
+    await page.keyboard.press("Alt+ArrowLeft");
+    await moved;
+    await expect(clip(3)).toHaveAccessibleName(new RegExp(OFF_BEAT_TRACK.title));
+    await expect(clip(1)).toHaveAccessibleName(new RegExp(MARKED.title));
+    const { items } = await call<{ items: { track: { title: string } }[] }>(
+      "get",
+      `/v1/sets/${setId}`,
+    );
+    expect(items.map(({ track }) => track.title)).toEqual([
+      MARKED.title,
+      LOW.title,
+      OFF_BEAT_TRACK.title,
+      HIGH.title,
+    ]);
+  });
+
+  test("a request that gets there after it was sent again does nothing", async () => {
+    await open([LOW.title, HIGH.title]);
+    let late: unknown = null;
+    await page.route(
+      (url) => EDITS.test(url.pathname),
+      async (route) => {
+        if (late !== null) return route.continue();
+        late = route.request().postDataJSON();
+        return route.fulfill({ status: 504, json: { message: "No answer in time" } });
+      },
+    );
+    await seek(10);
+    await clip(1).focus();
+    const split = landed("POST", EDITS);
+    await page.keyboard.press("s");
+    await split;
+    await expect.poll(async () => (await itemsOf()).length).toBe(3);
+
+    const undone = landed("POST", EDITS);
+    await undo();
+    await undone;
+    expect(await itemsOf()).toHaveLength(2);
+    // Everything is as the split expects it again, and it has been done once.
+    expect(await call("post", `/v1/sets/${setId}/edits`, late)).toMatchObject({ repeated: true });
+    expect((await itemsOf()).map(({ outSeconds }) => outSeconds)).toEqual([null, null]);
+    await expect(clip(3)).toHaveCount(0);
+    await expect(page.getByText(/^Could not/)).toHaveCount(0);
   });
 
   /* ------------------------------------------------ while an edge is held -- */

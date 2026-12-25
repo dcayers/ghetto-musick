@@ -116,6 +116,12 @@ function orderOf(effectId: string): number {
   return order;
 }
 
+/** The same effect, by what its song is called since the server has given it a row. */
+function onItsSong(effect: SetEffect): SetEffect {
+  const setItemId = idNow(effect.setItemId);
+  return setItemId === effect.setItemId ? effect : { ...effect, setItemId };
+}
+
 /** Puts these on screen. One that says what it said already stays the object that it was. */
 function show(effects: readonly SetEffect[]): void {
   // Several can be new at once, and a sort compares them in an order of its own.
@@ -134,6 +140,9 @@ function show(effects: readonly SetEffect[]): void {
     const isHere = (id: string) => next.some((effect) => effect.id === id);
     return {
       ...(isSame ? {} : { effects: next }),
+      ...(state.trial === null
+        ? {}
+        : { trial: onItsSong(state.trial), trialOthers: state.trialOthers.map(onItsSong) }),
       ...(state.selectedEffectIds.every(isHere)
         ? {}
         : selectionOf(state.selectedEffectIds.filter(isHere), state.selectedEffectId)),

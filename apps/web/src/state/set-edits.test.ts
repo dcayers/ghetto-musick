@@ -1742,6 +1742,24 @@ describe("a song split in two", () => {
     expect(failures()).toEqual([]);
   });
 
+  it("takes what is in hand along when the second half gets its row", async () => {
+    await openOne();
+    const answer = hold("applySetEdits");
+    split();
+    await flush();
+    const [, , after, elsewhere] = effectsState().effects;
+    effectsState().tryOut({ ...after!, durationSeconds: 20 }, [elsewhere!]);
+    expect(after!.setItemId).toBe(state().set.items[1]!.id);
+    await answer();
+    await settled();
+    const { trial, trialOthers } = effectsState();
+    expect(trial).toMatchObject({ id: after!.id, durationSeconds: 20 });
+    expect(trial!.setItemId).toBe(songs[1]!.id);
+    expect(trialOthers).toEqual([elsewhere]);
+    effectsState().tryOut(null);
+    expectSplit();
+  });
+
   it("is one step and one request, there and back", async () => {
     await openOne();
     split();
