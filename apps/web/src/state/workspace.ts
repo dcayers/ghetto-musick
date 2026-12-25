@@ -1227,7 +1227,8 @@ const hasOpenEdits = (): boolean =>
   // Not while the server is away: that is "unsaved" until it has taken them.
   (hasUnsavedEdits() && !isSetStuck()) ||
   energyWrites.size > 0 ||
-  (isStepOpen() && !isSetStuck());
+  stepInFlight !== null ||
+  (queued.length > 0 && !isSetStuck());
 
 /** The same, with songs that have been dragged and not been saved there yet. */
 const hasUnansweredWork = (): boolean =>
@@ -3339,8 +3340,15 @@ function cutInTwo(
   const rest = { ...effect, ...second, setItemId: secondId } as SetEffect;
   if (first === null) return [effectChange(effect.id, effect, rest)];
   const id = newEffectId();
+  const { startSeconds } = effect;
+  const shorter = effectChange(effect.id, effect, { ...effect, ...first } as SetEffect);
   return [
-    effectChange(effect.id, effect, { ...effect, ...first } as SetEffect),
+    // With where it is: it can only be put together again as long as it is there.
+    {
+      ...shorter,
+      from: { startSeconds, ...shorter.from },
+      to: { startSeconds, ...shorter.to },
+    },
     effectChange(id, null, { ...rest, id }),
   ];
 }
@@ -4118,6 +4126,10 @@ function isBuiltOn(entry: HistoryEntry): boolean {
       return [`${mix.sourceTrackId} ${mix.targetTrackId}`];
     }),
   ];
+  // The set as it is may be past what the step starts from: an effect that was on
+  // the first part of a joined song can be over the second by now.
+  const isPast = touchesSet(entry) && newer.some(touchesSet);
+  if (isPast && !holds(inverse(named(entry.change)), setNow())) return true;
   const places = placesOf(entry);
   return newer.some(
     (held) =>
@@ -4996,11 +5008,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           order: { from: order, to: order.toSpliced(index + 1, 1) },
         },
       ],
-      effects: effects.flatMap((effect) =>
-        effect.setItemId === second.id
-          ? [effectChange(effect.id, effect, { ...effect, setItemId: first.id })]
-          : [],
-      ),
+      effects: effects.flatMap((effect): readonly RowChange<SetEffect>[] => {
+        if (effect.setItemId === second.id) {
+          return [effectChange(effect.id, effect, { ...effect, setItemId: first.id })];
+        }
+        // One past the end of the first part is none of the second's, and stays
+        // where it is when that is made again.
+        const { id, setItemId, startSeconds } = effect;
+        if (setItemId !== first.id || startSeconds < first.outSeconds!) return [];
+        return [{ id, from: { startSeconds }, to: { startSeconds }, order: null }];
+      }),
       words: {
         attempt: `join ${title}`,
         instead: "it is still in two parts",
@@ -5634,6 +5651,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
     let created: Awaited<ReturnType<typeof createSetRequest>>;
     try {
+      // Before it is made: the open one stays while it cannot be saved.
+      await readyToLeave();
       created = await inTime(() => createSetRequest({ name: trimmed }));
     } catch (error) {
       get().announceFailure(
@@ -5657,6 +5676,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           targetKey: created.targetKey,
         },
         itemTracks: [],
+        version: created.version,
       }),
       "Created",
     );

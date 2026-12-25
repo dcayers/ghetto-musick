@@ -392,7 +392,6 @@ async function send(job: Job): Promise<void> {
       return refuse(job, new Error(reason));
     }
     isAnswered();
-    withAllOnIt(job);
     change = named(job.change);
     edits = editsFor(change, there, rowOf);
   }
@@ -415,12 +414,17 @@ async function send(job: Job): Promise<void> {
       isAnswered();
       return done(job, answer, new Map(Object.entries(answer.ids)));
     }
-    const wanted = applied(change, there);
-    const now = await inTime(() => sendAlone(setId, edits[0]!, wanted, rowOf), "set", true);
+    // Asked again when it is answered: the effects can have been read meanwhile.
+    const wanted = () => applied(change, there);
+    const [now, got] = await inTime(
+      () => sendAlone(setId, edits[0]!, wanted, rowOf),
+      "set",
+      true,
+    );
     if (set !== opened) return;
     isAnswered();
     if (version !== null) version += 1;
-    done(job, now);
+    done(job, now, got);
   } catch (error) {
     if (set !== opened) return;
     const isBusy = error instanceof SetEditsError && error.code === "busy";
@@ -467,25 +471,30 @@ async function whatIsThere(
 
 /**
  * Sends one edit to the route of its own that it has. Resolves to the set as the
- * server has it after that, from what was asked for and what it stored.
+ * server has it after that, from what was asked for and what it stored, and to the
+ * row that a new one got.
  */
 async function sendAlone(
   setId: string,
   edit: SetEdit,
-  wanted: SetRows,
+  wanted: () => SetRows,
   rowOf: (effectId: string) => string,
-): Promise<SetRows> {
-  const songs = (id: string, row: SetRows["items"][number], itemId = row.id): SetRows => ({
-    items: wanted.items.map((item) => (item.id === id ? row : item)),
-    effects: wanted.effects.map((effect) =>
-      effect.setItemId === id ? { ...effect, setItemId: itemId } : effect,
-    ),
-  });
-  const effect = (id: string, row: SetEffect): SetRows => ({
-    ...wanted,
-    effects: wanted.effects.map((held) => (held.id === id ? { ...row, id } : held)),
-  });
-  const placeOf = (id: string) => wanted.items.findIndex((item) => item.id === id);
+): Promise<readonly [SetRows, ReadonlyMap<string, string>?]> {
+  const { items, effects } = wanted();
+  const placeOf = (id: string) => items.findIndex((item) => item.id === id);
+  const withSong = (id: string, row: SetRows["items"][number]): SetRows => {
+    const now = wanted();
+    return {
+      items: now.items.map((item) => (item.id === id ? row : item)),
+      effects: now.effects.map((held) =>
+        held.setItemId === id ? { ...held, setItemId: row.id } : held,
+      ),
+    };
+  };
+  const withEffect = (id: string, row: SetEffect): SetRows => {
+    const now = wanted();
+    return { ...now, effects: now.effects.map((held) => (held.id === id ? { ...row, id } : held)) };
+  };
 
   switch (edit.op) {
     case "addItem": {
@@ -495,30 +504,28 @@ async function sendAlone(
       const row = adaptSetItem(
         await addSetItem(setId, { ...song, ...points, position: placeOf(id) }),
       );
-      nameRow(id, row.id);
-      return songs(id, row);
+      return [withSong(id, row), new Map([[id, row.id]])];
     }
     case "moveItem": {
       const id = edit.itemId as string;
       await reorderSetItem(setId, id, placeOf(id));
-      return wanted;
+      return [wanted()];
     }
     case "updateItem": {
       const id = edit.itemId as string;
-      const { inSeconds = null, outSeconds = null } = wanted.items[placeOf(id)]!;
-      return songs(id, adaptSetItem(await trimSetItem(setId, id, { inSeconds, outSeconds })));
+      const { inSeconds = null, outSeconds = null } = items[placeOf(id)]!;
+      return [withSong(id, adaptSetItem(await trimSetItem(setId, id, { inSeconds, outSeconds })))];
     }
     case "addEffect": {
       const id = edit.ref!;
-      const asked = wanted.effects.find((held) => held.id === id)!;
+      const asked = effects.find((held) => held.id === id)!;
       const row = await createSetEffect(setId, asked);
-      effectRows.set(id, row.id);
-      return effect(id, row);
+      return [withEffect(id, row), new Map([[id, row.id]])];
     }
     case "updateEffect": {
-      const { id } = wanted.effects.find((held) => rowOf(held.id) === edit.effectId)!;
+      const { id } = effects.find((held) => rowOf(held.id) === edit.effectId)!;
       const changes = edit.changes as Parameters<typeof updateSetEffect>[2];
-      return effect(id, await updateSetEffect(setId, rowOf(id), changes));
+      return [withEffect(id, await updateSetEffect(setId, rowOf(id), changes))];
     }
     case "removeEffect":
       // Gone already is what was asked for.
@@ -527,7 +534,7 @@ async function sendAlone(
         // And nothing was written, or something that is not known here.
         version = null;
       });
-      return wanted;
+      return [wanted()];
     case "removeItem":
       throw new Error("A song is taken out with a list.");
   }
@@ -651,7 +658,7 @@ function showName(setId: string, { set: { name } }: SetDetail): void {
 /** The effects of the open set have been read for the first time. */
 export function effectsAreRead(effects: readonly SetEffect[]): void {
   there = { ...there, effects };
-  if (line.length === 0) return clips?.show(effects);
+  for (const job of line) if ("change" in job) withAllOnIt(job);
   let rows = there;
   for (const job of line) if ("change" in job) rows = applied(named(job.change), rows);
   clips?.show(rows.effects);
@@ -693,7 +700,7 @@ function done(
   };
   const detail = "set" in now ? now : null;
   const { isOther, isLost, taken } = take(detail ? asShown(detail) : (now as SetRows), detail, null);
-  if (isOther) {
+  if (isOther || taken > 0) {
     const { announce, announceFailure } = useWorkspace.getState();
     const text = `Another window has changed the set too, so it is shown as it is there now.${andTaken(taken)}`;
     if (isLost) announceFailure(`${text}${LOST}`);
@@ -824,8 +831,6 @@ function take(
   const isOther = !isSameSet(there, now);
   const itemTracks = detail === null ? [] : adaptSet(detail).itemTracks;
   there = now;
-  const hasNews = isOther || refused !== null;
-
   // An edit that says the same thing again stands, and starts from where the
   // refused one did.
   let gone = refused === null || refused.isCut ? null : named(refused.change);
@@ -859,7 +864,7 @@ function take(
   const failed = refused === null ? taken : [...taken, refused];
   if (refused !== null) putBack(refused);
   for (const { change } of failed) stopStandingIn(change.items);
-  const isLost = hasNews && stacksOn(rows, refused, failed);
+  const isLost = (isOther || failed.length > 0) && stacksOn(rows, refused, failed);
   showSet(rows, ({ tracks }) => {
     const held = new Set(tracks.map(({ id }) => id));
     const missing = itemTracks.filter(({ id }) => !held.has(id));
@@ -895,9 +900,17 @@ function putBack({ step, since }: Job): void {
   });
 }
 
-/** What has been saved of an edit that was made in several goes, a key that was held. */
-const partSaved = (entryId: number): SetChange | null =>
-  saved?.entryId === entryId ? named(saved.change) : null;
+/**
+ * What there is of an edit that was made in several goes, a key that was held,
+ * when one of them has failed: those that are saved and those still in the line.
+ */
+function restOf(entryId: number): SetChange | null {
+  const goes = line.flatMap((job) =>
+    "change" in job && job.entryId === entryId ? [named(job.change)] : [],
+  );
+  if (saved?.entryId === entryId) goes.unshift(named(saved.change));
+  return goes.length === 0 ? null : goes.reduce(sentAsOne);
+}
 
 /**
  * Leaves the steps back and forward that still lead from the set as it is to
@@ -953,7 +966,7 @@ function stacksOn(
       continue;
     }
     const hasFailed = failedIds.has(entry.id);
-    const change = hasFailed ? partSaved(entry.id) : named(entry.change);
+    const change = hasFailed ? restOf(entry.id) : named(entry.change);
     if (change === null || !holds(inverse(change), rows)) {
       isLost ||= !hasFailed && entry.id !== own;
       continue;

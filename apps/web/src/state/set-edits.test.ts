@@ -2847,9 +2847,11 @@ describe("any run of edits", () => {
     /** The writes that are out, by when they are given up on. */
     let out: number[] = [];
     /** What the set was on screen when it was last looked at. */
-    let shown = opened;
+    let shown: string | null = opened;
     const look = () => {
-      if (state().setId !== "s1" || effectsState().status !== "ready") return;
+      if (state().setId !== "s1") return;
+      // Without its effects, which nobody can say anything of.
+      if (effectsState().status !== "ready") return void (shown = null);
       shown = everything({ songs: state().set.items as SongRow[], clips: effectsState().effects });
     };
 
@@ -2857,7 +2859,7 @@ describe("any run of edits", () => {
       useSetEffects.subscribe(look),
       useWorkspace.subscribe((now, before) => {
         if (before.setId === "s1" && now.setId === "s2" && !isShared && silent === 0) {
-          if (shown !== everything(onIt())) wrong.add("something of the set that was left is lost");
+          if (shown !== null && shown !== everything(onIt())) wrong.add("something of the set that was left is lost");
         }
         look();
         if (now.messages !== before.messages) {
@@ -2915,7 +2917,9 @@ describe("any run of edits", () => {
     };
     /** Something with all of the set in it has been read here. */
     const seen = (answer: unknown) => {
-      const { set } = (answer ?? {}) as { set?: { version?: number } };
+      const { id, set } = (answer ?? {}) as { id?: string; set?: { version?: number } };
+      // Or one song, with its points and its notes.
+      theirs = theirs.filter(({ what }) => !/^the (notes|trim) o[nf] (.*)$/.test(what) || !what.endsWith(` ${id}`));
       if (set?.version !== undefined) theirs = theirs.filter(({ at }) => at > set.version!);
     };
 
@@ -3117,7 +3121,7 @@ describe("any run of edits", () => {
           const leave = { preventDefault: vi.fn() };
           warnBeforeLeaving(leave);
           const isAsked = leave.preventDefault.mock.calls.length > 0;
-          if (!isShared && !isAsked && shown !== everything(onIt())) {
+          if (!isShared && !isAsked && shown !== null && shown !== everything(onIt())) {
             wrong.add("the page is left without a question, and something is lost");
           }
           await openAgain();
@@ -3157,7 +3161,7 @@ describe("any run of edits", () => {
     const agree = (when: string) => {
       if (state().saveState !== "saved") wrong.add(`it is not saved ${when}`);
       // Nobody has told this window what another did since it was last heard from.
-      if (!isShared && shown !== everything(onIt())) {
+      if (!isShared && shown !== null && shown !== everything(onIt())) {
         wrong.add(`the screen is not what the server has ${when}`);
       }
       if (state().set.items.some(({ id }) => id.startsWith("pending-"))) {
@@ -3198,13 +3202,13 @@ describe("any run of edits", () => {
   // And the rare ones that went wrong once.
   it.each<[string, Trouble, number[]]>([
     ["when all goes well", {}, []],
-    ["when another window is open", { isShared: true }, []],
+    ["when another window is open", { isShared: true }, [13202, 14057]],
     ["when sets are switched and the page is loaded again", { isLeft: true }, []],
-    ["when the server is away for a while", { isAway: true, isLeft: true }, []],
-    ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, []],
-    ["when a lot of it fails", { faults: 0.35 }, []],
+    ["when the server is away for a while", { isAway: true, isLeft: true }, [14655, 15168]],
+    ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, [10163]],
+    ["when a lot of it fails", { faults: 0.35 }, [11501, 11619, 12192, 12712, 14686]],
     ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, []],
-    ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, []],
+    ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, [455, 857, 2423]],
   ])("ends as it was meant to: %s", async (_when, trouble, found) => {
     for (const seed of [...Array.from({ length: 150 }, (_, index) => index + 1), ...found]) {
       expect(await wrongAfter(seed, trouble), `seed ${seed}`).toEqual([]);

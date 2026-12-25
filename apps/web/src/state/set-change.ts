@@ -211,7 +211,18 @@ const isInPlace = (ids: readonly string[], order: readonly string[], id: string)
 export function holds(change: SetChange, { items, effects }: SetRows): boolean {
   const known = new Set(change.effects.map(({ id }) => id));
   const songs = new Set(applyRows(items, change.items, "to").map(({ id }) => id));
+  // Where a song is cut in two, the effects after that are to go to the second part.
+  const second = change.items.find(({ from }) => from === null)?.to;
+  const isOnFirst = ({ setItemId, startSeconds }: SetEffect): boolean =>
+    change.items.every(
+      ({ id, to }) =>
+        id !== setItemId ||
+        second?.inSeconds == null ||
+        !isSame(to?.outSeconds, second.inSeconds) ||
+        startSeconds < second.inSeconds,
+    );
   return (
+    effects.every((effect) => known.has(effect.id) || isOnFirst(effect)) &&
     change.items.every(({ id, from, to, order }) => {
       const here = items.find((item) => item.id === id);
       if (from === null || here === undefined) return from === null && here === undefined;
