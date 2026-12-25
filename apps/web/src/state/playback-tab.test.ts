@@ -22,7 +22,12 @@ import {
   useSpotifyDevices,
   whereSpotifyPlays,
 } from "./spotify-devices.js";
-import { turnOffSpotifyEffects, turnOnSpotifyEffects, useSpotifyEffects } from "./spotify-effects.js";
+import {
+  goOnWithSpotifyEffects,
+  turnOffSpotifyEffects,
+  turnOnSpotifyEffects,
+  useSpotifyEffects,
+} from "./spotify-effects.js";
 import { closeTabPlayer, openTabPlayer } from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
@@ -52,13 +57,14 @@ const world = vi.hoisted(() => ({
   /** The window for effects, while it is open. Null when the browser blocks it. */
   helper: null as { deps: EffectsWindow.EffectsWindowDeps; focused: number } | null,
   isHelperBlocked: false,
+  /** Where a window from before the page was loaded again is given back. */
+  giveBack: null as Parameters<typeof EffectsWindow.onEffectsWindowBack>[0] | null,
   /** The device that each Play was for, and what it came from. */
   plays: [] as { ref: string | null; by: SpotifyStartReason }[],
 }));
 
-vi.mock("../lib/effects-window.js", () => ({
-  canHearTab: () => true,
-  openEffectsWindow: (deps: EffectsWindow.EffectsWindowDeps) => {
+vi.mock("../lib/effects-window.js", () => {
+  const openEffectsWindow = (deps: EffectsWindow.EffectsWindowDeps) => {
     if (world.isHelperBlocked) return null;
     const helper = { deps, focused: 0 };
     world.helper = helper;
@@ -69,8 +75,15 @@ vi.mock("../lib/effects-window.js", () => ({
         deps.onClosed();
       },
     };
-  },
-}));
+  };
+  return {
+    canHearTab: () => true,
+    openEffectsWindow,
+    onEffectsWindowBack: (onBack: typeof world.giveBack) => {
+      world.giveBack = onBack;
+    },
+  };
+});
 vi.mock("../lib/spotify-tab-player.js", async (original) => ({
   ...(await original<typeof TabPlayer>()),
   canPlaySpotify: async () => true,
@@ -768,6 +781,36 @@ describe("effects on a song that Spotify plays in this tab", () => {
     expect(transport().plan.hasSpotifyEffects).toBeUndefined();
     chooseSpotifyDevice("ref-a");
     expect(transport().plan.hasSpotifyEffects).toBe(true);
+  });
+
+  it("go on by themselves when the page was loaded again and the tab is still shared", async () => {
+    goOnWithSpotifyEffects();
+    await playInTab();
+    expect(sounding()).toEqual([]);
+
+    const { openEffectsWindow } = await import("../lib/effects-window.js");
+    world.giveBack!((deps) => openEffectsWindow(deps)!);
+    share();
+    await pass(1);
+    expect(useSpotifyEffects.getState().status).toBe("on");
+    expect(sounding()).toEqual(["High-pass"]);
+    // Nobody asked for anything just now.
+    expect(messages()).not.toContain(
+      "Effects are heard on Spotify songs now. Keep the small window open.",
+    );
+    turnOffSpotifyEffects();
+    expect(useSpotifyEffects.getState().status).toBe("off");
+  });
+
+  it("do not take a second window while they have one", () => {
+    goOnWithSpotifyEffects();
+    turnOnSpotifyEffects();
+    let isTaken = false;
+    world.giveBack!(() => {
+      isTaken = true;
+      return { close: () => undefined, focus: () => undefined };
+    });
+    expect(isTaken).toBe(false);
   });
 
   it("say so when the browser blocks the window, and bring it forward when it is open", () => {
