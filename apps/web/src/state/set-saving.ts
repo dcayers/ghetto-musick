@@ -868,6 +868,8 @@ function stacksOn(
   before: SetRows,
 ): boolean {
   const failedIds = new Set(failed.map(({ entryId }) => entryId));
+  // What becomes of the step that was refused is said apart.
+  const own = refused?.step?.entry.id;
   let gone = refused === null || refused.isCut ? null : named(refused.change);
   let isLost = false;
 
@@ -896,7 +898,7 @@ function stacksOn(
     const hasFailed = failedIds.has(entry.id);
     const change = hasFailed ? savedOf(named(entry.change), before) : named(entry.change);
     if (change === null || !holds(inverse(change), rows)) {
-      isLost ||= !hasFailed;
+      isLost ||= !hasFailed && entry.id !== own;
       continue;
     }
     rows = applied(inverse(change), rows);
@@ -909,7 +911,7 @@ function stacksOn(
     if (touchesSet(entry)) {
       const change = named(entry.change);
       if (!holds(change, rows)) {
-        isLost = true;
+        isLost ||= entry.id !== own;
         continue;
       }
       rows = applied(change, rows);
