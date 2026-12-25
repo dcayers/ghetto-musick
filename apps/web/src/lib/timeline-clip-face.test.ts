@@ -5,9 +5,11 @@ import {
   BUTTONS_CLIP,
   GRIP_WIDTH,
   HEADER_CLIP,
+  LENGTH_CLIP,
   MENU_CLIP,
   SPINE_CLIP,
   WRAPPED_CLIP,
+  bottomRow,
   clipFace,
   clipGrips,
   gripsBeside,
@@ -43,6 +45,28 @@ describe("how a clip marks a song on Spotify", () => {
     expect(tag).toBeGreaterThan(0);
     expect(word).toBeGreaterThan(tag);
     expect(skipped).toBeGreaterThan(word);
+  });
+});
+
+describe("a clip's bottom row", () => {
+  it("gives way to the mark: what is on it needs the mark's room as well", () => {
+    const { room } = sourceMark(300, true);
+    const [before, from] = [LENGTH_CLIP + room - 1, LENGTH_CLIP + room];
+    expect(bottomRow(before, true)).toMatchObject({ mark: "word", hasLength: false });
+    expect(bottomRow(from, true)).toMatchObject({ mark: "word", hasLength: true });
+    // Without a mark there is room for it all along.
+    expect(bottomRow(before, null)).toMatchObject({ mark: null, hasLength: true });
+    expect(bottomRow(LENGTH_CLIP - 1, null).hasLength).toBe(false);
+  });
+
+  it("has the energy before the length, and the length before what it is of", () => {
+    for (const isSkipped of [null, false, true]) {
+      for (let width = 1; width < 500; width += 1) {
+        const { hasEnergy, hasLength, hasWholeLength } = bottomRow(width, isSkipped);
+        if (hasLength) expect(hasEnergy).toBe(true);
+        if (hasWholeLength) expect(hasLength).toBe(true);
+      }
+    }
   });
 });
 
