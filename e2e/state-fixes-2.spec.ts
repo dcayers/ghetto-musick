@@ -25,6 +25,7 @@ const ACCOUNT = {
 const [LOW, HIGH] = AUDIO_TRACKS;
 
 const SET_ITEMS = /\/v1\/sets\/[^/]+\/items$/;
+const EDITS = /\/v1\/sets\/[^/]+\/edits$/;
 const SET_ITEM = /\/v1\/sets\/[^/]+\/items\/[^/]+$/;
 const TRANSITION = /\/v1\/transitions\/[^/]+$/;
 
@@ -245,7 +246,7 @@ test.describe("the plan and the server", () => {
     await expect(clip(3)).toHaveAttribute("aria-current", "true");
     await expect(clip(1)).not.toHaveAttribute("aria-current");
 
-    const removed = landed("DELETE", SET_ITEM);
+    const removed = landed("POST", EDITS);
     await page.keyboard.press("Delete");
     await expect(clip(3)).toHaveCount(0);
     await removed;

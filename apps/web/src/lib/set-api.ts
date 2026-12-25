@@ -22,6 +22,36 @@ export type SetDetail =
 
 export type SetItemDto = SetDetail["items"][number];
 
+type EditsPath = paths["/v1/sets/{setId}/edits"]["post"];
+type SetEditsBody = EditsPath["requestBody"]["content"]["application/json"];
+
+/** One edit of a list that is done whole or not at all — ADR-0020. */
+export type SetEdit = SetEditsBody["edits"][number];
+
+/** The set with its effects, and the id that each `ref` of the list got. */
+export type SetEditsResult = EditsPath["responses"][200]["content"]["application/json"];
+
+/** The most edits that go in one list. */
+export const MAX_SET_EDITS = 200;
+
+/** A list that was turned down. Nothing of it has been done. */
+export class SetEditsError extends ApiError {
+  constructor(
+    message: string,
+    status: number,
+    readonly code: string,
+    /** The edit it is about, counted from 0, or null when it is about the whole list. */
+    readonly index: number | null,
+    /** With `changed`, what was not as the list expected it. */
+    readonly field: string | null,
+    /** The set as it is, or null where that was not read. */
+    readonly current: Omit<SetEditsResult, "ids"> | null,
+  ) {
+    super(message, status);
+    this.name = "SetEditsError";
+  }
+}
+
 function fail(status: number, fallback: string, error: unknown): never {
   const message =
     typeof error === "object" && error && "message" in error
@@ -157,27 +187,6 @@ export async function trimSetItem(
   return data;
 }
 
-/** Changes the notes on one item of the set, and nothing else about it. */
-export async function noteSetItem(
-  setId: string,
-  itemId: string,
-  notes: string | null,
-): Promise<SetItemDto> {
-  const { data, error, response } = await api.PATCH("/v1/sets/{setId}/items/{itemId}", {
-    params: { path: { setId, itemId } },
-    body: { notes },
-  });
-  if (error || !data) fail(response.status, "Failed to change the notes", error);
-  return data;
-}
-
-export async function removeSetItem(setId: string, itemId: string): Promise<void> {
-  const { error, response } = await api.DELETE("/v1/sets/{setId}/items/{itemId}", {
-    params: { path: { setId, itemId } },
-  });
-  if (error) fail(response.status, "Failed to remove the track", error);
-}
-
 /**
  * Moves one item to an index.
  *
@@ -195,4 +204,36 @@ export async function reorderSetItem(
   });
   if (error || !data) fail(response.status, "Failed to reorder the set", error);
   return data;
+}
+
+/**
+ * Does a list of edits to the set, all of them or none.
+ *
+ * `version` is for a list that only adds, and so has no row to expect anything
+ * of. Without either, one that is sent again when its answer was lost would add
+ * twice.
+ */
+export async function applySetEdits(
+  setId: string,
+  edits: readonly SetEdit[],
+  version: number | null,
+): Promise<SetEditsResult> {
+  const { data, error, response } = await api.POST("/v1/sets/{setId}/edits", {
+    params: { path: { setId } },
+    body: { edits: [...edits], ...(version === null ? {} : { version }) },
+  });
+  if (data) return data;
+  const { code, details } = (error ?? {}) as Partial<{
+    code: string;
+    details: Partial<Pick<SetEditsError, "index" | "field" | "current">>;
+  }>;
+  try {
+    fail(response.status, "Failed to change the set", error);
+  } catch (failure) {
+    // A gateway or the session check answers in a shape of its own.
+    if (code === undefined || details === undefined) throw failure;
+    const { index = null, field = null, current = null } = details;
+    const { message } = failure as ApiError;
+    throw new SetEditsError(message, response.status, code, index, field, current);
+  }
 }

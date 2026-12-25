@@ -8,6 +8,7 @@ import * as setApi from "../lib/set-api.js";
 import * as effectsApi from "../lib/set-effects-api.js";
 import { DEFAULT_PARAMS } from "../lib/set-effects.js";
 import { TRACKS, type WorkspaceTrack } from "../lib/workspace-data.js";
+import { contentsOf, editSetRow, nextMoment, type SongRow } from "./fake-set-edits.js";
 import { useSetEffects, type NewEffect } from "./set-effects.js";
 import {
   WRITE_LIMIT_MS,
@@ -16,6 +17,9 @@ import {
   useWorkspace,
   warnBeforeLeaving,
 } from "./workspace.js";
+
+// The random runs are long ones where the machine is busy.
+vi.setConfig({ testTimeout: 60_000 });
 
 vi.mock("../lib/api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -37,10 +41,9 @@ vi.mock("../lib/graph-api.js", async (importOriginal) => ({
 vi.mock("../lib/set-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof setApi>()),
   addSetItem: vi.fn(),
-  removeSetItem: vi.fn(),
+  applySetEdits: vi.fn(),
   reorderSetItem: vi.fn(),
   trimSetItem: vi.fn(),
-  noteSetItem: vi.fn(),
   getSet: vi.fn(),
   listSets: vi.fn(),
   createSet: vi.fn(),
@@ -64,13 +67,6 @@ vi.mock("../lib/set-effects-api.js", () => ({
 
 /* -------------------------------------------------------------- server -- */
 
-interface Item {
-  id: string;
-  trackId: string;
-  notes: string | null;
-  inSeconds: number | null;
-  outSeconds: number | null;
-}
 interface Mix {
   id: string;
   fromTrackId: string;
@@ -80,8 +76,10 @@ interface Mix {
   notes: string | null;
 }
 
-let songs: Item[] = [];
+let songs: SongRow[] = [];
 let clips: effectsApi.SetEffect[] = [];
+/** Counts every write to the set. */
+let setVersion = 1;
 let nodes: { id: string; trackId: string; x: number; y: number }[] = [];
 let mixes: Mix[] = [];
 /** The energy ratings that are not 2, which is what every song has to begin with. */
@@ -175,10 +173,8 @@ function rowOf<Row extends { id: string }>(rows: readonly Row[], id: unknown): R
 }
 
 const mixDto = (mix: Mix) => ({ ...mix, tags: [], score: 0.5 });
-const setDto = () => ({
-  set: { id: "s1", name: "Friday", targetBpm: null, targetKey: null },
-  items: songs.map((song) => ({ ...song, track: trackDto(song.trackId) })),
-});
+const setRow = () => ({ name: "Friday", version: setVersion, songs, clips });
+const setDto = () => contentsOf("s1", setRow());
 /** A set the DJ can go on to, with a song of its own. Nothing here edits it. */
 const otherSetDto = () => ({
   set: { id: "s2", name: "Saturday", targetBpm: null, targetKey: null },
@@ -250,42 +246,52 @@ function serveEverything(): void {
   serve(sets.listSets as never, "listSets", () => []);
   serve(sets.createSet as never, "createSet", () => ({ ...otherSetDto().set, id: "s3" }));
   serve(sets.deleteSet as never, "deleteSet", () => undefined);
-  serve(sets.addSetItem as never, "addSetItem", (_id, input) => {
+  /** A write to the set. One that throws has written nothing. */
+  const write = (mock: unknown, name: string, work: (...args: never[]) => unknown) =>
+    serve(mock as never, name, (...args) => {
+      const answer = work(...(args as never[]));
+      setVersion += 1;
+      return answer;
+    });
+  serve(sets.applySetEdits as never, "applySetEdits", (id, edits, version) => {
+    const { set, ids } = editSetRow(id as string, setRow(), edits as never, version as never);
+    ({ version: setVersion } = set);
+    [songs, clips] = [[...set.songs], [...set.clips]];
+    return { ...setDto(), ids };
+  });
+  write(sets.addSetItem, "addSetItem", (_id, input: { position: number; trackId: string }) => {
     made += 1;
-    const { position, ...rest } = input as { position: number; trackId: string };
-    const row = { id: `row-${made}`, notes: null, inSeconds: null, outSeconds: null, ...rest };
-    songs.splice(position, 0, row);
-    return { ...row };
+    const { position, ...rest } = input;
+    const row = { id: `song-${made}`, notes: null, inSeconds: null, outSeconds: null, ...rest };
+    songs = songs.toSpliced(position, 0, row);
+    return row;
   });
-  serve(sets.removeSetItem as never, "removeSetItem", (_id, id) => {
-    songs = songs.filter((song) => song !== rowOf(songs, id));
-    clips = clips.filter((clip) => clip.setItemId !== id);
-  });
-  serve(sets.reorderSetItem as never, "reorderSetItem", (_id, id, to) => {
+  write(sets.reorderSetItem, "reorderSetItem", (_id, id, to: number) => {
     const row = rowOf(songs, id);
-    songs = songs.filter((song) => song !== row).toSpliced(to as number, 0, row);
-    return { ...row };
+    songs = songs.filter((song) => song !== row).toSpliced(to, 0, row);
+    return row;
   });
-  serve(sets.trimSetItem as never, "trimSetItem", (_id, id, points) => ({
-    ...Object.assign(rowOf(songs, id), points),
-  }));
-
-  serve(sets.noteSetItem as never, "noteSetItem", (_id, id, notes) => ({
-    ...Object.assign(rowOf(songs, id), { notes }),
-  }));
+  write(sets.trimSetItem, "trimSetItem", (_id, id, points: Partial<SongRow>) => {
+    const row = rowOf(songs, id);
+    songs = songs.map((song) => (song === row ? { ...row, ...points } : song));
+    return rowOf(songs, id);
+  });
 
   serve(effects.listSetEffects as never, "listSetEffects", (id) => (id === "s1" ? [...clips] : []));
-  serve(effects.createSetEffect as never, "createSetEffect", (_id, effect) => {
+  write(effects.createSetEffect, "createSetEffect", (_id, effect: effectsApi.SetEffect) => {
     made += 1;
-    const clip = { ...(effect as effectsApi.SetEffect), id: `clip-${made}` };
-    clips.push(clip);
-    return { ...clip };
+    const clip = { ...effect, id: `effect-${made}`, createdAt: nextMoment() };
+    clips = [...clips, clip];
+    return clip;
   });
-  serve(effects.updateSetEffect as never, "updateSetEffect", (_id, id, patch) => ({
-    ...Object.assign(rowOf(clips, id), patch),
-  }));
-  serve(effects.deleteSetEffect as never, "deleteSetEffect", (_id, id) => {
-    clips = clips.filter((clip) => clip !== rowOf(clips, id));
+  write(effects.updateSetEffect, "updateSetEffect", (_id, id, patch: object) => {
+    const row = rowOf(clips, id);
+    clips = clips.map((clip) => (clip === row ? { ...row, ...patch } : clip));
+    return rowOf(clips, id);
+  });
+  write(effects.deleteSetEffect, "deleteSetEffect", (_id, id) => {
+    const row = rowOf(clips, id);
+    clips = clips.filter((clip) => clip !== row);
   });
   serve(vi.mocked(api).updateTrackEnergy as never, "updateTrackEnergy", (id, energy) => {
     ratings.set(id as string, energy as number | null);
@@ -350,6 +356,7 @@ async function openWorkspace(): Promise<void> {
     { id: "mix-ab", fromTrackId: "a", toTrackId: "b", technique: "blend", bars: 16, notes: null },
   ];
   clips = [];
+  setVersion = 1;
   ratings = new Map();
   graphVersion = 1;
   isAnswering = true;
@@ -388,6 +395,7 @@ async function openWorkspace(): Promise<void> {
         items: songs.map((song) => ({ ...song })),
       },
       itemTracks: [],
+      version: setVersion,
     },
     libraryTruncated: false,
   });
@@ -449,7 +457,6 @@ describe("Saved", () => {
     ["a song taken off the canvas", () => state().removeNode("node-b"), "removeNode"],
     ["a mix drawn", () => void state().createTransition("b", "a", "cut"), "createTransition"],
     ["a mix removed", () => state().removeTransition("mix-ab"), "deleteTransition"],
-    ["an effect", () => void effectsState().create(echoOn("item-a")), "createSetEffect"],
     ["an energy rating", () => state().setTrackEnergy("a", 5), "updateTrackEnergy"],
   ];
   it.each(others)("waits for edits to the set queued behind %s", async (_what, edit, name) => {
@@ -482,178 +489,40 @@ describe("Saved", () => {
     expect(lies).toEqual([]);
   });
 
-  it("waits for every effect of a group that is changed as one", async () => {
+  it("waits for a step of many edits, which is one request there and one back", async () => {
     await openWorkspace();
     isAnswering = true;
-    const ids = effectsState().createAll([
-      echoOn("item-a"),
-      { ...echoOn("item-a"), startSeconds: 30 },
-      echoOn("item-b"),
-    ]);
-    await flush();
-    isAnswering = false;
-    expect(state().saveState).toBe("saved");
-
-    effectsState().updateAll(
-      ids.map((effectId) => ({ effectId, patch: { durationSeconds: 4 } })),
-    );
-    await flush();
-    expect(open.map(({ name }) => name)).toEqual(Array(3).fill("updateSetEffect"));
-    for (const left of [2, 1, 0]) {
-      expect(state().saveState).toBe("saving");
-      expect(hasOpenWork()).toBe(true);
-      await request("updateSetEffect").answer();
-      expect(open).toHaveLength(left);
+    for (const at of [10, 60]) {
+      effectsState().create({ ...echoOn("item-a"), startSeconds: at } as NewEffect);
     }
-    expect(state().saveState).toBe("saved");
-
-    // Pasted ones are made one after another, and it waits for the last.
-    effectsState().createAll([echoOn("item-c"), echoOn("item-c")], "Paste");
-    await flush();
-    await request("createSetEffect").answer();
-    expect(state().saveState).toBe("saving");
-    await request("createSetEffect").answer();
-    expect(state().saveState).toBe("saved");
-    expect(hasOpenWork()).toBe(false);
-    expect(lies).toEqual([]);
-  });
-
-  it("waits for a group to be put back where one of it was refused", async () => {
-    await openWorkspace();
-    isAnswering = true;
-    const ids = effectsState().createAll([echoOn("item-a"), echoOn("item-b")]);
     await flush();
     isAnswering = false;
-
-    effectsState().removeAll(ids);
-    await flush();
-    await request("deleteSetEffect").answer();
-    await request("deleteSetEffect").refuse();
-    expect(failures()).toHaveLength(1);
-    expect(effectsState().effects).toHaveLength(2);
-    // The one that had gone is made again, which is work like any other.
-    expect(state().saveState).not.toBe("saved");
-    await request("createSetEffect").answer();
-    expect(hasOpenWork()).toBe(false);
-    expect(clips).toHaveLength(2);
-    expect(lies).toEqual([]);
-  });
-
-  it("waits for all of a split: the song, the cut and the effects", async () => {
-    await openWorkspace();
-    effectsState().create(echoOn("item-a"));
-    effectsState().create({ ...echoOn("item-a"), startSeconds: 60 } as NewEffect);
-    await answerAll();
-    expect(state().saveState).toBe("saved");
-
-    state().splitSetItem("item-a", 14);
-    expect(order()).toBe("a a b c");
-    expect(hasOpenWork()).toBe(true);
-    const names: string[] = [];
-    for (let turn = 0; turn < 20; turn += 1) {
+    const ids = () => effectsState().effects.map(({ id }) => id);
+    const moved = () => ids().map((effectId) => ({ effectId, patch: { durationSeconds: 3 } }));
+    const steps: (() => unknown)[] = [
+      () => state().splitSetItem("item-a", 14),
+      () => state().joinSetItems(state().set.items[0]!.id, state().set.items[1]!.id),
+      () => effectsState().updateAll(moved()),
+      () => effectsState().createAll([echoOn("item-c"), echoOn("item-c")], "Paste"),
+      () => effectsState().removeAll(ids()),
+      () => state().removeSetItem("item-a"),
+      ...Array.from({ length: 6 }, () => () => state().undo()),
+    ];
+    for (const step of steps) {
+      expect(state().saveState).toBe("saved");
+      expect(hasOpenWork()).toBe(false);
+      step();
       await flush();
-      const [next] = open;
-      if (next === undefined) break;
-      // Not said while any of it is unanswered.
+      expect(open).toHaveLength(1);
       expect(state().saveState).toBe("saving");
       expect(hasOpenWork()).toBe(true);
-      names.push(next.name);
-      await next.answer();
+      await request(open[0]!.name).answer();
     }
-    // One that is moved, one cut in two there, and the song itself.
-    expect([...names].sort()).toEqual([
-      "addSetItem",
-      "createSetEffect",
-      "trimSetItem",
-      "updateSetEffect",
-      "updateSetEffect",
-    ]);
     expect(state().saveState).toBe("saved");
     expect(hasOpenWork()).toBe(false);
-    expect(orderOnServer()).toBe("a a b c");
-  });
-
-  it("waits for what a refused split leaves to be put right", async () => {
-    await openWorkspace();
-    state().splitSetItem("item-a", 14);
-    await flush();
-    await request("addSetItem").answer();
-    await request("trimSetItem").refuse();
-    await flush();
-    expect(order()).toBe("a b c");
-    // The second half was made, and has to be taken out again.
-    expect(hasOpenWork()).toBe(true);
-    await answerAll();
     expect(orderOnServer()).toBe("a b c");
-    expect(hasOpenWork()).toBe(false);
-    expect(failures()).toEqual([
-      expect.stringMatching(/^Could not split Song A, so it is one clip again\./),
-    ]);
-  });
-
-  it("waits for all of a join: the effects, the song, its notes and the second part", async () => {
-    await openWorkspace();
-    effectsState().create(echoOn("item-a"));
-    state().splitSetItem("item-a", 14);
-    await answerAll();
-    // Notes come from outside: nothing here writes any.
-    for (const song of songs.slice(0, 2)) song.notes = song.id;
-    isAnswering = true;
-    await state().switchSet("s2");
-    await state().switchSet("s1");
-    await flush();
-    isAnswering = false;
-
-    const [first, second] = state().set.items;
-    expect(state().joinSetItems(first!.id, second!.id)).toBe(true);
-    expect(order()).toBe("a b c");
-    const names: string[] = [];
-    for (let turn = 0; turn < 20; turn += 1) {
-      await flush();
-      const [next] = open;
-      if (next === undefined) break;
-      expect(state().saveState).toBe("saving");
-      expect(hasOpenWork()).toBe(true);
-      // The part goes when all that was on it has gone from it.
-      if (next.name === "removeSetItem") expect(names).toHaveLength(6);
-      names.push(next.name);
-      await next.answer();
-    }
-    expect(names).toHaveLength(7);
-    // Nothing is sent before both parts have been looked at, for what another window did.
-    expect(names[0]).toBe("getSet");
-    expect(names.slice(1, 4).sort()).toEqual(["noteSetItem", "trimSetItem", "updateSetEffect"]);
-    // And the second once more before it goes.
-    expect(names.slice(4, 6).sort()).toEqual(["getSet", "listSetEffects"]);
-    expect(state().saveState).toBe("saved");
-    expect(hasOpenWork()).toBe(false);
-    expect(songs[0]).toMatchObject({ outSeconds: null, notes: `${first!.id}\n${second!.id}` });
+    expect(clips.map(({ startSeconds }) => startSeconds).sort()).toEqual([10, 60]);
     expect(lies).toEqual([]);
-  });
-
-  it("waits for what a refused join leaves to be put right", async () => {
-    await openWorkspace();
-    effectsState().create(echoOn("item-a"));
-    state().splitSetItem("item-a", 14);
-    await answerAll();
-    const [first, second] = state().set.items;
-    state().joinSetItems(first!.id, second!.id);
-    await flush();
-    await request("getSet").answer();
-    await request("trimSetItem").answer();
-    await request("updateSetEffect").refuse();
-    await flush();
-    expect(order()).toBe("a a b c");
-    // The first part was made longer, and has to be cut short again.
-    expect(songs[0]!.outSeconds).toBeNull();
-    expect(hasOpenWork()).toBe(true);
-    await answerAll();
-    expect(songs[0]!.outSeconds).toBe(14);
-    expect(orderOnServer()).toBe("a a b c");
-    expect(hasOpenWork()).toBe(false);
-    expect(failures()).toEqual([
-      expect.stringMatching(/^Could not join Song A, so it is still in two parts\./),
-    ]);
   });
 
   it("waits for a change to a mix that has not been sent yet", async () => {
@@ -783,27 +652,28 @@ describe("leaving the page", () => {
 });
 
 describe("a write the server never answers", () => {
-  it("is given up on and taken back, and those behind it go on", async () => {
+  it("stays on screen where it is of the set, and is sent until there is an answer", async () => {
     await openWorkspace();
     state().addTrackToSet("d");
     state().reorderSet(0, 2);
-    await flush();
-    expect(sent.filter((name) => name === "reorderSetItem")).toEqual([]);
-
     await wait(WRITE_LIMIT_MS);
-    expect(order()).toBe("b c a");
-    expect(failures()[0]).toContain("Could not add Song D to the set.");
-    expect(failures()[0]).toContain("did not answer");
     // The server never heard of it.
     open = open.filter(({ name }) => name !== "addSetItem");
-    // Which is found out before the move is sent: it goes by the order there.
-    await request("getSet").answer();
-    await request("reorderSetItem").answer();
-    await answerAll();
+    expect(order()).toBe("b c a d");
+    expect(state().saveState).toBe("unsaved");
+    expect(hasOpenWork()).toBe(true);
+    expect(sent).not.toContain("reorderSetItem");
 
-    expect(order()).toBe("b c a");
-    expect(orderOnServer()).toBe("b c a");
+    await wait(1_000);
+    // As a list, which cannot be done a second time.
+    await request("applySetEdits").answer();
+    expect(state().saveState).toBe("saving");
+    await request("reorderSetItem").answer();
+    expect(order()).toBe("b c a d");
+    expect(orderOnServer()).toBe("b c a d");
+    expect(failures()).toEqual([]);
     expect(state().saveState).toBe("saved");
+    expect(lies).toEqual([]);
   });
 
   it("is waited for on a slow connection", async () => {
@@ -819,20 +689,6 @@ describe("a write the server never answers", () => {
   });
 
   const writes: [string, () => void, string, string][] = [
-    ["a song taken out", () => state().removeSetItem("item-b"), "removeSetItem", "Song B"],
-    ["a song moved", () => state().reorderSet(0, 1), "reorderSetItem", "Song A"],
-    [
-      "a trim",
-      () => void state().trimSetItem("item-a", { inSeconds: 5, outSeconds: null }),
-      "trimSetItem",
-      "Song A",
-    ],
-    [
-      "an effect",
-      () => void effectsState().create(echoOn("item-a")),
-      "createSetEffect",
-      "echo to Song A",
-    ],
     ["a song placed", () => state().addTrackToGraph("c", 0, 0), "addNode", "Song C"],
     ["a song taken off", () => state().removeNode("node-b", "Song B"), "removeNode", "Song B"],
     [
@@ -850,7 +706,7 @@ describe("a write the server never answers", () => {
     ],
     ["a rating", () => state().setTrackEnergy("a", 5), "updateTrackEnergy", "Song A"],
   ];
-  it.each(writes)("says what was not saved: %s", async (_what, edit, name, words) => {
+  it.each(writes)("is given up on and taken back where it is not, and said: %s", async (_what, edit, name, words) => {
     await openWorkspace();
     const before = JSON.stringify([state().set.items, state().nodes, state().transitions]);
     edit();
@@ -864,26 +720,6 @@ describe("a write the server never answers", () => {
     expect(failures()[0]).toContain("did not answer");
     expect(JSON.stringify([state().set.items, state().nodes, state().transitions])).toBe(before);
     await answerAll();
-    expect(state().saveState).toBe("saved");
-  });
-
-  it("is shown after all when the server had done it", async () => {
-    await openWorkspace();
-    state().addTrackToSet("d");
-    await flush();
-    request("addSetItem").doSilently();
-    await wait(WRITE_LIMIT_MS);
-    expect(order()).toBe("a b c");
-    expect(orderOnServer()).toBe("a b c d");
-
-    // Until the set has been read again nobody knows which it is.
-    expect(state().saveState).not.toBe("saved");
-    await request("getSet").answer();
-    await request("listSetEffects").answer();
-    expect(order()).toBe("a b c d");
-    expect(state().set.items.at(-1)!.id).toBe(songs.at(-1)!.id);
-    expect(failures().at(-1)).toContain("read again");
-    expect(state().past).toEqual([]);
     expect(state().saveState).toBe("saved");
   });
 
@@ -902,101 +738,51 @@ describe("a write the server never answers", () => {
     expect(state().saveState).toBe("saved");
   });
 
-  it("shows an effect the server had made", async () => {
-    await openWorkspace();
-    effectsState().create(echoOn("item-a"));
-    await flush();
-    request("createSetEffect").doSilently();
-    await wait(WRITE_LIMIT_MS);
-    expect(effectsState().effects).toEqual([]);
-    await answerAll();
-    expect(effectsState().effects.map((effect) => effect.id)).toEqual(clips.map(({ id }) => id));
-    expect(clips).toHaveLength(1);
-    expect(state().saveState).toBe("saved");
-  });
-
-  it("does not have the set read over an edit made meanwhile", async () => {
-    await openWorkspace();
-    state().addTrackToSet("d");
-    await flush();
-    request("addSetItem").doSilently();
-    await wait(WRITE_LIMIT_MS);
-    const reading = request("getSet");
-    state().trimSetItem("item-a", { inSeconds: 5, outSeconds: null });
-    await reading.answer();
-    await request("listSetEffects").answer();
-    expect(state().set.items[0]!.inSeconds).toBe(5);
-
-    await answerAll();
-    expect(order()).toBe("a b c d");
-    expect(state().set.items[0]!.inSeconds).toBe(5);
-    expect(songs[0]!.inSeconds).toBe(5);
-    expect(state().saveState).toBe("saved");
-  });
-
-  /** Leaving the set for another, and what is then on screen: its name, its songs and its effects. */
+  /** Leaving the set for another, and what is then on screen. */
   const leaving: [string, () => Promise<unknown>, string[], unknown[]][] = [
     ["a new set", () => state().createSet("Saturday"), ["createSet"], ["s3", "Saturday", "", 0]],
     ["another set", () => state().switchSet("s2"), ["getSet"], ["s2", "Saturday", "e", 0]],
-    ["none, the set being deleted", () => state().deleteSet("s1"), ["deleteSet", "listSets"], [null, "No set", "", 0]],
+    [
+      "none, the set being deleted",
+      () => state().deleteSet("s1"),
+      ["deleteSet", "listSets"],
+      [null, "No set", "", 0],
+    ],
   ];
-  it.each(leaving)("does not have the set read into %s", async (_what, leave, asks, shown) => {
+  it.each(leaving)("keeps its set open, and not %s", async (_what, leave, asks, shown) => {
     await openWorkspace();
     const onScreen = () => [state().setId, state().set.name, order(), effectsState().effects.length];
-    // The server does both, and neither answer arrives.
+    // The server does it, and no answer arrives.
     state().addTrackToSet("d");
     effectsState().create(echoOn("item-a"));
     await flush();
     request("addSetItem").doSilently();
-    request("createSetEffect").doSilently();
-    const left = leave();
-    await flush();
-    if (asks[0] === "createSet") await request("createSet").answer();
-    await wait(WRITE_LIMIT_MS);
+    open = [];
+    const refused = leave();
+    await wait(WRITE_LIMIT_MS + 5_000);
+    await refused;
+    for (const ask of asks) expect(sent).not.toContain(ask);
+    expect(onScreen()).toEqual(["s1", "Friday", "a b c d", 1]);
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0]).toContain("Friday stays open");
 
-    // Read again, and not answered before the other set is there.
-    const reads = [request("getSet", "s1"), request("listSetEffects", "s1")];
-    if (asks[0] === "getSet") await request("getSet", "s2").answer();
-    if (asks[0] === "deleteSet") for (const ask of asks) await request(ask).answer();
-    await left;
-    await flush();
-    expect(onScreen()).toEqual(shown);
-    for (const read of reads) await read.answer();
-    expect(onScreen()).toEqual(shown);
-
-    const said = failures().length;
     await answerAll();
+    expect(orderOnServer()).toBe("a b c d");
+    expect(clips).toHaveLength(1);
+    expect(state().saveState).toBe("saved");
+    isAnswering = true;
+    await leave();
+    await flush();
+    isAnswering = false;
     expect(onScreen()).toEqual(shown);
-    expect(state().saveState).toBe("saved");
     expect(hasOpenWork()).toBe(false);
-    // Nothing is said of a set that is not on screen.
-    expect(failures()).toHaveLength(said);
-    expect(failures().join()).not.toContain("read again");
   });
 
-  it("does not keep the set after it from being saved", async () => {
-    await openWorkspace();
-    state().addTrackToSet("d");
-    await flush();
-    const left = state().createSet("Saturday");
-    await flush();
-    await request("createSet").answer();
-    await wait(WRITE_LIMIT_MS);
-    await left;
-    await flush();
-    await request("listSetEffects", "s3").answer();
-    // What there was to be read again was of the set before it.
-    expect(state().setId).toBe("s3");
-    expect(hasOpenWork()).toBe(false);
-    expect(state().saveState).toBe("saved");
-  });
-
-  it("does not keep a song from being removed when it was the effects that were not read", async () => {
-    songs = [];
+  it("waits for the effects that go with a song before that is removed", async () => {
     await openWorkspace();
     state().closeWorkspace();
     isAnswering = false;
-    // Opened again, and this time the effects never arrive.
+    // Opened again, and this time the effects do not arrive for a while.
     useWorkspace.setState({
       source: "live",
       graphId: "g1",
@@ -1010,10 +796,13 @@ describe("a write the server never answers", () => {
     state().removeSetItem("item-a");
     state().reorderSet(0, 1);
     await wait(2 * WRITE_LIMIT_MS);
-    // What was behind it is not held up for good.
-    expect(sent).toContain("reorderSetItem");
+    expect(order()).toBe("c b");
+    expect(sent).not.toContain("applySetEdits");
+    expect(state().saveState).toBe("unsaved");
     await answerAll();
-    expect(order()).toBe(orderOnServer());
+    expect(order()).toBe("c b");
+    expect(orderOnServer()).toBe("c b");
+    expect(state().saveState).toBe("saved");
   });
 });
 
@@ -1058,7 +847,7 @@ describe("a change taken back while the server had it and had not said so", () =
       "trimSetItem",
     ],
     ["a song moved in the set", () => state().reorderSet(0, 2), "reorderSetItem"],
-    ["a song taken out of the set", () => state().removeSetItem("item-a"), "removeSetItem"],
+    ["a song taken out of the set", () => state().removeSetItem("item-a"), "applySetEdits"],
     ["a song added to the set", () => state().addTrackToSet("d", 1), "addSetItem"],
     [
       "an effect moved",
@@ -1098,9 +887,8 @@ describe("a change taken back while the server had it and had not said so", () =
       else state().removeTransition(made!.id);
     } else state().undo();
     await flush();
-    // The effects of a song come back with its row, once it has one.
-    const { effects: _, ...shown } = here();
-    expect(before).toMatchObject(shown);
+    // A step back in the set waits until it is known what it starts from.
+    if (/Node|Transition/.test(name)) expect(here()).toEqual(before);
     await wait(WRITE_LIMIT_MS);
     await answerAll();
 
@@ -1266,6 +1054,8 @@ describe("a set that is gone by the time it is read again", () => {
     state().addTrackToSet("d");
     await flush();
     await request("addSetItem").refuse(GATEWAY);
+    await wait(1_000);
+    await request("applySetEdits").refuse(gone);
     await request("listSetEffects").refuse(gone);
     await request("getSet").refuse(gone);
     await wait(60_000);

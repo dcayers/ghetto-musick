@@ -28,7 +28,7 @@ import {
 import { createGraph, getGraph, listGraphs } from "./lib/graph-api.js";
 import { createSet } from "./lib/set-api.js";
 import { loadInitialSet } from "./lib/active-set.js";
-import { adaptGraph, adaptSet, adaptTrack } from "./lib/adapt.js";
+import { adaptGraph, adaptTrack } from "./lib/adapt.js";
 import { SignIn } from "./components/sign-in.js";
 import { WorkspaceLayout } from "./components/workspace-layout.js";
 import { TopNav } from "./components/top-nav.js";
@@ -40,7 +40,7 @@ import { SetList } from "./components/set-list.js";
 import { TimelineView } from "./components/timeline-view.js";
 import { InspectorPanel } from "./components/inspector/inspector-panel.js";
 import { EmptyState } from "./components/primitives.js";
-import { timedRead, useWorkspace } from "./state/workspace.js";
+import { readSet, timedRead, useWorkspace } from "./state/workspace.js";
 import {
   createApiWait,
   isWaiting,
@@ -396,7 +396,7 @@ function LiveWorkspace({ graphId }: { graphId: string }) {
     hydrateLive({
       graph: adaptGraph(graphRead.data),
       tracks: trackRead.data.items.map(adaptTrack),
-      set: setData ? adaptSet(setData) : null,
+      set: setData ? readSet(setData) : null,
       // Said by the library panel for as long as it holds, not announced
       // once: a toast fades, and every sort and filter after it would still
       // be over a partial list.

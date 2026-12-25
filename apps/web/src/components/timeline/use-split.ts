@@ -3,7 +3,7 @@ import { endOfSet, placeCursor } from "../../lib/timeline-cursor.js";
 import { cutAt, splitSentence, splitSongs } from "../../lib/timeline-split.js";
 import { usePlayback } from "../../state/playback.js";
 import { snapNow } from "../../state/timeline-editor.js";
-import { selectedSetItem, useWorkspace } from "../../state/workspace.js";
+import { afterLastStep, idNow, selectedSetItem, useWorkspace } from "../../state/workspace.js";
 import { useSay } from "./use-say.js";
 
 /**
@@ -17,32 +17,41 @@ import { useSay } from "./use-say.js";
  *
  * What is selected and what has the focus stay as they are. The first half is
  * the clip that was there.
+ *
+ * It is made once everything before it is saved. The place is that of the press,
+ * and the songs are as they are by then.
  */
 export function useSplit(gridOf: (trackId: string) => SongGrid | null): (itemId: string | null) => void {
   const say = useSay();
   return (itemId) => {
-    const workspace = useWorkspace.getState();
     const { status, audition, positionSeconds } = usePlayback.getState();
-    const songs = splitSongs(workspace.set, workspace.tracks, workspace.transitions, gridOf);
+    const songsNow = () => {
+      const { set, tracks, transitions } = useWorkspace.getState();
+      return splitSongs(set, tracks, transitions, gridOf);
+    };
+    const songs = songsNow();
     // While a mix is heard on its own the set's place stands still.
     const isRunning = status === "playing" && audition === null;
     const seconds = isRunning
       ? placeCursor(positionSeconds, songs, endOfSet(songs), snapNow())
       : positionSeconds;
-    const cut = cutAt(songs, seconds, {
-      itemId,
-      selectedItemId: selectedSetItem(workspace)?.id ?? null,
+    const selectedItemId = selectedSetItem(useWorkspace.getState())?.id ?? null;
+    afterLastStep("split", () => {
+      const cut = cutAt(songsNow(), seconds, {
+        itemId: itemId && idNow(itemId),
+        selectedItemId: selectedItemId && idNow(selectedItemId),
+      });
+      if ("reason" in cut) {
+        say(cut.reason);
+        return;
+      }
+      const secondId = useWorkspace.getState().splitSetItem(cut.song.itemId, cut.atSeconds);
+      // Null is a refusal, which the store has explained.
+      if (secondId === null) return;
+      const { items } = useWorkspace.getState().set;
+      say(
+        splitSentence(cut.song.title, cut.atSeconds, items.findIndex(({ id }) => id === secondId)),
+      );
     });
-    if ("reason" in cut) {
-      say(cut.reason);
-      return;
-    }
-    const secondId = workspace.splitSetItem(cut.song.itemId, cut.atSeconds);
-    // Null is a refusal, which the store has explained.
-    if (secondId === null) return;
-    const { items } = useWorkspace.getState().set;
-    say(
-      splitSentence(cut.song.title, cut.atSeconds, items.findIndex(({ id }) => id === secondId)),
-    );
   };
 }
