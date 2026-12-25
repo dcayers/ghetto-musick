@@ -745,6 +745,48 @@ describe("an undo the server refused", () => {
     expect(failures()[0]).not.toContain("Undo will try it again");
   });
 
+  it("keeps the way back of an effect moved twice at once, when the first move and a removal are refused", async () => {
+    await openSet(["a", "b", "c"], [clipOf()]);
+    const [{ id }] = effectsState().effects as [SetEffect];
+    const move = hold("updateEffect", REFUSED);
+    const removal = hold("applySetEdits", REFUSED);
+    effectsState().update(id, { setItemId: "item-b", startSeconds: 61 });
+    effectsState().update(id, { setItemId: "item-c", startSeconds: 19 });
+    state().removeSetItem("item-c");
+    await flush();
+    await move();
+    await removal();
+    await settled();
+    expect(onScreen()).toBe("a b c");
+    expect(clipsOnServer()).toEqual(["c@19"]);
+    expectAgreement();
+    expect(labels()).toEqual(["Move Echo to Song C"]);
+
+    await undo();
+    expect(clipsOnServer()).toEqual(["a@10"]);
+    expectAgreement();
+  });
+
+  it("puts every song where it was, one step at a time, past a move that was made while one was gone", async () => {
+    await openSet(["d", "a", "b"]);
+    const answer = hold("applySetEdits", REFUSED);
+    state().removeSetItem("item-b");
+    state().reorderSet(1, 0);
+    state().removeSetItem("item-d");
+    expect(onScreen()).toBe("a");
+    await answer();
+    await settled();
+    expect(onScreen()).toBe("a b");
+    expectAgreement();
+
+    await undo();
+    expect(onScreen()).toBe("a d b");
+    await undo();
+    expect(onScreen()).toBe("d a b");
+    expectAgreement();
+    expect(labels()).toEqual([]);
+  });
+
   it("leaves no ghost when it was putting a song back", async () => {
     await openSet(["a", "b", "c"]);
     state().removeSetItem("item-b");
@@ -909,6 +951,47 @@ describe("removing a song whose effects are not loaded", () => {
     await undo();
     expect(onScreen()).toBe("a b");
     expect(clipsOnServer()).toEqual(["a@10", "a@50", "b@10"]);
+  });
+
+  it.each<[string, boolean]>([
+    ["the answer to another edit", false],
+    ["their own read", true],
+  ])("takes them along when it waits, and they are heard of by %s", async (_what, isReadFirst) => {
+    const read = hold("listSetEffects");
+    await openSet(["a", "b", "c"], onA());
+    const answer = hold("updateItem");
+    trim("c", 5);
+    state().removeSetItem("item-a");
+    await flush();
+    if (isReadFirst) await read();
+    await answer();
+    await settled();
+    expect(effectsState().status).toBe("ready");
+    expect(onScreen()).toBe("b c[5]");
+    expectAgreement();
+    // What is read by now is older than that.
+    await read();
+    expectAgreement();
+    expect(state().messages.some(({ message }) => /nother window/.test(message))).toBe(false);
+    await undo();
+    expect(onScreen()).toBe("a b c[5]");
+    expect(clipsOnServer()).toEqual(["a@10", "a@50", "b@10"]);
+    expectAgreement();
+  });
+
+  it("does not take along what another window has put on a song that was added here", async () => {
+    refuse("listSetEffects");
+    await openSet(["a"], []);
+    state().addTrackToSet("b");
+    await settled();
+    elsewhere(() => void (clips = [clipOf({ setItemId: songs[1]!.id })]));
+    await undo();
+    expect(onScreen()).toBe("a b");
+    expect(clipsOnServer()).toEqual(["b@10"]);
+    expectAgreement();
+    expect(failures()).toEqual([
+      "Could not undo Add Song B to the set: another window has put an effect on Song B since. The set is shown as it is there now. It can no longer be undone.",
+    ]);
   });
 
   it("keeps them for an undo that is pressed before the answer is there", async () => {
@@ -2240,6 +2323,39 @@ describe("a split, a join or an undo when another window has changed the set", (
     expect(failures()[0]).toMatch(/^Could not undo Join Song A: another window has /);
   });
 
+  it("does not undo a join over the move of an effect that was past the end of the first part", async () => {
+    await openParts();
+    effectsState().create(echo("part-1", 90));
+    await settled();
+    const past = clips.at(-1)!.id;
+    join();
+    await settled();
+    elsewhere(() => changeClip(past, { startSeconds: 200 }));
+    const theirs = [...clips];
+    await undo();
+    expect(onScreen()).toBe("a b");
+    expect(clips).toEqual(theirs);
+    expectAgreement();
+    expect(failures()).toEqual([
+      "Could not undo Join Song A: another window has changed an effect on Song A since. The set is shown as it is there now. It can no longer be undone. Undo cannot take back your earlier changes to that part.",
+    ]);
+  });
+
+  it("does not undo a split over the move of the second half of an effect", async () => {
+    await openSet(["a", "b"], [clipOf({ startSeconds: 55, durationSeconds: 10 })]);
+    state().splitSetItem("item-a", 60);
+    await settled();
+    elsewhere(() => changeClip(clips.at(-1)!.id, { startSeconds: 100 }));
+    const theirs = [...clips];
+    await undo();
+    expect(onScreen()).toBe("a[-60] a[60] b");
+    expect(clips).toEqual(theirs);
+    expectAgreement();
+    expect(failures()).toEqual([
+      "Could not undo Split Song A: another window has changed an effect on the second part of Song A since. The set is shown as it is there now. It can no longer be undone.",
+    ]);
+  });
+
   it("does not take away what another window has put on a second half, by an undo", async () => {
     await openSet(["a", "b"]);
     state().splitSetItem("item-a", 60);
@@ -3038,7 +3154,7 @@ describe("any run of edits", () => {
           clip.startSeconds,
           clip.durationSeconds,
         ])
-        .sort((a, b) => a[0]! - b[0]! || a[2]! - b[2]! || a[1]! - b[1]!),
+        .sort((a, b) => a[0]! - b[0]! || a[2]! - b[2]! || a[1]! - b[1]! || a[3]! - b[3]!),
     ]);
 
   /** How often each second of a song is in the set. */
@@ -3054,16 +3170,20 @@ describe("any run of edits", () => {
   const allNotes = ({ songs }: Pick<SetRow, "songs">): string =>
     songs.flatMap(({ notes }) => notes?.split("\n") ?? []).sort().join();
   /** Each second of an effect, and whether it is on the part of its song that plays it. */
-  const seconds = ({ songs, clips }: Pick<SetRow, "songs" | "clips">): Map<string, boolean> =>
-    new Map(
-      clips.flatMap((clip) => {
-        const { inSeconds, outSeconds } = songs.find(({ id }) => id === clip.setItemId)!;
-        return Array.from({ length: Math.round(clip.durationSeconds) }, (_, index) => {
-          const at = Math.round(clip.startSeconds) + index;
-          return [`${markOf(clip)}@${at}`, at >= (inSeconds ?? 0) && at < (outSeconds ?? 300)];
-        });
-      }),
-    );
+  const seconds = ({ songs, clips }: Pick<SetRow, "songs" | "clips">): Map<string, boolean> => {
+    const all = new Map<string, boolean>();
+    for (const clip of clips) {
+      const { inSeconds, outSeconds } = songs.find(({ id }) => id === clip.setItemId)!;
+      for (let index = 0; index < Math.round(clip.durationSeconds); index += 1) {
+        const at = Math.round(clip.startSeconds) + index;
+        const one = `${markOf(clip)}@${at}`;
+        // Two pieces of one effect can be over the same second, and one is enough.
+        const isHeard = at >= (inSeconds ?? 0) && at < (outSeconds ?? 300);
+        all.set(one, isHeard || all.get(one) === true);
+      }
+    }
+    return all;
+  };
 
   /** Runs one, and gives what is wrong, with all that was done and said. */
   async function wrongAfter(seed: number, trouble: Trouble): Promise<string[]> {
@@ -3142,10 +3262,10 @@ describe("any run of edits", () => {
       readonly isThere: (all?: readonly SetEffect[]) => boolean;
       /** Whether a read of nothing but the effects tells of it. */
       readonly isOfEffect?: boolean;
-      /** What came after a song that it moved. */
-      readonly next?: string | undefined;
     }[] = [];
-    const nextOf = (all: readonly SongRow[], id: string) =>
+    /** The songs as they were last read here, which is what a move goes by. */
+    let read: readonly { readonly id: string }[] = songs;
+    const nextOf = (all: readonly { readonly id: string }[], id: string) =>
       all[all.findIndex((song) => song.id === id) + 1]?.id;
     const judge = (request: string, before: SetRow) => {
       const now = onIt();
@@ -3153,7 +3273,7 @@ describe("any run of edits", () => {
       for (const [one, isHeard] of were) if (!isHeard) misplaced.add(one);
       const [ops] = [request.split(" ")[1] ?? ""];
       const move = theirs.find(({ what }) => request === `moveItem ${what.split("the move of ")[1]}`);
-      if (move !== undefined && nextOf(before.songs, ops) !== move.next) {
+      if (move !== undefined && nextOf(before.songs, ops) !== nextOf(read, ops)) {
         wrong.add(`${request} undoes ${move.what}, which was not known here`);
       }
       const isCut =
@@ -3169,8 +3289,11 @@ describe("any run of edits", () => {
           if (!are.get(one) && !misplaced.has(one)) wrong.add(`${request} leaves the effect ${one} where it is not heard`);
         }
       }
-      theirs = theirs.filter(({ what, isThere }) => {
-        if (!isThere()) wrong.add(`${request} undoes ${what}, which was not known here`);
+      // What is on a song goes with it, also when it could not be read here what that
+      // is. The step back brings all of it.
+      const isBlind = request === "applySetEdits removeItem" && effectsState().status !== "ready";
+      theirs = theirs.filter(({ what, isThere, isOfEffect }) => {
+        if (!isThere() && !(isBlind && isOfEffect)) wrong.add(`${request} undoes ${what}, which was not known here`);
         return isThere();
       });
     };
@@ -3181,7 +3304,11 @@ describe("any run of edits", () => {
         theirs = theirs.filter(({ isOfEffect = false, isThere }) => !isOfEffect || !isThere(answer));
         return;
       }
-      const { set } = (answer ?? {}) as { set?: { version?: number } };
+      const { set, items } = (answer ?? {}) as {
+        set?: { id: string; version?: number };
+        items?: { id: string }[];
+      };
+      if (set?.id === "s1") read = items!;
       if (set?.version !== undefined) theirs = theirs.filter(({ at }) => at > set.version!);
     };
 
@@ -3288,13 +3415,13 @@ describe("any run of edits", () => {
         theirs.push({ at, what: `the removal of ${clip.id}`, isOfEffect: true, isThere: (all = clips) => !all.some((one) => one.id === clip.id) });
       } else if (kind === 5) {
         const others = songs.filter((one) => one !== song);
-        const next = nextOf(songs, id);
         elsewhere(() => (songs = others.toSpliced(hand.below(others.length + 1), 0, song)));
         theirs = theirs.filter(({ what }) => what !== `the move of ${id}`);
-        theirs.push({ at, what: `the move of ${id}`, next, isThere: () => true });
+        theirs.push({ at, what: `the move of ${id}`, isThere: () => true });
       } else if (kind === 6 && clips.length > 0) {
         const clip = clips[hand.below(clips.length)]!;
         const startSeconds = hand.below(280);
+        if (startSeconds === clip.startSeconds) return;
         elsewhere(() => changeClip(clip.id, { startSeconds }));
         const isThere = (all: readonly SetEffect[] = clips) => {
           const row = all.find((one) => one.id === clip.id);
@@ -3483,16 +3610,16 @@ describe("any run of edits", () => {
 
   // And the rare ones that went wrong once.
   it.each<[string, Trouble, number[]]>([
-    ["when all goes well", {}, []],
+    ["when all goes well", {}, [102367]],
     ["when another window is open", { isShared: true }, [1472, 1473, 13202, 14057]],
     ["when sets are switched and the page is loaded again", { isLeft: true }, []],
     ["when the server is away for a while", { isAway: true, isLeft: true }, [14655, 15168]],
     ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, [1155, 1356, 10163]],
-    ["when a lot of it fails", { faults: 0.35 }, [11501, 11619, 12192, 12712, 14686]],
-    ["when a lot of it is refused for good", { faults: 0.35, isForGood: true }, []],
-    ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, [2837, 18233, 19974]],
-    ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, [455, 857, 2423, 19482]],
-    ["when that is so, and another window is open", { faults: 0.15, silent: 0.4, isShared: true }, [1648, 2702]],
+    ["when a lot of it fails", { faults: 0.35 }, [11501, 11619, 12192, 12712, 14686, 205458]],
+    ["when a lot of it is refused for good", { faults: 0.35, isForGood: true }, [205458]],
+    ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, [2837, 18233, 19974, 42064, 60578, 67542, 73190, 101887]],
+    ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, [455, 857, 2423, 19482, 78089]],
+    ["when that is so, and another window is open", { faults: 0.15, silent: 0.4, isShared: true }, [1648, 2702, 406087]],
   ])("ends as it was meant to: %s", async (_when, trouble, found) => {
     for (const seed of [...Array.from({ length: 150 }, (_, index) => index + 1), ...found]) {
       expect(await wrongAfter(seed, trouble), `seed ${seed}`).toEqual([]);

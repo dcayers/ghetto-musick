@@ -150,6 +150,23 @@ const turned = <Row>({ id, from, to, order }: RowChange<Row>): RowChange<Row> =>
 export const straysOf = ({ items }: SetChange): readonly RowChange<WorkspaceSetItem>[] =>
   items.filter(({ from, order }) => from !== null && order !== null);
 
+/** The songs that are astray after one more change, that stands or is taken back too. */
+export function straysAfter(
+  strays: readonly RowChange<WorkspaceSetItem>[],
+  change: SetChange,
+  isStanding: boolean,
+): readonly RowChange<WorkspaceSetItem>[] {
+  const own = straysOf(change);
+  const left = isStanding
+    ? strays.filter(({ id }) => !own.some((row) => row.id === id))
+    : [...strays, ...own];
+  // They are found by the order that the set is in by then.
+  const order = change.items.find((row) => row.order !== null)?.order;
+  if (order == null) return left;
+  const from = isStanding ? order.to : order.from;
+  return left.map((row) => ({ ...row, order: { from, to: row.order!.to } }));
+}
+
 /**
  * A change that was made while songs were gone, or somewhere else, that are where
  * they were after all. They have their place in its orders again. Without that,
@@ -169,12 +186,13 @@ export function withPlacesFor(
     }, ids);
   const items = change.items.map((row) => {
     if (row.order === null) return row;
-    // Where it was put is not to be changed, only where it came from.
-    const order = {
-      from: withPlaces(row.order.from, null),
-      to: withPlaces(row.order.to, row.id),
-    };
-    return { ...row, order };
+    // Where it was put is not to be changed, only where it came from. All of the
+    // others stay in the order that they were in.
+    const from = withPlaces(row.order.from, null);
+    const others = from.filter((id) => id !== row.id);
+    const at = indexAfter(others, withPlaces(row.order.to, row.id), row.id);
+    const to = row.to === null ? others : others.toSpliced(at, 0, row.id);
+    return { ...row, order: { from, to } };
   });
   return { ...change, items };
 }
@@ -317,9 +335,11 @@ export function editsFor(
     const next = others[others.findIndex((item) => item.id === previous) + 1];
     return { after: previous ?? null, before: next?.id ?? null };
   };
-  const changed = new Set(change.effects.map(({ id }) => id));
   // More than a change to one row, or the end of it.
   const isWhole = change.items.some(({ from, to }) => from === null || to === null);
+  // A part goes into another, and what another window did to it goes nowhere.
+  const isJoin =
+    change.items.some(({ to }) => to === null) && change.items.some(({ from, to }) => from && to);
   const pointsOf = (id: string) => {
     const { inSeconds = null, outSeconds = null } = there.items.find((item) => item.id === id)!;
     return { inSeconds, outSeconds };
@@ -363,7 +383,7 @@ export function editsFor(
     const row = there.effects.find((effect) => effect.id === id);
     const effect = wanted.effects.find((other) => other.id === id);
     if (effect === undefined) {
-      if (row === undefined || !isWanted.has(row.setItemId)) return [];
+      if (row === undefined || !(isJoin || isWanted.has(row.setItemId))) return [];
       const expect = { ...placeIn(row), params: row.params };
       return [{ op: "removeEffect", effectId: rowOf(id), expect }];
     }
@@ -395,11 +415,12 @@ export function editsFor(
     return { op: "updateItem", itemId: id, changes: seen, expect: seen };
   });
   // Where the effects are that a cut leaves on the first part: past it, they would
-  // not be heard any more.
+  // not be heard any more. Also one that the change names and has nothing to do to.
+  const told = new Set(effects.map((edit) => ("effectId" in edit ? edit.effectId : null)));
   const isCut = songs.some(({ op }) => op === "addItem");
   const cut = songs.flatMap((edit) => (edit.op === "updateItem" && isCut ? [edit.itemId] : []));
   const leftSeen = there.effects
-    .filter(({ id, setItemId }) => cut.includes(setItemId) && !changed.has(id))
+    .filter(({ id, setItemId }) => cut.includes(setItemId) && !told.has(rowOf(id)))
     .map((effect): SetEdit => {
       const seen = placeIn(effect);
       return { op: "updateEffect", effectId: rowOf(effect.id), changes: seen, expect: seen };

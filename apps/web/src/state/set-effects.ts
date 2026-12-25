@@ -178,15 +178,23 @@ function open(setId: string | null): void {
   if (setId !== null) void load(setId);
 }
 
-/** Reads a set's effects. */
+/** Every effect of the set is known. */
+function areHeardOf(): void {
+  useSetEffects.setState({ status: "ready" });
+  announceOnce("load this set's effects", null);
+}
+
+/** Reads a set's effects. The answer to an edit has them too, and is newer. */
 async function load(setId: string): Promise<void> {
-  const isOpen = () => useSetEffects.getState().setId === setId;
+  const isWaitedFor = () => {
+    const now = useSetEffects.getState();
+    return now.setId === setId && now.status === "loading";
+  };
   useSetEffects.setState({ status: "loading" });
   try {
     const items = await inTime(() => listSetEffects(setId));
-    if (!isOpen()) return;
-    useSetEffects.setState({ status: "ready" });
-    announceOnce("load this set's effects", null);
+    if (!isWaitedFor()) return;
+    areHeardOf();
     // In the order they were made, which is the one they are stacked in.
     effectsAreRead(
       [...items].sort(
@@ -194,7 +202,7 @@ async function load(setId: string): Promise<void> {
       ),
     );
   } catch (error) {
-    if (!isOpen()) return;
+    if (!isWaitedFor()) return;
     useSetEffects.setState({ status: "failed" });
     const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
     announceOnce("load this set's effects", `Could not load this set's effects.${reason}`);
@@ -407,6 +415,7 @@ connectEffects({
   shown: () => useSetEffects.getState().effects,
   show,
   areKnown: () => useSetEffects.getState().status === "ready",
+  areHeardOf,
 });
 
 /* ------------------------------------------------------------ following -- */

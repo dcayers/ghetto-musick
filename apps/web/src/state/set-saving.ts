@@ -49,6 +49,7 @@ import {
   isSameSet,
   named,
   sentAsOne,
+  straysAfter,
   straysOf,
   withPlacesFor,
   type SetChange,
@@ -157,6 +158,8 @@ export interface EffectClips {
   readonly show: (effects: readonly SetEffect[]) => void;
   /** Whether every effect of the set is known here. */
   readonly areKnown: () => boolean;
+  /** Told when they are, by an answer that came before they had been read. */
+  readonly areHeardOf: () => void;
 }
 
 let clips: EffectClips | null = null;
@@ -412,10 +415,7 @@ type Contents = SetDetail & { readonly effects?: readonly SetEffect[] };
 /** What the server says it has, by the ids that the effects have on screen. */
 function asShown(detail: Contents): SetRows {
   const { items } = adaptSet(detail).set;
-  // They were never read in the first place, and that is what will show them.
-  if (detail.effects === undefined || !areEffectsKnown()) {
-    return { items, effects: there.effects };
-  }
+  if (detail.effects === undefined) return { items, effects: there.effects };
   const inOrder = [...detail.effects].sort(
     (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
   );
@@ -480,10 +480,32 @@ function showName(setId: string, { set: { name } }: SetDetail): void {
 
 /** The effects of the open set have been read for the first time. */
 export function effectsAreRead(effects: readonly SetEffect[]): void {
-  there = { ...there, effects: byIdHere(effects) };
+  clips?.show(hearOf(byIdHere(effects)).effects);
+}
+
+/**
+ * Hears for the first time what effects there are, and gives what is to be on
+ * screen. They were there all along, so a song that waits to be taken out takes
+ * along what is on it. Not one that was added here and is taken back: nothing was
+ * on that, and whatever is now is of another window.
+ */
+function hearOf(effects: readonly SetEffect[]): SetRows {
+  there = { ...there, effects };
   let rows = there;
-  for (const job of line) if ("change" in job) rows = applied(named(job.change), rows);
-  clips?.show(rows.effects);
+  for (const job of line) {
+    if (!("change" in job)) continue;
+    const change = named(job.change);
+    const isKnown = new Set(change.effects.map(({ id }) => id));
+    const isOut = new Set(change.items.flatMap(({ id, to }) => (to === null ? [id] : [])));
+    const others = rows.effects
+      .filter(({ id, setItemId }) => isOut.has(setItemId) && !isKnown.has(id))
+      .map((from) => ({ id: from.id, from, to: null, order: null }));
+    if (others.length > 0 && job.step?.direction !== "undo") {
+      job.change = { ...change, effects: [...change.effects, ...others] };
+    }
+    rows = applied(named(job.change), rows);
+  }
+  return rows;
 }
 
 /* ------------------------------------------------------- what came of it -- */
@@ -665,6 +687,16 @@ function whatChanged(
   }
 }
 
+/** Gives a newer change what a refused one started from, and what is left of that for the next. */
+function inherit(gone: SetChange, change: SetChange): { left: SetChange; newer: SetChange } {
+  const items = handOver(gone.items, change.items);
+  const effects = handOver(gone.effects, change.effects);
+  return {
+    left: { items: items.left, effects: effects.left },
+    newer: { items: items.newer, effects: effects.newer },
+  };
+}
+
 /**
  * Takes what the server has for the set, or `there` where it has not said, and shows
  * it with the edits on it that are still to be sent. `refused` is the one that has
@@ -677,6 +709,10 @@ function take(
   isHopeless = false,
 ): { readonly isOther: boolean; readonly isLost: boolean; readonly taken: number } {
   const now = detail === null ? there : asShown(detail);
+  if (detail?.effects !== undefined && !areEffectsKnown()) {
+    hearOf(now.effects);
+    clips?.areHeardOf();
+  }
   const isOther = !isSameSet(there, now);
   const itemTracks = detail === null ? [] : adaptSet(detail).itemTracks;
   there = now;
@@ -685,12 +721,9 @@ function take(
   let gone = refused === null || refused.isCut ? null : named(refused.change);
   const without = (change: SetChange): SetChange => {
     if (gone === null) return change;
-    const [items, effects] = [
-      handOver(gone.items, change.items),
-      handOver(gone.effects, change.effects),
-    ];
-    gone = { items: items.left, effects: effects.left };
-    return { items: items.newer, effects: effects.newer };
+    const { left, newer } = inherit(gone, change);
+    gone = left;
+    return newer;
   };
 
   let rows = now;
@@ -723,17 +756,6 @@ function take(
   for (const job of taken) job.hear(false);
   return { isOther, isLost, taken: taken.length };
 }
-
-/** The same after one more edit, that stands or that is taken back too. */
-const straysAfter = (
-  strays: ReturnType<typeof straysOf>,
-  change: SetChange,
-  isStanding: boolean,
-): ReturnType<typeof straysOf> => {
-  const own = straysOf(change);
-  if (!isStanding) return [...strays, ...own];
-  return strays.filter(({ id }) => !own.some((row) => row.id === id));
-};
 
 /** Puts the entry of a refused step back on the stack that it came from. */
 function putBack({ step, since }: Job): void {
@@ -794,16 +816,20 @@ function stacksOn(
       strays = straysAfter(strays, named(job.change), false);
     }
     unmet = unmet.filter(({ since }) => since >= entry.id);
-    if (isFailed) return entry;
+    if (isFailed) {
+      // The later goes of the same edit have been given it, see `take`.
+      for (const job of line) {
+        if (gone === null || !("change" in job) || job.entryId !== entry.id) continue;
+        gone = inherit(gone, named(job.change)).left;
+      }
+      return entry;
+    }
     let change = withPlacesFor(strays, named(entry.change));
     strays = straysAfter(strays, change, true);
     if (gone !== null && refused !== null && entry.id > refused.since) {
-      const [items, effects] = [
-        handOver(gone.items, change.items),
-        handOver(gone.effects, change.effects),
-      ];
-      gone = { items: items.left, effects: effects.left };
-      change = { items: items.newer, effects: effects.newer };
+      const { left, newer } = inherit(gone, change);
+      gone = left;
+      change = newer;
     }
     return { ...entry, change: { ...entry.change, ...change } };
   });
