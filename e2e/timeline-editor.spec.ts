@@ -141,10 +141,15 @@ test.describe("the Timeline as an editor", () => {
     await expect(clip(1, STROBE)).toBeVisible();
     await expect(clip(2, OPUS)).toBeVisible();
     await expect(clip(3, INNERBLOOM)).toBeVisible();
-    // They alternate between the decks, and say which they are on.
+    // They alternate between the decks, and say which they are on. The last two
+    // are on Spotify, and no account is connected here to play them.
     await expect(clip(1, STROBE)).toHaveAccessibleName(/Deck A, comes in at 0:00$/);
-    await expect(clip(2, OPUS)).toHaveAccessibleName(/Deck B, comes in at 5:08$/);
-    await expect(clip(3, INNERBLOOM)).toHaveAccessibleName(/Deck A, comes in at 10:16$/);
+    await expect(clip(2, OPUS)).toHaveAccessibleName(
+      /Deck B, comes in at 5:08, on Spotify, which Play will skip$/,
+    );
+    await expect(clip(3, INNERBLOOM)).toHaveAccessibleName(
+      /Deck A, comes in at 10:16, on Spotify, which Play will skip$/,
+    );
     await expect(total()).toHaveText("3 tracks · 15:24");
   });
 
@@ -175,7 +180,9 @@ test.describe("the Timeline as an editor", () => {
     await saved;
     // 16 bars at 128 BPM is half a minute, and Opus comes in that much sooner.
     await expect(total()).toHaveText("3 tracks · 14:54");
-    await expect(clip(2, OPUS)).toHaveAccessibleName(/comes in at 4:38$/);
+    await expect(clip(2, OPUS)).toHaveAccessibleName(
+      /comes in at 4:38, on Spotify, which Play will skip$/,
+    );
     // Said once the keys are still, and once: not a line for every length on
     // the way.
     await expect(
