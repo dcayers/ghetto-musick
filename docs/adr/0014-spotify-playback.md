@@ -870,15 +870,24 @@ Asked for by the owner, after a trial on their own account. The effects laid ove
 - **Only live.** The sound goes from the tab to the speakers by way of the effects and nowhere else. It is not recorded, kept, measured for the library or sent.
 - **Only effects.** A mix with a Spotify song on either side is still the cut of §3, and techniques are not heard on one. An echo or a reverb **ends with its song**: what rings on over the next would be an overlap.
 - **Nothing is broken open.** The browser's own way to share a tab is used, with the browser's own question. If a browser or Spotify gives silence, that is the end of it.
-- **Only when the DJ says so**, each time the page is loaded.
+- **Only when the DJ says so**, and until they turn it off or leave FlowGraph.
 
 **How it works.** The SDK gives the page no sound. `getDisplayMedia` lets the DJ share a tab with its sound, and `suppressLocalAudioPlayback` keeps the tab itself quiet meanwhile. Tried in Chrome 159: a tab that shares itself also gets what comes out of its own effects, with `restrictOwnAudio` as well, and goes round and round. So a small window beside the tab does the sharing (`lib/effects-window.ts`). It is a window of the same page, which the page works itself. The sound of the tab goes through the same `EffectChain` as a file's (`lib/spotify-effects.ts`), on an `AudioContext` of that window.
 
 - Everything in the tab goes through it, the songs from files too. Those have been through their own effects, and nothing more is done to them.
 - The effects go by where Spotify's player says the song is (`getCurrentState`, asked in the page four times a second), and by the set's clock until it has said. The set's clock is ahead of the song by as long as Spotify took to start it.
 - The picture that comes with a shared tab is dropped at once. It is first asked which tab it is of (`setCaptureHandleConfig`), and one that is not FlowGraph's is let go of, with a word to the DJ.
-- Closing the window, "Stop sharing" in the browser, and leaving or reloading the page all turn it off, and the tab is heard as before. The song plays on.
+- Closing the window, "Stop sharing" in the browser and closing the tab all turn it off, and the tab is heard as before. The song plays on.
+- **It stays on when the page is loaded again** (asked for by the owner on 2026-12-26). The window keeps the shared sound, lets it past the effects while there is no page, and gives itself to the new one, which it finds as its `opener`. When none has come after 30 seconds, as when the tab went on to another site, it closes. What it does in that time is a script of its own: a browser runs nothing that a page has left in another window once the page is gone.
+- An effect that says it is planned only has "Turn them on" beside the reason, where that would change it.
 - The plan says whether these effects are heard (`hasSpotifyEffects`), so the Timeline and the inspector promise what Play does. When it is off, or Spotify plays on another device, a clip says "Planned only".
 - The button is in the transport, only where it can work: with a Spotify song in the set, playing in this tab, in a browser that can keep a shared tab quiet. Chrome and Edge can.
 
 **Checked** in Chrome 159 with a public clip that is protected as Spotify's songs are (Widevine): the sound arrives, a filter takes out what it should, and it goes back to how it was afterwards. The owner heard a filter on a Spotify song with a trial page that worked in the same way. **The sound is about 60 ms later** than it is without this, measured with a tone in the tab: 45 ms until it has been through the effects, and 16 ms more for the window's own output. The effects are on the sound itself, so they do not get out of step by it.
+
+**If FlowGraph is packaged.** Sharing a tab is what a web page has to do, and the DJ meets it as a video call's question. Nothing in the effects depends on it: `SpotifyEffects` takes a sound and does not ask where it came from. Two ways without the question, neither of them tried:
+
+- **An app with a browser of its own (Electron)** answers `getDisplayMedia` itself (`setDisplayMediaRequestHandler`) and can give the sound of its own window. It needs a build with Widevine (castLabs makes one, and signs the packaged app). Tauri uses the system's web view and has no such handler. ADR-0006 turned Electron down as the shell, and that would have to be decided again.
+- **The Mac helper of ADR-0006** could take the sound of the Spotify app itself, with Core Audio's process taps (macOS 14.2 and later, one permission). The effects would have to be written again in it.
+
+Neither changes Spotify's rules. An app that plays Spotify's songs may not be sold or carry advertising (Developer Policy, streaming applications), an app in development mode has at most five users, and no app may mix the songs. A packaged FlowGraph for other people has its mixes and effects from files.

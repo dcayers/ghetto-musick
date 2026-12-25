@@ -15,6 +15,7 @@ import {
   setMayAskForTab,
   setSpotifyAccountName,
 } from "../../state/spotify-devices.js";
+import { goOnWithSpotifyEffects } from "../../state/spotify-effects.js";
 import {
   closeTabPlayer,
   hearAnswerForTab,
@@ -78,6 +79,7 @@ export function SpotifyDevicesHost() {
 
   // Layout effects come first, and the import reads the address in the other kind.
   useLayoutEffect(hearAnswerForTab, []);
+  useEffect(goOnWithSpotifyEffects, []);
 
   // Not closed when the last song for Spotify leaves the set: it may be playing.
   useEffect(() => closeTabPlayer, [account]);
