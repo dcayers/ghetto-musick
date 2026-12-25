@@ -69,13 +69,16 @@ export function useOverview({
   } | null>(null);
 
   function onMove({ clientX }: { readonly clientX: number }): void {
-    const now = drag.current;
+    let now = drag.current;
     if (now === null) return;
     if (now.pressedAt !== null) {
-      if (Math.abs(clientX - now.originX) < DRAG_FROM_PX) return;
-      // From here, or it would start with a leap: a pixel can be a whole screen.
-      drag.current = { ...now, originX: clientX, pressedAt: null };
-      return;
+      const moved = clientX - now.originX;
+      if (Math.abs(moved) < DRAG_FROM_PX) return;
+      // Those few pixels are not gone along by, or it would start with a leap: one
+      // of them can be a whole screen. The rest of this movement is. The first of
+      // a quick hand is a long one, and can be the only one there is.
+      const originX = now.originX + Math.sign(moved) * DRAG_FROM_PX;
+      now = drag.current = { ...now, originX, pressedAt: null };
     }
     const by = (clientX - now.originX) / scale.pxPerSecond;
     if (now.part === "body") {
