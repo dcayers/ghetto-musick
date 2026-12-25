@@ -12,7 +12,7 @@ import {
 } from "@flowgraph/contracts";
 
 import { SetItemNotFoundError, SetNotFoundError } from "./set.service.js";
-import type { SetEffectRepository } from "./set-effect.repository.js";
+import type { NewSetEffect, SetEffectRepository } from "./set-effect.repository.js";
 
 /**
  * Effect clips on set items — ADR-0015.
@@ -59,13 +59,7 @@ export class SetEffectService {
     const result = await this.repository.createEffect(
       workspaceId,
       setId,
-      {
-        setItemId: input.setItemId,
-        kind: input.kind,
-        startSeconds: input.startSeconds,
-        durationSeconds: input.durationSeconds,
-        params: input.params ?? defaultSetEffectParams[input.kind],
-      },
+      newEffect(input, input.setItemId),
       MAX_EFFECTS_PER_SET,
     );
 
@@ -104,7 +98,21 @@ export class SetEffectService {
   }
 }
 
-function assertParamsOfKind(storedKind: string, params: SetEffectParams): void {
+/** An effect as it is to be stored: with its kind's defaults where it was sent none. */
+export function newEffect(
+  input: Omit<CreateSetEffectInput, "setItemId">,
+  setItemId: string,
+): NewSetEffect {
+  return {
+    setItemId,
+    kind: input.kind,
+    startSeconds: input.startSeconds,
+    durationSeconds: input.durationSeconds,
+    params: input.params ?? defaultSetEffectParams[input.kind],
+  };
+}
+
+export function assertParamsOfKind(storedKind: string, params: SetEffectParams): void {
   const kind = setEffectKindSchema.parse(storedKind);
   if (!setEffectParamsSchemas[kind].safeParse(params).success) {
     throw new SetEffectParamsMismatchError(kind);
@@ -117,7 +125,7 @@ function assertParamsOfKind(storedKind: string, params: SetEffectParams): void {
  * a malformed row fails loudly at the server rather than reaching a player that
  * trusts the contract.
  */
-function toEffectDto(effect: SetItemEffect): SetEffectDto {
+export function toEffectDto(effect: SetItemEffect): SetEffectDto {
   return setEffectSchema.parse({
     id: effect.id,
     setId: effect.setId,
