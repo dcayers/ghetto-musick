@@ -393,6 +393,8 @@ test.describe("effects on the Timeline", () => {
     await undo();
     await expect(song(LOW.title)).toBeVisible();
     await expect(page.locator("[data-effect]")).toHaveCount(2);
+    // They are shown before they are saved, and leaving would cut that short.
+    await expect(page.getByRole("banner").getByText("Saved", { exact: true })).toBeVisible();
     // On the server too: the song is a new item there, and so are they.
     await expect(async () => {
       await page.reload();
