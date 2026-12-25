@@ -1,13 +1,17 @@
-import type {
-  HTMLAttributes,
-  KeyboardEvent,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
+import {
+  createContext,
+  useContext,
+  useMemo,
+  type HTMLAttributes,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Button, Tooltip, TooltipTrigger } from "react-aria-components";
 import { MoreHorizontal, Plus, X } from "lucide-react";
 
 import { Bpm, CamelotKey, EnergyDots, cx } from "../primitives.js";
+import { KeptInZoom } from "./as-it-was.js";
 import { ClipMenu, type ClipActions } from "./clip-menu.js";
 import { CueMarks, type CuePress } from "./cue-marks.js";
 import { AddEffectMenu } from "./effect-menu.js";
@@ -89,6 +93,9 @@ const TEMPO_BUTTON =
   "border-border bg-surface text-ink-muted flex h-[18px] items-center rounded-full border px-1.5 text-meta whitespace-nowrap transition-colors group-focus-visible/corner:ring-2 group-focus-visible/corner:ring-accent";
 const tempoButtonText = (clipWidth: number): string =>
   clipWidth >= LENGTH_CLIP ? "Set tempo" : "Set";
+
+/** Where a clip is on the lanes and at what scale, for what goes by it in the middle of a zoom. */
+const OnLanes = createContext({ x: 0, width: 0, pxPerSecond: 0 });
 
 /**
  * One track on its deck, drawn for as long as it plays.
@@ -179,6 +186,33 @@ export function TrackClip({
   const menuLabel = `Actions for ${track.title}`;
   // Where the tempo would be. A song of the demo has no server to keep one.
   const canSetTempo = editing !== null && face.hasMenu && track.bpm === null && !track.isDemo;
+  const { pxPerSecond } = scale;
+  const onLanes = useMemo(
+    () => ({ x: box.x, width: box.width, pxPerSecond }),
+    [box.x, box.width, pxPerSecond],
+  );
+  /** What the words and the buttons on it are drawn from: of the width, only what it has room for. */
+  const look = [
+    slot,
+    clip,
+    layout,
+    lane.label,
+    total,
+    hintId,
+    isSelected,
+    isCurrent,
+    stickyLeft,
+    editing === null,
+    isTrimmed,
+    trim?.held,
+    face.title,
+    face.hasReadings,
+    face.hasMenu,
+    face.hasButtons,
+    box.width >= ENERGY_CLIP,
+    box.width >= LENGTH_CLIP,
+    box.width >= WHOLE_LENGTH_CLIP,
+  ];
   const onContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     // The menus that open from the clip are inside it to React, wherever they
     // are drawn. One in there is not on the clip.
@@ -217,156 +251,161 @@ export function TrackClip({
         data-clip-body=""
         className="rounded-card absolute inset-0"
       >
-        <TooltipTrigger delay={400} closeDelay={0} isDisabled={trim !== null && trim.held !== null}>
-          <Button
-            onPress={onSelect}
-            aria-label={cardLabel(track, index + 1, total, extra)}
-            {...(hintId === undefined ? {} : { "aria-describedby": hintId })}
-            {...(isCurrent ? { "aria-current": "true" as const } : {})}
-            onKeyDown={(event) => {
-              if (editing === null) return;
-              // The browser has a menu key of its own on some platforms, and
-              // none on a Mac, so it is asked for by name.
-              if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-                event.preventDefault();
-                editing.onOpenMenu(null);
-                return;
-              }
-              const delta = reorderDelta(event);
-              if (delta === 0) {
-                trim?.onKeyDown(event);
-                return;
-              }
-              // The browser would otherwise scroll the lane out from under the clip.
-              event.preventDefault();
-              // Each move is an edit that is saved and can be undone, so a key
-              // held down is one of them and not thirty a second.
-              if (event.repeat) return;
-              const card = event.currentTarget;
-              (delta === -1 ? editing.actions.moveEarlier : editing.actions.moveLater)?.();
-              // The clip keeps focus across the move (it is keyed by set item),
-              // but nothing scrolls it back into view at its new time.
-              requestAnimationFrame(() =>
-                card.scrollIntoView({ block: "nearest", inline: "nearest" }),
-              );
-            }}
-            className={cx(
-              // `overflow-clip`, not `hidden`: hidden makes the clip a scroll
-              // container of its own, and the text inside would stick to that
-              // instead of to the timeline.
-              "rounded-card flex h-full w-full flex-col items-stretch gap-0.5 overflow-clip border text-left outline-none transition-colors",
-              // The tempo and the key have tooltips of their own everywhere
-              // else, and here they would come up over the clip's.
-              "[&>*]:pointer-events-none",
-              isAcross ? "p-1.5" : "px-[3px] py-1",
-              // Dashed is provisional: the width rests on an assumed length.
-              clip.assumed && "border-dashed",
-              // Selection is the same triple signal the bottom panel's card
-              // carries: border, tint and ring — never hue alone.
-              isSelected
-                ? "border-accent ring-accent bg-surface-selected ring-1"
-                : // Of the whole clip: over one of its marks it is still the
-                  // clip that is hovered.
-                  "border-border bg-surface-raised group-hover/clip:bg-surface-overlay group-hover/clip:border-border-strong",
-            )}
-          >
-            {isAcross ? (
-              <Across
+        <OnLanes value={onLanes}>
+          <KeptInZoom look={look}>
+            <TooltipTrigger delay={400} closeDelay={0} isDisabled={trim !== null && trim.held !== null}>
+              <Button
+                onPress={onSelect}
+                aria-label={cardLabel(track, index + 1, total, extra)}
+                {...(hintId === undefined ? {} : { "aria-describedby": hintId })}
+                {...(isCurrent ? { "aria-current": "true" as const } : {})}
+                onKeyDown={(event) => {
+                  if (editing === null) return;
+                  // The browser has a menu key of its own on some platforms, and
+                  // none on a Mac, so it is asked for by name.
+                  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                    event.preventDefault();
+                    editing.onOpenMenu(null);
+                    return;
+                  }
+                  const delta = reorderDelta(event);
+                  if (delta === 0) {
+                    trim?.onKeyDown(event);
+                    return;
+                  }
+                  // The browser would otherwise scroll the lane out from under the clip.
+                  event.preventDefault();
+                  // Each move is an edit that is saved and can be undone, so a key
+                  // held down is one of them and not thirty a second.
+                  if (event.repeat) return;
+                  const card = event.currentTarget;
+                  (delta === -1 ? editing.actions.moveEarlier : editing.actions.moveLater)?.();
+                  // The clip keeps focus across the move (it is keyed by set item),
+                  // but nothing scrolls it back into view at its new time.
+                  requestAnimationFrame(() =>
+                    card.scrollIntoView({ block: "nearest", inline: "nearest" }),
+                  );
+                }}
+                className={cx(
+                  // `overflow-clip`, not `hidden`: hidden makes the clip a scroll
+                  // container of its own, and the text inside would stick to that
+                  // instead of to the timeline.
+                  "rounded-card flex h-full w-full flex-col items-stretch gap-0.5 overflow-clip border text-left outline-none transition-colors",
+                  // The tempo and the key have tooltips of their own everywhere
+                  // else, and here they would come up over the clip's.
+                  "[&>*]:pointer-events-none",
+                  isAcross ? "p-1.5" : "px-[3px] py-1",
+                  // Dashed is provisional: the width rests on an assumed length.
+                  clip.assumed && "border-dashed",
+                  // Selection is the same triple signal the bottom panel's card
+                  // carries: border, tint and ring — never hue alone.
+                  isSelected
+                    ? "border-accent ring-accent bg-surface-selected ring-1"
+                    : // Of the whole clip: over one of its marks it is still the
+                      // clip that is hovered.
+                      "border-border bg-surface-raised group-hover/clip:bg-surface-overlay group-hover/clip:border-border-strong",
+                )}
+              >
+                {isAcross ? (
+                  <Across
+                    track={track}
+                    number={index + 1}
+                    clip={clip}
+                    face={face}
+                    width={box.width}
+                    played={played}
+                    isTrimmed={isTrimmed}
+                    isSelected={isSelected}
+                    hasButtons={editing !== null}
+                    hasTempoButton={canSetTempo}
+                    stickyLeft={stickyLeft}
+                  />
+                ) : (
+                  <Narrow track={track} number={index + 1} face={face} isSelected={isSelected} />
+                )}
+              </Button>
+              <ClipTooltip
                 track={track}
-                number={index + 1}
                 clip={clip}
-                face={face}
-                box={box}
-                pxPerSecond={scale.pxPerSecond}
-                played={played}
+                layout={layout}
                 isTrimmed={isTrimmed}
-                isSelected={isSelected}
-                hasButtons={editing !== null}
-                hasTempoButton={canSetTempo}
-                stickyLeft={stickyLeft}
+                isEditable={editing !== null}
+                pxPerSecond={isAcross ? scale.pxPerSecond : null}
+                placement={clip.deck === "a" ? "top" : "bottom"}
               />
-            ) : (
-              <Narrow track={track} number={index + 1} face={face} isSelected={isSelected} />
-            )}
-          </Button>
-          <ClipTooltip
-            track={track}
-            clip={clip}
-            layout={layout}
-            isTrimmed={isTrimmed}
-            isEditable={editing !== null}
-            pxPerSecond={isAcross ? scale.pxPerSecond : null}
-            placement={clip.deck === "a" ? "top" : "bottom"}
-          />
-        </TooltipTrigger>
+            </TooltipTrigger>
+          </KeptInZoom>
+        </OnLanes>
 
         <CueMarks clip={clip} scale={scale} onPress={onCue} />
 
-        {canSetTempo && (
-          <span className="pointer-events-none absolute inset-x-1.5 bottom-0.5 flex">
-            <Button
-              aria-label={`Set the tempo of ${track.title}`}
-              onPress={({ target }) => {
-                const body = target.closest("[data-clip-body]");
-                openSetTempoFrom(track.id, () => body?.querySelector("button") ?? null);
-              }}
-              className="group/corner pointer-events-auto sticky z-[11] flex h-6 items-center outline-none"
-              style={{ left: stickyLeft }}
-            >
-              <span className={cx(TEMPO_BUTTON, CORNER_HOVER)}>{tempoButtonText(box.width)}</span>
-            </Button>
-          </span>
-        )}
-
-        {/* Siblings of the clip: a button inside a button is neither valid nor
-            operable. The same 24px target as the bottom panel's. */}
-        {editing !== null && face.hasMenu && (
-          <span className="absolute top-0.5 right-0 flex">
-            <span title={menuLabel}>
-              <ClipMenu label={menuLabel} actions={editing.actions}>
-                <Button aria-label={menuLabel} className={CORNER_BUTTON}>
-                  <span className={cx(CORNER_MARK, CORNER_HOVER)}>
-                    <MoreHorizontal size={11} aria-hidden="true" />
-                  </span>
-                </Button>
-              </ClipMenu>
+        <KeptInZoom look={look}>
+          {canSetTempo && (
+            <span className="pointer-events-none absolute inset-x-1.5 bottom-0.5 flex">
+              <Button
+                aria-label={`Set the tempo of ${track.title}`}
+                onPress={({ target }) => {
+                  const body = target.closest("[data-clip-body]");
+                  openSetTempoFrom(track.id, () => body?.querySelector("button") ?? null);
+                }}
+                className="group/corner pointer-events-auto sticky z-[11] flex h-6 items-center outline-none"
+                style={{ left: stickyLeft }}
+              >
+                <span className={cx(TEMPO_BUTTON, CORNER_HOVER)}>{tempoButtonText(box.width)}</span>
+              </Button>
             </span>
-            {face.hasButtons && (
-              <>
-                <span title={`Add an effect to ${track.title}`}>
-                  <AddEffectMenu
-                    label={`Add an effect to ${track.title}`}
-                    onChoose={editing.actions.addEffect}
-                  >
-                    <Button aria-label={`Add an effect to ${track.title}`} className={CORNER_BUTTON}>
-                      <span className={cx(CORNER_MARK, CORNER_HOVER)}>
-                        <Plus size={11} aria-hidden="true" />
-                      </span>
-                    </Button>
-                  </AddEffectMenu>
-                </span>
-                <span title={`Remove ${track.title} from the set`}>
-                  <Button
-                    onPress={({ pointerType }) =>
-                      editing.actions.remove(pointerType === "keyboard" || pointerType === "virtual")
-                    }
-                    aria-label={`Remove ${track.title} from the set`}
-                    className={CORNER_BUTTON}
-                  >
-                    <span
-                      className={cx(
-                        CORNER_MARK,
-                        "group-hover/corner:border-danger group-hover/corner:text-danger",
-                      )}
-                    >
-                      <X size={11} aria-hidden="true" />
+          )}
+
+          {/* Siblings of the clip: a button inside a button is neither valid nor
+              operable. The same 24px target as the bottom panel's. */}
+          {editing !== null && face.hasMenu && (
+            <span className="absolute top-0.5 right-0 flex">
+              <span title={menuLabel}>
+                <ClipMenu label={menuLabel} actions={editing.actions}>
+                  <Button aria-label={menuLabel} className={CORNER_BUTTON}>
+                    <span className={cx(CORNER_MARK, CORNER_HOVER)}>
+                      <MoreHorizontal size={11} aria-hidden="true" />
                     </span>
                   </Button>
-                </span>
-              </>
-            )}
-          </span>
-        )}
+                </ClipMenu>
+              </span>
+              {face.hasButtons && (
+                <>
+                  <span title={`Add an effect to ${track.title}`}>
+                    <AddEffectMenu
+                      label={`Add an effect to ${track.title}`}
+                      onChoose={editing.actions.addEffect}
+                    >
+                      <Button aria-label={`Add an effect to ${track.title}`} className={CORNER_BUTTON}>
+                        <span className={cx(CORNER_MARK, CORNER_HOVER)}>
+                          <Plus size={11} aria-hidden="true" />
+                        </span>
+                      </Button>
+                    </AddEffectMenu>
+                  </span>
+                  <span title={`Remove ${track.title} from the set`}>
+                    <Button
+                      onPress={({ pointerType }) =>
+                        editing.actions.remove(pointerType === "keyboard" || pointerType === "virtual")
+                      }
+                      aria-label={`Remove ${track.title} from the set`}
+                      className={CORNER_BUTTON}
+                    >
+                      <span
+                        className={cx(
+                          CORNER_MARK,
+                          "group-hover/corner:border-danger group-hover/corner:text-danger",
+                        )}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </span>
+                    </Button>
+                  </span>
+                </>
+              )}
+            </span>
+          )}
+        </KeptInZoom>
       </div>
 
       {hasGrips &&
@@ -417,8 +456,7 @@ function Across({
   number,
   clip,
   face,
-  box,
-  pxPerSecond,
+  width,
   played,
   isTrimmed,
   isSelected,
@@ -430,8 +468,8 @@ function Across({
   number: number;
   clip: TrimClip;
   face: ClipFace;
-  box: Box;
-  pxPerSecond: number;
+  /** Only for what there is room for: in a zoom it can be some steps old. */
+  width: number;
   /** Null when the length is not known. */
   played: number | null;
   isTrimmed: boolean;
@@ -442,7 +480,6 @@ function Across({
   hasTempoButton: boolean;
   stickyLeft: number;
 }) {
-  const { width } = box;
   const isHeader = face.title === "header";
   return (
     <>
@@ -465,24 +502,7 @@ function Across({
         </span>
       </span>
 
-      {/* Out to the clip's own edges, so what is under a moment on the ruler
-          is what is heard at it. The border is the pixel it starts after. */}
-      <span className="relative -mx-1.5 min-h-0 flex-1">
-        <GridLines
-          clip={clip}
-          x={box.x + BORDER_PX}
-          width={width - 2 * BORDER_PX}
-          offset={BORDER_PX}
-          pxPerSecond={pxPerSecond}
-        />
-        <SongWaveform
-          track={track}
-          x={box.x + BORDER_PX}
-          left={-BORDER_PX - Math.round(clip.inSeconds * pxPerSecond)}
-          width={Math.round(clip.audioSeconds * pxPerSecond)}
-          isSelected={isSelected}
-        />
-      </span>
+      <Music track={track} clip={clip} isSelected={isSelected} />
 
       <span
         className="sticky flex w-fit max-w-full min-w-0 items-center gap-x-2"
@@ -512,6 +532,43 @@ function Across({
         )}
       </span>
     </>
+  );
+}
+
+/**
+ * The song's waveform and the lines of its grid. They go by the scale at every
+ * step of a zoom, while the words round them are kept as they were.
+ *
+ * Out to the clip's own edges, so what is under a moment on the ruler is what is
+ * heard at it. The border is the pixel it starts after.
+ */
+function Music({
+  track,
+  clip,
+  isSelected,
+}: {
+  track: WorkspaceTrack;
+  clip: TrimClip;
+  isSelected: boolean;
+}) {
+  const { x, width, pxPerSecond } = useContext(OnLanes);
+  return (
+    <span className="relative -mx-1.5 min-h-0 flex-1">
+      <GridLines
+        clip={clip}
+        x={x + BORDER_PX}
+        width={width - 2 * BORDER_PX}
+        offset={BORDER_PX}
+        pxPerSecond={pxPerSecond}
+      />
+      <SongWaveform
+        track={track}
+        x={x + BORDER_PX}
+        left={-BORDER_PX - Math.round(clip.inSeconds * pxPerSecond)}
+        width={Math.round(clip.audioSeconds * pxPerSecond)}
+        isSelected={isSelected}
+      />
+    </span>
   );
 }
 
