@@ -50,7 +50,7 @@ let refusals: Error[] = [];
 let gate: Promise<void> | null = null;
 
 const gone = () => new ApiError("Effect not found", 404);
-const refused = () => new ApiError("The server said no.", 400);
+const refused = () => new ApiError("The server said no.", 403);
 
 async function answer(): Promise<void> {
   if (gate !== null) await gate;

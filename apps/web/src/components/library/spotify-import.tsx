@@ -323,10 +323,12 @@ function ConnectStep({ status, onClose }: { status: SpotifyConnection; onClose: 
         </p>
       ) : (
         <p className="text-ink-muted mt-3 text-body">
-          Connecting opens Spotify so you can approve two things, then brings you back here:
-          reading your playlists and Liked Songs, and starting and pausing playback in your
-          Spotify app, which is how Play plays a Spotify track. FlowGraph cannot change your
-          playlists or your library, and it never sees your password.
+          Connecting opens Spotify so you can approve what FlowGraph asks for, then brings you
+          back here. It asks to read your playlists and Liked Songs, and to play and pause Spotify
+          tracks in your Spotify app or in this browser tab. Spotify also lists your email and
+          your subscription, because its player for the browser asks for them. FlowGraph does not
+          use or keep either. It cannot change your playlists or your library, and it never sees
+          your password.
         </p>
       )}
 

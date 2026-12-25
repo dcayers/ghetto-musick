@@ -32,6 +32,7 @@
  */
 
 import { adaptSet, adaptSetItem, mergeTracks } from "../lib/adapt.js";
+import { ApiError } from "../lib/api.js";
 import {
   MAX_SET_EDITS,
   SetEditsError,
@@ -66,10 +67,12 @@ import {
   type SetRows,
 } from "./set-change.js";
 import {
+  NotAskedError,
   announceOnce,
   applySetName,
   byAge,
   closeSet,
+  forgetHistoryEntry,
   handOver,
   idNow,
   inTime,
@@ -123,6 +126,7 @@ interface Job {
 /** Something else that is to be told to the set in its turn: its name. */
 interface Errand {
   readonly run: () => Promise<void>;
+  readonly hear: (isDone: boolean) => void;
 }
 
 /** The line, with the one that is being sent at its head. */
@@ -271,7 +275,7 @@ export function startOver(): void {
   isStuck = false;
   isAtWork = false;
   pause = PAUSE_MS.first;
-  for (const job of left) if ("hear" in job) job.hear(false);
+  for (const { hear } of left) hear(false);
   tellWaiting();
 }
 
@@ -324,7 +328,7 @@ export const inSetTurn = (send: () => Promise<boolean>): Promise<boolean> =>
       if (isDone && version !== null) version += 1;
       hear(isDone);
     };
-    add({ run }, setNow());
+    add({ run, hear }, setNow());
   });
 
 /** Sees to the line until there is nothing left to do. */
@@ -398,7 +402,7 @@ async function send(job: Job): Promise<void> {
   if (edits.length === 0) return done(job, there);
   if (edits.length > MAX_SET_EDITS) {
     const most = `No more than ${MAX_SET_EDITS} changes can be saved at once.`;
-    return refuse(job, new Error(most));
+    return refuse(job, new NotAskedError(most));
   }
 
   const isNew = edits.every(({ op }) => op === "addItem" || op === "addEffect");
@@ -666,7 +670,7 @@ export function effectsAreRead(effects: readonly SetEffect[]): void {
 
 /* ------------------------------------------------------- what came of it -- */
 
-const LOST = " Undo no longer reaches what was done here to the part of it that has changed.";
+const LOST = " Undo cannot take back your earlier changes to that part.";
 
 const andTaken = (count: number): string => {
   if (count === 0) return "";
@@ -718,9 +722,12 @@ function refuse(
   edits: readonly SetEdit[] = [],
 ): void {
   const { announce } = useWorkspace.getState();
-  const why = now === null ? null : whatChanged(job, error, edits, there, now.rows);
+  const rows = now?.rows ?? there;
+  const lacking = songLacking(error, edits, rows);
+  const isHopeless = lacking !== null || isWrong(error);
+  const why = now === null ? lacking : (lacking ?? whatChanged(job, error, edits, there, rows));
   line.shift();
-  const { isOther, isLost, taken } = take(now?.rows ?? there, now?.detail ?? null, job);
+  const { isOther, isLost, taken } = take(rows, now?.detail ?? null, job, isHopeless);
 
   // What was said when it was shown is not so any more.
   announce(null);
@@ -733,7 +740,8 @@ function refuse(
   const isLeft = isStillThere(job.change, setNow());
   const next = () => {
     if (step === null) {
-      const more = why === null || !isLeft ? null : "Do it again if you still want that.";
+      const canAgain = why !== null && isLeft && !isHopeless;
+      const more = canAgain ? "Do it again if you still want that." : null;
       const sentence = again === undefined ? more : again();
       return sentence === null ? "" : ` ${sentence}`;
     }
@@ -750,11 +758,27 @@ function refuse(
       : `Could not ${attempt}${instead && !isOther && isLeft ? `, so ${instead}` : ""}.${reasonOf(error)}`,
     isOther ? " The set is shown as it is there now." : "",
     andTaken(taken),
-    isLost ? LOST : "",
     next(),
+    isLost ? LOST : "",
   ].join("");
   announceOnce(attempt, text);
   job.hear(false);
+}
+
+/** Whether the server would not take an edit at any time, whatever becomes of the set. */
+const isWrong = (error: unknown): boolean =>
+  error instanceof NotAskedError ||
+  (error instanceof ApiError && [400, 413, 422].includes(error.status));
+
+/** The song that was to go in the set and is not in the library any more, as a reason. */
+function songLacking(error: unknown, edits: readonly SetEdit[], now: SetRows): string | null {
+  if (!(error instanceof SetEditsError) || !isNotFound(error)) return null;
+  const edit = edits[error.index ?? -1];
+  if (edit?.op !== "addItem") return null;
+  // It can be the song that it was to come after that is gone.
+  const { after } = edit;
+  if (typeof after === "string" && !now.items.some(({ id }) => id === after)) return null;
+  return `${titleOf(useWorkspace.getState(), edit.item.trackId)} is no longer in your library`;
 }
 
 /** Whether there still is something that the same change could be made to. */
@@ -834,12 +858,15 @@ function whatChanged(
 
 /**
  * Takes what the server has for the set, and shows it with the edits on it that
- * are still to be sent. `refused` is the one that has just been turned down.
+ * are still to be sent. `refused` is the one that has just been turned down. As a
+ * step it can be tried again, unless that `isHopeless`: left on top, it would be in
+ * the way of every edit before it.
  */
 function take(
   now: SetRows,
   detail: Contents | null,
   refused: Job | null,
+  isHopeless = false,
 ): { readonly isOther: boolean; readonly isLost: boolean; readonly taken: number } {
   if (detail !== null) version = detail.set.version;
   const isOther = !isSameSet(there, now);
@@ -876,7 +903,8 @@ function take(
   });
 
   const failed = refused === null ? taken : [...taken, refused];
-  if (refused !== null) putBack(refused);
+  if (isHopeless) forgetHistoryEntry(refused?.step?.entry.id ?? null);
+  else if (refused !== null) putBack(refused);
   for (const { change } of failed) stopStandingIn(change.items);
   const isLost = (isOther || failed.length > 0) && stacksOn(rows, refused, failed);
   showSet(rows, ({ tracks }) => {

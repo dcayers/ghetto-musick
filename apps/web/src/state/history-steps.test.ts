@@ -119,7 +119,7 @@ describe("saying what was undone", () => {
 
   it("does not take a step put back after a failure for one that was made", async () => {
     await trimBoth();
-    api.trimSetItem.mockRejectedValueOnce(new ApiError("No.", 422));
+    api.trimSetItem.mockRejectedValueOnce(new ApiError("No.", 403));
     stepPlan("undo");
     // Behind it, and dropped with it.
     stepPlan("redo");
