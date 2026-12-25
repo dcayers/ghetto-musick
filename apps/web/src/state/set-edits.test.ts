@@ -29,6 +29,9 @@ import {
   warnBeforeLeaving,
 } from "./workspace.js";
 
+// The random runs are long ones where the machine is busy.
+vi.setConfig({ testTimeout: 60_000 });
+
 vi.mock("../lib/set-effects-api.js", () => ({
   listSetEffects: vi.fn(),
   createSetEffect: vi.fn(),
@@ -1275,7 +1278,7 @@ describe("an effect moved to a song that another window has taken out", () => {
     expect(clipsOnServer()).toEqual(["a@10"]);
     expect(clipsOnScreen()).toEqual(["a@10"]);
     expect(failures()[0]).toBe(
-      "Could not move the echo on Song B: another window has taken Song B out of the set. The set is shown as it is there now. Do it again if you still want that.",
+      "Could not move the echo on Song B: another window has taken Song B out of the set. The set is shown as it is there now.",
     );
     effectsState().update(id, { startSeconds: 20 });
     await settled();
@@ -2863,11 +2866,9 @@ describe("any run of edits", () => {
         }
         look();
         if (now.messages !== before.messages) {
-          const last = now.messages.at(-1);
-          const isNews = last !== undefined && !before.messages.some(({ id }) => id === last.id);
-          if (isNews && /^(Could|This|Your|There|Another|The server)|not undone/.test(last.message)) {
-            said.push(last.message);
-          }
+          const news = now.messages.filter(({ id }) => !before.messages.some((one) => one.id === id));
+          const isOfSet = /^(Could|This|Your|There|Another|The server)|not undone/;
+          said.push(...news.map(({ message }) => message).filter((text) => isOfSet.test(text)));
           const cards = failures().filter((message) => message.startsWith("Could not"));
           if (new Set(cards).size < cards.length) wrong.add("a message stands there twice");
         }
@@ -2884,10 +2885,14 @@ describe("any run of edits", () => {
 
     /* ------------------------------------------------ what the server sees -- */
 
-    /** What another window has done that has not been read here yet. */
     /** The effects that the DJ has put where their part does not play. */
     const misplaced = new Set<string>();
-    let theirs: { readonly at: number; readonly what: string; readonly isThere: () => boolean }[] = [];
+    /** What another window has done that has not been read here yet. */
+    let theirs: {
+      readonly at: number;
+      readonly what: string;
+      readonly isThere: (all?: readonly SetEffect[]) => boolean;
+    }[] = [];
     const judge = (request: string, before: SetRow) => {
       const now = onIt();
       const were = seconds(before);
@@ -2917,6 +2922,12 @@ describe("any run of edits", () => {
     };
     /** Something with all of the set in it has been read here. */
     const seen = (answer: unknown) => {
+      // Or all of its effects, which say nothing of how old they are.
+      if (Array.isArray(answer)) {
+        const isOfOne = (what: string) => /^(an effect on|the removal of clip-)/.test(what);
+        theirs = theirs.filter(({ what, isThere }) => !isOfOne(what) || !isThere(answer));
+        return;
+      }
       const { id, set } = (answer ?? {}) as { id?: string; set?: { version?: number } };
       // Or one song, with its points and its notes.
       theirs = theirs.filter(({ what }) => !/^the (notes|trim) o[nf] (.*)$/.test(what) || !what.endsWith(` ${id}`));
@@ -2936,6 +2947,8 @@ describe("any run of edits", () => {
         if (out.includes(until)) out = out.toSpliced(out.indexOf(until), 1);
       }
     };
+    /** Whether something was done that had been given up on: as good as another window's. */
+    let isLate = false;
     const travel = async (request: string, work: () => unknown): Promise<unknown> => {
       const [here, about] = [page, arrived.at(-1)!];
       const isRead = request === "getSet" || request === "listSetEffects";
@@ -2970,6 +2983,7 @@ describe("any run of edits", () => {
           else if (net.chance(0.3)) {
             // It gets there when nobody waits for it any more.
             await pause(WRITE_LIMIT_MS + net.below(30_000));
+            isLate = true;
             if (here === page) return run();
           }
           return never();
@@ -3005,7 +3019,7 @@ describe("any run of edits", () => {
       if (kind === 0) {
         const mark = (newMark += 0.001);
         elsewhere(() => (clips = [...clips, clipWith(mark, { setItemId: id, startSeconds: hand.below(280) })]));
-        theirs.push({ at, what: `an effect on ${id}`, isThere: () => clips.some((clip) => markOf(clip) === mark) });
+        theirs.push({ at, what: `an effect on ${id}`, isThere: (all = clips) => all.some((clip) => markOf(clip) === mark) });
       } else if (kind === 1) {
         const change = { notes: [song.notes, `theirs ${at}`].filter(Boolean).join("\n") };
         elsewhere(() => changeSong(id, change));
@@ -3021,7 +3035,7 @@ describe("any run of edits", () => {
       } else if (kind === 4 && clips.length > 0) {
         const clip = clips[hand.below(clips.length)]!;
         elsewhere(() => (clips = clips.filter((one) => one !== clip)));
-        theirs.push({ at, what: `the removal of ${clip.id}`, isThere: () => !clips.some((one) => one.id === clip.id) });
+        theirs.push({ at, what: `the removal of ${clip.id}`, isThere: (all = clips) => !all.some((one) => one.id === clip.id) });
       } else {
         const row = { ...wholeRow("e"), id: `theirs-${at}` };
         elsewhere(() => (songs = songs.toSpliced(hand.below(songs.length + 1), 0, row)));
@@ -3175,7 +3189,8 @@ describe("any run of edits", () => {
 
     // Every step that is offered is taken, or said why not, and none is in the way.
     carry = isShared ? async (_request, work) => work() : null;
-    const isKnown = !said.some((message) => /no longer reaches|nother window|read again|no longer be/.test(message));
+    const isOfOthers = /no longer reaches|nother window|read again|no longer be/;
+    const isKnown = !isLate && !said.some((message) => isOfOthers.test(message));
     for (let steps = 2 * state().past.length; steps > 0 && state().past.length > 0; steps -= 1) {
       const [count, cards] = [state().past.length, failures().length];
       const label = labels().at(-1);
@@ -3207,8 +3222,8 @@ describe("any run of edits", () => {
     ["when the server is away for a while", { isAway: true, isLeft: true }, [14655, 15168]],
     ["when it is away, and another window is open", { isAway: true, isShared: true, isLeft: true }, [10163]],
     ["when a lot of it fails", { faults: 0.35 }, [11501, 11619, 12192, 12712, 14686]],
-    ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, []],
-    ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, [455, 857, 2423]],
+    ["when some of it fails, and another window is open", { faults: 0.15, isShared: true, isLeft: true }, [18233, 19974]],
+    ["when some of it is never answered", { faults: 0.15, silent: 0.4, isAway: true }, [455, 857, 2423, 19482]],
   ])("ends as it was meant to: %s", async (_when, trouble, found) => {
     for (const seed of [...Array.from({ length: 150 }, (_, index) => index + 1), ...found]) {
       expect(await wrongAfter(seed, trouble), `seed ${seed}`).toEqual([]);

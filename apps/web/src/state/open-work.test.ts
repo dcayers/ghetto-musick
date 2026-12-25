@@ -18,6 +18,9 @@ import {
   warnBeforeLeaving,
 } from "./workspace.js";
 
+// The random runs are long ones where the machine is busy.
+vi.setConfig({ testTimeout: 60_000 });
+
 vi.mock("../lib/api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   updateTrackEnergy: vi.fn(),

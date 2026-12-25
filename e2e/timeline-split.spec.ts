@@ -41,7 +41,8 @@ const PX_PER_SECOND = 8;
 
 const ACTIVE_SET = "/src/lib/active-set.ts";
 const PLAYBACK = "/src/state/playback.ts";
-const WRITES = /^\/v1\/sets\/[^/]+\/(items|effects)(\/[^/]+)?$/;
+const WRITES = /^\/v1\/sets\/[^/]+\/(edits|(items|effects)(\/[^/]+)?)$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const pathOf = (request: Request) => new URL(request.url()).pathname;
 const json = (route: Route, body: unknown) =>
@@ -293,7 +294,7 @@ test.describe("splitting a song on the Timeline", () => {
       // the write that one of these steps makes fail.
       if (
         message.type() === "error" &&
-        !/401 \(Unauthorized\)|500 \(Internal/.test(message.text())
+        !/401 \(Unauthorized\)|422 \(Unprocessable/.test(message.text())
       ) {
         consoleErrors.push(message.text());
       }
@@ -486,11 +487,9 @@ test.describe("splitting a song on the Timeline", () => {
     await press("s");
     await expect(clips()).toHaveCount(3);
     await placeCursor(12);
-    // Said to wait for the first where that is still being saved.
-    await expect(async () => {
-      await press("s");
-      await expect(clips()).toHaveCount(4, { timeout: 500 });
-    }).toPass();
+    // It waits for the first where that is still being saved.
+    await press("s");
+    await expect(clips()).toHaveCount(4);
     await clip(2).click();
     await press("Delete");
     await expectSaved([
@@ -515,14 +514,14 @@ test.describe("splitting a song on the Timeline", () => {
     ];
     await open([LOW.title, HIGH.title], effects);
     await placeCursor(10);
-    await page.route(/\/v1\/sets\/[^/]+\/items\/[^/]+$/, (route) =>
-      route.request().method() === "PATCH"
-        ? route.fulfill({
-            status: 500,
-            contentType: "application/json",
-            body: JSON.stringify({ message: "The server said no" }),
-          })
-        : route.continue(),
+    await page.route(
+      (url) => EDITS.test(url.pathname),
+      (route) =>
+        route.fulfill({
+          status: 422,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "The server said no" }),
+        }),
     );
     await press("s");
     await expect(

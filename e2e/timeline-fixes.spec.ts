@@ -32,6 +32,7 @@ const PX_PER_SECOND = 8;
 
 const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
 const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const REORDER = /^\/v1\/sets\/[^/]+\/items\/reorder$/;
 const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
 const TRANSITIONS = /^\/v1\/transitions$/;
@@ -290,10 +291,10 @@ test.describe("the timeline while something else happens", () => {
     await page.mouse.up();
     await saved;
     await expect(total()).toHaveText("3 tracks · 0:54");
-    expect(sentTo("DELETE", SET_ITEM)).toEqual([]);
+    expect(sentTo("POST", EDITS)).toEqual([]);
 
     // With nothing held it is what it always was.
-    const removed = landed("DELETE", SET_ITEM);
+    const removed = landed("POST", EDITS);
     await page.keyboard.press("Delete");
     await removed;
     await expect(total()).toHaveText("2 tracks · 0:40");
@@ -347,7 +348,7 @@ test.describe("the timeline while something else happens", () => {
 
     await pull(mixEdge(1, "end"), 2);
     await expect(page.getByTestId("mix-length")).toHaveText("2 bars ≈ 0:04");
-    const gone = landed("DELETE", SET_ITEM);
+    const gone = landed("POST", EDITS);
     await undo();
     await gone;
     await expect(page.getByTestId("mix-length")).toHaveCount(0);
@@ -526,7 +527,7 @@ test.describe("the timeline while something else happens", () => {
   test("removing a song leaves the focus somewhere, wherever it was removed from", async () => {
     await open(LOW.title, HIGH.title);
     await clip(2).click();
-    let removed = landed("DELETE", SET_ITEM);
+    let removed = landed("POST", EDITS);
     const button = inspector().getByRole("button", { name: "Remove from the set" });
     await button.focus();
     await page.keyboard.press("Enter");
@@ -537,7 +538,7 @@ test.describe("the timeline while something else happens", () => {
 
     // The only song there is, with nothing beside it to go on to.
     await clip(1).click();
-    removed = landed("DELETE", SET_ITEM);
+    removed = landed("POST", EDITS);
     await page.keyboard.press("Delete");
     await removed;
     await expect(page.getByRole("group", { name: "No tracks in this set" })).toBeFocused();

@@ -757,10 +757,18 @@ function refuse(
   job.hear(false);
 }
 
-/** Whether there still is all that a change was made to. */
-const isStillThere = (change: SetChange, { items, effects }: SetRows): boolean =>
-  change.items.every((row) => row.from === null || items.some(({ id }) => id === idNow(row.id))) &&
-  change.effects.every((row) => row.from === null || effects.some(({ id }) => id === row.id));
+/** Whether there still is something that the same change could be made to. */
+function isStillThere(change: SetChange, { items, effects }: SetRows): boolean {
+  const { items: songs, effects: moved } = named(change);
+  // On one that is there, or that comes with it.
+  const hasSong = (id: string | undefined) =>
+    id === undefined || [...items, ...songs].some((item) => item.id === id);
+  const were = [...songs, ...moved].filter(({ from }) => from !== null).map(({ id }) => id);
+  const are = were.filter((id) => [...items, ...effects].some((row) => row.id === id));
+  return (
+    (were.length === 0 || are.length > 0) && moved.every(({ to }) => hasSong(to?.setItemId))
+  );
+}
 
 /**
  * What another window has done, where that is why an edit was refused. Null when it

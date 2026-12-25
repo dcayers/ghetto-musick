@@ -47,7 +47,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
     page.waitForResponse(
       (response) =>
         response.request().method() === method &&
-        /^\/v1\/sets\/[^/]+\/items/.test(new URL(response.url()).pathname) &&
+        /^\/v1\/sets\/[^/]+\/(items|edits)/.test(new URL(response.url()).pathname) &&
         response.ok(),
     );
 
@@ -166,7 +166,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
 
   test("Delete takes out the selected song, and only that one", async () => {
     await clip(5).click();
-    const gone = saved("DELETE");
+    const gone = saved("POST");
     await page.keyboard.press("Delete");
     await gone;
     await expect(clips()).toHaveCount(SONGS - 1);
@@ -220,7 +220,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
     await page.keyboard.press("Shift+F10");
     await expect(page.getByRole("menu", { name: `Actions for ${HIGH.title}` })).toBeVisible();
     await page.keyboard.press("End");
-    let gone = saved("DELETE");
+    let gone = saved("POST");
     await page.keyboard.press("Enter");
     await gone;
     await expect(clips()).toHaveCount(SONGS - 1);
@@ -233,7 +233,7 @@ test.describe("a set of twenty songs on the Timeline", () => {
     // And for a finger: select it, and then the toolbar's.
     await clip(6).click();
     await page.getByRole("button", { name: `Actions for ${HIGH.title}` }).click();
-    gone = saved("DELETE");
+    gone = saved("POST");
     await page.getByRole("menuitem", { name: "Remove from the set" }).click();
     await gone;
     await expect(clips()).toHaveCount(SONGS - 1);

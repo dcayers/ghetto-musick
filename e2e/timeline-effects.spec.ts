@@ -41,7 +41,7 @@ const PX_PER_SECOND = 8;
 const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
 const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
 const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
-const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 
 const isTo = (request: Request, method: string, path: RegExp) =>
   request.method() === method && path.test(new URL(request.url()).pathname);
@@ -144,7 +144,9 @@ test.describe("effects on the Timeline", () => {
     page.on("request", (request) => {
       if (request.method() === "GET") return;
       const { pathname } = new URL(request.url());
-      if (EFFECTS.test(pathname) || EFFECT.test(pathname)) sent.push(request.method());
+      if ([EFFECTS, EFFECT, EDITS].some((path) => path.test(pathname))) {
+        sent.push(request.method());
+      }
     });
 
     await page.goto("/");
@@ -384,7 +386,7 @@ test.describe("effects on the Timeline", () => {
 
   test("removing the song takes its effects, and undoing that brings them back", async () => {
     await expect(page.locator("[data-effect]")).toHaveCount(2);
-    const gone = landed(page, "DELETE", SET_ITEM);
+    const gone = landed(page, "POST", EDITS);
     await song(LOW.title).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Remove from the set" }).click();
     await gone;
@@ -393,7 +395,7 @@ test.describe("effects on the Timeline", () => {
     await undo();
     await expect(song(LOW.title)).toBeVisible();
     await expect(page.locator("[data-effect]")).toHaveCount(2);
-    // They are shown before they are saved, and leaving would cut that short.
+    // It is shown before it is saved, and leaving would cut that short.
     await expect(page.getByRole("banner").getByText("Saved", { exact: true })).toBeVisible();
     // On the server too: the song is a new item there, and so are they.
     await expect(async () => {

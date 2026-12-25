@@ -41,6 +41,7 @@ const [MARKED] = CUED_TRACKS;
 const PX_PER_SECOND = 8;
 
 const SET_ITEMS = /^\/v1\/sets\/[^/]+\/items$/;
+const EDITS = /^\/v1\/sets\/[^/]+\/edits$/;
 const SET_ITEM = /^\/v1\/sets\/[^/]+\/items\/[^/]+$/;
 const EFFECTS = /^\/v1\/sets\/[^/]+\/effects$/;
 const EFFECT = /^\/v1\/sets\/[^/]+\/effects\/[^/]+$/;
@@ -609,7 +610,7 @@ test.describe("what a review of the timeline found", () => {
       (await boxOf(itemAt(position).locator("[data-clip-body]"))).x;
     const before = await startOf(3);
     await seek(29);
-    const split = landed("POST", SET_ITEMS);
+    const split = landed("POST", EDITS);
     await page.keyboard.press("s");
     await split;
     await expect(clip(4)).toBeVisible();
