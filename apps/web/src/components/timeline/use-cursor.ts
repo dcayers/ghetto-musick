@@ -67,8 +67,10 @@ function isForCursor(key: CursorKey, isShifted: boolean, target: EventTarget | n
   if (isShifted) return false;
   if (target === document.body) return true;
   if (!(target instanceof HTMLElement)) return false;
-  // The loop's handles move by the same keys.
-  if (target.dataset["loopHandle"] !== undefined) return false;
+  // The loop's handles move by the same keys, and so does the overview's frame.
+  if (target.dataset["loopHandle"] !== undefined || target.dataset["overview"] !== undefined) {
+    return false;
+  }
   if (key !== "Home" && key !== "End") return target.dataset["cursorKeys"] !== undefined;
   return (
     target.closest("[data-timeline-editor]") !== null &&

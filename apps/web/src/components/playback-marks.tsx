@@ -99,6 +99,52 @@ export function TimelinePlayhead({
   );
 }
 
+/**
+ * The same two on the strip that shows the whole set, as lines with no time:
+ * the strip has no room for one, and the ruler under it has it.
+ *
+ * Told of in whole pixels. One is seconds of a long set, so for nearly every
+ * tick there is nothing to draw.
+ */
+export function OverviewMarks({
+  scale,
+  moved = (seconds) => seconds,
+}: {
+  scale: TimeScale;
+  moved?: ((seconds: number) => number) | undefined;
+}) {
+  const scrub = useTimelineEditor((state) => state.scrubSeconds);
+  const playhead = usePlayback((state) => {
+    if (!isInSet(state)) return null;
+    const { status, positionSeconds } = state;
+    return scale.toX(scrub ?? (status === "playing" ? positionSeconds : moved(positionSeconds)));
+  });
+  const cursor = usePlayback((state) => {
+    if (isInSet(state)) return state.audition === null ? null : scale.toX(state.cursorSeconds);
+    return scale.toX(scrub ?? moved(state.cursorSeconds));
+  });
+  return (
+    <>
+      {cursor !== null && (
+        <span
+          aria-hidden="true"
+          data-testid="overview-cursor"
+          className="bg-ink-muted absolute inset-y-0 z-10 w-px"
+          style={{ left: cursor }}
+        />
+      )}
+      {playhead !== null && (
+        <span
+          aria-hidden="true"
+          data-testid="overview-playhead"
+          className="bg-ink absolute inset-y-0 z-10 w-px"
+          style={{ left: playhead }}
+        />
+      )}
+    </>
+  );
+}
+
 /** Stopped, paused, or in hand. */
 function StillLine({
   seconds,

@@ -274,10 +274,10 @@ export function shortcutGroups(
       // drags of tracks, mixes and techniques, timeline/snap-control.tsx for what
       // they snap to, timeline/use-loop.ts for the loop, timeline/use-trim.ts for a
       // track's in and out points, timeline/use-split.ts for cutting one in
-      // two, timeline/use-join.ts for making it one again, and
-      // timeline/use-effect-editing.ts,
-      // use-effect-box.ts and use-effect-keys.ts for everything done to
-      // effects.
+      // two, timeline/use-join.ts for making it one again,
+      // timeline/use-overview.ts for going about the set, and
+      // timeline/use-effect-editing.ts, use-effect-box.ts and
+      // use-effect-keys.ts for everything done to effects.
       id: "timeline",
       title: "Timeline",
       shortcuts: [
@@ -442,6 +442,14 @@ export function shortcutGroups(
           action: "Zoom to the selected song, mix or effects. Again, or with none selected, to the loop",
         },
         { inputs: [chord("0")], action: "Zoom all the way out, to the whole set where it fits" },
+        {
+          inputs: [gesture("Click the overview"), gesture("drag its frame")],
+          action: "Go to another part of a set that does not fit; drag an end of the frame to zoom",
+        },
+        {
+          inputs: [chord("←"), chord("→"), chord("Page Up"), chord("Page Down")],
+          action: "From the overview, move along the set by a quarter of the window, or by all of it",
+        },
       ],
     },
     {
