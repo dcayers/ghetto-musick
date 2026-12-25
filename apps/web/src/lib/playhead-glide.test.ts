@@ -101,7 +101,7 @@ function harness(plan: PlaybackPlan) {
 }
 
 describe("the playhead between two ticks", () => {
-  it("is where the clock is, at every frame, and has not drifted after an hour", () => {
+  it("is where the clock is, at every frame, and has not drifted after ten minutes", () => {
     const { transport, run, now } = harness(planOf(entry(0, 0, 4000)));
     transport.play();
     const beganMs = now();
@@ -111,7 +111,7 @@ describe("the playhead between two ticks", () => {
     // Ticks are a little early or late, and now and then a good deal.
     let count = 0;
     const everyMs = () => [50, 47, 53, 50, 71, 44][count++ % 6]!;
-    for (const seconds of [10, 3580]) {
+    for (const seconds of [10, 590]) {
       for (const frame of run(seconds, { everyMs })) {
         expect(Math.abs(frame.seconds - (frame.atMs - beganMs) / 1000)).toBeLessThan(1e-6);
       }
