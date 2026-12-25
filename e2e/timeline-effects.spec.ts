@@ -431,7 +431,7 @@ test.describe("effects on the Timeline", () => {
     await page.getByRole("menuitem", { name: "Echo" }).click();
     await added;
 
-    const reason = `Planned only: Spotify plays ${STREAMED}, and its sound cannot be changed`;
+    const reason = `Planned only: Spotify plays ${STREAMED}, and effects on Spotify songs are off`;
     const clip = effect(`Echo: ½ beat, on ${STREAMED} at 0:00, 8 bars`);
     await expect(clip).toHaveAccessibleName(new RegExp(`${reason}$`));
     await expect(clip).toHaveAttribute("title", new RegExp(reason));
