@@ -7,8 +7,9 @@
  * or skips. It opens the device, hands Spotify the key it asks for, and says when
  * the device is there and why it is not.
  *
- * The sound stays Spotify's. The SDK plays it in a frame of its own, protected,
- * and gives the page no way to it. FlowGraph's mixer and effects never see it.
+ * The SDK plays the sound in a frame of its own, protected, and gives the page no
+ * way to it. Effects are heard on it only when the DJ shares the tab for that
+ * (`effects-window.ts`). FlowGraph never mixes it with anything.
  */
 
 /** As much of the SDK as is used. The names are Spotify's. */
@@ -18,6 +19,8 @@ export interface SpotifySdkPlayer {
   disconnect(): void;
   /** Lets sound start that no press starts. Only counts during a press. */
   activateElement(): Promise<void>;
+  /** Null when the account plays somewhere else, or nothing. */
+  getCurrentState(): Promise<{ readonly paused: boolean; readonly position: number } | null>;
   addListener(
     event: "ready" | "not_ready",
     listener: (at: { readonly device_id: string }) => void,
@@ -30,6 +33,12 @@ type SdkFailure =
   | "authentication_error"
   | "account_error"
   | "playback_error";
+
+/** Where the player is in the song that it has on. */
+export interface TabPlace {
+  readonly positionMs: number;
+  readonly isPaused: boolean;
+}
 
 export interface SpotifySdk {
   readonly Player: new (options: {
@@ -216,6 +225,12 @@ export class SpotifyTabPlayer {
     this.player.activateElement().catch(() => {
       this.isActivated = false;
     });
+  }
+
+  /** Where it is in its song. Asked of the page, and not of Spotify. Null when it plays none. */
+  async place(): Promise<TabPlace | null> {
+    const state = (await this.player?.getCurrentState()) ?? null;
+    return state && { positionMs: state.position, isPaused: state.paused };
   }
 
   close(): void {

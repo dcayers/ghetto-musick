@@ -281,10 +281,19 @@ describe("what will be heard", () => {
 
   it("says why for a song Spotify plays, and for one nothing plays", () => {
     expect(plannedOnlyReason("Losing It", "spotify")).toBe(
-      "Planned only: Spotify plays Losing It, and its sound cannot be changed",
+      "Planned only: Spotify plays Losing It, and effects on Spotify songs are off",
     );
     expect(plannedOnlyReason("Losing It", null, "its file is missing")).toBe(
       "Planned only: Play cannot sound this. Losing It: its file is missing",
+    );
+  });
+});
+
+describe("what will be heard while effects on Spotify songs are on", () => {
+  it("has nothing to say about a song that Spotify plays, and still why nothing plays one", () => {
+    expect(plannedOnlyReason("Losing It", "spotify", null, true)).toBeNull();
+    expect(plannedOnlyReason("Losing It", null, "its file is missing", true)).toContain(
+      "Play cannot sound this",
     );
   });
 });

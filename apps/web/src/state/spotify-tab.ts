@@ -26,6 +26,7 @@ import {
   loadSpotifySdk,
   SpotifyTabPlayer,
   TAB_TROUBLE,
+  type TabPlace,
 } from "../lib/spotify-tab-player.js";
 import { elapsedMs } from "../lib/elapsed.js";
 import {
@@ -110,6 +111,11 @@ export function closeTabPlayer(): void {
 export function activateTabPlayer(): void {
   if (playerRef !== null && useSpotifyDevices.getState().tab === null) reopen();
   player?.activate();
+}
+
+/** Where Spotify's player in this tab is in its song. Null when it plays none, or is not open. */
+export async function tabPlace(): Promise<TabPlace | null> {
+  return player?.place() ?? null;
 }
 
 /** Spotify says that a song of ours is playing on this device. When that is the tab, it works. */

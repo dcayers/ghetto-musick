@@ -11,6 +11,7 @@ import { deviceRef } from "../apps/api/src/integrations/spotify/spotify-devices.
 import { spotifyHttpFailure } from "../apps/api/src/integrations/spotify/spotify-http-errors.js";
 import { SpotifyPlaybackService } from "../apps/api/src/integrations/spotify/spotify-playback.service.js";
 import { SPOTIFY_AND_FILES, swapInAudioLibrary } from "./fixture-library.js";
+import { HEARD, levelsAt, listenIn } from "./listening.js";
 
 /**
  * A Play that finds no Spotify device, and what a DJ can do about it — ADR-0014.
@@ -34,6 +35,9 @@ const ACCOUNT = {
 const WORKSPACE = "/src/state/workspace.ts";
 const PLAYBACK = "/src/state/playback.ts";
 const DEVICES = "/src/state/spotify-devices.ts";
+/** Two tones, one on either side of a filter at 632 Hz. */
+const LOW_HZ = 100;
+const HIGH_HZ = 5_000;
 const NOT_OPEN = "Spotify lists no open app for the connected account.";
 const GONE = "The device Spotify was going to play on is no longer there.";
 const NOT_CHOSEN = "It is not clear on which device Spotify should play, so nothing was started.";
@@ -85,6 +89,7 @@ const SDK = `
       }
       disconnect() { window.tabCloses(this.id); }
       async activateElement() { window.activations = (window.activations ?? 0) + 1; }
+      async getCurrentState() { return null; }
     },
   };
   window.onSpotifyWebPlaybackSDKReady();
@@ -940,6 +945,82 @@ test.describe("a Play that finds no Spotify device", () => {
     await expect(strip().getByRole("link", { name: /FlowGraph tab/ })).toBeVisible();
     await strip().getByRole("button", { name: "Stop playback" }).click();
     expect(plays.map(({ deviceRef: ref }) => ref)).toEqual([PHONE.ref, tab("tab-1").ref]);
+  });
+
+  test("effects are heard on a song in the tab, once the DJ has shared it with the small window", async () => {
+    await page.evaluate(
+      async ([playback, workspace, seconds]) => {
+        const { setSetEffects } = await import(playback);
+        const { useWorkspace } = await import(workspace);
+        setSetEffects([
+          {
+            id: "sweep",
+            setItemId: useWorkspace.getState().set.items[0].id,
+            startSeconds: 0,
+            durationSeconds: seconds,
+            kind: "filter",
+            params: { mode: "highpass", from: 0.5, to: 0.5 },
+          },
+        ]);
+      },
+      [PLAYBACK, WORKSPACE, STREAMED.seconds] as const,
+    );
+    plays.length = 0;
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(strip().getByRole("link", { name: /FlowGraph tab/ })).toBeVisible();
+    await expect(strip().getByText("High-pass")).toHaveCount(0);
+
+    const opening = page.waitForEvent("popup");
+    await strip().getByRole("button", { name: "Hear effects on Spotify songs" }).click();
+    const helper = await opening;
+    const words = helper.getByRole("status");
+    await expect(words).toContainText("Choose the tab with FlowGraph in it");
+    // The browser's own question cannot be answered here. In its place, no at first,
+    // and then a sound with a low and a high tone in it.
+    await helper.evaluate(listenIn);
+    await helper.evaluate(
+      ([low, high]) => {
+        let asked = 0;
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          asked += 1;
+          if (asked === 1) throw new DOMException("Permission denied", "NotAllowedError");
+          const tones = new AudioContext();
+          const out = tones.createMediaStreamDestination();
+          for (const hz of [low, high]) {
+            const tone = new OscillatorNode(tones, { frequency: hz });
+            tone.connect(out);
+            tone.start();
+          }
+          return out.stream;
+        };
+      },
+      [LOW_HZ, HIGH_HZ] as const,
+    );
+    const share = helper.getByRole("button", { name: "Share the FlowGraph tab" });
+    await share.click();
+    await expect(words).toContainText("Nothing was shared.");
+    await share.click();
+    await expect(words).toContainText("Effects on Spotify songs are on.");
+
+    // The filter is on that sound, and said in the strip.
+    await expect(async () => {
+      const [low, high] = await levelsAt(helper, [LOW_HZ, HIGH_HZ]);
+      expect(high).toBeGreaterThan(HEARD);
+      expect(low).toBeLessThan(high! - 30);
+    }).toPass({ timeout: 15_000 });
+    await expect(strip().getByText("High-pass")).toBeVisible();
+    await expect(strip().getByRole("button", { name: "Turn effects on Spotify songs off" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Closing the window turns them off, and the song goes on.
+    await helper.close();
+    await expect(strip().getByRole("button", { name: "Hear effects on Spotify songs" })).toBeVisible();
+    await expect(strip().getByText("High-pass")).toHaveCount(0);
+    await expect(strip().getByRole("link", { name: /FlowGraph tab/ })).toBeVisible();
+    expect(plays).toHaveLength(1);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
   });
 
   test("a tab that Spotify has lost is opened again, and given up when that does not help", async () => {

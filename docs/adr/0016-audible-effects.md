@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-24
 - **Amended:** 2026-12-24. One mix can be heard on its own (§7), and a stretch of the set can be played round and round (§8). This record covered neither.
+- **See also:** the last amendment of ADR-0014 (2026-12-25). The effects here can now be heard on a song that Spotify plays in the FlowGraph tab. The techniques cannot.
 - **Plan reference:** §10, §15.1
 - **Builds on:** ADR-0014 (Spotify playback), ADR-0015 (effect clips on set items)
 

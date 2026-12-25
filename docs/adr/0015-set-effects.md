@@ -86,7 +86,7 @@ A Serato crate lists tracks and cannot hold effects, so exporting a version leav
 
 - An item can be dragged anywhere in the set and its effects follow with nothing to recompute.
 - Removing an item removes its effects without asking. If the editor offers undo, it has to put them back itself.
-- **For a Spotify track an effect is a plan and not a sound.** It can be placed, drawn and edited, and the DJ can perform it on their own equipment. FlowGraph can never apply it, because it never has the audio. The API accepts these effects without comment; saying so on screen is the web app's job. A track with a local file is not limited this way.
+- **For a Spotify track an effect is a plan and not a sound.** It can be placed, drawn and edited, and the DJ can perform it on their own equipment. FlowGraph does not have the audio. *(Since 2026-12-25 it can be heard on a song that Spotify plays in the FlowGraph tab, once the DJ has turned that on: ADR-0014, last amendment.)* The API accepts these effects without comment; saying so on screen is the web app's job. A track with a local file is not limited this way.
 - An echo's `beats` needs a tempo. A track with no BPM has none, and the player has to choose what to do.
 - **The ranges in the contract can widen but not narrow.** A published version is read back through the same parameter schemas as a live effect and cannot be edited to fit new ones. Narrowing a range, or dropping a kind, needs the old schema kept for reading versions.
 

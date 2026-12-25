@@ -4,7 +4,7 @@
 - **Date:** 2026-12-24
 - **Plan reference:** §13.1, §13.3
 - **Amends:** ADR-0013 (the connection now asks for two playback scopes), plan §13.1 (Spotify is used for audio, within the limits below)
-- **Amended:** several times below. The last amendment, "the FlowGraph tab is a Spotify player", replaces what is said here about the SDK and about tokens in the browser.
+- **Amended:** several times below. "The FlowGraph tab is a Spotify player" replaces what is said here about the SDK and about tokens in the browser. The last amendment, "effects on a song in the tab", replaces what is said about no sound of Spotify's passing through FlowGraph.
 
 ## Context
 
@@ -790,7 +790,7 @@ The owner asked why FlowGraph needs the Spotify app open beside it, when Serato 
 
 The SDK makes the page one more device of the account. A Play still goes from the browser to FlowGraph's server and from there to Spotify, with a device, a track and a position. So everything this ADR says about cuts, silence, the listener's own music and moving a song holds as it is. FlowGraph uses the SDK to open the device and for nothing else: it does not play, pause, seek or skip with it.
 
-- **The sound is still not FlowGraph's.** The SDK plays in a frame of its own, protected, and gives the page no audio. Files and Spotify are not mixed, faded into each other or overlapped, and no effect touches a Spotify song. ADR-0016 and ADR-0017 stand.
+- **The sound is still not FlowGraph's.** The SDK plays in a frame of its own, protected, and gives the page no audio. Files and Spotify are not mixed, faded into each other or overlapped, and no effect touches a Spotify song. ADR-0016 and ADR-0017 stand. *(Effects can, since the amendment after this one. The rest is still so.)*
 - **Play goes to the tab when the DJ has not said otherwise.** That goes before the active device and before "a computer". A device that is chosen here, or that the song is moved to in Spotify, counts over it as before.
 - **The screen names the tab from the moment that Spotify says it is ready**, a second or two after the page has loaded. A Play before that goes where it went without the tab. When that is nowhere, the song waits as it does for any device, and starts in the tab once it is ready.
 - **Without it everything is as it was**: for a connection that was never asked, a browser that cannot, and an account that may not.
@@ -858,3 +858,27 @@ The windows could tell each other when Play is pressed. That would close the fir
   - **The page has no Content-Security-Policy.**
   - **The way back from Spotify is not tied to a session.** The callback stores the grant under the user who began connecting, whoever said yes at Spotify. Somebody could begin, send the link to another person, and would then hold a connection to that person's Spotify. Before this amendment they could use it through FlowGraph's few routes. Now they can fetch its key. It takes a cookie on the callback, or finishing the exchange from a call that has a session. On the owner's computer the link leads to that computer only.
   - **Another member of the workspace gets Spotify's script and a message** each time a set with a song for Spotify opens, because the connection's status does not say whose it is. They get no key.
+
+## Amendment (2026-12-25): effects on a song in the tab
+
+Asked for by the owner, after a trial on their own account. The effects laid over a song that Spotify plays in the FlowGraph tab can be heard. Off until the DJ turns it on. No command, scope or route was added.
+
+**What the rules say.** Policy III.7 forbids mixing and overlapping, and that is not done. Neither the Developer Policy nor the Developer Terms (read again on 2026-12-25) mentions a filter or an effect. The nearest is Terms IV.2.1(b), which forbids "modifying, editing, altering" Spotify content. It may be meant to cover this. The owner was told that, and that Spotify could take away FlowGraph's access, and decided to have it for their own use. **This has to be decided again before anybody else uses FlowGraph.**
+
+**What is held to:**
+
+- **Only live.** The sound goes from the tab to the speakers by way of the effects and nowhere else. It is not recorded, kept, measured for the library or sent.
+- **Only effects.** A mix with a Spotify song on either side is still the cut of §3, and techniques are not heard on one. An echo or a reverb **ends with its song**: what rings on over the next would be an overlap.
+- **Nothing is broken open.** The browser's own way to share a tab is used, with the browser's own question. If a browser or Spotify gives silence, that is the end of it.
+- **Only when the DJ says so**, each time the page is loaded.
+
+**How it works.** The SDK gives the page no sound. `getDisplayMedia` lets the DJ share a tab with its sound, and `suppressLocalAudioPlayback` keeps the tab itself quiet meanwhile. Tried in Chrome 159: a tab that shares itself also gets what comes out of its own effects, with `restrictOwnAudio` as well, and goes round and round. So a small window beside the tab does the sharing (`lib/effects-window.ts`). It is a window of the same page, which the page works itself. The sound of the tab goes through the same `EffectChain` as a file's (`lib/spotify-effects.ts`), on an `AudioContext` of that window.
+
+- Everything in the tab goes through it, the songs from files too. Those have been through their own effects, and nothing more is done to them.
+- The effects go by where Spotify's player says the song is (`getCurrentState`, asked in the page four times a second), and by the set's clock until it has said. The set's clock is ahead of the song by as long as Spotify took to start it.
+- The picture that comes with a shared tab is dropped at once. It is first asked which tab it is of (`setCaptureHandleConfig`), and one that is not FlowGraph's is let go of, with a word to the DJ.
+- Closing the window, "Stop sharing" in the browser, and leaving or reloading the page all turn it off, and the tab is heard as before. The song plays on.
+- The plan says whether these effects are heard (`hasSpotifyEffects`), so the Timeline and the inspector promise what Play does. When it is off, or Spotify plays on another device, a clip says "Planned only".
+- The button is in the transport, only where it can work: with a Spotify song in the set, playing in this tab, in a browser that can keep a shared tab quiet. Chrome and Edge can.
+
+**Checked** in Chrome 159 with a public clip that is protected as Spotify's songs are (Widevine): the sound arrives, a filter takes out what it should, and it goes back to how it was afterwards. The owner heard a filter on a Spotify song with a trial page that worked in the same way. **The sound is about 60 ms later** than it is without this, measured with a tone in the tab: 45 ms until it has been through the effects, and 16 ms more for the window's own output. The effects are on the sound itself, so they do not get out of step by it.

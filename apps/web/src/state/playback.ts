@@ -13,7 +13,8 @@
  * as one engine.
  *
  * Effects reach Play through `setSetEffects`, and what is sounding is
- * published as `soundingNow` (ADR-0016).
+ * published as `soundingNow` (ADR-0016). On the songs that Spotify plays in this
+ * tab they are heard once the DJ has turned that on (`spotify-effects.ts`).
  *
  * A control that lets one mix be heard on its own needs three things from
  * here: `toggleAudition` to press, `useIsAuditioning` for whether it is this
@@ -104,6 +105,7 @@ import {
   type ChosenDevice,
   type SpotifyDevicesState,
 } from "./spotify-devices.js";
+import { areSpotifyEffectsHeard, spotifyEffects, useSpotifyEffects } from "./spotify-effects.js";
 import { activateTabPlayer, heardFrom, isTabWell } from "./spotify-tab.js";
 import { useWorkspace } from "./workspace.js";
 
@@ -968,6 +970,7 @@ const controller: TransportController = new TransportController({
       // be sounding is loaded and held, and the clock waits with it.
       spotify.sync(plan, positionSeconds, playing, nowSeconds, by);
       files.sync(plan, positionSeconds, playing && !spotify.blocking, nowSeconds, jumped);
+      spotifyEffects.sync(plan, positionSeconds, playing);
     },
     get waiting() {
       return spotify.blocking;
@@ -981,6 +984,7 @@ const controller: TransportController = new TransportController({
     reset: (by) => {
       files.reset();
       spotify.reset(by);
+      spotifyEffects.reset();
       output.rest(RELEASE_MS * 2);
     },
   },
@@ -1059,7 +1063,8 @@ let setEffects: readonly PlaybackEffect[] = [];
  *
  * Can be called while playing, at every step of a drag: the change is heard
  * straight away and the place is kept. An effect whose `setItemId` is not in
- * the set, or whose song Spotify plays, is ignored.
+ * the set is ignored, and so is one on a song that Spotify plays while effects are
+ * not heard on those.
  */
 export function setSetEffects(effects: readonly PlaybackEffect[]): void {
   if (effects === setEffects) return;
@@ -1070,11 +1075,27 @@ export function setSetEffects(effects: readonly PlaybackEffect[]): void {
 /** `isEdit` is false when only what is known about the songs has changed. */
 function refreshPlan(isEdit = true): void {
   const { set, tracks, transitions } = useWorkspace.getState();
-  const plan = buildPlan(set, tracks, transitions, unplayable, spotifyAccess, setEffects);
+  const plan = buildPlan(
+    set,
+    tracks,
+    transitions,
+    unplayable,
+    spotifyAccess,
+    setEffects,
+    areSpotifyEffectsHeard(),
+  );
   const audition = controller.snapshot().audition === null ? null : auditionAgain(plan);
   if (isEdit) controller.setPlan(plan, set.name, audition);
   else controller.correctPlan(plan, set.name, audition);
 }
+
+/** Turned on or off, or Spotify plays somewhere else from now on. */
+function hearSpotifyEffects(): void {
+  const isInPlan = controller.snapshot().plan.hasSpotifyEffects === true;
+  if (isInPlan !== areSpotifyEffectsHeard()) refreshPlan(false);
+}
+useSpotifyEffects.subscribe(hearSpotifyEffects);
+useSpotifyDevices.subscribe(hearSpotifyEffects);
 
 /* ----------------------------------------------- one mix on its own -- */
 
