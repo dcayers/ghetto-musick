@@ -4,8 +4,7 @@
  * An edit says of each row it touched what was there and what is there instead,
  * and only in the fields that it changed. So the same few questions answer for
  * an edit, its undo and its redo: does it still fit what is there (`holds`),
- * what comes of it (`applied`), what has the server to be told (`editsFor`), and
- * has it been told already (`madeBy`).
+ * what comes of it (`applied`), and what has the server to be told (`editsFor`).
  *
  * Nothing here knows of a store or of a request. Rows go by the ids they have
  * on screen: see `named`.
@@ -83,11 +82,11 @@ export function newEffectId(): string {
   return `new-effect-${newSeq}`;
 }
 
-/** The server rounds the times that it stores. */
+/** The server rounds the times that it stores to a thousandth. Settings are kept as they are. */
 const isSame = (a: unknown, b: unknown): boolean => {
-  if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) < 0.01;
+  if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) < 0.001;
   if (typeof a === "object" && typeof b === "object" && a !== null && b !== null) {
-    return Object.entries(a).every(([name, value]) => isSame(value, (b as typeof a)[name as never]));
+    return sameParams(a as SetEffect["params"], b as SetEffect["params"]);
   }
   return (a ?? null) === (b ?? null);
 };
@@ -288,9 +287,15 @@ type Target = string | { readonly ref: string };
 /**
  * What the server has to be told for a change to a set that it has as `there`.
  *
- * Each row that is there says how it was last seen, so that nothing another
- * window has done to it goes unnoticed. A row that is made is named by the id it
- * has here, and the server's answer gives the one that it got.
+ * Each edit says how what it changes was last seen, so that nothing another window
+ * has done to that is written over: the points of a song that is trimmed, the place
+ * of an effect that is moved. What it leaves alone may be another by now, and both
+ * changes stand. A song that is cut in two, made one of two parts or taken out says
+ * all that there is to say of it. A place is one between two songs, and both are
+ * named.
+ *
+ * A row that is made is named by the id it has here, and the server's answer gives
+ * the one that it got.
  *
  * Effects are moved off a song before it is taken out, because it takes what is
  * on it along.
@@ -299,49 +304,59 @@ export function editsFor(
   change: SetChange,
   there: SetRows,
   rowOf: (effectId: string) => string,
+  areEffectsKnown: boolean,
 ): readonly SetEdit[] {
   const wanted = applied(change, there);
   const isThere = new Set(there.items.map(({ id }) => id));
   const isWanted = new Set(wanted.items.map(({ id }) => id));
   const target = (id: string): Target => (isThere.has(id) ? id : { ref: id });
-  const placeOf = (id: string): Target | null => {
-    const previous = wanted.items[wanted.items.findIndex((item) => item.id === id) - 1];
-    return previous === undefined ? null : target(previous.id);
+  const placeOf = (id: string) => {
+    const previous = wanted.items[wanted.items.findIndex((item) => item.id === id) - 1]?.id;
+    if (previous !== undefined && !isThere.has(previous)) return { after: target(previous) };
+    const others = there.items.filter((item) => item.id !== id);
+    const next = others[others.findIndex((item) => item.id === previous) + 1];
+    return { after: previous ?? null, before: next?.id ?? null };
   };
-  const lastSeen = (id: string) => {
-    const at = there.items.findIndex((item) => item.id === id);
-    const { inSeconds = null, outSeconds = null, notes } = there.items[at]!;
-    return {
-      inSeconds,
-      outSeconds,
-      notes: notes ?? null,
-      nextItemId: there.items[at + 1]?.id ?? null,
-      effectIds: there.effects.flatMap((effect) =>
-        effect.setItemId === id ? [rowOf(effect.id)] : [],
-      ),
-    };
+  const changed = new Set(change.effects.map(({ id }) => id));
+  // More than a change to one row, or the end of it.
+  const isWhole = change.items.some(({ from, to }) => from === null || to === null);
+  const pointsOf = (id: string) => {
+    const { inSeconds = null, outSeconds = null } = there.items.find((item) => item.id === id)!;
+    return { inSeconds, outSeconds };
   };
+  const nextOf = (id: string) => ({
+    nextItemId: there.items[there.items.findIndex((item) => item.id === id) + 1]?.id ?? null,
+  });
+  const lastSeen = (id: string) => ({
+    ...pointsOf(id),
+    ...nextOf(id),
+    notes: there.items.find((item) => item.id === id)!.notes ?? null,
+    ...(areEffectsKnown && {
+      effectIds: there.effects.flatMap((on) => (on.setItemId === id ? [rowOf(on.id)] : [])),
+    }),
+  });
 
   const songs = wanted.items.flatMap((item): readonly SetEdit[] => {
-    const { id, trackId, notes, inSeconds = null, outSeconds = null } = item;
+    const { id, trackId, inSeconds = null, outSeconds = null } = item;
+    const notes = item.notes ?? null;
     if (!isThere.has(id)) {
       const song = {
         trackId,
-        ...((notes ?? null) === null ? {} : { notes: notes! }),
+        ...(notes === null ? {} : { notes }),
         ...(inSeconds === null ? {} : { inSeconds }),
         ...(outSeconds === null ? {} : { outSeconds }),
       };
-      return [{ op: "addItem", ref: id, item: song, after: placeOf(id) }];
+      return [{ op: "addItem", ref: id, item: song, ...placeOf(id) }];
     }
     const seen = lastSeen(id);
     const changes = {
-      ...(notes === seen.notes || (notes ?? null) === seen.notes ? {} : { notes: notes ?? null }),
+      ...(notes === seen.notes ? {} : { notes }),
       ...(inSeconds === seen.inSeconds ? {} : { inSeconds }),
       ...(outSeconds === seen.outSeconds ? {} : { outSeconds }),
     };
-    return Object.keys(changes).length === 0
-      ? []
-      : [{ op: "updateItem", itemId: id, changes, expect: seen }];
+    if (Object.keys(changes).length === 0) return [];
+    const expect = isWhole ? seen : pointsOf(id);
+    return [{ op: "updateItem", itemId: id, changes, expect }];
   });
 
   const effects = change.effects.flatMap(({ id }): readonly SetEdit[] => {
@@ -349,100 +364,62 @@ export function editsFor(
     const effect = wanted.effects.find((other) => other.id === id);
     if (effect === undefined) {
       if (row === undefined || !isWanted.has(row.setItemId)) return [];
-      return [{ op: "removeEffect", effectId: rowOf(id), expect: placeAndSettings(row) }];
+      const expect = { ...placeIn(row), params: row.params };
+      return [{ op: "removeEffect", effectId: rowOf(id), expect }];
     }
     const setItemId = target(effect.setItemId);
     if (row === undefined) {
-      const { kind } = effect;
+      const { kind, params } = effect;
+      const made = { ...placeIn(effect), setItemId, kind, params };
+      const expect = isThere.has(effect.setItemId) ? { expect: pointsOf(effect.setItemId) } : {};
       // `kind` and `params` come off one effect, so they belong together.
-      const made = { ...placeAndSettings(effect), setItemId, kind };
-      return [{ op: "addEffect", ref: id, effect: made } as SetEdit];
+      return [{ op: "addEffect", ref: id, effect: made, ...expect } as SetEdit];
     }
     const patch = difference(row, effect);
     if (patch === null) return [];
     const changes = { ...patch, ...(patch.setItemId === undefined ? {} : { setItemId }) };
-    return [{ op: "updateEffect", effectId: rowOf(id), changes, expect: placeAndSettings(row) }];
+    const { params, ...place } = patch;
+    const expect = {
+      ...(isWhole || Object.keys(place).length > 0 ? placeIn(row) : {}),
+      ...(isWhole || params !== undefined ? { params: row.params } : {}),
+    };
+    return [{ op: "updateEffect", effectId: rowOf(id), changes, expect }];
   });
+  // How a song was last seen that effects are moved onto, which only an edit to the
+  // song itself can say. A cut has said it of both of them.
+  const hosts = effects.flatMap((edit) =>
+    edit.op === "updateEffect" && !isWhole ? (edit.changes.setItemId ?? []) : [],
+  ) as readonly string[];
+  const hostsSeen = [...new Set(hosts)].map((id): SetEdit => {
+    const seen = pointsOf(id);
+    return { op: "updateItem", itemId: id, changes: seen, expect: seen };
+  });
+  // Where the effects are that a cut leaves on the first part: past it, they would
+  // not be heard any more.
+  const isCut = songs.some(({ op }) => op === "addItem");
+  const cut = songs.flatMap((edit) => (edit.op === "updateItem" && isCut ? [edit.itemId] : []));
+  const leftSeen = there.effects
+    .filter(({ id, setItemId }) => cut.includes(setItemId) && !changed.has(id))
+    .map((effect): SetEdit => {
+      const seen = placeIn(effect);
+      return { op: "updateEffect", effectId: rowOf(effect.id), changes: seen, expect: seen };
+    });
 
   const moves = change.items.flatMap(({ id, from, to, order }): readonly SetEdit[] => {
     if (!from || !to || order === null) return [];
     const isMoved =
       wanted.items.findIndex((item) => item.id === id) !==
       there.items.findIndex((item) => item.id === id);
-    return isMoved ? [{ op: "moveItem", itemId: id, after: placeOf(id), expect: lastSeen(id) }] : [];
+    return isMoved ? [{ op: "moveItem", itemId: id, ...placeOf(id), expect: nextOf(id) }] : [];
   });
   const removals = there.items.flatMap(({ id }): readonly SetEdit[] =>
     isWanted.has(id) ? [] : [{ op: "removeItem", itemId: id, expect: lastSeen(id) }],
   );
-  return [...songs, ...effects, ...moves, ...removals];
+  return [...hostsSeen, ...leftSeen, ...songs, ...effects, ...moves, ...removals];
 }
 
-const placeAndSettings = ({ setItemId, startSeconds, durationSeconds, params }: SetEffect) => ({
+const placeIn = ({ setItemId, startSeconds, durationSeconds }: SetEffect) => ({
   setItemId,
   startSeconds,
   durationSeconds,
-  params,
 });
-
-/**
- * Whether a change has been made to a set that was `there`, given the set as it
- * is `now`: a request can have arrived without its answer having come back.
- * Resolves to the row that each new one got, or to null when it is not so.
- */
-export function madeBy(
-  change: SetChange,
-  there: SetRows,
-  now: SetRows,
-): ReadonlyMap<string, string> | null {
-  const wanted = applied(change, there);
-  const got = new Map<string, string>();
-  const rowOf = (id: string | null) => (id === null ? null : (got.get(id) ?? id));
-  const isNews = (id: string, rows: readonly { readonly id: string }[]) =>
-    !rows.some((row) => row.id === id) && ![...got.values()].includes(id);
-  const [asked, are] = [wanted, now].map(({ items }) => items.map(({ id }) => id)) as [
-    string[],
-    string[],
-  ];
-
-  for (const { id, to, order } of change.items) {
-    if (to === null) {
-      if (are.includes(id)) return null;
-      continue;
-    }
-    const at = asked.indexOf(id);
-    if (there.items.some((item) => item.id === id)) {
-      const here = now.items.find((item) => item.id === id);
-      if (here === undefined || !says(here, to)) return null;
-      if (order !== null && before(are, asked, id) !== before(asked, are, id)) return null;
-      continue;
-    }
-    const after = rowOf(asked[at - 1] ?? null);
-    const row = now.items.find(
-      (item, index) =>
-        isNews(item.id, there.items) &&
-        (are[index - 1] ?? null) === after &&
-        says(item, whole(wanted.items[at]!)),
-    );
-    if (row === undefined) return null;
-    got.set(id, row.id);
-  }
-  for (const { id, to } of change.effects) {
-    const here = now.effects.find((effect) => effect.id === id);
-    if (to === null) {
-      if (here !== undefined) return null;
-      continue;
-    }
-    const setItemId = to.setItemId === undefined ? {} : { setItemId: rowOf(to.setItemId)! };
-    const effect = { ...to, ...setItemId } as Partial<SetEffect>;
-    if (there.effects.some((other) => other.id === id)) {
-      if (here === undefined || !says(here, effect)) return null;
-      continue;
-    }
-    const row = now.effects.find(
-      (other) => isNews(other.id, there.effects) && says(other, effect),
-    );
-    if (row === undefined) return null;
-    got.set(id, row.id);
-  }
-  return got;
-}

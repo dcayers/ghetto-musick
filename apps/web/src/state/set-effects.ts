@@ -166,23 +166,16 @@ function open(setId: string | null): void {
     trialOthers: NONE,
     ...selectionOf(NONE),
   });
-  if (setId !== null) load(setId);
+  if (setId !== null) void load(setId);
 }
 
-/** The read in progress, or the last one. Resolves to what went wrong, or null. */
-let reading: Promise<unknown> = Promise.resolve(null);
-
-/** Reads a set's effects. `isQuiet` leaves saying that it failed to the caller. */
-function load(setId: string, isQuiet = false): void {
-  useSetEffects.setState({ status: "loading" });
-  reading = read(setId, isQuiet);
-}
-
-async function read(setId: string, isQuiet: boolean): Promise<unknown> {
+/** Reads a set's effects. */
+async function load(setId: string): Promise<void> {
   const isOpen = () => useSetEffects.getState().setId === setId;
+  useSetEffects.setState({ status: "loading" });
   try {
     const items = await inTime(() => listSetEffects(setId));
-    if (!isOpen()) return null;
+    if (!isOpen()) return;
     useSetEffects.setState({ status: "ready" });
     announceOnce("load this set's effects", null);
     // In the order they were made, which is the one they are stacked in.
@@ -191,16 +184,11 @@ async function read(setId: string, isQuiet: boolean): Promise<unknown> {
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       ),
     );
-    return null;
   } catch (error) {
-    if (!isOpen()) return null;
+    if (!isOpen()) return;
     useSetEffects.setState({ status: "failed" });
-    if (!isQuiet) {
-      const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
-      const text = `Could not load this set's effects.${reason}`;
-      announceOnce("load this set's effects", text);
-    }
-    return error;
+    const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
+    announceOnce("load this set's effects", `Could not load this set's effects.${reason}`);
   }
 }
 
@@ -279,7 +267,7 @@ export const useSetEffects = create<SetEffectsState>((set, get) => ({
       if (setId === null) return NONE;
       // An effect added before the list arrived could be on it too.
       if (status !== "ready") {
-        if (status === "failed") load(setId);
+        if (status === "failed") void load(setId);
         announceFailure("This set's effects are still loading — try again in a moment.");
         return NONE;
       }
@@ -410,16 +398,6 @@ connectEffects({
   shown: () => useSetEffects.getState().effects,
   show,
   areKnown: () => useSetEffects.getState().status === "ready",
-  learn: async () => {
-    const status = () => useSetEffects.getState().status;
-    if (status() === "loading") await reading;
-    const { setId } = useSetEffects.getState();
-    if (status() === "failed" && setId !== null) {
-      // Whoever asked says what comes of it when this fails as well.
-      load(setId, true);
-    }
-    return reading;
-  },
 });
 
 /* ------------------------------------------------------------ following -- */

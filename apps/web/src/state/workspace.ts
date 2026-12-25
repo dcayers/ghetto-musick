@@ -54,7 +54,6 @@ import {
   inSetTurn,
   isSetOpen,
   isSetStuck,
-  knowVersion as knowSetVersion,
   nextAnswer,
   saveEdit,
   setNow,
@@ -202,16 +201,6 @@ export const EMPTY_FILTERS: LibraryFilters = {
  */
 export type DataSource = "demo" | "live";
 
-/** A set as it was read, and the count of the writes to it by then. */
-export interface ReadSet extends AdaptedSet {
-  readonly version?: number;
-}
-
-export const readSet = (detail: SetDetail): ReadSet => ({
-  ...adaptSet(detail),
-  version: detail.set.version,
-});
-
 export interface LiveGraphPayload {
   readonly graph: AdaptedGraph;
   /** The library page. Merged behind the graph's own inline tracks. */
@@ -222,7 +211,7 @@ export interface LiveGraphPayload {
    * Null is a real state rather than a loading one: a workspace can hold a
    * graph and no running order, and the timeline says so.
    */
-  readonly set: ReadSet | null;
+  readonly set: AdaptedSet | null;
   /** The library load stopped at `MAX_LIBRARY_TRACKS` with tracks still unread. */
   readonly libraryTruncated: boolean;
 }
@@ -4353,7 +4342,7 @@ let switchTicket = 0;
  */
 async function switchTo(
   setId: string,
-  load: () => Promise<ReadSet>,
+  load: () => Promise<AdaptedSet>,
   verb: "Opened" | "Created",
 ): Promise<boolean> {
   switchTicket += 1;
@@ -4413,7 +4402,7 @@ function historyForSet(
  * else: one message, so "deleted" is not overwritten by "opened".
  */
 function openSet(
-  adapted: ReadSet,
+  adapted: AdaptedSet,
   startedAt: number,
   verb: "Opened" | "Created",
   lead = "",
@@ -4445,7 +4434,6 @@ function openSet(
     boothOpen: false,
   });
   rememberActiveSet(adapted.set.id);
-  knowSetVersion(adapted.version);
   // What was heard of too late may have been done after this was read.
   if (doubtedSets.delete(adapted.set.id)) doubtSet();
   settleSaveState();
@@ -4688,7 +4676,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       future: [],
       undoOffer: null,
     });
-    knowSetVersion(liveSet?.version);
   },
 
   refreshGraph: (graph, startedAt) => {
@@ -5643,7 +5630,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       }
       return true;
     }
-    return switchTo(setId, async () => readSet(await getSet(setId)), "Opened");
+    return switchTo(setId, async () => adaptSet(await getSet(setId)), "Opened");
   },
 
   createSet: async (name) => {
@@ -5685,7 +5672,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           targetKey: created.targetKey,
         },
         itemTracks: [],
-        version: created.version,
       }),
       "Created",
     );
@@ -5770,13 +5756,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // switch that was still loading.
     switchTicket += 1;
     const ticket = switchTicket;
-    let next: { readonly startedAt: number; readonly data: ReadSet } | null = null;
+    let next: { readonly startedAt: number; readonly data: AdaptedSet } | null = null;
     let readFailure: string | null = null;
     try {
       // Newest first, as the API lists them. The filter is for a list read
       // before the delete had settled.
       const newest = (await listSets()).find((entry) => entry.id !== setId);
-      if (newest) next = await timedRead(async () => readSet(await getSet(newest.id)));
+      if (newest) next = await timedRead(async () => adaptSet(await getSet(newest.id)));
     } catch (error) {
       readFailure = error instanceof Error ? error.message : "Could not open another set.";
     }
