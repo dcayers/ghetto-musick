@@ -374,6 +374,47 @@ test.describe("the overview of a set that does not fit the window", () => {
     expect((await inWindow()).start).toBeCloseTo(now.start, 0);
   });
 
+  test("a flick goes all of its way, though it is one movement and let go of with it", async () => {
+    const cdp = await context.newCDPSession(page);
+    /** Sent by hand, for the release not to wait until the page has seen the movement. */
+    const flick = async (target: Locator, px: number) => {
+      const box = await boxOf(target);
+      const y = box.y + box.height / 2;
+      const send = (type: "mouseMoved" | "mousePressed" | "mouseReleased", by: number, buttons: 0 | 1) =>
+        cdp.send("Input.dispatchMouseEvent", {
+          type,
+          x: box.x + box.width / 2 + by,
+          y,
+          button: type === "mouseMoved" && buttons === 0 ? "none" : "left",
+          buttons,
+          clickCount: 1,
+        });
+      await send("mouseMoved", 0, 0);
+      await send("mousePressed", 0, 1);
+      await Promise.all([send("mouseMoved", px, 1), send("mouseReleased", px, 0)]);
+    };
+    for (const [part, target, px] of [
+      ["frame", frame(), 60],
+      ["frame", frame(), -60],
+      ["end", end("end"), 50],
+      ["start", end("start"), -50],
+    ] as const) {
+      await zoomTo(page, 16);
+      await pressStrip(200);
+      await expectMiddle(200);
+      const before = await inWindow();
+      const { scale } = await inFrame();
+      await flick(target, px);
+      // All but the three pixels that make a drag of a press.
+      const by = (px - Math.sign(px) * 3) / scale;
+      const start = before.start + (part === "end" ? 0 : by);
+      const until = before.end + (part === "start" ? 0 : by);
+      await expect.poll(async () => (await inWindow()).start, { message: `${part} ${px}` }).toBeCloseTo(start, 0);
+      await expect.poll(async () => (await inWindow()).end, { message: `${part} ${px}` }).toBeCloseTo(until, 0);
+    }
+    await cdp.detach();
+  });
+
   test("dragged out to all of the set, it stays until it is let go of", async () => {
     await zoomTo(page, 6);
     await pressStrip(0);
