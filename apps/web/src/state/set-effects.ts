@@ -65,11 +65,13 @@ import {
   itemOnServer,
   leaveEffectOut,
   mayBeDone,
+  onPartAgain,
   openOrderWrite,
   recordEffectEdit,
   recordEffectLeft,
   rowIdOf,
   settleSaveState,
+  songNow,
   takeEffectBack,
   trackSetWrite,
   useWorkspace,
@@ -157,6 +159,18 @@ const rows = new Map<string, SetEffect>();
  */
 let away: readonly SetEffect[] = [];
 
+/**
+ * Songs that an undo is putting back, by any id they have had. What was on one
+ * is shown with it at once, and is among those that are away until `restore` can
+ * make it again. Should the server refuse the song, it goes as it came.
+ */
+const returning = new Set<string>();
+
+/** Whether a song is known by the id it had before it was taken out, and is on its way back. */
+const isReturning = (setItemId: string): boolean =>
+  rowIdOf(setItemId) !== idNow(setItemId) &&
+  [...returning].some((id) => idNow(id) === idNow(setItemId));
+
 /** The order clips were first seen in, which is the order they are stacked in. */
 const seen = new Map<string, number>();
 
@@ -166,7 +180,10 @@ function orderOf(effectId: string): number {
   return order;
 }
 
-const everyEffect = (): readonly SetEffect[] => [...useSetEffects.getState().effects, ...away];
+const everyEffect = (): readonly SetEffect[] => [
+  ...useSetEffects.getState().effects.filter(({ id }) => !isAway(id)),
+  ...away,
+];
 
 const find = (effectId: string): SetEffect | null =>
   everyEffect().find((effect) => effect.id === effectId) ?? null;
@@ -179,21 +196,32 @@ const isAway = (effectId: string): boolean => away.some((effect) => effect.id ==
 const onItem = (effect: SetEffect, setItemId: string): SetEffect =>
   setItemId === effect.setItemId ? effect : { ...effect, setItemId };
 
-/** A clip, on the row its song has now. */
-const onItemNow = (effect: SetEffect): SetEffect => onItem(effect, idNow(effect.setItemId));
+/** A clip, on the row its song has now. One that is away stays so: see `returning`. */
+const onItemNow = (effect: SetEffect): SetEffect => {
+  const { setItemId } = effect;
+  return onItem(effect, isReturning(setItemId) ? rowIdOf(setItemId) : idNow(setItemId));
+};
 
 /** Publishes the clips, with those whose song is not in the set put aside. */
 function publish(all: readonly SetEffect[]): void {
   // A clip laid on a song that was still being added follows it to its row.
-  // One whose song was taken out does not: `restore` has to make it again.
+  // One whose song was taken out does not, and is only shown on it when that is
+  // put back: `restore` has to make it again.
   const effects = all.map((effect) => onItem(effect, rowIdOf(effect.setItemId)));
   const inSet = new Set(useWorkspace.getState().set.items.map((item) => item.id));
   // Several can be new at once, and a sort compares them in an order of its own.
   for (const { id } of effects) orderOf(id);
-  const next = effects
-    .filter((effect) => inSet.has(effect.setItemId))
-    .sort((a, b) => orderOf(a.id) - orderOf(b.id));
   away = effects.filter((effect) => !inSet.has(effect.setItemId));
+  const shown = new Map(useSetEffects.getState().effects.map((effect) => [effect.id, effect]));
+  const back = away.flatMap((effect): readonly SetEffect[] => {
+    const itemId = idNow(effect.setItemId);
+    if (!isReturning(effect.setItemId) || !inSet.has(itemId)) return NONE;
+    const [now, here] = [onItem(effect, itemId), shown.get(effect.id)];
+    return [here !== undefined && difference(here, now) === null ? here : now];
+  });
+  const next = [...effects.filter((effect) => inSet.has(effect.setItemId)), ...back].sort(
+    (a, b) => orderOf(a.id) - orderOf(b.id),
+  );
 
   useSetEffects.setState((state) => {
     const isSame =
@@ -330,6 +358,11 @@ const unsettled = new Map<string, Set<Edit>>();
  * as their row says.
  */
 const owed = new Map<string, SetEffect | null>();
+
+/** All that a clip can be on the server by now, besides what that last confirmed. */
+const mayBe = new Map<string, SetEffect[]>();
+/** Those that are owed something, and that the DJ has been told so of. */
+const told = new Set<string>();
 
 /**
  * Brings the server to where a clip is here. Resolves to null once it is, or to
@@ -511,8 +544,10 @@ async function ask(setId: string, effectId: string, self: Save): Promise<unknown
     if (isGone && isUnheard) return null;
     // One that was not done leaves what became of the one before as it was, and
     // the set may have been read since that.
-    if (mayBeDone(error)) unheard.set(effectId, row === undefined ? (asked ?? wanted) : null);
-    else if (unheard.has(effectId)) doubtSet();
+    if (mayBeDone(error)) {
+      unheard.set(effectId, row === undefined ? (asked ?? wanted) : null);
+      if (wanted !== null) mayBe.set(effectId, [...(mayBe.get(effectId) ?? []), wanted]);
+    } else if (unheard.has(effectId)) doubtSet();
     // Changed again since: that one gets a try of its own. So does one whose
     // song has been taken out, which mostly leaves nothing to say.
     if (wantedRow(effectId) !== wanted) return null;
@@ -524,7 +559,8 @@ async function ask(setId: string, effectId: string, self: Save): Promise<unknown
     // Nobody took it off: it was to go with its song, and comes back with that.
     const isAsked = owed.has(effectId) || unsettledOf(effectId).length > 0;
     const isWithSong = wanted === null && isAway(effectId) && !isAsked;
-    if (!isWaitedFor && !isWithSong) backToRow(effectId);
+    const isGoneOnWith = owed.has(effectId) && isToBeGoneOnWith(effectId, owed.get(effectId)!);
+    if (!isWaitedFor && !isWithSong && !isGoneOnWith) backToRow(effectId);
     // Done with here, so that putting it right can be asked for already.
     if (saving.get(effectId) === self) saving.delete(effectId);
     const refusal = isSongGone
@@ -559,15 +595,11 @@ async function isOnServer(setId: string, rowId: string): Promise<boolean> {
 async function rowMadeFor(setId: string, asked: SetEffect): Promise<SetEffect | undefined> {
   const known = new Set([...rows.values()].map((row) => row.id));
   const read = await inTime(() => listSetEffects(setId));
-  return read.find(
-    (row) =>
-      !known.has(row.id) &&
-      row.setItemId === asked.setItemId &&
-      row.kind === asked.kind &&
-      isSameTime(row.startSeconds, asked.startSeconds) &&
-      isSameTime(row.durationSeconds, asked.durationSeconds),
-  );
+  return read.find((row) => !known.has(row.id) && isMadeFor(row, asked));
 }
+
+const isMadeFor = (row: SetEffect, asked: SetEffect): boolean =>
+  row.kind === asked.kind && isInPlace(row, asked);
 
 /** The server rounds the times that it stores. */
 const isSameTime = (a: number, b: number): boolean => Math.abs(a - b) < 0.01;
@@ -593,6 +625,8 @@ function settle(effectId: string, edits: readonly Edit[]): void {
 function settleAll(effectId: string): void {
   unsettled.delete(effectId);
   owed.delete(effectId);
+  mayBe.delete(effectId);
+  told.delete(effectId);
 }
 
 /** Leaves a clip that is gone for good out of the edits the server never took. */
@@ -730,6 +764,7 @@ function giveUp(
         entryId: edit.entryId,
         since: edit.entryId ?? Infinity,
         isNewer: (held) => held.seq > edit.seq,
+        isMore: refused.some((held) => held.entryId === edit.entryId && held.seq < edit.seq),
         isShown: isOther || isWaitedFor,
       });
       if (isOther) others.add(op.effectId);
@@ -773,6 +808,7 @@ function takeOut(
   }: {
     readonly entryId: number | null;
     readonly since: number;
+    readonly isMore?: boolean;
     readonly isNewer: (edit: Edit) => boolean;
     readonly isShown: boolean;
   },
@@ -828,6 +864,12 @@ function sayItStays(effectId: string, owedAs: SetEffect | null, refusal: unknown
     track([Promise.resolve(removal).then(() => saveClip(effectId))]);
     return;
   }
+  if (isToBeGoneOnWith(effectId, wanted)) {
+    put(effectId, wanted);
+    owed.set(effectId, wanted);
+    doubtSet();
+    return;
+  }
   const clip = wanted ?? here;
   // It is where it was to be, as far as is known here.
   if (clip === null || (wanted && here && difference(wanted, here) === null)) return;
@@ -837,13 +879,56 @@ function sayItStays(effectId: string, owedAs: SetEffect | null, refusal: unknown
     wanted === null
       ? `Could not take ${what} off ${song} again.`
       : `Could not put ${what} on ${song} back as it was.`;
-  const isStep = [wanted, here].every((effect) => effect === null || isInSet(effect.setItemId));
-  if (isStep) {
-    const op: EffectOp = { op: "changeEffect", effectId, from: wanted, to: here };
-    recordEffectLeft(...nameOf(op), op);
-  }
-  const next = isStep ? " Undo will try it again." : "";
+  const op: EffectOp = { op: "changeEffect", effectId, from: wanted, to: here };
+  const next = recordEffectLeft(...nameOf(op), op) ? " Undo will try it again." : "";
   useWorkspace.getState().announceFailure(`${said}${reasonFor(refusal, "It")}${next}`);
+}
+
+/**
+ * Whether a clip that is owed its way back is shown as it is to be all the same,
+ * and gone on with once the set has been read. So it is when nobody can say
+ * where the server has it: that was away, and would take it later. See `toBe`.
+ */
+const isToBeGoneOnWith = (effectId: string, wanted: SetEffect | null): boolean =>
+  unheard.has(effectId) && (wanted === null || isInSet(idNow(wanted.setItemId)));
+
+/** Sends what is owed to clips, and resolves to whether the server has taken it all. */
+async function goOn(effectIds: readonly string[]): Promise<boolean> {
+  const saves = saveTogether(effectIds);
+  track(saves.values());
+  const refusals = new Map<string, unknown>();
+  await Promise.all(
+    [...saves].map(async ([effectId, save]) => {
+      const refusal = await save;
+      if (refusal !== null) refusals.set(effectId, refusal);
+    }),
+  );
+  if (refusals.size > 0) sayNotYetSaved(refusals);
+  return refusals.size === 0;
+}
+
+/**
+ * Says, once, that some clips are still not as they are shown, although the set
+ * could be read. What was refused for good is owed nothing, and has been said.
+ */
+function sayNotYetSaved(refusals: ReadonlyMap<string, unknown>): void {
+  const news = [...refusals.keys()].filter((id) => owed.has(id) && !told.has(id));
+  const clips = news.flatMap((id) => {
+    told.add(id);
+    return owed.get(id) ?? rows.get(id) ?? [];
+  });
+  if (clips.length === 0) return;
+  // One that has been taken off is not shown, and what it was on need not be.
+  const isOff = news.every((id) => owed.get(id) === null);
+  const what = `${theEffects(clips)}${isOff ? " taken off just now" : songText("on", clips)}`;
+  const [is, it] = clips.length === 1 ? ["is", "it"] : ["are", "they"];
+  const state = isOff ? "still there on the server" : `not saved yet as ${it} ${is} shown here`;
+  const reason = reasonFor([...refusals.values()][0], "One of them");
+  useWorkspace
+    .getState()
+    .announceFailure(
+      `${what.charAt(0).toUpperCase()}${what.slice(1)} ${is} ${state}.${reason} That is tried again until it is saved, so there is nothing to press.`,
+    );
 }
 
 /** What one change to one clip is called on the undo stack. */
@@ -871,6 +956,9 @@ function forget(): void {
   unmade.clear();
   unsettled.clear();
   owed.clear();
+  mayBe.clear();
+  told.clear();
+  returning.clear();
 }
 
 /** Starts over for a set, or for none. */
@@ -901,7 +989,7 @@ async function read(setId: string, isQuiet: boolean): Promise<void> {
   try {
     const items = await inTime(() => listSetEffects(setId));
     if (!isOpen()) return;
-    take(items);
+    take(asRead(items));
   } catch (error) {
     if (!isOpen()) return;
     useSetEffects.setState({ status: "failed" });
@@ -911,28 +999,102 @@ async function read(setId: string, isQuiet: boolean): Promise<void> {
   }
 }
 
-/** Shows the set's effects as they have been read. */
-function take(items: readonly SetEffect[]): void {
-  const byAge = [...items].sort(
-    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-  );
-  for (const effect of byAge) {
-    rows.set(effect.id, effect);
-    orderOf(effect.id);
-  }
-  useSetEffects.setState({ status: "ready" });
-  publish(byAge);
+/** A clip as it was read, by the id that it has here. */
+interface Reading {
+  readonly id: string;
+  readonly row: SetEffect;
 }
 
-/** Whether the server has just the effects that are here, each as it is here. */
-function isAsShown(items: readonly SetEffect[]): boolean {
+/**
+ * The clips as they were read, in the order they were made. One whose row is
+ * `known` keeps the id it has here: it stays selected, and is heard on where it
+ * is just playing.
+ */
+function asRead(
+  items: readonly SetEffect[],
+  known: ReadonlyMap<string, string> = new Map(),
+): readonly Reading[] {
+  const read = new Set(items.map(({ id }) => id));
+  return [...items]
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .map((row) => {
+      // Unless that is the id of another row, which it had before this one.
+      const own = known.get(row.id) ?? row.id;
+      return { id: read.has(own) ? row.id : own, row };
+    });
+}
+
+/** Shows the clips as they were read, but for those that are still to be put right. */
+function take(
+  read: readonly Reading[],
+  owing: ReadonlyMap<string, SetEffect | null> = new Map(),
+): void {
+  for (const { id, row } of read) {
+    rows.set(id, row);
+    orderOf(id);
+  }
+  for (const [id, wanted] of owing) owed.set(id, wanted);
+  useSetEffects.setState({ status: "ready" });
+  publish(asOwed(read, owing));
+}
+
+/** The clips as they were read, with those that are owed something as they are to be. */
+function asOwed(
+  read: readonly Reading[],
+  owing: ReadonlyMap<string, SetEffect | null>,
+): readonly SetEffect[] {
+  const isRead = (id: string) => read.some((clip) => clip.id === id);
+  return [
+    ...read.flatMap(({ id, row }): readonly SetEffect[] => {
+      const wanted = owing.get(id);
+      if (wanted === null) return NONE;
+      if (wanted !== undefined) return [onItemNow({ ...wanted, id })];
+      return [id === row.id ? row : { ...row, id }];
+    }),
+    ...[...owing].flatMap(([id, wanted]): readonly SetEffect[] =>
+      wanted === null || isRead(id) ? NONE : [onItemNow(wanted)],
+    ),
+  ];
+}
+
+/**
+ * What the clips of a set that has been read are to be, given the songs in it.
+ * One that is owed its way back is not as the server has it, but as it is here:
+ * unless another window has changed it since, or has taken it or its song away.
+ */
+function toBe(
+  items: readonly SetEffect[],
+  songs: ReadonlySet<string>,
+): {
+  readonly read: readonly Reading[];
+  readonly owing: ReadonlyMap<string, SetEffect | null>;
+} {
+  const known = new Map([...rows].map(([id, row]) => [row.id, id]));
+  for (const id of owed.keys()) {
+    const asked = unheard.get(id);
+    if (rows.has(id) || !asked) continue;
+    const made = items.find((row) => !known.has(row.id) && isMadeFor(row, asked));
+    if (made !== undefined) known.set(made.id, id);
+  }
+  const read = asRead(items, known);
+  const isStillOwed = ([id, wanted]: readonly [string, SetEffect | null]): boolean => {
+    if (saving.has(id) || (wanted !== null && !songs.has(idNow(wanted.setItemId)))) return false;
+    const row = read.find((clip) => clip.id === id)?.row;
+    if (row === undefined) return wanted !== null && !rows.has(id);
+    const sent = [rows.get(id), unheard.get(id), ...(mayBe.get(id) ?? [])];
+    return sent.some((clip) => clip && isInPlace(row, clip) && sameParams(row.params, clip.params));
+  };
+  return { read, owing: new Map([...owed].filter(isStillOwed)) };
+}
+
+/** Whether these are just the effects that are here, each as it is here. */
+function isAsShown(clips: readonly SetEffect[]): boolean {
   const { effects } = useSetEffects.getState();
-  const byRow = new Map(effects.map((effect) => [rows.get(effect.id)?.id, effect]));
   return (
-    items.length === effects.length &&
-    items.every((item) => {
-      const here = byRow.get(item.id);
-      return here !== undefined && difference(item, here) === null;
+    clips.length === effects.length &&
+    clips.every((clip) => {
+      const here = effects.find(({ id }) => id === clip.id);
+      return here !== undefined && difference(clip, here) === null;
     })
   );
 }
@@ -948,8 +1110,8 @@ function newId(): string {
 }
 
 function titleOn(setItemId: string): string {
-  const { set, tracks } = useWorkspace.getState();
-  const trackId = set.items.find((item) => item.id === setItemId)?.trackId;
+  const { tracks } = useWorkspace.getState();
+  const { trackId } = songNow(idNow(setItemId)) ?? {};
   return tracks.find((track) => track.id === trackId)?.title ?? "that track";
 }
 
@@ -1056,11 +1218,13 @@ export const useSetEffects = create<SetEffectsState>((set, get) => ({
 
   updateAll: (changes) => {
     const ops = changes.flatMap(({ effectId, patch }): readonly EffectOp[] => {
-      const from = get().effects.find((effect) => effect.id === effectId);
-      if (from === undefined) return NONE;
+      const from = get().effects.some(({ id }) => id === effectId) ? find(effectId) : null;
+      if (from === null) return NONE;
       // The settings given are the clip's own kind's: the controls that make
       // them are drawn from its kind.
-      const to = onItemNow({ ...from, ...patch } as SetEffect);
+      const moved = onItemNow({ ...from, ...patch } as SetEffect);
+      const isStaying = idNow(moved.setItemId) === idNow(from.setItemId);
+      const to = isStaying ? onItem(moved, from.setItemId) : moved;
       return difference(from, to) === null ? NONE : [{ op: "changeEffect", effectId, from, to }];
     });
     const [first] = ops;
@@ -1083,7 +1247,7 @@ export const useSetEffects = create<SetEffectsState>((set, get) => ({
   remove: (effectId) => get().removeAll([effectId]),
 
   removeAll: (effectIds, verb = "Remove") => {
-    const effects = get().effects.filter((effect) => effectIds.includes(effect.id));
+    const effects = get().effects.flatMap(({ id }) => (effectIds.includes(id) ? find(id)! : []));
     if (effects.length === 0) return;
     commit({
       kind: "remove-effect",
@@ -1163,28 +1327,68 @@ connectEffectHistory({
     const { setId, status } = useSetEffects.getState();
     // They were never read in the first place, and that is what will do it.
     if (setId === null || status !== "ready") {
-      return { isNew: () => false, take: () => {}, isOn: () => true };
+      const nothing = { isNew: () => false, take: () => {}, putRight: null };
+      return { isOn: () => true, isSavedHere: () => false, among: () => nothing };
     }
     const items = await inTime(() => listSetEffects(setId));
     const isOpen = () => useSetEffects.getState().setId === setId;
     return {
-      isNew: () => isOpen() && !isAsShown(items),
-      take: () => {
-        // Those of a set that is not open any more are nobody's here.
-        if (!isOpen()) return;
-        forget();
-        take(items);
+      among: (songs) => {
+        const { read, owing } = toBe(items, songs);
+        return {
+          isNew: () => isOpen() && !isAsShown(asOwed(read, owing)),
+          take: () => {
+            // Those of a set that is not open any more are nobody's here.
+            if (!isOpen()) return;
+            const saidOf = [...told].filter((id) => owing.has(id));
+            forget();
+            for (const id of saidOf) told.add(id);
+            take(read, owing);
+          },
+          putRight:
+            owing.size === 0
+              ? null
+              : () => {
+                  // The server has said by now where it has them.
+                  for (const id of owing.keys()) {
+                    const row = read.find((clip) => clip.id === id)?.row;
+                    if (row !== undefined) rows.set(id, row);
+                    unheard.delete(id);
+                    mayBe.delete(id);
+                  }
+                  return goOn([...owing.keys()]);
+                },
+        };
       },
-      isOn: (itemId) => items.some(({ setItemId }) => setItemId === itemId),
+      isOn: (itemId) => {
+        // One that is there only until it has been put back is not to stay.
+        const leaving = new Set(
+          [...owed].flatMap(([id, wanted]) =>
+            wanted?.setItemId === itemId || saving.has(id) ? [] : (rows.get(id)?.id ?? []),
+          ),
+        );
+        return items.some(({ id, setItemId }) => setItemId === itemId && !leaving.has(id));
+      },
+      isSavedHere: (itemId) =>
+        [...rows].some(
+          ([id, row]) =>
+            saving.has(id) && items.some((is) => is.id === row.id && is.setItemId === itemId),
+        ),
     };
   },
 
-  show: (ops, showSet) => {
+  show: (ops, showSet, back = NONE) => {
+    for (const id of back) returning.add(id);
     if (showSet !== undefined) showTogether(ops, showSet);
     showOps(ops);
   },
 
-  showBack: (ops, showSet) => {
+  showBack: (ops, since, showSet) => {
+    const open = new Set([...unsettled.values()].flatMap((edits) => [...edits]));
+    for (const edit of open) {
+      const isNewer = edit.entryId !== null && edit.entryId > since;
+      if (isNewer) edit.ops = edit.ops.map(onPartAgain(ops));
+    }
     const back = ops.flatMap(({ op, effectId, from, to }): readonly EffectOp[] => {
       const here = find(effectId);
       if (here === null || from === null || to === null) return NONE;
@@ -1232,20 +1436,55 @@ connectEffectHistory({
   leaveOut: (isOnIt) => {
     const { past } = useWorkspace.getState();
     const strays = new Map<string, SetEffect | null>();
-    const open = new Set([...unsettled.values()].flatMap((edits) => [...edits]));
-    for (const edit of [...open].sort(bySeq)) {
+    const open = [...new Set([...unsettled.values()].flatMap((edits) => [...edits]))].sort(bySeq);
+    for (const edit of open) {
       const entry = past.find(({ id }) => id === edit.entryId);
       const left = leaveSongOut(edit.ops, isOnIt, strays, ({ effectId, from }) => {
         // It was put on the song by an edit that has been answered. The entry
         // of this one says by now where it was before that.
         const op = entry && effectOps(entry).find((held) => held.effectId === effectId);
-        return isOnIt(from) && op !== undefined ? op.from : from;
+        if (op !== undefined) return isOnIt(from) ? op.from : from;
+        // The entry is gone, and with it the edits before this one that were
+        // folded into it: the clip is where it was before the first of those.
+        const isFolded = (held: Edit) => held.entryId === edit.entryId && held.seq < edit.seq;
+        const folded = open.filter((held) => edit.entryId !== null && isFolded(held));
+        const start = folded.flatMap((held) => opOn(held, effectId) ?? [])[0]?.from;
+        for (const held of folded) {
+          held.ops = held.ops.filter((other) => other.effectId !== effectId);
+          unsettled.get(effectId)?.delete(held);
+        }
+        return start === undefined ? from : start;
       });
       for (const { effectId } of edit.ops) {
         if (!left.some((op) => op.effectId === effectId)) unsettled.get(effectId)?.delete(edit);
       }
       edit.ops = left;
     }
+  },
+
+  recordLeft: (ops) => {
+    const left = ops.flatMap(({ op, effectId, to }): readonly EffectOp[] => {
+      const [wanted, here] = [to && onItemNow(to), find(effectId)];
+      // One that is not there is not left behind: the edit that was to add it was
+      // refused too. One that is still being put right is a step only if that is
+      // refused as well, and is said then. See `sayItStays`.
+      if (here === null || owed.has(effectId)) return NONE;
+      const isThere = wanted !== null && difference(wanted, here) === null;
+      return isThere ? NONE : [{ op, effectId, from: wanted, to: here }];
+    });
+    return left.map((op) => recordEffectLeft(...nameOf(op), op)).includes(true);
+  },
+
+  countUnheard: (effectIds) => {
+    const { items } = useWorkspace.getState().set;
+    return useSetEffects.getState().effects.filter((effect) => {
+      const item = items.find(({ id }) => id === effect.setItemId);
+      const { startSeconds, durationSeconds } = effect;
+      const isOutside =
+        startSeconds >= (item?.outSeconds ?? Infinity) ||
+        startSeconds + durationSeconds <= (item?.inSeconds ?? 0);
+      return effectIds.has(effect.id) && isOutside;
+    }).length;
   },
 
   areOff: async (itemId) => {
@@ -1302,6 +1541,7 @@ connectEffectHistory({
   restore: async (itemId) => {
     const isGone = (row: SetEffect) =>
       row.setItemId !== itemId && idNow(row.setItemId) === itemId;
+    for (const id of returning) if (idNow(id) === itemId) returning.delete(id);
     // Deleted here just before its song was taken out. The row went with the
     // song, whatever the server still says to deleting it.
     for (const [id, row] of rows) if (isGone(row) && find(id) === null) rows.delete(id);
@@ -1329,7 +1569,8 @@ connectEffectHistory({
     publish(everyEffect().map(onItemNow));
 
     for (const { id } of back) {
-      restoring.add(id);
+      // One that is owed its way back is said by itself, and has a step of its own.
+      if (!owed.has(id)) restoring.add(id);
       madeAfter.delete(id);
     }
     const ids = back.map(({ id }) => id);
@@ -1349,6 +1590,8 @@ connectEffectHistory({
     }.`;
   },
 
+  endReturn: () => returning.clear(),
+
   split: (itemId, secondId, atSeconds) =>
     useSetEffects
       .getState()
@@ -1360,10 +1603,17 @@ connectEffectHistory({
         const to = { ...from, ...second, setItemId: secondId } as SetEffect;
         if (first === null) return [{ op, effectId: from.id, from, to }];
 
+        const cut = { op, effectId: from.id, from, to: { ...from, ...first } as SetEffect } as const;
+        // Left there by a split that was refused, when it could not be deleted.
+        const isThere = useSetEffects
+          .getState()
+          .effects.some((effect) => effect.kind === to.kind && difference(effect, to) === null);
+        if (isThere) return [cut];
+
         const id = newId();
         const now = new Date().toISOString();
         return [
-          { op, effectId: from.id, from, to: { ...from, ...first } as SetEffect },
+          cut,
           { op, effectId: id, from: null, to: { ...to, id, createdAt: now, updatedAt: now } },
         ];
       }),

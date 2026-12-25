@@ -307,6 +307,63 @@ describe("a song saved while a set is being opened", () => {
     expect(shown("b")?.energy).toBe(5);
   });
 
+  it.each(["before", "after"])(
+    "shows another window's rating when its own is refused %s the set is there",
+    async (when) => {
+      change("a", { energy: 5 });
+      const endRead = startOpening();
+      await vi.advanceTimersByTimeAsync(0);
+      let refuse!: () => void;
+      library.updateTrackEnergy.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            refuse = () => reject(new libraryApi.ApiError("The server said no.", 422));
+          }),
+      );
+      state().setTrackEnergy("a", 3);
+      if (when === "before") refuse();
+      else await endRead();
+      await vi.advanceTimersByTimeAsync(0);
+      if (when === "before") await endRead();
+      else refuse();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown("a")?.energy).toBe(5);
+      expect(state().saveState).toBe("saved");
+    },
+  );
+
+  it("goes back to the last rating that was saved, and not to an older one from the set", async () => {
+    change("a", { energy: 5 });
+    const endRead = startOpening();
+    await vi.advanceTimersByTimeAsync(0);
+    state().setTrackEnergy("a", 4);
+    await vi.advanceTimersByTimeAsync(0);
+    library.updateTrackEnergy.mockRejectedValueOnce(new libraryApi.ApiError("The server said no.", 422));
+    state().setTrackEnergy("a", 3);
+    await vi.advanceTimersByTimeAsync(0);
+    await endRead();
+    expect(shown("a")?.energy).toBe(4);
+  });
+
+  it("goes back to a rating from a newer read of the library, and not to that of the set", async () => {
+    const endOpen = startOpening();
+    await vi.advanceTimersByTimeAsync(0);
+    change("a", { energy: 5 });
+    await startReading()();
+    let refuse!: () => void;
+    library.updateTrackEnergy.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          refuse = () => reject(new libraryApi.ApiError("The server said no.", 422));
+        }),
+    );
+    state().setTrackEnergy("a", 3);
+    await endOpen();
+    refuse();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown("a")?.energy).toBe(5);
+  });
+
   it("takes everything else about the song from the set", async () => {
     const endEarly = startOpening();
     await endEarly();
