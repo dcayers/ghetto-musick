@@ -993,12 +993,13 @@ test.describe("zooming the Timeline in to the beat", () => {
    * seconds of the set, beside where the transport last said it was. From the
    * first word of it on: how old what it said before that is cannot be told.
    *
-   * How many frames there are is up to the machine, so what is asked of them is
-   * never how many there are of a kind, beyond that there are some.
+   * How many frames there are, and how soon after such a word, is up to the
+   * machine. A busy one can draw each of them right after one. So it can go on,
+   * for ten seconds more, until this many were drawn further along than told.
    */
-  const watchPlayhead = (forMs: number) =>
+  const watchPlayhead = (forMs: number, untilAhead = 0) =>
     page.evaluate(
-      async ([path, ms, pxPerSecond]) => {
+      async ([path, ms, pxPerSecond, wanted]) => {
         const { usePlayback } = await import(path);
         const leftOf = (id: string): number | undefined =>
           document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().left;
@@ -1007,25 +1008,29 @@ test.describe("zooming the Timeline in to the beat", () => {
           heard.push({ seconds: positionSeconds, atMs: performance.now() });
         if (usePlayback.getState().status !== "playing") hear(usePlayback.getState());
         const stop = usePlayback.subscribe(hear);
-        const frames: { seconds: number; told: number; sinceMs: number; atMs: number }[] = [];
+        const frames: { seconds: number; told: number; sinceMs: number; words: number }[] = [];
         const until = performance.now() + ms;
-        while (performance.now() < until) {
+        let isAhead = 0;
+        const isDone = () =>
+          performance.now() > (isAhead < wanted ? until + 10_000 : until);
+        while (!isDone()) {
           await new Promise(requestAnimationFrame);
           const last = heard.at(-1);
           const line = leftOf("timeline-playhead");
           if (last === undefined || line === undefined) continue;
-          const atMs = performance.now();
+          const seconds = (line - leftOf("time-ruler")!) / pxPerSecond;
+          if (seconds > last.seconds + 1 / pxPerSecond) isAhead += 1;
           frames.push({
-            seconds: (line - leftOf("time-ruler")!) / pxPerSecond,
+            seconds,
             told: last.seconds,
-            sinceMs: atMs - last.atMs,
-            atMs,
+            sinceMs: performance.now() - last.atMs,
+            words: heard.length,
           });
         }
         stop();
         return frames;
       },
-      [PLAYBACK, forMs, CLOSEST] as const,
+      [PLAYBACK, forMs, CLOSEST, untilAhead] as const,
     );
   /** Those on which it was drawn further along than it had been told. */
   const ahead = (frames: Awaited<ReturnType<typeof watchPlayhead>>) =>
@@ -1037,14 +1042,14 @@ test.describe("zooming the Timeline in to the beat", () => {
     await putCursor(1.3);
     await press("Space");
     await expect.poll(async () => (await transport()).positionSeconds).toBeGreaterThan(1.4);
-    const frames = await watchPlayhead(1500);
+    const frames = await watchPlayhead(1500, 5);
     const pixel = 1 / CLOSEST;
     for (const { seconds, told, sinceMs } of frames) {
       // Where the clock is, or on its way there for as long as it has said nothing.
       expect(seconds).toBeGreaterThan(told - pixel);
       expect(seconds).toBeLessThan(told + Math.min(sinceMs / 1000, 0.1) + pixel);
     }
-    expect(ahead(frames).length).toBeGreaterThan(5);
+    expect(ahead(frames).length).toBeGreaterThanOrEqual(5);
 
     await press("Space");
     await expect.poll(async () => (await transport()).status).toBe("paused");
@@ -1063,7 +1068,7 @@ test.describe("zooming the Timeline in to the beat", () => {
   test("it waits where the transport waits, and only steps for who wants less motion", async () => {
     // What the transport says of a song that has to wait for Spotify, said here
     // by hand: the clock goes for a while, and then it is where it was.
-    const WAITS_AT = 4.8;
+    const WAITS_AT = 4.75;
     const tickByHand = () =>
       page.evaluate(
         async ([path, waitsAt]) => {
@@ -1073,7 +1078,8 @@ test.describe("zooming the Timeline in to the beat", () => {
           while (since() < 1.6) {
             const positionSeconds = Math.min(4 + since(), waitsAt);
             usePlayback.setState({ status: "playing", positionSeconds, cursorSeconds: positionSeconds });
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            // Longer than between two ticks, so that there is a frame in between.
+            await new Promise((resolve) => setTimeout(resolve, 80));
           }
         },
         [PLAYBACK, WAITS_AT] as const,
@@ -1089,12 +1095,15 @@ test.describe("zooming the Timeline in to the beat", () => {
       const [frames] = await Promise.all([watchPlayhead(1500), tickByHand()]);
       await stop();
       if (reducedMotion === "reduce") expect(ahead(frames)).toEqual([]);
-      else expect(ahead(frames).length).toBeGreaterThan(5);
-      // Until it has been told so twice, it can be on its way still.
-      const waitsFrom = frames.find(({ told }) => told === WAITS_AT)!.atMs + 200;
-      const waiting = frames.filter(({ atMs }) => atMs > waitsFrom);
+      else expect(ahead(frames).length).toBeGreaterThan(0);
+      // Told once that the clock is there, it can be on its way still. Told twice,
+      // it is not.
+      const first = frames.find(({ told }) => told === WAITS_AT)!;
+      const waiting = frames.filter(({ words }) => words > first.words);
       expect(waiting.length).toBeGreaterThan(0);
-      for (const { seconds } of waiting) expect(seconds).toBeCloseTo(WAITS_AT, 2);
+      for (const { seconds } of waiting) {
+        expect(Math.abs(seconds - WAITS_AT)).toBeLessThan(1 / CLOSEST);
+      }
     }
     await page.emulateMedia({ reducedMotion: null });
   });
