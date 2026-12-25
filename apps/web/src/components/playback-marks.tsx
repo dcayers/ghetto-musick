@@ -1,10 +1,11 @@
+import { useCallback, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { isAudible } from "../lib/playback/plan.js";
-import { isApproximate } from "../lib/set-clock.js";
+import { afterTick, placeAt, tickOf, type Glide } from "../lib/playhead-glide.js";
+import { clockText, isApproximate } from "../lib/set-clock.js";
 import { cursorClock, endOfSet } from "../lib/timeline-cursor.js";
 import type { TimeScale } from "../lib/timeline-lanes.js";
 import type { TimelineLayout } from "../lib/timeline-layout.js";
 import { withSnap } from "../lib/timeline-snap.js";
-import { formatDuration } from "../lib/workspace-data.js";
 import { usePlayback, type PlaybackState } from "../state/playback.js";
 import { useTimelineEditor } from "../state/timeline-editor.js";
 import { cx } from "./primitives.js";
@@ -65,42 +66,46 @@ export function TimelinePlayhead({
   moved?: ((seconds: number) => number) | undefined;
 }) {
   const isOn = usePlayback(isInSet);
-  const isMoving = usePlayback((state) => state.status === "playing");
-  const isHearingMix = usePlayback((state) => state.audition !== null);
-  const position = usePlayback((state) => state.positionSeconds);
-  const cursor = usePlayback((state) => state.cursorSeconds);
+  // Null while it runs. The line then sees to its own place, and nothing here
+  // is drawn again for a tick.
+  const standing = usePlayback((state) =>
+    state.status === "playing" ? null : state.positionSeconds,
+  );
+  /** Null while the playhead is all there is. */
+  const cursor = usePlayback((state) =>
+    isInSet(state) && state.audition === null ? null : state.cursorSeconds,
+  );
   const scrub = useTimelineEditor((state) => state.scrubSeconds);
   const caught = useTimelineEditor((state) => state.scrubSnap);
   const place = { scale, layout };
+  const still = scrub ?? (standing === null ? null : moved(standing));
   return (
     <>
-      {(!isOn || isHearingMix) && (
-        <CursorLine
+      {cursor !== null && (
+        <StillLine
           {...place}
           isQuiet
           seconds={isOn ? cursor : (scrub ?? moved(cursor))}
           caught={isOn ? null : caught}
         />
       )}
-      {isOn && (
-        <CursorLine
-          {...place}
-          seconds={scrub ?? (isMoving ? position : moved(position))}
-          caught={caught}
-          isStill={!isMoving || scrub !== null}
-        />
-      )}
+      {isOn &&
+        (still === null ? (
+          <RunningLine {...place} />
+        ) : (
+          <StillLine {...place} seconds={still} caught={caught} />
+        ))}
     </>
   );
 }
 
-function CursorLine({
+/** Stopped, paused, or in hand. */
+function StillLine({
   seconds,
   scale,
   layout,
   caught,
   isQuiet = false,
-  isStill = false,
 }: {
   seconds: number;
   scale: TimeScale;
@@ -108,27 +113,72 @@ function CursorLine({
   /** What it is snapped to while it is in hand. */
   caught: string | null;
   isQuiet?: boolean;
-  /** Paused, or in hand. */
-  isStill?: boolean;
 }) {
-  const x = scale.toX(seconds);
-  const isNearEnd = x > scale.toX(layout.totalSeconds) - TIME_WIDTH && x > TIME_WIDTH;
-  // To the tenth where it stands still and was put there by hand, and where it
-  // was paused once a tenth can be seen. Tenths that run are a blur, and say
-  // nothing.
+  // To the tenth where it was put there by hand, and where it was paused once a
+  // tenth can be seen.
   const time =
-    isQuiet || (isStill && scale.pxPerSecond >= PX_PER_SECOND_FOR_TENTHS)
-      ? cursorClock(seconds, endOfSet(layout.slots))
-      : formatDuration(seconds);
+    isQuiet || scale.pxPerSecond >= PX_PER_SECOND_FOR_TENTHS
+      ? `${isApproximate(seconds, layout) ? "≈" : ""}${cursorClock(seconds, endOfSet(layout.slots))}`
+      : clockText(seconds, layout);
+  return (
+    <Line
+      isQuiet={isQuiet}
+      isNearEnd={isByEnd(seconds, scale, layout)}
+      style={{ left: scale.toX(seconds) }}
+    >
+      {withSnap(time, caught)}
+    </Line>
+  );
+}
+
+/**
+ * The playhead while the set plays, drawn at every frame. Its time is to the
+ * second: tenths that run are a blur, and say nothing.
+ */
+function RunningLine({ scale, layout }: { scale: TimeScale; layout: TimelineLayout }) {
+  const time = usePlayback((state) => clockText(state.positionSeconds, layout));
+  const isNearEnd = usePlayback((state) => isByEnd(state.positionSeconds, scale, layout));
+  const line = useRef<HTMLDivElement>(null);
+  useGlide(line, scale);
+  return (
+    <Line lineRef={line} isNearEnd={isNearEnd} className="left-0 will-change-transform">
+      {time}
+    </Line>
+  );
+}
+
+/** Whether there is no room for the time after the line. */
+function isByEnd(seconds: number, scale: TimeScale, layout: TimelineLayout): boolean {
+  const x = scale.toX(seconds);
+  return x > scale.toX(layout.totalSeconds) - TIME_WIDTH && x > TIME_WIDTH;
+}
+
+function Line({
+  lineRef,
+  isQuiet = false,
+  isNearEnd,
+  className,
+  style,
+  children,
+}: {
+  lineRef?: RefObject<HTMLDivElement | null>;
+  isQuiet?: boolean;
+  isNearEnd: boolean;
+  className?: string;
+  style?: CSSProperties;
+  children: string;
+}) {
   return (
     <div
+      ref={lineRef}
       aria-hidden="true"
       data-testid={isQuiet ? "timeline-cursor" : "timeline-playhead"}
       className={cx(
         "pointer-events-none absolute inset-y-0 z-10 w-px",
         isQuiet ? "bg-ink-muted" : "bg-ink",
+        className,
       )}
-      style={{ left: x }}
+      style={style}
     >
       <span
         className={cx(
@@ -137,11 +187,71 @@ function CursorLine({
           isQuiet ? "border-ink-muted bg-surface text-ink" : "border-ink bg-ink text-canvas",
         )}
       >
-        {isApproximate(seconds, layout) ? "≈" : ""}
-        {withSnap(time, caught)}
+        {children}
       </span>
     </div>
   );
+}
+
+/** Asked of the browser each time, because it can be changed while the page is open. */
+const reducedMotion =
+  typeof matchMedia === "undefined" ? null : matchMedia("(prefers-reduced-motion: reduce)");
+
+/**
+ * Keeps a line where the playhead is: at each frame while the set plays, and at
+ * each tick alone for who has asked for less motion.
+ *
+ * Moved by hand and not by React, and with a transform, so that a frame costs
+ * the line and lays nothing out. Zoomed out it is on the same pixel for many
+ * frames, and then a frame costs nothing.
+ */
+function useGlide(line: RefObject<HTMLElement | null>, scale: TimeScale): void {
+  const glide = useRef<Glide | null>(null);
+  const drawnAt = useRef<number | null>(null);
+  const latestScale = useRef(scale);
+
+  const draw = useCallback(
+    (nowMs: number): void => {
+      if (line.current === null || glide.current === null) return;
+      const seconds = reducedMotion?.matches ? glide.current.seconds : placeAt(glide.current, nowMs);
+      // On the pixels of the screen, which can be finer than the page's: between
+      // two of them a hairline is a blur.
+      const x =
+        Math.round(seconds * latestScale.current.pxPerSecond * devicePixelRatio) /
+        devicePixelRatio;
+      if (x === drawnAt.current) return;
+      drawnAt.current = x;
+      line.current.style.transform = `translateX(${x}px)`;
+    },
+    [line],
+  );
+
+  useLayoutEffect(() => {
+    const hear = (state: PlaybackState) => {
+      const nowMs = performance.now();
+      glide.current = afterTick(glide.current, tickOf(state, nowMs));
+      draw(nowMs);
+    };
+    hear(usePlayback.getState());
+    const stop = usePlayback.subscribe((state, previous) => {
+      // Word of what is on in Spotify is not word of the clock.
+      if (state.spotify === previous.spotify) hear(state);
+    });
+    let frame = requestAnimationFrame(function next(nowMs) {
+      draw(nowMs);
+      frame = requestAnimationFrame(next);
+    });
+    return () => {
+      stop();
+      cancelAnimationFrame(frame);
+    };
+  }, [draw]);
+
+  // At another zoom it is somewhere else, in the same frame as everything is.
+  useLayoutEffect(() => {
+    latestScale.current = scale;
+    draw(performance.now());
+  }, [draw, scale]);
 }
 
 /**
