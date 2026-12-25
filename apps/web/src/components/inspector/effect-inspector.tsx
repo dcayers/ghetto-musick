@@ -14,6 +14,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Artwork, Truncate, cx } from "../primitives.js";
 import { EFFECT_COLOR, EffectMark, EffectShape } from "../timeline/effect-mark.js";
 import { focusClip } from "../timeline/focus-clip.js";
+import { SpotifyEffectsOffer } from "../spotify/effects-control.js";
 import { usePlannedOnly } from "../timeline/use-planned-only.js";
 import { useTrackBeats } from "../timeline/use-song-marks.js";
 import { usePlayedSlot } from "../use-played-slot.js";
@@ -115,6 +116,7 @@ function EffectInspectorBody({ effect, track }: { effect: SetEffect; track: Work
         {planned !== null && (
           <Note icon={<VolumeX size={13} aria-hidden="true" className="mt-px shrink-0" />}>
             {planned}.
+            <SpotifyEffectsOffer setItemId={effect.setItemId} />
           </Note>
         )}
         {trimmed.map((note) => (

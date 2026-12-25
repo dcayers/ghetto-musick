@@ -245,6 +245,38 @@ test.describe("a Play that finds no Spotify device", () => {
       await expect(at).toContainText(says, { timeout: 400 });
     }).toPass({ timeout: 15_000 });
 
+  /**
+   * In place of the browser's own question, which cannot be answered here: a sound with
+   * a low and a high tone in it, as if it came from the tab.
+   */
+  const answerSharing = async (helper: Page, { isRefusedFirst = false } = {}) => {
+    await helper.evaluate(listenIn);
+    await helper.evaluate(
+      ([low, high, refusals]) => {
+        let left = refusals;
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          left -= 1;
+          if (left >= 0) throw new DOMException("Permission denied", "NotAllowedError");
+          const tones = new AudioContext();
+          const out = tones.createMediaStreamDestination();
+          for (const hz of [low, high]) {
+            const tone = new OscillatorNode(tones, { frequency: hz });
+            tone.connect(out);
+            tone.start();
+          }
+          return out.stream;
+        };
+      },
+      [LOW_HZ, HIGH_HZ, isRefusedFirst ? 1 : 0] as const,
+    );
+  };
+  const expectHighPass = (helper: Page) =>
+    expect(async () => {
+      const [low, high] = await levelsAt(helper, [LOW_HZ, HIGH_HZ]);
+      expect(high).toBeGreaterThan(HEARD);
+      expect(low).toBeLessThan(high! - 30);
+    }).toPass({ timeout: 15_000 });
+
   const openSet = (setId: string, on = page) =>
     on.evaluate(
       async ([path, id]) => {
@@ -975,27 +1007,7 @@ test.describe("a Play that finds no Spotify device", () => {
     const helper = await opening;
     const words = helper.getByRole("status");
     await expect(words).toContainText("Choose the tab with FlowGraph in it");
-    // The browser's own question cannot be answered here. In its place, no at first,
-    // and then a sound with a low and a high tone in it.
-    await helper.evaluate(listenIn);
-    await helper.evaluate(
-      ([low, high]) => {
-        let asked = 0;
-        navigator.mediaDevices.getDisplayMedia = async () => {
-          asked += 1;
-          if (asked === 1) throw new DOMException("Permission denied", "NotAllowedError");
-          const tones = new AudioContext();
-          const out = tones.createMediaStreamDestination();
-          for (const hz of [low, high]) {
-            const tone = new OscillatorNode(tones, { frequency: hz });
-            tone.connect(out);
-            tone.start();
-          }
-          return out.stream;
-        };
-      },
-      [LOW_HZ, HIGH_HZ] as const,
-    );
+    await answerSharing(helper, { isRefusedFirst: true });
     const share = helper.getByRole("button", { name: "Share the FlowGraph tab" });
     await share.click();
     await expect(words).toContainText("Nothing was shared.");
@@ -1003,11 +1015,7 @@ test.describe("a Play that finds no Spotify device", () => {
     await expect(words).toContainText("Effects on Spotify songs are on.");
 
     // The filter is on that sound, and said in the strip.
-    await expect(async () => {
-      const [low, high] = await levelsAt(helper, [LOW_HZ, HIGH_HZ]);
-      expect(high).toBeGreaterThan(HEARD);
-      expect(low).toBeLessThan(high! - 30);
-    }).toPass({ timeout: 15_000 });
+    await expectHighPass(helper);
     await expect(strip().getByText("High-pass")).toBeVisible();
     await expect(strip().getByRole("button", { name: "Turn effects on Spotify songs off" })).toHaveAttribute(
       "aria-pressed",
@@ -1120,6 +1128,59 @@ test.describe("a Play that finds no Spotify device", () => {
       { ref: theirs, startedBy: "press" },
     ]);
     await other.close();
+  });
+
+  test("effects are turned on where one says that it is not heard, and go on after a reload", async () => {
+    const { items } = await call<{ items: { id: string }[] }>("get", `/v1/sets/${sets.spotify}`);
+    await call("post", `/v1/sets/${sets.spotify}/effects`, {
+      setItemId: items[0]!.id,
+      startSeconds: 0,
+      durationSeconds: STREAMED.seconds,
+      kind: "filter",
+      params: { mode: "highpass", from: 0.5, to: 0.5 },
+    });
+    open = [];
+    on = null;
+    await page.reload();
+    await openSet(sets.spotify);
+    await expect(where()).toContainText("Spotify: FlowGraph tab");
+    await page.getByRole("radio", { name: "Timeline" }).click();
+    const clip = page
+      .getByRole("list", { name: "Running order" })
+      .getByRole("button", { name: /^Filter: High-pass/ });
+    const inspector = page
+      .locator("section")
+      .filter({ has: page.getByRole("heading", { name: "Inspector", exact: true }) });
+    await clip.click();
+    await expect(inspector).toContainText("effects on Spotify songs are off.");
+
+    const opening = page.waitForEvent("popup");
+    await inspector.getByRole("button", { name: "Turn them on" }).click();
+    const helper = await opening;
+    await answerSharing(helper);
+    await helper.getByRole("button", { name: "Share the FlowGraph tab" }).click();
+    const words = helper.getByRole("status");
+    await expect(words).toContainText("Effects on Spotify songs are on.");
+    await expect(inspector).not.toContainText("Planned only");
+
+    // The DJ is not asked again, and the small window is the same one.
+    await page.reload();
+    const off = strip().getByRole("button", { name: "Turn effects on Spotify songs off" });
+    await expect(off).toBeVisible();
+    await expect(words).toContainText("Effects on Spotify songs are on.");
+    await expect(where()).toContainText("Spotify: FlowGraph tab");
+    await expect(clip).not.toHaveAccessibleName(/Planned only/);
+    plays.length = 0;
+    await strip().getByRole("button", { name: "Play", exact: true }).click();
+    await expect(strip().getByText("High-pass")).toBeVisible();
+    await expectHighPass(helper);
+    expect(plays).toHaveLength(1);
+
+    await off.click();
+    await expect.poll(() => helper.isClosed()).toBe(true);
+    await expect(strip().getByText("High-pass")).toHaveCount(0);
+    await expect(clip).toHaveAccessibleName(/Planned only/);
+    await strip().getByRole("button", { name: "Stop playback" }).click();
   });
 
   test("ordinary messages take each other's place, and a failure stays beside them", async () => {
