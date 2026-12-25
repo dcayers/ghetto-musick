@@ -30,6 +30,13 @@ export interface RefreshedTokens {
   readonly accessTokenExpiresAt: Date;
 }
 
+/**
+ * One connection, from being made until it is replaced or removed. Another user
+ * or another account can take its place while a provider is being asked about it,
+ * and what the provider then says is not about the new one.
+ */
+export type Connection = Pick<ConnectedAccount, "connectedAt">;
+
 export class ConnectedAccountRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -64,13 +71,15 @@ export class ConnectedAccountRepository {
     });
   }
 
+  /** Stores nothing, and answers with false, when the connection is not there any more. */
   async saveRefreshedTokens(
     workspaceId: string,
     provider: string,
+    { connectedAt }: Connection,
     tokens: RefreshedTokens,
-  ): Promise<void> {
-    await this.prisma.connectedAccount.updateMany({
-      where: { workspaceId, provider },
+  ): Promise<boolean> {
+    const { count } = await this.prisma.connectedAccount.updateMany({
+      where: { workspaceId, provider, connectedAt },
       data: {
         accessTokenCiphertext: tokens.accessTokenCiphertext,
         accessTokenExpiresAt: tokens.accessTokenExpiresAt,
@@ -79,15 +88,17 @@ export class ConnectedAccountRepository {
           : { refreshTokenCiphertext: tokens.refreshTokenCiphertext }),
       },
     });
+    return count > 0;
   }
 
   async markReauthorizationRequired(
     workspaceId: string,
     provider: string,
+    { connectedAt }: Connection,
     at: Date,
   ): Promise<void> {
     await this.prisma.connectedAccount.updateMany({
-      where: { workspaceId, provider },
+      where: { workspaceId, provider, connectedAt },
       data: { reauthorizationRequiredAt: at },
     });
   }

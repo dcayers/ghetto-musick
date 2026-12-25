@@ -28,6 +28,11 @@ import { FakeSpotifyApi, trackEntry } from "./testing/fake-spotify-api.js";
 
 const SECRET = "a-test-secret-that-is-at-least-32-characters";
 const SPOTIFY_ID = "56GaYWGPrKJt6e6SGKKiUD";
+const OVERWRITTEN = {
+  accessTokenCiphertext: "overwritten",
+  refreshTokenCiphertext: "overwritten",
+  accessTokenExpiresAt: new Date("2027-01-01T00:00:00Z"),
+};
 
 describe("Spotify integration", () => {
   const db = useDatabase();
@@ -417,16 +422,36 @@ describe("Spotify integration", () => {
       const before = await db().connectedAccount.findFirstOrThrow({ where: { workspaceId } });
 
       expect(await accounts.find(otherWorkspaceId, "spotify")).toBeNull();
-      await accounts.markReauthorizationRequired(otherWorkspaceId, "spotify", new Date());
-      await accounts.saveRefreshedTokens(otherWorkspaceId, "spotify", {
-        accessTokenCiphertext: "overwritten",
-        refreshTokenCiphertext: "overwritten",
-        accessTokenExpiresAt: new Date(),
-      });
+      await accounts.markReauthorizationRequired(otherWorkspaceId, "spotify", before, new Date());
+      expect(
+        await accounts.saveRefreshedTokens(otherWorkspaceId, "spotify", before, OVERWRITTEN),
+      ).toBe(false);
       expect(await accounts.disconnect(otherWorkspaceId, "spotify")).toBe(false);
 
       const after = await db().connectedAccount.findFirstOrThrow({ where: { workspaceId } });
       expect(after).toEqual(before);
+    });
+
+    it("does not change a connection that has taken the place of the one it was about", async () => {
+      await connect(workspaceId);
+      const accounts = new ConnectedAccountRepository(db());
+      const find = () => db().connectedAccount.findFirstOrThrow({ where: { workspaceId } });
+      const first = await find();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await connect(workspaceId);
+      const second = await find();
+
+      await accounts.markReauthorizationRequired(workspaceId, "spotify", first, new Date());
+      expect(await accounts.saveRefreshedTokens(workspaceId, "spotify", first, OVERWRITTEN)).toBe(
+        false,
+      );
+      expect(await find()).toEqual(second);
+
+      // Of the one there is it is stored, made anew or in the place of another.
+      expect(await accounts.saveRefreshedTokens(workspaceId, "spotify", second, OVERWRITTEN)).toBe(
+        true,
+      );
+      expect(await find()).toMatchObject({ accessTokenCiphertext: "overwritten" });
     });
 
     it("does not finish or fail another workspace's run", async () => {
