@@ -3,14 +3,20 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 
 /** How long after the last turn of the wheel a zoom is taken to be over. */
 const ZOOM_RESTS_MS = 150;
+/** All that a button, a menu or a clip can be pressed by, from the first of it to the last. */
+const PRESSES = ["pointerdown", "pointerup", "click", "contextmenu", "keydown"] as const;
+/** Ctrl and ⌘ are held for the wheel to zoom, and some keyboards repeat them. */
+const MODIFIERS: readonly unknown[] = ["Control", "Meta", "Shift", "Alt"];
 
 const Zooming = createContext({ isZooming: false, goOnZooming: (): void => undefined });
 
@@ -30,6 +36,23 @@ export function ZoomingLanes({ children }: { children: ReactNode }) {
     rests.current = window.setTimeout(() => setIsZooming(false), ZOOM_RESTS_MS);
   }, []);
   useEffect(() => () => window.clearTimeout(rests.current), []);
+
+  // What is kept in a zoom has the functions it was drawn with, and they work
+  // with the scale, the songs and the selection of then. So a press is the end
+  // of the zoom: all is drawn as it is now, and only then is it pressed.
+  useLayoutEffect(() => {
+    if (!isZooming) return undefined;
+    const endFirst = (event: Event) => {
+      if (event instanceof KeyboardEvent && MODIFIERS.includes(event.key)) return;
+      window.clearTimeout(rests.current);
+      flushSync(() => setIsZooming(false));
+    };
+    for (const press of PRESSES) window.addEventListener(press, endFirst, { capture: true });
+    return () => {
+      for (const press of PRESSES) window.removeEventListener(press, endFirst, { capture: true });
+    };
+  }, [isZooming]);
+
   const zooming = useMemo(() => ({ isZooming, goOnZooming }), [isZooming, goOnZooming]);
   return <Zooming value={zooming}>{children}</Zooming>;
 }
@@ -56,8 +79,9 @@ export function AsItWas({ isKept, children }: { isKept: boolean; children: React
  * `look` is all that they are drawn from, the same number of things each time.
  * When one of those is another they are drawn again, in the middle of a zoom
  * too: a clip that has become too narrow for a button loses it at that step.
- * What is left out of it is late, by no more than the rest of the zoom, and so
- * are the functions they were given. Anything in here that does go by the scale
+ * What is left out of it is late, by no more than the rest of the zoom. The
+ * functions they were given do not belong in it: `ZoomingLanes` has them drawn
+ * again before anything is pressed. Something in here that does go by the scale
  * has to hear of it for itself, from a context.
  */
 export function KeptInZoom({

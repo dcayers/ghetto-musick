@@ -620,8 +620,8 @@ function Editor({
   // One listener each for the life of the view, reading the latest closures:
   // the wheel has to be bound outside React to be allowed to stop the browser
   // zooming the page, and the keys work wherever focus is.
-  const zoomRef = useRef({ about: zoomAbout, fit: fitSet, toSelected: zoomToSelected });
-  zoomRef.current = { about: zoomAbout, fit: fitSet, toSelected: zoomToSelected };
+  const zoomRef = useRef({ about: zoomAbout, fit: fitSet });
+  zoomRef.current = { about: zoomAbout, fit: fitSet };
 
   useEffect(() => {
     // All of the editor, its buttons too: a pinch that begins a little too high
@@ -1341,7 +1341,7 @@ function Editor({
     chooseTechnique(position, technique);
   };
 
-  /** What the toolbar is drawn from. The zoom itself is not: its buttons ask `zoomRef`. */
+  /** What the toolbar is drawn from. Of the zoom, only which of its buttons are off and why. */
   const toolbarLook = [
     slots,
     links,
@@ -1405,9 +1405,9 @@ function Editor({
                 (order !== null && loopNow !== null) ||
                 clips.some((clip) => isItemSelected(clip.itemId, clip.trackId))
               }
-              onZoom={(direction) => zoomRef.current.about(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
-              onShowSelected={() => zoomRef.current.toSelected()}
-              onFit={() => zoomRef.current.fit()}
+              onZoom={(direction) => zoomAbout(direction === 1 ? ZOOM_STEP : 1 / ZOOM_STEP)}
+              onShowSelected={zoomToSelected}
+              onFit={fitSet}
             />
           </KeptInZoom>
         </div>
