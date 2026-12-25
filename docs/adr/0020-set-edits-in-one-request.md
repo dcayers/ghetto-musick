@@ -87,7 +87,7 @@ A repeat is a 200. It has the set as it is now, the `ids` and `removed` of the f
 
 **Why the server has to remember.** The first version of this record had none of it: a client was to send again with `expect` or the `version`, and take a `changed` to mean that the first one had perhaps arrived. An independent check of the web app on this route found what that leaves to guessing:
 
-- The first request can arrive after its repeat, when a gateway has given up on it and it has not. A song is then there twice, or an older trim is written over a newer one.
+- The first request can arrive after its repeat: a gateway says that it failed while it is still on its way. A song is then there twice, or an older trim is written over a newer one.
 - After an undo the set is as the first request found it, so its `expect` holds again. A split comes back after it was undone.
 - A `changed` cannot say whether the first one was applied. The client compared the set with what the step would have left, and got it wrong both ways when another window had touched the same rows.
 
