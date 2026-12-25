@@ -414,7 +414,7 @@ const spotify = new SpotifyRemote({
     } else {
       // Play names the device that is known, and their music can be on another.
       if (why === "theirs") refreshSpotifyDevices(true);
-      hold(message, why === "sounding");
+      hold(howToStop(message), why === "sounding");
     }
   },
   onInterrupted: (why) => {
@@ -444,6 +444,16 @@ const spotify = new SpotifyRemote({
     if (now !== null) recovery.started(now.deviceName);
   },
 });
+
+/**
+ * The remote says to pause a song of ours in Spotify when it could not do that
+ * itself. In this tab there is nothing of Spotify to press. Loading the page again
+ * takes its player away, and works without FlowGraph's server too.
+ */
+function howToStop(message: string): string {
+  const isHere = lastStart !== null && isThisTab({ ref: lastStart.ref ?? lastStart.sentTo });
+  return isHere ? message.replace("Pause it there", "Reload the page to stop it") : message;
+}
 
 /** What the set is held for. */
 const heldFor = new HeldMessages({

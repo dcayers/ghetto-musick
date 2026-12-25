@@ -442,6 +442,41 @@ describe("the first seconds of a song in the tab", () => {
   });
 });
 
+describe("a song in the tab that could not be stopped", () => {
+  it.each(["the tab", "the app"])("says how to stop it, in %s", async (where) => {
+    openSet(SONG, FILE);
+    world.devices = [MAC];
+    await readSpotifyDevices(true);
+    if (where === "the tab") {
+      openTabPlayer();
+      await opens("a");
+    }
+    transport().playFrom(90);
+    await pass(5);
+    world.spotify.refuses = { pause: "Spotify could not be reached." };
+    await pass(30);
+    expect(transport().status).toBe("paused");
+    expect(messages().at(-1)).toBe(
+      "Spotify did not pause. Spotify could not be reached. " +
+        (where === "the tab" ? "Reload the page to stop it" : "Pause it there") +
+        ", then press Play.",
+    );
+  });
+
+  it("says so at the end of the set as well", async () => {
+    // The set plays less of it than there is, and is over before Spotify has said a word.
+    world.spotify.lengths.set("sp-s", 200);
+    world.slow = { seconds: 9, says: "nothing" };
+    openTabPlayer();
+    await opens("a");
+    transport().playFrom(97);
+    await pass(8);
+    expect(messages()).toContain(
+      "Spotify may still be playing Title s, and could not be asked. Reload the page to stop it.",
+    );
+  });
+});
+
 describe("a tab that is given up", () => {
   /** Spotify's player does not take its key, twice. */
   async function giveUp(): Promise<void> {
