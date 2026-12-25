@@ -568,7 +568,7 @@ test.describe("what a review of the timeline found", () => {
     expect(sent).toEqual([]);
 
     // With nothing in hand it is what it was.
-    const removed = landed("DELETE", EFFECT);
+    const removed = landed("POST", EDITS);
     await page.keyboard.press("Delete");
     await removed;
     await expect(effectBody()).toHaveCount(0);

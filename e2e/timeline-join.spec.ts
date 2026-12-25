@@ -574,12 +574,13 @@ test.describe("joining a split song on the Timeline", () => {
 
   test("a join that is done without an answer stays, and is saved when the server is back", async () => {
     await open(SPLIT, ON_PARTS);
+    let isJoined = false;
     let isAway = false;
     await page.route(/\/v1\/sets\/[^/]+(\/(edits|(items|effects)(\/[^/]+)?))?$/, async (route) => {
       // It joins them, and that is the last that is heard of it.
-      if (!isAway && EDITS.test(pathOf(route.request()))) {
+      if (!isJoined && EDITS.test(pathOf(route.request()))) {
         await route.fetch();
-        isAway = true;
+        [isJoined, isAway] = [true, true];
       }
       if (!isAway) return route.continue();
       return route.fulfill({
